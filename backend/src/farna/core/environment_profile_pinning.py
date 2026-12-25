@@ -101,7 +101,14 @@ def resolve_effective_profile_scope(
 
 
 def canonical_profile_id_text(value: Any) -> str | None:
-    """Return canonical UUID text for a profile id, preserving unknown text."""
+    """Return the canonical UUID text for a profile id; preserve unknown text.
+
+    FAR-3512 review: template/import JSON can spell a UUID uppercase, braced or
+    padded. Reference guards look rows up by canonical ``str(uuid.UUID)`` so a
+    non-canonical spelling must normalise to the same key or the guard misses a
+    live reference. Non-UUID text is preserved (stripped) so malformed
+    references are still reported rather than silently dropped.
+    """
     return canonical_uuid_text(value)
 
 
@@ -115,7 +122,7 @@ def _binding_node_field(node: Any, field_name: str) -> Any:
     return getattr(node, field_name, None)
 
 
-async def validate_node_environment_profile_bindings(
+async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered validation contract across node types, workspaces and nested composites
     session: Any,
     nodes: list[Any],
     org_id: uuid.UUID,
@@ -242,7 +249,7 @@ async def validate_node_environment_profile_bindings(
             )
 
 
-def validate_effective_environment_profile_capabilities(
+def validate_effective_environment_profile_capabilities(  # NOSONAR S3776 - single documented capability/workspace validation contract
     *,
     node_id: str,
     scope_source: str | None,

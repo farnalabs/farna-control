@@ -345,7 +345,7 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
             assert row["adapter_version"]
             assert row["adapter_digest"].startswith("sha256:")
             assert row["manifest_digest"].startswith("sha256:")
-            if row["slot"] in {"model_endpoint", "execution_environment"}:
+            if row["slot"] in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
                 assert row["resolved_capabilities"]
             else:
                 assert not row["resolved_capabilities"]
@@ -392,6 +392,12 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
             "workspace.teardown",
         ]
         assert {delta["capability"] for delta in execution_row["capability_deltas"]} == {"egress.mediate"}
+        for policy_slot in ("policy_decision", "policy_enforcement"):
+            policy_row = next(row for row in rows if row["slot"] == policy_slot)
+            policy_pin = policy_row["binding_config"]["policy_bundle"]
+            assert policy_row["adapter_identifier"] == policy_pin["bundle_id"]
+            assert policy_row["adapter_digest"] == f"sha256:{policy_pin['digest']}"
+            assert policy_pin["read_only"] is True
 
         async with db_engine.connect() as conn:
             row_id = (await conn.execute(text("SELECT id FROM run_binding_snapshots WHERE run_id = :rid LIMIT 1"), {"rid": str(run_id)})).scalar_one()
@@ -585,6 +591,72 @@ async def test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live
     finally:
         node_runner._conformance_ctx_cv.set(None)
         clear_run_binding_snapshot()
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, None)
+
+
+async def test_live_environment_binding_change_after_mint_does_not_alter_execution_snapshot(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXEC-03: changing the live environment binding after mint leaves the pinned execution snapshot unchanged."""
+    from farna.binding_snapshot import binding_snapshot_payload, load_run_binding_snapshot_in_session
+    from farna.db.rls import set_rls_execution_context
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="e2b")
+    assert profile_id is not None
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        {"nodes": [{"id": "n1"}], "edges": []},
+        environment_profile_id=profile_id,
+    )
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+        monkeypatch=monkeypatch,
+        provider_type="e2b",
+    )
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            initial = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        assert initial is not None
+        original_payload = binding_snapshot_payload(initial)
+        assert original_payload is not None
+        original_execution = next(slot for slot in original_payload["slots"] if slot["slot"] == "execution_environment")
+        assert original_execution["adapter_identifier"] == "e2b"
+        assert original_execution["contract_version"] == "1.0"
+        assert original_execution["adapter_digest"].startswith("sha256:")
+        assert original_execution["manifest_digest"].startswith("sha256:")
+        assert set(original_execution["resolved_capabilities"]) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+        assert original_execution["capability_deltas"]
+
+        async with db_engine.begin() as conn:
+            updated = await conn.execute(
+                text("UPDATE environment_profiles SET name = 'changed-live-binding', provider_type = 'local', image_ref = 'changed:image', capabilities_json = CAST(:caps AS json), config_json = CAST(:cfg AS json) WHERE id = :id"),
+                {"id": str(profile_id), "caps": json.dumps(["changed.capability"]), "cfg": json.dumps({"changed": True})},
+            )
+        assert updated.rowcount == 1
+
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            after = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        assert after is not None
+        after_payload = binding_snapshot_payload(after)
+        assert after_payload == original_payload
+        after_execution = next(slot for slot in after_payload["slots"] if slot["slot"] == "execution_environment")
+        assert after_execution == original_execution
+    finally:
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, None)
 
 
@@ -1338,8 +1410,8 @@ async def test_historical_reads_resolve_from_snapshot_after_live_config_update_a
                 {"id": str(backend_id)},
             )
             await conn.execute(
-                text("UPDATE environment_profiles SET name = 'changed-live-profile', provider_type = 'local_docker', image_ref = 'changed:image', config_json = CAST(:cfg AS json) WHERE id = :id"),
-                {"id": str(profile_id), "cfg": json.dumps({"changed": True})},
+                text("UPDATE environment_profiles SET name = 'changed-live-profile', provider_type = 'local_docker', image_ref = 'changed:image', capabilities_json = CAST(:caps AS json), config_json = CAST(:cfg AS json) WHERE id = :id"),
+                {"id": str(profile_id), "caps": json.dumps(["changed.capability"]), "cfg": json.dumps({"changed": True})},
             )
             await conn.execute(
                 text("UPDATE agents SET name = 'changed-live-agent', required_environment_capabilities = CAST(:caps AS json), connector_type_refs = CAST(:refs AS json), model_backend_id = NULL WHERE id = :id"),

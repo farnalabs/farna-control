@@ -403,7 +403,7 @@ async def test_schema_deletion_blocked_by_agent_reference():
     with pytest.raises(SchemaDeletionProtectedError) as exc_info:
         await delete_schema(session, schema_id)
     assert exc_info.value.schema_id == schema_id
-    assert "Agents" in str(exc_info.value)
+    assert "Agent definitions" in str(exc_info.value)
 
 
 async def test_schema_deletion_blocked_by_agent_version_reference():

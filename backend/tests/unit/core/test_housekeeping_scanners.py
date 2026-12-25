@@ -837,14 +837,28 @@ class TestUnusedEnvironmentProfiles:
         assert _candidate_names(candidates) == ["deleted", "unused"]
 
     async def test_exempts_seeded_template_profile(self, session: AsyncSession) -> None:
-        """The seeded Bundled Runner profile (provider_type='runner_docker')
-        must not appear in unused-profile candidates even with zero usage."""
+        """The seeded runner profiles (Bundled Runner (Docker) and Kubernetes
+        Runner) must not appear in unused-profile candidates with zero usage."""
         bundled = EnvironmentProfile(
             id=uuid.uuid4(),
             organisation_id=_ORG_A,
             name="Bundled Runner (Docker)",
             account_id=_ACCOUNT,
             provider_type="runner_docker",
+        )
+        kubernetes = EnvironmentProfile(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="Kubernetes Runner",
+            account_id=_ACCOUNT,
+            provider_type="kubernetes",
+        )
+        operator_kubernetes = EnvironmentProfile(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="operator-k8s",
+            account_id=_ACCOUNT,
+            provider_type="kubernetes",
         )
         user_created = EnvironmentProfile(
             id=uuid.uuid4(),
@@ -853,12 +867,12 @@ class TestUnusedEnvironmentProfiles:
             account_id=_ACCOUNT,
             provider_type="local_docker",
         )
-        session.add_all([bundled, user_created])
+        session.add_all([bundled, kubernetes, operator_kubernetes, user_created])
         await session.commit()
 
         candidates = await _scan_unused_environment_profiles(session, _ORG_A)
 
-        assert _candidate_names(candidates) == ["user-local"]
+        assert _candidate_names(candidates) == ["operator-k8s", "user-local"]
 
 
 class TestStalePipelines:

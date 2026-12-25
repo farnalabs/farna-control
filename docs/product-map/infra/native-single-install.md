@@ -311,6 +311,16 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       `::test_staging_twice_is_byte_identical_and_never_nests`,
       `::test_launcher_clean_environment_contract`).
       <!-- behaviour: native-single-install-12 | tests: backend/tests/unit/scripts/test_windows_artifact_provenance.py::test_pins_are_strict_and_consistent -->
+- [x] The Windows launcher builds the packaged runtime's child environment
+      from a fixed allowlist rather than inheriting the launching process's
+      environment: it forwards only an explicit operator-safe
+      `FARNA_CONTROL_*` passthrough allowlist (logging, readiness health
+      timeouts and hygiene thresholds, token/session and stream timeouts, auth
+      throttling and observability) and drops every other inherited variable,
+      including secrets and `FARNA_CONTROL_FIRST_RUN_SETUP`
+      (`test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`,
+      `test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names`).
+      <!-- behaviour: native-single-install-29 | tests: backend/tests/unit/launcher/test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env, backend/tests/unit/launcher/test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names -->
 - [x] The Windows Inno Setup installer copies the bundle launcher, creates
       Start Menu and optional desktop shortcuts, and deliberately registers no
       Windows service (`sc.exe` is never invoked and there is no uninstall run
@@ -588,16 +598,22 @@ install, while the `.deb` postinst prints the equivalent
   false). No signed Windows installer is published yet, the installer registers
   no Windows service, and real-host validation is still outstanding, so a native
   Windows install is not a supported production target.
-- The native single-install supports Linux (amd64/arm64), macOS arm64 and macOS
-  x86_64. The Linux bundle targets a glibc 2.35 floor and is not a musl
-  distribution; Alpine and other musl hosts need the container path.
+- The native single-install supports Linux amd64, macOS arm64 and macOS
+  x86_64. Linux arm64 is planned for the native bundle (the arm64 pins already
+  exist in `scripts/bundle-versions.env` and the build matrix is structured to
+  accept them), but `bundle-release.yml` builds only `amd64`, so no
+  `linux-arm64` tarball is published yet. The Linux bundle targets a glibc 2.35
+  floor and is not a musl distribution; Alpine and other musl hosts need the
+  container path.
 - The native install has no in-product installer download or update-check UI.
   Upgrades are run through `scripts/install.sh` or `farna-control upgrade`, and
   a failed boot is reported with a manual restore command rather than an
   automatic rollback.
-- The Linux arm64 bundle and the macOS x86_64 DMG are built and smoke-tested by
-  their workflows, but the default release path still centres on the amd64 Linux
-  bundle and both macOS architectures; there is no universal macOS artifact.
+- The macOS x86_64 DMG is built and smoke-tested by its workflow, while the
+  default release path still centres on the amd64 Linux bundle and both macOS
+  architectures; there is no universal macOS artifact and no `linux-arm64`
+  native bundle yet. Main-branch container images are published for
+  `linux/arm64`; versioned container release tags remain `linux/amd64` only.
 
 ## QA History
 

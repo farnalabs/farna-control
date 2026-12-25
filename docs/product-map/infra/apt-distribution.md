@@ -124,7 +124,9 @@ tracked here rather than in the manifest `features:` registry.
       `::test_builder_never_publishes_deb_files`).
       <!-- behaviour: apt-distribution-10 | tests: backend/tests/unit/scripts/test_apt_repo_contract.py::test_redirects_target_the_release_download_url -->
 - [x] Every published release that carries a `.deb` stays in the index (newest
-      first), so older versions remain installable, pinnable and downgradable.
+      first) - 0.3.329 is the first such release, and a release without a
+      `.deb` is absent - so versions in the repository remain installable,
+      pinnable and downgradable.
       An incremental refresh reuses a published stanza only when the live
       `InRelease` verifies against the reviewed key, the signed `Packages` hash
       matches, and the stanza's `SHA256` equals the release `SHA256SUMS` entry;

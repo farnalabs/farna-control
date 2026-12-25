@@ -309,6 +309,37 @@ def _redacted_settings_dump(settings: Any) -> dict[str, str]:
     return dump
 
 
+def _repair_dangling_current_symlink() -> None:
+    """Repair a dangling ``current`` symlink when no data dir was given."""
+    import contextlib
+
+    from farna.launcher import upgrade as upgrade_module
+
+    with contextlib.suppress(Exception):
+        repaired = upgrade_module.repair_current_symlink(upgrade_module.default_install_root())
+        if repaired:
+            click.echo(f"repaired the dangling `current` symlink (-> versions/{repaired})")
+
+
+def _refuse_held_system_port_for_start(resolved_dir: Path) -> None:
+    """Refuse start when a foreign process holds the system-worker port.
+
+    A held system-worker port is NON-TRANSIENT: the worker this start would
+    spawn exits immediately, so booting anyway only produces a stack that
+    looks up while saq-system is dead (FAR-3095). Refuse here, naming the
+    holder, instead of spawning a worker we know cannot bind. Skipped while
+    THIS data dir's launcher already runs: that case is the lock's to refuse,
+    and the port is then legitimately held by our own worker.
+    """
+    from farna.launcher.supervisor import held_system_port_message, launcher_is_running, system_port_held
+
+    if not (_data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir)):
+        return
+    held = system_port_held()
+    if held is not None:
+        raise click.ClickException(held_system_port_message(held, context="start"))
+
+
 # ---------------------------------------------------------------------------
 # Native launcher commands
 # ---------------------------------------------------------------------------
@@ -346,44 +377,38 @@ def _redacted_settings_dump(settings: Any) -> dict[str, str]:
 def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None, check_upgrade_marker: bool, upgrade_boot: bool) -> None:
     """Boot the single-install stack: bundled Postgres/Redis, SAQ, and the API."""
     _scrub_for_launcher_command()
-    import contextlib
 
-    from farna.launcher import upgrade as upgrade_module
-    from farna.launcher.entry import run_start
-    from farna.launcher.supervisor import held_system_port_message, launcher_is_running, system_port_held
+    from farna.db import alignment
+    from farna.launcher import entry as entry_module
 
     if data_dir is None:
-        with contextlib.suppress(Exception):
-            repaired = upgrade_module.repair_current_symlink(upgrade_module.default_install_root())
-            if repaired:
-                click.echo(f"repaired the dangling `current` symlink (-> versions/{repaired})")
+        _repair_dangling_current_symlink()
 
-    # A held system-worker port is NON-TRANSIENT: the worker this start would
-    # spawn exits immediately, so booting anyway only produces a stack that
-    # looks up while saq-system is dead (FAR-3095). Refuse here, naming the
-    # holder, instead of spawning a worker we know cannot bind. Skipped while
-    # THIS data dir's launcher already runs: that case is the lock's to refuse,
-    # and the port is then legitimately held by our own worker.
     resolved_dir = _resolve_data_dir(data_dir)
     if check_upgrade_marker:
-        from farna.launcher.entry import _assert_upgrade_marker_allows_start
+        from farna.launcher import restore as restore_module
 
         try:
-            _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+            entry_module._assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+            if not restore_module.restore_is_pending(resolved_dir):
+                entry_module._assert_schema_pin_allows_start(resolved_dir)
+        except entry_module.SchemaPinRefusedError as exc:
+            click.echo(f"error: {exc}", err=True)
+            ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
         except (RuntimeError, OSError) as exc:
             raise click.ClickException(str(exc)) from exc
         ctx.exit(0)
-    if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
-        held = system_port_held()
-        if held is not None:
-            raise click.ClickException(held_system_port_message(held, context="start"))
+    _refuse_held_system_port_for_start(resolved_dir)
 
     # One progress line on stderr BEFORE the (possibly slow) first boot; the
     # ready URL is printed once the stack is usable (foreground) or once the
     # detached boot completes (FAR-3029). Never the admin-creation reminder.
     click.echo("Starting Farna Control. First boot can take a minute.", err=True)
     try:
-        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
+        code = entry_module.run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
+    except entry_module.SchemaPinRefusedError as exc:
+        click.echo(f"error: {exc}", err=True)
+        ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
     except KeyboardInterrupt:
         ctx.exit(0)
     except (RuntimeError, OSError) as exc:
@@ -526,6 +551,31 @@ def _echo_degraded(payload: dict[str, Any], *, with_resume_hint: bool = False) -
         click.echo("resume with: farna-control start --clear-degraded")
 
 
+def _echo_restore(payload: dict[str, Any]) -> None:
+    """Print the restore-protocol line for the human status readout.
+
+    A pending restore whose credential re-encryption has not completed is the
+    mixed-key state (restored rows still encrypted under the previous
+    FERNET_KEY); it is named explicitly so it cannot go unnoticed.
+    """
+    restore = payload.get("restore")
+    if not isinstance(restore, dict):
+        return
+    state = restore.get("state")
+    if state == "corrupt":
+        click.echo(f"restore: marker unreadable ({restore.get('problem')})")
+        return
+    if state == "completed":
+        credentials = "re-encrypted" if restore.get("credentials_reencrypted") else "unchanged"
+        click.echo(f"restore: completed from {restore.get('backup_dir')} (credentials {credentials})")
+        return
+    pending = restore.get("steps_pending") or []
+    pending_text = ", ".join(str(step) for step in pending) if isinstance(pending, list) else str(pending)
+    click.echo(f"restore: INCOMPLETE state={state} pending={pending_text} — run `farna-control start` to complete")
+    if restore.get("mixed_key_pending"):
+        click.echo("restore: MIXED KEY — restored credentials are still encrypted with the previous FERNET_KEY until credential re-encryption completes")
+
+
 @cli.command("status")
 @click.option(
     "--data-dir",
@@ -549,10 +599,12 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         # secrets file and no empty component table with a dangling header.
         _echo_status_url(payload)
         _echo_degraded(payload)
+        _echo_restore(payload)
         return
     if payload.get("error"):
         click.echo(f"error: {payload['error']}")
     _echo_degraded(payload, with_resume_hint=True)
+    _echo_restore(payload)
     click.echo(f"initialized: {payload.get('initialized', False)}")
     _echo_status_url(payload)
     launcher = payload.get("launcher")
@@ -997,7 +1049,7 @@ class UpgradeGroup(click.Group):
 
 @cli.group("upgrade", cls=UpgradeGroup, context_settings={"ignore_unknown_options": True})
 def upgrade_group() -> None:
-    """Upgrade helpers: the native bundle upgrade (bare form) and `preflight`."""
+    """Upgrade helpers: the native bundle upgrade (bare form), `preflight` and `forward`."""
 
 
 @upgrade_group.command(_NATIVE_UPGRADE_COMMAND, hidden=True)
@@ -1062,6 +1114,49 @@ def upgrade_native(
     click.echo(f"  bundle: {resolved_root / 'current'}")
     if result.snapshot is not None:
         click.echo(f"  pre-upgrade snapshot: {result.snapshot}")
+
+
+@upgrade_group.command("forward")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Data dir override (default: the per-OS launcher root).",
+)
+@click.option("--detach", is_flag=True, default=False, help="Detach the launcher after the forward migration.")
+@click.pass_context
+def upgrade_forward(ctx: click.Context, data_dir: Path | None, detach: bool) -> None:
+    """Explicit forward upgrade: clear the post-restore schema pin, then migrate.
+
+    Clears the schema pin a restore records (the native bundle upgrade clears
+    it too) and starts this release, whose boot then migrates and serves; a
+    plain ``farna-control start`` never clears the pin and refuses to migrate
+    above it.
+    """
+    _scrub_for_launcher_command()
+    from farna.db import alignment
+    from farna.launcher import entry as entry_module
+    from farna.launcher import upgrade as upgrade_module
+
+    resolved_dir = _resolve_data_dir(data_dir)
+    try:
+        cleared = upgrade_module.clear_restore_schema_pin(resolved_dir, reason="explicit forward upgrade")
+    except (OSError, upgrade_module.UpgradeError) as exc:
+        raise click.ClickException(f"could not clear the post-restore schema pin in {resolved_dir}: {exc}") from exc
+    if cleared:
+        click.echo(f"post-restore schema pin cleared ({resolved_dir}) — migrating this release forward")
+    else:
+        click.echo(f"no post-restore schema pin is active in {resolved_dir}")
+    try:
+        code = entry_module.run_start(resolved_dir, detach=detach)
+    except entry_module.SchemaPinRefusedError as exc:
+        click.echo(f"error: {exc}", err=True)
+        ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
+    except KeyboardInterrupt:
+        ctx.exit(0)
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    ctx.exit(code)
 
 
 def _init_once_register_upgrade_preflight() -> None:

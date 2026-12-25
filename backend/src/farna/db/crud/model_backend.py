@@ -194,7 +194,7 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         if binding_count:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(f"Cannot delete model backend: it is in use by {binding_count} agent runner binding(s). Re-bind or delete the agents' bindings first."),
+                detail=(f"Cannot delete model backend: it is in use by {binding_count} Agent definition runner binding(s). Re-bind or delete the Agent definitions' bindings first."),
             )
         agent_count = (await session.execute(include_soft_deleted(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_uuid, Agent.model_backend_id == model_backend_id)))).scalar_one()
         version_count = (await session.execute(select(func.count()).select_from(AgentVersion).where(AgentVersion.organisation_id == org_uuid, AgentVersion.model_backend_id == model_backend_id))).scalar_one()
@@ -216,7 +216,7 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=("Cannot delete model backend: it is still in use by one or more agents or runner bindings. Re-bind them first."),
+            detail=("Cannot delete model backend: it is still in use by one or more Agent definitions or runner bindings. Re-bind them first."),
         ) from exc
     return True
 

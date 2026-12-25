@@ -79,6 +79,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_catalogue import router as agent_catalogue_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -904,7 +905,13 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
 
 async def _seed_environment_profiles(settings: Settings) -> None:
-    """Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the default org.
+    """Seed the shipped runner EnvironmentProfile(s) for the tenant org's registered providers.
+
+    Provider-conditional: delegates to ``seed_bundled_runner_profile``,
+    which seeds only the shipped template for each runner provider the hub
+    actually registers (Bundled Runner (Docker) when a Docker endpoint passes
+    the FAR-1038 TLS gate, Kubernetes Runner when Kubernetes is enabled with
+    its SDK) and seeds nothing when no runner provider is registered.
 
     FAR-2803: this used to create a legacy ``modulo-dev`` ``local_docker`` row, and
     two defects meant it never landed on a fresh install:
@@ -1211,8 +1218,9 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # Seed system schemas for all existing organisations (idempotent).
     await _boot_seed("system_schemas", _seed_system_schemas(settings))
 
-    # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
-    # tenant org (FAR-2803: same template the org-creation hook seeds).
+    # Seed the shipped runner EnvironmentProfile(s) for the tenant org's
+    # registered runner providers (FAR-2803: same provider-conditional seeding
+    # the org-creation hook performs).
     await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
 
     # Seed the tier catalog and feature flag definitions (idempotent).
@@ -1588,6 +1596,7 @@ app.include_router(setup_router)
 app.include_router(teams_router)
 app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
+app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
@@ -1844,18 +1853,13 @@ def _is_api_path(path: str) -> bool:
     return path.lstrip("/").split("/", 1)[0] == "api"
 
 
-class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+def _is_scim_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the SCIM surface."""
+    return path.lstrip("/").split("/", 1)[0] == "scim"
 
-    The fallback is scoped to the SPA's own path space. ``/api`` is the
-    application's JSON surface, so an unmatched API path must NOT be answered
-    with the SPA shell: re-raising lets the application's HTTP-exception handler
-    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
-    which is what makes a client typo visibly a 404 instead of a 200 success
-    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
-    raises it before the fallback is reached, and non-404 statuses still
-    propagate.
-    """
+
+class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
+    """StaticFiles whose 404s outside /api and /scim fall back to index.html."""
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
@@ -1863,7 +1867,7 @@ class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            if _is_api_path(path):
+            if _is_api_path(path) or _is_scim_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

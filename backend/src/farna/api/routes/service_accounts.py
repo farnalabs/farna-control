@@ -55,6 +55,7 @@ from farna.api.dependencies import (
 from farna.api.pagination_params import validate_page
 from farna.api.routes.api_keys import enforce_grants_mint_cap_for
 from farna.auth.api_key import (
+    REVOCATION_REASON_ACCOUNT_DECOMMISSIONED,
     ApiKeyGrantsUnavailableError,
     ApiKeyTtlError,
     api_key_grants_enabled,
@@ -510,7 +511,7 @@ async def decommission_service_account_endpoint(
                     OrgApiKey.organisation_id == principal.organisation_id,
                     OrgApiKey.revoked_at.is_(None),
                 )
-                .values(revoked_at=now)
+                .values(revoked_at=now, revocation_reason=REVOCATION_REASON_ACCOUNT_DECOMMISSIONED)
             ),
         )
         revoked_keys = revoke_result.rowcount or 0

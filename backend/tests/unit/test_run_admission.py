@@ -60,6 +60,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
@@ -185,7 +186,7 @@ class TestReconcilePipelineSlots:
         assert result["per_pipeline"] == {str(PIPELINE_ID): 1}
         release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
         assert len(release_stmts) == 1
-        assert "error_code = 'heartbeat_stale'" in release_stmts[0]
+        assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
         assert "COALESCE(heartbeat_at, started_at, created_at)" in release_stmts[0]
         assert ":stale_seconds" in release_stmts[0]
         assert "set_config('app.organisation_id'" in " ".join(statements)
@@ -595,6 +596,7 @@ class TestCiFailureInflightSuppression:
                 Pipeline.__table__,
                 Team.__table__,
                 Run.__table__,
+                PolicyDecisionRecord.__table__,
                 PipelineSnapshot.__table__,
                 EnvironmentProfile.__table__,
                 Journey.__table__,

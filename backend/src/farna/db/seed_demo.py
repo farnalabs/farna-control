@@ -15,9 +15,13 @@ Creates (idempotently, NO Alembic migrations):
   hierarchy viewer < runner < operator < admin is the enforcement boundary for
   every route via ``require_permission``; the seed also forces the role BACK to
   viewer if it drifted, and forces ``is_system_admin`` off),
-* the Bundled Runner (Docker) EnvironmentProfile, owned by the demo account and
+* the shipped runner EnvironmentProfile(s) for the providers this deployment
+  registers (provider-conditional via ``seed_bundled_runner_profile`` — e.g.
+  Bundled Runner (Docker) when a Docker endpoint passes TLS, Kubernetes Runner
+  when Kubernetes is enabled with its SDK), owned by the demo account and
   seeded through the shared guarded helper so the demo org's pipelines have a
-  runner profile (FAR-2987),
+  runner profile (FAR-2987). ``test_seed_demo`` sets a Docker endpoint so the
+  Docker profile is seeded,
 * three demo teams (Demo Engineering, Demo Platform, Demo Governance) with the
   demo user as a ``viewer`` member of each — team roles are capped by the org
   role, so a viewer org member can never hold an elevated team role,
@@ -3383,12 +3387,6 @@ async def seed_demo(session: AsyncSession) -> str | None:
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
     await _seed_demo_onboarding_dismissed(session, org, account)
-    # Every other org-creation path seeds the Bundled Runner profile owned by
-    # the org's first account (FAR-590 D4). The demo org is built here directly,
-    # so seed it through the same guarded helper: without it a demo pipeline has
-    # no runner profile to display or dispatch to (FAR-2987). Idempotent — the
-    # helper's existence read makes a re-seed a no-op, and a failure is isolated
-    # in a savepoint and never aborts the demo seed.
     await seed_bundled_runner_profile_guarded(
         session,
         org.id,

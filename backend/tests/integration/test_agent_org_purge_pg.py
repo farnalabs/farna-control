@@ -149,7 +149,7 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
 
     with pytest.raises(SchemaDeletionProtectedError) as exc_info:
         await delete_schema(rls_session, schema.id)
-    assert "Agents" in str(exc_info.value)
+    assert "Agent definitions" in str(exc_info.value)
     assert await delete_parameter_schema(rls_session, parameter_schema.id) is False
     refs = await get_schema_references(rls_session, parameter_schema.id)
     assert refs["agents"] == [agent.id]

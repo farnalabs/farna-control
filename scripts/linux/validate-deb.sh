@@ -13,7 +13,7 @@
 #
 # Flow: apt install the .deb -> as a NON-root user `farna-control start
 # --detach` -> /healthz 200 on the api_port from state.json -> GET / serves the
-# SPA index -> both SAQ workers alive per `farna-control status --json` ->
+# SPA index -> SAQ worker components alive per `farna-control status --json` ->
 # `farna-control stop` -> apt remove (user data dir must survive) -> apt purge
 # (user data dir must STILL survive, package tree gone).
 #
@@ -21,7 +21,7 @@
 # ubuntu:22.04 / ubuntu:24.04 matrix, so a local Docker run reproduces CI.
 #
 # FARNA_DEB_FULL_CHECK=1 adds the long-run assertions: the stack must stay up
-# (healthz 200 + both SAQ workers alive) for FARNA_DEB_STABILITY_SECONDS
+# (healthz 200 + SAQ worker components alive) for FARNA_DEB_STABILITY_SECONDS
 # (default 180) after boot, and an admin created with `farna-control users add`
 # must be able to log in. It is ON by default in CI now that FAR-2581 is Done
 # (the saq-system crash loop that used to tear the stack down is fixed); the
@@ -193,7 +193,8 @@ printf 'GET / -> SPA index (%s bytes)\n' "${#index}"
 
 assert_all_components_alive() {
   # Every component (postgres, redis, api, saq-runs, saq-system) must be alive
-  # per `farna-control status --json`; both SAQ workers are named explicitly.
+  # per `farna-control status --json`; the runs aggregate (`saq-runs`) and
+  # system worker (`saq-system`) components are named explicitly.
   #
   # The verdict and the printed table come from ONE `status --json` snapshot:
   # two separate status calls can disagree while a worker is restarting. A
@@ -227,7 +228,7 @@ print("DOWN " + " ".join(down) if down else "ALL_ALIVE")
   done
 }
 
-step "farna-control status: both SAQ workers alive ($((SECONDS - START_SECONDS))s after start)"
+step "farna-control status: SAQ worker components alive ($((SECONDS - START_SECONDS))s after start)"
 assert_all_components_alive
 
 step "first-run setup is advertised on a fresh install"

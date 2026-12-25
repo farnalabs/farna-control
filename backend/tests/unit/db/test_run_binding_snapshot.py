@@ -40,6 +40,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
 from farna.db.models.system_config import SystemConfig
@@ -80,6 +81,7 @@ _TABLES: list[Table] = cast(
         ConnectorInstance.__table__,
         ModelBackend.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         Journey.__table__,
         Check.__table__,
         SystemConfig.__table__,
@@ -257,7 +259,7 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.adapter_identifier
         assert row.adapter_digest.startswith("sha256:")
         assert row.manifest_digest.startswith("sha256:")
-        if row.slot in {"model_endpoint", "execution_environment"}:
+        if row.slot in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
             assert row.resolved_capabilities
         else:
             assert not row.resolved_capabilities
@@ -382,6 +384,36 @@ async def test_mint_binds_tracker_and_source_host_from_configured_connectors(ses
     assert tracker_delta["required"] is False
     assert source_host_row.adapter_identifier == "github"
     assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert not source_host_row.capability_deltas
+
+
+async def test_mint_binds_added_named_bindings_from_configured_connectors(session: AsyncSession) -> None:
+    await _seed(session)
+    jira_id = await _seed_connector(session, connector_type_id="jira")
+    gitlab_id = await _seed_connector(session, connector_type_id="gitlab")
+    await _bind_connector_nodes(session, connector_ids={"tracker": jira_id, "source_host": gitlab_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    tracker_row = next(row for row in rows if row.slot == "tracker")
+    source_host_row = next(row for row in rows if row.slot == "source_host")
+    assert tracker_row.adapter_identifier == "jira"
+    assert set(tracker_row.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert tracker_row.binding_config["binding"] == "jira"
+    tracker_delta = next(delta for delta in tracker_row.capability_deltas if delta["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_delta["reason"] == declared_mode["reason"]
+    assert tracker_delta["effect"] == declared_mode["effect"]
+    assert source_host_row.adapter_identifier == "gitlab"
+    assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert source_host_row.binding_config["binding"] == "gitlab"
     assert not source_host_row.capability_deltas
 
 

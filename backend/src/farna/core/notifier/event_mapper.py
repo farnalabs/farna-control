@@ -36,6 +36,9 @@ the webhook-subscribable subset is ``AVAILABLE_EVENTS`` in
                      or whose node-deadline watchdog keeps firing)
   - pipeline_decay_recovered → level: info, scope: org (FAR-2116, the closure
                      edge — an operator is never left with a stale alert)
+  - audit_chain_lapse → level: error, scope: admin — FAR-1465 continuity lapse;
+                        the org audit chain broke or went silent while runs are
+                        active
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.notifier import (
+    EVENT_AUDIT_CHAIN_LAPSE,
     EVENT_BUDGET_EXCEEDED,
     EVENT_CAPACITY_BACKPRESSURE,
     EVENT_CAPACITY_RECOVERED,
@@ -76,6 +80,7 @@ from farna.core.notifier import (
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
+from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 from farna.db.crud.notifications import create_notification
 from farna.db.models.notification import Notification
 
@@ -360,6 +365,14 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 72,
     },
+    EVENT_AUDIT_CHAIN_LAPSE: {
+        "level": "error",
+        "scope": "admin",
+        "category": "audit.chain_lapse",
+        "dismiss_strategy": "org_admin",
+        "dismissible_at_scope": True,
+        "ttl_hours": 168,
+    },
     EVENT_PIPELINE_DECAY_RECOVERED: {
         "level": "info",
         "scope": "org",
@@ -400,6 +413,7 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_CAPACITY_REDIS_PRESSURE: "Queue store at memory bound — {used_percent}% used",
     EVENT_PIPELINE_DECAY: "Pipeline degraded — {pipeline_name}",
     EVENT_PIPELINE_DECAY_RECOVERED: "Pipeline recovered — {pipeline_name}",
+    EVENT_AUDIT_CHAIN_LAPSE: "Audit chain continuity lapse detected — {status}",
 }
 
 _BODY_TEMPLATES: dict[str, str] = {
@@ -444,6 +458,12 @@ _BODY_TEMPLATES: dict[str, str] = {
     # threshold and the window so the alert is actionable without a lookup.
     EVENT_PIPELINE_DECAY: ('Webhook-triggered pipeline "{pipeline_name}" is degraded: {reason_label}. Window: last {window_minutes} minutes. Success rate {success_rate_percent}% ({runs_complete} of {runs_total} terminal runs completed); node-deadline watchdog fired {watchdog_firings} time(s).'),
     EVENT_PIPELINE_DECAY_RECOVERED: ('Webhook-triggered pipeline "{pipeline_name}" has recovered: {reason_label} (window: last {window_minutes} minutes). The degradation alert is cleared.'),
+    EVENT_AUDIT_CHAIN_LAPSE: (
+        "The organisation audit chain is not continuous: {reason}. Status: {status}. "
+        "Last event: {last_event_at}; last verified: {last_verified_at}; active runs: {active_runs}; "
+        "expected max gap: {gap_threshold_minutes} minutes. Gap window: {gap_started_at} to "
+        "{gap_ended_at}. Review the Audit Log page."
+    ),
 }
 
 _ACTION_URL_TEMPLATES: dict[str, str | None] = {
@@ -483,6 +503,7 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     # reproduce the number the alert quotes.
     EVENT_PIPELINE_DECAY: "/analytics?pipeline_id={pipeline_id}",
     EVENT_PIPELINE_DECAY_RECOVERED: "/analytics?pipeline_id={pipeline_id}",
+    EVENT_AUDIT_CHAIN_LAPSE: "/admin/audit",
 }
 
 # FAR-1410 — payload-driven wording overrides, selected from the payload's
@@ -524,6 +545,23 @@ def notification_categories() -> frozenset[str]:
     return frozenset(cfg["category"] for cfg in _EVENT_CONFIG.values())
 
 
+def canonicalize_error_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return *payload* with a canonical dotted ``error_code`` (when present).
+
+    Notification events are a downstream read surface: a caller may still pass
+    a legacy spelling or a raw exception class name; rendering and webhook
+    payloads present the canonical dotted code instead. A payload with no
+    string ``error_code`` is returned unchanged.
+    """
+    raw = payload.get("error_code")
+    if not isinstance(raw, str) or not raw:
+        return payload
+    canonical = canonicalize_error_code_for_write(raw)
+    if canonical == raw:
+        return payload
+    return {**payload, "error_code": canonical}
+
+
 class NotificationEventMapper:
     """Maps platform events to in-app notifications and creates DB records."""
 
@@ -544,6 +582,7 @@ class NotificationEventMapper:
         if config is None:
             _log.debug("mapper.unknown_event_type", extra={"event_type": event_type})
             return None
+        payload = canonicalize_error_payload(payload)
 
         # FAR-1410 — title/body wording may vary by the payload's trigger_type
         # (e.g. trigger_deactivated renders ongoing- or cron-worded copy);

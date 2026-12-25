@@ -1,9 +1,10 @@
 """Mint-time builder for immutable run binding snapshots (SNAP-01).
 
 Concrete execution-environment and model-endpoint bindings record capabilities
-derived from the real bound provider/adapter implementation; slots with no
-bound concrete adapter record an honest unbound state with no claimed
-capabilities and a named delta for every contract capability.
+derived from the real bound provider/adapter implementation (a profile-less run
+pins the default execution-environment provider adapter); slots with no bound
+concrete adapter record an honest unbound state with no claimed capabilities
+and a named delta for every contract capability.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.execution_environment_capabilities import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
     EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
     execution_environment_capabilities_for_provider_class,
     provider_identity_for_class,
@@ -42,6 +44,7 @@ from farna.model_endpoint_capabilities import (
     MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
     model_endpoint_capabilities_for_providers,
 )
+from farna.policy_bundle_pin import PolicyBundlePin, control_plane_policy_bundle_pin
 from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
@@ -455,6 +458,29 @@ def _snapshot_for_manifest(
     )
 
 
+def _policy_bundle_slot_snapshot(slot: str, pin: PolicyBundlePin) -> SlotBindingSnapshot:
+    """Pin the control-plane policy bundle into the decision or enforcement slot."""
+    port = Port(slot)
+    contract = port_contract(port)
+    manifest = _manifest_with_adapter(
+        port,
+        identifier=pin.bundle_id,
+        version=pin.version,
+        digest=pin.adapter_digest,
+        supported_capabilities=tuple(sorted(contract.capabilities)),
+        required_capabilities=frozenset(contract.capabilities),
+    )
+    return _snapshot_for_manifest(
+        manifest,
+        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+        binding_config={
+            "policy_bundle": pin.to_dict(),
+            "read_only": pin.read_only,
+            "artefact": pin.artefact,
+        },
+    )
+
+
 def _unavailable_model_fields(*, reason: str) -> dict[str, Any]:
     return {
         "requested_classes": (),
@@ -667,15 +693,18 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     runner_binding_backends: tuple[Mapping[str, Any], ...] = (),
     tracker_binding: Any = None,
     source_host_binding: Any = None,
+    policy_bundle_pin: PolicyBundlePin | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
-    The tracker and source-host slots record the named Beta adapters only when a
-    bound adapter is supplied; with no bound adapter they record the same honest
-    unbound state as every other unbound slot, never claiming the reference
-    capability surface.
+    The policy decision and policy enforcement slots pin the read-only baked
+    control-plane policy bundle identity, version and digest. The tracker and
+    source-host slots record the named Beta adapters only when a bound adapter is
+    supplied; with no bound adapter they record the same honest unbound state as
+    every other unbound slot, never claiming the reference capability surface.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
+    resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
     model_fields, frozen_backends, _backend_ids = _model_fields(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
@@ -693,8 +722,12 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             "conformance_connectors": frozen_connectors,
             "runner_binding_backends": frozen_binding_backends,
         }
-        if slot == Port.EXECUTION_ENVIRONMENT.value and frozen_profile is not None:
-            provider_type = frozen_profile.provider_type.strip().lower() or "unknown"
+        if slot in {Port.POLICY_DECISION.value, Port.POLICY_ENFORCEMENT.value}:
+            snapshots.append(_policy_bundle_slot_snapshot(slot, resolved_policy_pin))
+            continue
+        if slot == Port.EXECUTION_ENVIRONMENT.value:
+            provider_type = frozen_profile.provider_type.strip().lower() if frozen_profile is not None else DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER
+            provider_type = provider_type or "unknown"
             provider_cls = runtime_provider_class_for_type(provider_type)
             if provider_cls is not None:
                 identifier = provider_identity_for_class(provider_cls, fallback=provider_type)
@@ -706,13 +739,14 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                     supported_capabilities=resolved_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
                 )
+                reference_profile = frozen_profile.id if frozen_profile is not None and frozen_profile.id else provider_type
                 deltas = _capability_deltas(
                     Port.EXECUTION_ENVIRONMENT,
                     adapter_identifier=identifier,
                     adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
                     resolved_capabilities=manifest.supported_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
-                    reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
+                    reference=f"binding_snapshot.execution_environment:{reference_profile}",
                 )
                 snapshots.append(
                     _snapshot_for_manifest(

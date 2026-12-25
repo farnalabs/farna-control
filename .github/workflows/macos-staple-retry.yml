@@ -401,6 +401,9 @@ jobs:
     if: needs.resolve-target.outputs.completed != 'true' && needs.resolve-target.outputs.architectures != ''
     runs-on: macos-15
     timeout-minutes: 60
+    # Main-only, no required reviewers: the scheduled backstop must not stall
+    # awaiting manual approval inside the ticket-propagation window.
+    environment: release-automation
     permissions:
       contents: read
       actions: read
@@ -646,6 +649,8 @@ jobs:
       needs.resolve-target.outputs.release_tag != ''
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
+    # Same unattended automation path as `staple`: main-only, no required reviewers.
+    environment: release-automation
     permissions:
       contents: write
       actions: read

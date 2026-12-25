@@ -712,7 +712,7 @@ class TestStampGuardrailBlockedRun:
         )
         _stamp_guardrail_blocked_run(run, "blocked by guardrail X")
         assert run.status == "check_failed"
-        assert run.error_code == "check_blocked"
+        assert run.error_code == "check.blocked"
         assert run.error_detail == "blocked by guardrail X"
         assert run.completed_at is not None
 

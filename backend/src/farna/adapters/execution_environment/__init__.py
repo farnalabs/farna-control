@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from farna.core.capability_manifest.manifest import CapabilityManifest
 from farna.core.runtime_provider import RuntimeProvider
 from farna.core.runtime_provider.execution_environment_capabilities import (
     EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
     EXECUTION_ENVIRONMENT_PORT,
     ExecutionEnvironmentCapabilityManifest,
+    build_execution_environment_capability_manifest,
     build_execution_environment_manifest,
     build_execution_environment_probe,
 )
@@ -56,6 +58,16 @@ class RuntimeProviderAdapter:
 
     def manifest(self) -> ExecutionEnvironmentCapabilityManifest:
         return build_execution_environment_manifest(
+            self._provider,
+            adapter_identity=self._adapter_identity,
+            contract_version=self._contract_version,
+            adapter_version=self._adapter_version,
+            adapter_digest=self._adapter_digest,
+        )
+
+    def capability_manifest(self) -> CapabilityManifest:
+        """Return the closed, validated capability manifest for this adapter."""
+        return build_execution_environment_capability_manifest(
             self._provider,
             adapter_identity=self._adapter_identity,
             contract_version=self._contract_version,

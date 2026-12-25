@@ -41,8 +41,16 @@
       <output aria-live="polite" data-testid="first-run-wizard-status-announcer" class="sr-only">{{ politeStatus }}</output>
       <p role="alert" aria-live="assertive" data-testid="first-run-wizard-error-announcer" class="sr-only">{{ assertiveError }}</p>
 
+      <FirstRunWizardGoalStep
+        v-if="screen === 'goal'"
+        ref="goalStepRef"
+        :runnable-goals="normalizedRunnableGoals"
+        :recommended-goal="recommendedGoal"
+        :initial-goal="store.selectedGoal"
+        @continue="handleGoalContinue"
+      />
       <FirstRunWizardActionScreen
-        v-if="screen === 'action'"
+        v-else-if="screen === 'action'"
         v-model:spec="spec"
         :model-backend-configured="modelBackendConfigured"
         :runner-readiness="runnerReadiness"
@@ -89,9 +97,37 @@ import Button from '../ui/Button.vue'
 import CardHeader from '../ui/CardHeader.vue'
 import ModalDialog from '../shared/ModalDialog.vue'
 import FirstRunWizardActionScreen from './FirstRunWizardActionScreen.vue'
+import FirstRunWizardGoalStep from './FirstRunWizardGoalStep.vue'
 import FirstRunWizardResultScreen from './FirstRunWizardResultScreen.vue'
 import { useFirstRun } from '../../composables/useFirstRun'
-import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
+import {
+  ONBOARDING_GOAL_STEP_ENABLED,
+  normalizeRunnableGoals,
+  recommendedFirstRunGoal,
+  useFirstRunOnboardingStore,
+  type FirstRunGoal,
+} from '../../stores/onboardingFirstRun'
+
+const props = withDefaults(defineProps<{
+  /**
+   * The single gate for the outcome-first goal step. Defaults to the exported
+   * flag so production stays on the existing action flow until the Source,
+   * Model, Runner and Result steps are runnable.
+   */
+  goalStepEnabled?: boolean
+  /** Goals whose follow-on step and job are runnable in the shipped UI. */
+  runnableGoals?: FirstRunGoal[]
+  /** Whether a codebase source is connected and readable. */
+  sourceRunnable?: boolean
+}>(), {
+  goalStepEnabled: undefined,
+  runnableGoals: () => [],
+  sourceRunnable: false,
+})
+
+const emit = defineEmits<{
+  (e: 'goal-continue', goal: FirstRunGoal): void
+}>()
 
 const dialogId = useId()
 const { t } = useI18n()
@@ -121,20 +157,36 @@ const {
 
 const spec = ref(t('components.onboarding.FirstRunWizard.default_spec'))
 const started = ref(false)
+const goalChosen = ref(false)
 const modelBackendName = ref<string | null>(null)
 const formSaving = ref(false)
 const actionError = ref<string | null>(null)
 const politeStatus = ref('')
 const assertiveError = ref('')
 const headingRef = ref<ComponentPublicInstance | null>(null)
+const goalStepRef = ref<InstanceType<typeof FirstRunWizardGoalStep> | null>(null)
 let previousFocus: HTMLElement | null = null
 
-const screen = computed<'action' | 'result'>(() => (started.value ? 'result' : 'action'))
+const goalStepActive = computed(() => props.goalStepEnabled ?? ONBOARDING_GOAL_STEP_ENABLED)
+const normalizedRunnableGoals = computed(() => normalizeRunnableGoals(props.runnableGoals))
+const recommendedGoal = computed(() =>
+  recommendedFirstRunGoal({
+    runnableGoals: normalizedRunnableGoals.value,
+    sourceRunnable: props.sourceRunnable === true,
+    runnerRunnable: store.runnerReadiness?.state === 'ready',
+  }),
+)
+
+const screen = computed<'goal' | 'action' | 'result'>(() => {
+  if (started.value) return 'result'
+  if (goalStepActive.value && !goalChosen.value && normalizedRunnableGoals.value.length > 0) return 'goal'
+  return 'action'
+})
 
 const headingText = computed(() =>
-  screen.value === 'action'
-    ? t('components.onboarding.FirstRunWizard.title')
-    : t('components.onboarding.FirstRunWizard.result_title'),
+  screen.value === 'result'
+    ? t('components.onboarding.FirstRunWizard.result_title')
+    : t('components.onboarding.FirstRunWizard.title'),
 )
 
 const modelBackendConfigured = computed(() => store.readiness?.model_backend_configured === true)
@@ -156,6 +208,14 @@ function focusHeading(): void {
   element?.focus()
 }
 
+function focusScreenHeading(): void {
+  if (screen.value === 'goal') {
+    goalStepRef.value?.focusHeading()
+    return
+  }
+  focusHeading()
+}
+
 function requestClose(): void {
   if (closeBlocked.value) return
   store.close()
@@ -173,6 +233,12 @@ function handleRun(payload: { modelBackendName: string | null }): void {
   modelBackendName.value = payload.modelBackendName
   started.value = true
   void startFirstRun(spec.value)
+}
+
+function handleGoalContinue(goal: FirstRunGoal): void {
+  store.setSelectedGoal(goal)
+  goalChosen.value = true
+  emit('goal-continue', goal)
 }
 
 function handleRetry(): void {
@@ -200,6 +266,9 @@ function handleRecheckRunner(): void {
 }
 
 function computePoliteStatus(): string {
+  if (screen.value === 'goal') {
+    return t('components.onboarding.FirstRunWizard.goal_announce')
+  }
   if (screen.value === 'action') {
     return t('components.onboarding.FirstRunWizard.announce_action')
   }
@@ -226,6 +295,7 @@ function computePoliteStatus(): string {
 }
 
 function computeAssertiveError(): string {
+  if (screen.value === 'goal') return store.error ?? ''
   if (screen.value === 'action') return store.error ?? actionError.value ?? ''
   if (phase.value === 'error') {
     if (missingWorkflow.value) return t('views.OnboardingWizard.first_run_workflow_missing')
@@ -252,16 +322,20 @@ watch(
     if (isOpen) {
       previousFocus = document.activeElement as HTMLElement | null
       started.value = false
+      goalChosen.value = false
+      store.setSelectedGoal(null)
       modelBackendName.value = null
       formSaving.value = false
       actionError.value = null
       spec.value = t('components.onboarding.FirstRunWizard.default_spec')
       await nextTick()
-      focusHeading()
+      focusScreenHeading()
       return
     }
     reset()
     started.value = false
+    goalChosen.value = false
+    store.setSelectedGoal(null)
     modelBackendName.value = null
     formSaving.value = false
     actionError.value = null
@@ -274,7 +348,7 @@ watch(
 watch(screen, async (next, previous) => {
   if (!store.open || next === previous) return
   await nextTick()
-  focusHeading()
+  focusScreenHeading()
 })
 
 watch(

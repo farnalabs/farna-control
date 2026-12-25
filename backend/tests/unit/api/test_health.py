@@ -41,6 +41,8 @@ from farna.api.routes.health import (
     _live_worker_hostnames,
     _per_check_timeout,
     _read_cron_heartbeat_freshness,
+    _redis_uptime_seconds,
+    _redis_within_restart_grace,
     evaluate_readiness,
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
@@ -58,6 +60,13 @@ def _make_settings() -> Settings:
         admin_password="test",
         redis_url="redis://localhost:6379/0",
     )
+
+
+@pytest.fixture(autouse=True)
+def _api_contract_warm_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3492: readiness is gated on a background OpenAPI build; these route
+    tests exercise the check aggregation, not that unrelated one-time build."""
+    monkeypatch.setattr(health_mod, "_api_contract_warm_ready", lambda _app: True)
 
 
 @pytest.fixture
@@ -1055,6 +1064,67 @@ class TestFetchLatestDeployRunUrl:
         assert "latest deploy:" not in result.detail
 
 
+class _FakeInfoRedis:
+    """Fake redis exposing only INFO (server) for the restart-grace helper."""
+
+    def __init__(self, info: Any = None, *, fail: bool = False) -> None:
+        self._info = info
+        self._fail = fail
+
+    async def info(self, _section: str) -> Any:
+        if self._fail:
+            raise RuntimeError("redis down")
+        return self._info
+
+    async def aclose(self) -> None:
+        return None
+
+
+class TestRedisRestartGrace:
+    """FAR-3491: Redis's own uptime gates the store-restart grace window."""
+
+    async def _uptime(self, fake: _FakeInfoRedis) -> float | None:
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+        ):
+            return await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_seconds_returned(self) -> None:
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": 7})) == 7.0
+
+    async def test_uptime_returns_none_on_read_failure(self) -> None:
+        assert await self._uptime(_FakeInfoRedis(fail=True)) is None
+
+    async def test_uptime_propagates_cancellation(self) -> None:
+        class _CancellingRedis(_FakeInfoRedis):
+            async def info(self, _section: str) -> Any:
+                raise asyncio.CancelledError
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_CancellingRedis()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_returns_none_on_unusable_payload(self) -> None:
+        assert await self._uptime(_FakeInfoRedis("not-a-dict")) is None
+        assert await self._uptime(_FakeInfoRedis({})) is None
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": "nope"})) is None
+
+    async def test_within_grace_true_only_below_the_threshold(self) -> None:
+        with patch("farna.api.routes.health._redis_uptime_seconds", AsyncMock(return_value=5.0)):
+            assert await _redis_within_restart_grace(_make_settings()) is True
+        with patch(
+            "farna.api.routes.health._redis_uptime_seconds",
+            AsyncMock(return_value=float(health_mod._REDIS_RESTART_GRACE_SECONDS)),
+        ):
+            assert await _redis_within_restart_grace(_make_settings()) is False
+        with patch("farna.api.routes.health._redis_uptime_seconds", AsyncMock(return_value=None)):
+            assert await _redis_within_restart_grace(_make_settings()) is False
+
+
 class _FakeStatsRedis:
     """Fake redis client exposing zrangebyscore/mget over an in-memory zset.
 
@@ -1111,12 +1181,14 @@ def reset_stale_probes() -> Generator[None, None, None]:
 
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
     start_time_patch = patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
     start_time_patch.start()
     yield
     start_time_patch.stop()
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
 
 
 class TestConfiguredQueues:
@@ -1298,35 +1370,183 @@ class TestCheckSaqWorkersPerQueue:
         assert [r.status for r in statuses] == ["degraded", "degraded", "degraded", "unavailable"]
         assert "runs" in statuses[-1].detail
 
-    async def test_undeterminable_degrades_then_escalates_after_grace(self, reset_stale_probes: None) -> None:
-        """FAR-1158 (required test — the bounded fail-open / relaxation path):
-        an unreadable store reports degraded (non-gating) but advances the
-        SAME probe counter, escalating to unavailable after the grace tier —
-        a transient blip never gates, a sustained outage does."""
-        first = await self._run_read_error()
-        assert first.status == "degraded"
-        assert "undeterminable" in first.detail
-        statuses = [(await self._run_read_error()).status for _ in range(3)]
-        assert statuses == ["degraded", "degraded", "unavailable"]
+    async def test_undeterminable_degrades_then_escalates_only_after_sustained_outage(self, reset_stale_probes: None) -> None:
+        """FAR-3491: an unreadable store is undeterminable — degraded
+        (non-gating) and never advancing the confirmed-empty probe counter for
+        a brief shared-store blip; it escalates to unavailable only once the
+        store outage has been sustained (ADR 043 bounded fail-open)."""
+        import farna.api.routes.health as health_mod
 
-    async def test_undeterminable_shares_counter_with_confirmed_empty(self, reset_stale_probes: None) -> None:
-        """Confirmed-empty and undeterminable advance ONE counter (ADR 043):
-        one read-error probe + three confirmed-empty probes reach the limit
-        together — the read error must not reset or isolate the tier."""
+        results = [await self._run_read_error() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "undeterminable" in results[-1].detail
+        assert "does not gate API readiness" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+        assert health_mod._undeterminable_store_since is not None
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        sustained = await self._run_read_error()
+        assert sustained.status == "unavailable"
+        assert sustained.detail is not None
+        assert "sustained shared-store outage" in sustained.detail
+
+    async def test_a_successful_read_resets_the_undeterminable_store_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491: a readable store ends the undeterminable outage, so a
+        later blip starts its sustained window from zero."""
+        import farna.api.routes.health as health_mod
+
+        await self._run_read_error()
+        assert health_mod._undeterminable_store_since is not None
+        live = await self._run({"runs": {"machine-a"}, "system": {"machine-a"}})
+        assert live.status == "ok"
+        assert health_mod._undeterminable_store_since is None
+
+    async def test_undeterminable_does_not_touch_the_confirmed_empty_counter(self, reset_stale_probes: None) -> None:
+        """FAR-3491: confirmed-empty still gates after its grace tier, and a
+        read-error probe neither advances nor resets that counter — the
+        confirmed-empty evidence survives a transient store blip."""
+        import farna.api.routes.health as health_mod
+
+        for _ in range(2):
+            assert (await self._run({"runs": set(), "system": set()})).status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        error = await self._run_read_error()
+        assert error.status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        third = await self._run({"runs": set(), "system": set()})
+        assert third.status == "degraded"
+        assert "(3/4 probes)" in third.detail
+        fourth = await self._run({"runs": set(), "system": set()})
+        assert fourth.status == "unavailable"
+
+    async def test_confirmed_empty_inside_redis_restart_grace_degrades_without_gating(self, reset_stale_probes: None) -> None:
+        """FAR-3491: right after a Redis restart the volatile worker heartbeat
+        keys may not have re-registered yet — a confirmed-empty read inside the
+        store-restart grace is degraded and never advances the gating counter."""
+        import farna.api.routes.health as health_mod
+
         settings = _make_settings()
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=RuntimeError("redis down")),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
-            mixed_error = await _check_saq_workers()
-        assert mixed_error.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "unavailable"
+            results = [await _check_fleet_saq_workers() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "Redis restarted" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_reports_ok_without_counter(self, reset_stale_probes: None) -> None:
+        """An undeterminable read inside the boot grace is ok and never
+        advances the gating counter, matching the confirmed-empty boot grace."""
+        import farna.api.routes.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: an undeterminable read inside the boot grace is
+        not part of a sustained-outage window, so it clears any stale timer and
+        the first post-grace failure starts a fresh window."""
+        import farna.api.routes.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._undeterminable_store_since is None
+        post_grace = await self._run_read_error()
+        assert post_grace.status == "degraded"
+
+    async def test_hard_gate_false_undeterminable_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: SAQ_HARD_GATE=false is alert-only, so it resets
+        the sustained-outage timer; re-enabling the hard gate starts a fresh
+        window instead of escalating from the stale start."""
+        import farna.api.routes.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        relaxed = await self._run_read_error(saq_hard_gate=False)
+        assert relaxed.status == "ok"
+        assert relaxed.detail is not None
+        assert "SAQ_HARD_GATE=false" in relaxed.detail
+        assert health_mod._undeterminable_store_since is None
+        gated = await self._run_read_error(saq_hard_gate=True)
+        assert gated.status == "degraded"
+
+    async def test_redis_restart_grace_resets_a_partial_confirmed_empty_streak(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: a partial confirmed-empty streak from before a
+        Redis restart must not escalate the first probe after the restart
+        grace ends."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings()
+        grace = AsyncMock(return_value=False)
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", grace),
+        ):
+            pre_restart = [await _check_fleet_saq_workers() for _ in range(3)]
+            assert [r.status for r in pre_restart] == ["degraded", "degraded", "degraded"]
+            assert health_mod._consecutive_stale_probes == 3
+            grace.return_value = True
+            during_grace = await _check_fleet_saq_workers()
+            assert during_grace.status == "degraded"
+            assert during_grace.detail is not None
+            assert "Redis restarted" in during_grace.detail
+            assert health_mod._consecutive_stale_probes == 0
+            grace.return_value = False
+            post_grace = await _check_fleet_saq_workers()
+        assert post_grace.status == "degraded"
+        assert post_grace.detail is not None
+        assert "(1/4 probes)" in post_grace.detail
+        assert health_mod._consecutive_stale_probes == 1
+
+    async def test_confirmed_empty_inside_redis_restart_grace_hard_gate_false_is_alert_only(self, reset_stale_probes: None) -> None:
+        """SAQ_HARD_GATE=false keeps its alert-only relaxation inside the
+        Redis store-restart grace (ok + warning, never a 503)."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings().model_copy(update={"saq_hard_gate": False})
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
+        ):
+            result = await _check_fleet_saq_workers()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "SAQ_HARD_GATE=false" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_confirmed_empty_outside_redis_restart_grace_still_escalates(self, reset_stale_probes: None) -> None:
+        """The store-restart grace is bounded: once Redis has been up past the
+        grace window an empty read is the normal confirmed-empty gate."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings()
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=False)),
+        ):
+            results = [await _check_fleet_saq_workers() for _ in range(4)]
+        assert [r.status for r in results] == ["degraded", "degraded", "degraded", "unavailable"]
+        assert results[-1].detail is not None
+        assert "no live saq workers" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_confirmed_empty_beats_sibling_read_failure(self, reset_stale_probes: None) -> None:
         """Aggregation precedence (ADR 043): a confirmed-empty queue forces
@@ -1382,21 +1602,30 @@ class TestCheckSaqWorkersPerQueue:
 
     async def test_configured_queues_failure_is_undeterminable(self, reset_stale_probes: None) -> None:
         """Resolving the queue list can itself fail (bad config): readiness
-        must not crash — the failed read is classified undeterminable
-        (ADR 043 bounded fail-open), degrades on the first probe via the
-        shared counter, and names the ``<queue-config>`` sentinel."""
+        must not crash — the failed read is classified undeterminable, names
+        the ``<queue-config>`` sentinel, and still escalates after the probe
+        grace (even inside a Redis restart grace) because it is not a
+        transient Redis read failure."""
+        import farna.api.routes.health as health_mod
+
         settings = _make_settings()
+        statuses: list[str] = []
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch(
                 "farna.api.routes.health._configured_queues",
                 side_effect=RuntimeError("queue config exploded"),
             ),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
+            for _ in range(3):
+                statuses.append((await _check_saq_workers()).status)
             result = await _check_saq_workers()
-        assert result.status == "degraded"
+        assert statuses == ["degraded", "degraded", "degraded"]
+        assert result.status == "unavailable"
         assert "undeterminable" in result.detail
         assert "<queue-config>" in result.detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_cancelled_queue_read_propagates(self, reset_stale_probes: None) -> None:
         """Cancellation is never swallowed (ADR 043): an in-flight queue read

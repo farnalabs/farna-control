@@ -60,6 +60,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.db.models.pipeline import read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
 from farna.db.soft_delete import include_soft_deleted
@@ -1851,6 +1852,7 @@ class GraphValidator:
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
+            pipeline_config=read_pipeline_config(snapshot),
         )
 
     async def validate_definition(
@@ -1867,6 +1869,7 @@ class GraphValidator:
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
         org_id: uuid.UUID | None = None,
+        pipeline_config: Any = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -1876,10 +1879,17 @@ class GraphValidator:
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
         registry's pipeline map with real per-pipeline facts (FAR-1743).
+        *pipeline_config*, when provided, is the persisted pipeline config (the
+        snapshot's ``config_json`` at run time, the live pipeline's
+        ``config_json`` at save time); an optional ``onboarding_job``
+        declaration in it is validated and a config without one behaves exactly
+        as before.
         Returns warnings and errors. Errors block execution; warnings are
         advisory.
         """
         result = ValidationResult()
+
+        self._check_onboarding_job_policy(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -2076,6 +2086,8 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
+
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
         # graph) so a snapshot restored/imported with a stale field fails here
@@ -2083,6 +2095,19 @@ class GraphValidator:
         self._check_unknown_graph_fields(snapshot.graph_json, result)
 
         return self._strip_warnings(result)
+
+    @staticmethod
+    def _check_onboarding_job_policy(pipeline_config: Any, result: ValidationResult) -> None:
+        from farna.core.onboarding_jobs import (
+            ONBOARDING_JOB_POLICY_ERROR_CODE,
+            OnboardingJobPolicyError,
+            parse_onboarding_job_policy,
+        )
+
+        try:
+            parse_onboarding_job_policy(pipeline_config)
+        except OnboardingJobPolicyError as exc:
+            result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""
@@ -3341,13 +3366,12 @@ class GraphValidator:
         from farna.core.environment_profile_pinning import parse_environment_profile_pins
 
         pins = parse_environment_profile_pins(environment_profile_pins_json)
-        nodes = graph_json.get("nodes", []) if isinstance(graph_json, dict) else []
-        if not isinstance(nodes, list):
-            nodes = []
-        node_bindings = {str(n.get("id")): n.get("environment_profile_id") for n in nodes if isinstance(n, dict) and n.get("environment_profile_id") is not None}
-        if pins is None and environment_profile_id is None and not node_bindings:
+        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, dict) else None
+        nodes = raw_nodes if isinstance(raw_nodes, list) else []
+        has_node_bindings = any(isinstance(n, dict) and n.get("environment_profile_id") is not None for n in nodes)
+        if pins is None and environment_profile_id is None and not has_node_bindings:
             return
-        if pins is None and environment_profile_id is not None and not node_bindings:
+        if pins is None and environment_profile_id is not None and not has_node_bindings:
             await self._check_legacy_single_environment_profile(
                 environment_profile_id,
                 graph_json,
@@ -3360,7 +3384,6 @@ class GraphValidator:
             return
         await self._check_effective_environment_profiles(
             environment_profile_id=environment_profile_id,
-            graph_json=graph_json,
             nodes=nodes,
             pins=pins,
             session=session,
@@ -3396,7 +3419,6 @@ class GraphValidator:
         self,
         *,
         environment_profile_id: uuid.UUID | None,
-        graph_json: dict[str, Any],
         nodes: list[Any],
         pins: dict[str, Any] | None,
         session: AsyncSession,
@@ -3501,7 +3523,7 @@ class GraphValidator:
                 profiles[profile_id] = await session.get(EnvironmentProfile, parsed)
 
         owner_team_id = pipeline_owner_team_id
-        owner_team_resolved = False
+        owner_team_lookup_done = owner_team_id is not None or pipeline_id is None
         capability_agent_ids: set[uuid.UUID] = set()
         for target in targets:
             if profiles.get(target["profile_id"]) is None:
@@ -3510,10 +3532,10 @@ class GraphValidator:
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is not None:
                     capability_agent_ids.add(parsed_agent)
-        agents_by_id: dict[uuid.UUID, Agent] = {}
+        agent_rows: list[Any] = []
         if capability_agent_ids:
-            rows = (await session.execute(select(Agent).where(Agent.id.in_(capability_agent_ids)))).scalars().all()
-            agents_by_id = {row.id: row for row in rows if getattr(row, "id", None) is not None}
+            agent_rows = list((await session.execute(select(Agent).where(Agent.id.in_(capability_agent_ids)))).scalars().all())
+        agents_by_id: dict[uuid.UUID, Agent] = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
 
         transport_cap = settings.get_settings().saq_run_timeout
         for target in targets:
@@ -3533,10 +3555,9 @@ class GraphValidator:
                 continue
             visibility = getattr(profile, "visibility", None)
             if isinstance(visibility, str) and visibility == "team":
-                if not owner_team_resolved:
-                    if owner_team_id is None and pipeline_id is not None:
-                        owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
-                    owner_team_resolved = True
+                if not owner_team_lookup_done:
+                    owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
+                    owner_team_lookup_done = True
                 if is_environment_profile_team_mismatch(profile, owner_team_id):
                     result.error(
                         "ENVIRONMENT_PROFILE_TEAM_MISMATCH",
@@ -3544,11 +3565,12 @@ class GraphValidator:
                         node_id,
                     )
             raw_max = getattr(profile, "max_node_seconds", None)
-            max_node_seconds: int | None
-            try:
-                max_node_seconds = int(raw_max) if raw_max is not None else None
-            except (TypeError, ValueError):
-                max_node_seconds = None
+            max_node_seconds: int | None = None
+            if raw_max is not None:
+                try:
+                    max_node_seconds = int(raw_max)
+                except (TypeError, ValueError):
+                    max_node_seconds = None
             if max_node_seconds is not None:
                 if max_node_seconds > transport_cap:
                     result.error(

@@ -381,9 +381,51 @@ CORS_MAX_AGE=3600
 
 This section states the executor scaling model exactly as it stands, separating
 what is proved from what is not. It applies to every deployment mode; the
-worker split is the same whether the two `saq` programs run under one
-container's `supervisord` (Compose) or as separate `saq-runner` / `saq-system`
-Deployments (Helm / Compose `saq-runner` service).
+worker roles are the same whether they run under one container's `supervisord`
+(the all-in-one image) or as separate `saq-runner` / `saq-system` Deployments
+(Helm / the split-service Compose files).
+
+**Default runs-worker count (FAR-3543).** The default deployment runs **two
+`saq-runs` workers** and **one `saq-system` worker**:
+
+- the native launcher starts two `saq-runs` children plus one `saq-system`
+  child; `SAQ_RUNS_WORKER_COUNT` defaults to `2` (range 1-4) and
+  `SAQ_RUNS_WORKER_INDEX` is set per runs child;
+- the root `docker-compose.yml` and `docker-compose.local.yml` set the
+  `saq-runner` service to `deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}` and
+  pass the same count to the worker; set `SAQ_RUNS_WORKER_COUNT=1` in the
+  project `.env` to run one;
+- the packaged all-in-one image runs `saq-runs` and `saq-runs-2` under
+  supervisord beside the unchanged single `saq-system` program.
+
+Helm's `saqRunner.replicaCount` default and Fly's single machine stay at **1**.
+A Helm install can run two runner replicas explicitly against one shared Docker
+endpoint; that two-pod topology is live-proven in kind across two distinct
+nodes behind a filtered socket proxy or a TLS-only remote Docker engine, with
+injected and crash-induced orphan reclamation (see *What is proved today*). A
+second live proof runs two releases (the primary release plus a
+`saqRunnerOnly: true` runner-only release) on two distinct kind nodes against
+two distinct Docker engines while sharing Postgres, Redis, one `runs` queue and
+one `FARNA_CONTROL_RUNNER_MACHINE_ID`; a harness for two releases on two
+explicit Linux SSH hosts at the same clean checkout revision and tree (`--mode separate-hosts`)
+exists with unit tests, but runners on separate physical machines remain
+unproven live (no second independent Docker host is available here or in CI)
+and distinct engines inside one release remain unsupported. The native launcher defaults every SAQ worker's Postgres pool
+to 20 (both runs workers plus the system worker), and the root, local, prod and
+coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
+is sized for Fly's larger Postgres). In both the native and the
+Compose/all-in-one stacks the three SAQ worker pools total 60 (3 x 20), plus
+the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled
+Postgres `max_connections=100`; the system cron engine's separate pool
+(30-connection ceiling, ~1 real) fits in the remaining headroom. An operator
+`SAQ_WORKER_DB_POOL_SIZE` value in `config.env` or the environment overrides the
+native default. Raising `SAQ_RUNS_WORKER_COUNT` to 4 requires a higher Postgres
+`max_connections` / pool sizing.
+
+An existing native or root/local Compose deployment gains the second runs
+worker on upgrade unless pinned to 1 (`SAQ_RUNS_WORKER_COUNT=1` in the native
+launcher's `config.env` or the project `.env`). The packaged all-in-one image
+always starts both in-image runs programs.
 
 **Two queues, two roles.**
 
@@ -403,12 +445,21 @@ without double-executing a run. The per-org ceiling on concurrent sandbox
 dispatches is enforced by the atomic capacity gate
 (`farna.core.runner_capacity.acquire_runner_dispatch_slot`), which is scoped
 per organisation (`sandbox_concurrency_limit`) and counts live dispatch markers
-rather than containers.
+rather than containers. The deployment-wide local-agent concurrency total
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`) is split across the runs workers by
+`SAQ_RUNS_WORKER_COUNT` and `SAQ_RUNS_WORKER_INDEX`, so adding a worker does not
+multiply that total. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets
+`total // count` plus one for the first `total % count` workers. Identical
+Compose replicas share one environment and carry no index, so each replica gets
+the floor `total // count` instead; the replicas then never exceed the total
+while the total is at least the worker count. Every worker is clamped to at
+least 1, so a total below the worker count yields one per worker — lower
+`SAQ_RUNS_WORKER_COUNT` to reduce it.
 
 **What is proved today.**
 
 - **Two real runner workers, one queue, one engine, one cap**, end to end
-  (`backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
+  (FAR-3278; `backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
   Postgres and Redis, runs the real migration chain, starts two
   `python -m saq farna.core.saq_worker.runs_settings` worker processes (each with
   its own log file) on the one `runs` queue, and queues four runs behind an
@@ -434,6 +485,68 @@ rather than containers.
   own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
+- **A native Linux install runs two local MXC profiles plus a Docker runner under
+  one org cap** (`scripts/linux/native-runner-matrix.sh`,
+  `backend/tests/native/test_native_runner_matrix.py`). The proof installs the
+  real built bundle through the trusted checked-out `scripts/install.sh
+  --from-file` (never an installer extracted from the tarball, so the signed
+  manifest is verified against the repo's trusted key), boots it, and drives the
+  installed app over its API, database and Docker engine. It separates sampled
+  observations from deterministic assertions:
+  - with an org `sandbox_concurrency_limit` of 2 and four `sandbox_agent` nodes
+    across two local MXC environment profiles, triggered in two stages: an
+    admission batch of exactly `cap` (2) runs is triggered concurrently first
+    (it cannot all-park: each claim-time admission snapshot excludes its own row
+    and counts at most `cap - 1` other claimed runs, below the cap); once its
+    live dispatch markers are read from the database holding the cap, the
+    remaining runs are triggered into the held cap. *Sampled maxima* (0.2s DB
+    poll, 0.2s `/proc` poll): the live dispatch-marker population reached 2 and
+    was never sampled above 2, and at most 2 real bundled-executor processes
+    (`<install_root>/mxc/lxc-exec`) were seen overlapping. *Read from product
+    records (deterministic):* the overflow runs were waited into the sustained
+    parked state `runs.status='pending'` with
+    `runs.error_code='org_capacity_limited'` (held for the ~300s re-dispatch
+    TTL); after completion every parked run had `claim_count >= 2` and the
+    admission batch had `claim_count == 1`, so the parked set is exactly the
+    re-claimed set; every run recorded exactly one execution-attempt row (the
+    completed one), so no run started while the cap was full; all four completed,
+    each executed once in its own workspace, both profiles were used, and no
+    marker leaked after terminal or after the shipped reconciliation sweep
+    cleared a seeded stale terminal marker;
+  - the capacity-parked runs completed after roughly 300s; the shipped
+    `dispatcher_reconcile` cron owns re-dispatch and its per-row job gate waits
+    for the denied attempt's finished SAQ job record to expire (`SAQ_RUN_TTL`
+    300s, finish-origin) plus the 60s tick. The test asserts the parked and
+    re-claimed records and the completed end state, not the cron invocation;
+  - with the org cap absent (explicit `null`; the default flag
+    `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
+    dispatch-marker population reached 4 with no capacity denial or park, and
+    every run's `claim_count` stayed 1 (no re-claim) - while the local provider's
+    semaphore bounded observed executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
+    (default 2; sampled `/proc` peak 2);
+  - on the same install the launcher discovered the local Docker engine at boot
+    and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled Runner (Docker)
+    profile executed a `sandbox_agent` node in a real workspace container
+    (engine-recorded create, start, in-container exec, then teardown); one
+    local MXC node and one Docker node ran under cap 2 (both claimed once), and
+    under cap 1 the local run was admitted first, the Docker run was triggered
+    while the local live marker held the cap, waited into the parked state
+    (`pending` + `org_capacity_limited`), re-claimed after the TTL, and the two
+    executions never overlapped - the shared cap counts both `local` and
+    `runner_docker` dispatches;
+  - the atomic `acquire_runner_dispatch_slot` gate itself is asserted
+    provider-agnostically in
+    `backend/tests/integration/test_runner_capacity_gate.py`, including an
+    over-cap `local` dispatch denial that commits no marker.
+
+  It runs in `.github/workflows/native-runner-matrix.yml` **post-merge only**:
+  on push to `main` touching the workflow, proof scripts/tests or product inputs
+  (local provider, capacity gate, process sandbox, launcher, installer, MXC pin,
+  runner Dockerfile, bundle-release), on the weekly schedule, and on manual
+  `workflow_dispatch` on `main`. It never runs on `pull_request`; the bundle job
+  receiving the signing secret is gated to `refs/heads/main`. The native
+  supervisor still runs one `saq-runs` worker set; multiple executor workers on
+  native remain out of scope.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
@@ -443,22 +556,214 @@ rather than containers.
   Deployment and defines no HorizontalPodAutoscaler for `saq-runner` (the HPA
   template targets only the backend and frontend), so a fixed runner replica
   count is the supported Helm shape.
+- **Two Helm `saq-runner` replicas across nodes behind one filtered Docker
+  socket proxy** (`scripts/helm-runner-replicas-test.sh`, wired into
+  `.github/workflows/helm-runner-replicas.yml`). A throwaway three-node kind
+  cluster (control-plane plus two workers) installs the chart at
+  `saqRunner.replicaCount: 2` with a required pod anti-affinity on
+  `kubernetes.io/hostname`, real backend/frontend images, real Postgres and
+  Redis, and a test-only privileged Docker-in-Docker engine paired with the
+  digest-pinned filtered `docker-socket-proxy` in the same pod. The engine
+  listens only on a Unix socket; the proxy runs the compose allowlist
+  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the proof's
+  container-create observer with no other widening, under the supported
+  `docker-socket-proxy:2375` name, with no insecure-endpoint allowance on the
+  chart workloads. Four runs are queued behind an org cap of 2. Observed on
+  dev-1 2026-12-22: cluster has three nodes, the two runner pods are Running and
+  Ready on distinct `nodeName` values; two distinct worker identities in Redis
+  `saq:runs:stats` and on job payloads; peak live dispatch markers 2 and peak
+  concurrent workspace containers 2 (never above the cap); one attempt durably
+  recorded as `capacity.org` reset with parked rows reclaimed; every run had
+  exactly one workspace-container create and one completed attempt and reached
+  `complete`; every workspace attached only to the dedicated workspace bridge
+  and every container create carried the expected
+  `FARNA_CONTROL_RUNNER_MACHINE_ID` label value `helm-replica-proof`; zero
+  dispatch markers and zero workspace containers remained after completion.
+  A denied `GET /networks` through the proof proxy returned HTTP 403 (recorded
+  as `socket_proxy_denied_status` in the evidence), proving the proxy filter is
+  active rather than an open passthrough.
+  An old orphan container carrying that shared machine-id label and a foreign
+  machine-id container were then injected from a runner pod: the deployed
+  `saq-system` reconciler destroyed the shared-machine-id orphan (the Redis
+  reconciler stats record the sweep), the foreign-machine-id container survived,
+  and zero injected containers remained after cleanup. The chart default remains
+  `saqRunner.replicaCount: 1`; an operator opting into two replicas must give
+  `backend`, `saqRunner` and `saqSystem` one shared Docker endpoint, one shared
+  `FARNA_CONTROL_RUNNER_MACHINE_ID`, and a pre-created workspace bridge (see the
+  chart README "Running multiple `saq-runner` replicas"). Run the proof locally
+  with `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`
+  (allow for the five-minute reconciler tick; socket-proxy mode also runs the
+  crash-induced orphan proof described below).
+- **TLS-only remote Docker endpoint inside the Helm two-replica kind topology**
+  (`scripts/helm-runner-replicas-test.sh --mode tls`, the `runner-tls` job in
+  `.github/workflows/helm-runner-replicas.yml`). Observed on dev-1
+  2026-12-23: a throwaway three-node kind cluster (control-plane plus two
+  workers) with two `saq-runner` pods on distinct `nodeName` values and a
+  test-only privileged Docker-in-Docker engine running `dockerd --tlsverify` on
+  TCP port 2376 with a generated proof CA, server certificate and client
+  certificate, no socket proxy and no plaintext TCP listener. The proof creates
+  the chart's `docker.tls.existingSecret`, installs with
+  `docker.tls.enabled=true` and `FARNA_CONTROL_DOCKER_HOST=tcp://docker-tls-engine:2376`
+  on `backend`, `saqRunner` and `saqSystem`, and asserts each pod carries
+  `DOCKER_TLS_VERIFY=1`, `DOCKER_CERT_PATH=/etc/docker/certs`, the read-only
+  Secret mount (`ca.pem`, `cert.pem`, `key.pem`) and no
+  `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT`. Observed: a verified TLS
+  request to `/version` returned HTTP 200 with Docker version `28.5.2`; a
+  request without the chart-mounted client certificate was rejected
+  (`TLSV13_ALERT_CERTIFICATE_REQUIRED`), a client not trusting the proof CA was
+  rejected (`CERTIFICATE_VERIFY_FAILED`), and cleartext HTTP to port 2376 was
+  rejected with HTTP 400. The same capacity assertions held over TLS: peak live
+  dispatch markers 2, peak concurrent workspace containers 2, one attempt
+  durably recorded as `capacity.org` reset, one workspace create and one
+  completed attempt per run, all four runs `complete`, dedicated workspace
+  network only, expected `FARNA_CONTROL_RUNNER_MACHINE_ID` label
+  `helm-replica-proof`, zero remaining markers/containers. The injected orphan
+  was destroyed by the deployed `saq-system` reconciler (reconciler stats
+  `scanned: 1`, `orphans_destroyed: 1`), the foreign-machine-id container
+  survived, and zero injected containers remained after cleanup.
+- **Crash-induced workspace leakage reclaimed by the deployed reconciler**
+  (socket-proxy mode of the same proof). Observed on dev-1 2026-12-23: the proof
+  seeded a real run with a long-running node, confirmed its workspace container
+  (run label, shared machine-id label, creation marker) and matching SAQ worker
+  hostname, then force-deleted the runner pod hosting that run
+  (`kubectl delete pod --grace-period=0 --force`) mid-run and confirmed the
+  workspace container survived as an abandoned container. The harness
+  terminalized that run row and revoked its per-run API key so the separate
+  run-seal sweep could not race the orphan reconciler. The deployed
+  `saq-system` reconciler destroyed the real abandoned workspace at age
+  513.831s (configured 300s grace, five-minute cron tick; reconciler stats at
+  `2026-12-23T15:00:05Z`: `scanned: 1`, `orphans_destroyed: 1`); a
+  foreign-machine-id container survived, and zero proof containers remained
+  after cleanup. In the same run the injected-orphan proof also passed
+  (destroyed 198.5s after injection, foreign container survived, zero left).
+- **Two Helm runner replicas reaching distinct Docker engines**
+  (`python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines`,
+  the `runner-distinct-engines` job in
+  `.github/workflows/helm-runner-replicas.yml`; `.sh` wrapper takes the same
+  `--mode distinct-engines`). Observed on dev-1 2026-12-24: one throwaway
+  three-node kind cluster (control-plane plus two workers) with two privileged
+  Docker-in-Docker engines in separate namespaces, each behind its own filtered
+  `docker-socket-proxy`; the primary `farna-control` release in
+  `farna-helm-runners` (backend, frontend, one `saq-system`, one runner) and a
+  `saqRunnerOnly` `farna-control-runner-b` release in `farna-helm-runners-b`
+  (one runner Deployment and pod only) shared one Postgres, one Redis, one
+  `runs` queue and `FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof`. The
+  two runner pods ran on distinct worker nodes (`...-worker`, `...-worker2`),
+  both configured `FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375`
+  with each namespace's proxy Service pointing at its own engine; each runner's
+  engine probe returned a distinct engine ID matching the engine pod behind its
+  Service (`069d573a-4216-4b58-b2ea-88d56e611559` and
+  `72d99d2b-51d3-4454-b8f0-76f1b526dd82`, Docker 28.5.2). Both proxies denied
+  `GET /networks` with HTTP 403. With the org cap of 2 and each runner at
+  `SAQ_WORKER_CONCURRENCY=1`, peak live dispatch markers was 2 and peak
+  concurrent workspace containers was 2 across the two engines (never
+  exceeded); all four runs completed with exactly one completed attempt and one
+  workspace-container create each (two on engine A, two on engine B), every
+  workspace attached only to the dedicated workspace bridge and carried the
+  expected machine-id label, and zero workspace containers remained on either
+  engine. An expired shared-machine-id orphan injected on engine A was
+  destroyed by the primary `saq-system` reconciler after 213.582s
+  (`scanned: 1`, `orphans_destroyed: 1`) while a foreign-machine-id container
+  survived; an expired shared-machine-id container and a foreign-machine-id
+  container injected on engine B before the same sweep both survived it (the
+  single reconciler is scoped to engine A) and were cleaned by the harness with
+  zero peer containers left. Run locally with
+  `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines --evidence-dir /tmp/helm-runner-distinct-engines-evidence2 --cluster-name helm-runner-distinct-engines-proof2`
+  (allow ~13 minutes including image builds).
+
+**Separate-host harness (FAR-3584), not yet live-proven.**
+`python3 deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts`
+(module `scripts/verify_helm_runner_replicas_separate_hosts.py`) implements the
+two-host topology over two explicit SSH targets. Both hosts must be Linux hosts
+with `/etc/machine-id`, a local Docker daemon and a **clean** repository checkout
+at the **same clean checkout revision and tree** (matching git HEAD SHA and
+`HEAD^{tree}`; dirty checkouts are refused); each host builds the backend and
+frontend images and the harness records their actual Docker image IDs as
+observations (they need not match across independent builds). It requires
+`--host-a`, `--host-b`, both with the repository checked out (`--host-a-repo`,
+`--host-b-repo`), advertised IP literals (`--host-a-address`,
+`--host-b-address`, defaulting to each endpoint's host part only when that host
+part is itself an IP literal; shorthand IPv4 literals are canonicalized), SSH
+ports and a cluster base name. It runs the primary release
+(`farna-control`) with Postgres and Redis on Host A, a `saqRunnerOnly` runner
+release (`farna-control-runner-b`) on Host B whose chart values point at Host
+A's advertised Postgres (host port 15432 -> node port 30432) and Redis (host
+port 16379 -> node port 30379), and a NodePort for Host B's filtered Docker
+socket proxy (host port 22375 -> node port 30375) so Host A's backend can
+observe Host B's engine. Host-port mappings bind the advertised IP literal (not
+`0.0.0.0`); the mapped NodePorts bind cluster-wide inside each kind cluster and
+Redis is unauthenticated, so this proof requires a private or tailnet network
+with an external firewall boundary. Each runner keeps
+`FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375` inside its own
+cluster, both use `FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof`, and each
+cluster runs its own privileged Docker-in-Docker engine. The harness refuses
+loopback (including IPv4-mapped IPv6 and shorthand forms), unspecified or
+same-host endpoints before any cluster command, refuses non-Linux hosts and
+endpoints whose SSH probes report the same `machine-id` or the same host Docker
+daemon id, and deletes both kind clusters in teardown even after a failed phase
+(`--keep` leaves them and records `kept`). Unit tests cover endpoint validation
+and refusal, input and SSH key/known_hosts validation, host identity
+validation, cross-host clean-checkout and revision/tree identity, clean-up and
+teardown after phase failure, plan and chart-value rendering, evidence
+validation and workflow structure; the live flow itself has not been observed
+because no second independent Docker host is available (see the blocker
+below).
+
+**Observed blocker for the live separate-host proof (2026-12-24).** The
+workstation has one Linux host and one Docker daemon: `docker context ls`
+lists only the default `unix:///var/run/docker.sock` context, and `docker info`
+reports a single daemon id. No second independently reachable Docker host is
+configured or authorized for this task, and GitHub-hosted
+`ubicloud-standard-4` runners are likewise single VMs with one Docker daemon
+and no provisioned external host credentials. Observed locally:
+`python3 deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts
+--host-a dev@localhost --host-b dev@127.0.0.1 --host-a-repo /home/dev/Farna
+--host-b-repo /home/dev/Farna --evidence-dir /tmp/far3584-refusal` exited 1
+with `refusing loopback or local SSH host endpoint ...; the separate-hosts
+proof requires two distinct machines`, and an identical-host pair exited 1 with
+`refusing the same SSH host for both endpoints`; no matrix evidence was
+written. The dedicated workflow `.github/workflows/helm-runner-separate-hosts.yml`
+is dispatch-only with required host/checkout inputs and fixed concurrency, and
+requires both `SEPARATE_HOSTS_SSH_KEY` and `SEPARATE_HOSTS_KNOWN_HOSTS` (pinned
+known_hosts entries for both hosts, rejecting marker lines). It validates
+inputs before any SSH use and
+has no remote cluster-deletion step; the harness owns teardown. It has not been
+run. Manual run instructions are in the Helm chart README section "Runner
+replica proof (kind)".
 
 **What is not yet proved (deferred).**
 
-- Any Helm configuration with `saqRunner.replicaCount > 1` proven by a live
-  install. The `kind` conformance workflow runs `helm lint` and the
-  runtime-provider conformance suite, not a `replicaCount=2` execution proof:
-  `kind` nodes run containerd, so a runner pod has no Docker daemon to
-  provision workspaces without a new engine topology (a socket proxy or
-  Docker-in-Docker sidecar), which is out of scope for this ticket.
-- Runner workers on **separate machines**. The proof above is two worker
-  processes sharing one Docker endpoint, which is the supported model. One
-  queue consumed from two hosts is not exercised.
+- A **live** result for runner workers on **separate physical machines**. All
+  observed proofs above run on one physical host (dev-1 or the
+  GitHub-hosted `ubicloud-standard-4` runner); kind nodes are containers on
+  that host's one Docker daemon, not separate physical machines. The
+  `--mode separate-hosts` harness and its unit tests are ready (Linux hosts,
+  same clean checkout revision and tree, recorded image IDs, pinned known
+  hosts), but no second host was available to run it (observed blocker above).
+- Distinct Docker engines **inside one Helm release**. The chart deliberately
+  exposes one `FARNA_CONTROL_DOCKER_HOST` per release and scopes the
+  deployment's orphan reconciler to that endpoint (see "One Docker endpoint per
+  deployment" below). The distinct-engine proof uses two releases (primary plus
+  `saqRunnerOnly`), not two engines under one release.
+- A capacity-denial reset in the distinct-engines mode: each runner ran at
+  `SAQ_WORKER_CONCURRENCY=1`, so the shared cap of 2 was reached exactly and a
+  third concurrent dispatch was not attempted. The `capacity.org` denial/reset
+  path is proved in the socket-proxy and TLS modes; peak live markers and peak
+  concurrent workspace containers across the two engines (2, never above 2)
+  prove the cap held across engines.
+- Orphan reclamation on a second engine: the single `saq-system` reconciler in
+  the distinct-engine proof is scoped to engine A, so the expired shared
+  machine-id container injected on engine B survived (and was harness-cleaned).
+  A second engine needs its own reconciler deployment to reclaim its orphans.
+- The crash-induced orphan proof in the distinct-engines mode: it runs in the
+  socket-proxy mode only.
 
 Two runner processes against one Docker endpoint are therefore *observed correct
-end to end*, not merely correct by construction. A replica count spanning
-machines or engines is not - see "One Docker endpoint per deployment" below.
+end to end*, not merely correct by construction. Two runner processes on two
+different Helm releases and two distinct Docker engines sharing one queue are
+*observed correct end to end* too, including capacity cap and endpoint scoping.
+A replica count spanning physical machines or one release spanning engines is
+not - see "One Docker endpoint per deployment" below.
 
 **Why `saq-system` runs two replicas (FAR-3338).** `saq-system` owns the
 system cron schedule, the dispatcher reconcile and the cross-org sweeps. The
@@ -480,9 +785,21 @@ against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOS
 / `DOCKER_HOST`). Workspace capacity and the reconciler's orphan sweep are
 scoped to that endpoint by the deployment-identity label, so two deployments
 sharing one engine never destroy each other's workspaces. Running two independent
-Docker engines behind one deployment is **not** a supported model: it would split
-the capacity count and the orphan reconciler across engines that cannot see each
-other. Do not attempt to scale the runner by adding engines.
+Docker engines inside ONE release is **not** a supported model: it would split
+the orphan reconciler across engines that cannot see each other. To reach a
+second engine, install a second, runner-only release (`saqRunnerOnly: true`) in
+its own namespace against the same Postgres, Redis and `runs` queue and the same
+`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology proved by
+`--mode distinct-engines`. Keep one `saq-system` per shared queue: the orphan
+reconciler of a release only lists and destroys on its own configured endpoint,
+so a second engine's abandoned workspaces need a reconciler configured for that
+engine. Do not attempt to scale one release's runner by adding engines. On a
+native install the launcher discovers a LOCAL Docker endpoint at boot (unix
+socket, loopback TCP, named pipe or a local Docker context) and sets
+`FARNA_CONTROL_DOCKER_HOST` for the API and both SAQ children, so the seeded
+Bundled Runner (Docker) profile is dispatchable without operator configuration;
+a REMOTE endpoint is never auto-established and still requires explicit
+configuration with TLS.
 
 **A capacity denial is not terminal while budget remains.** A fresh
 `execute_run` that is denied at dispatch because the org is at capacity raises
@@ -535,7 +852,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `FARNA_CONTROL_PUBLIC_URL` | For SSO | `http://localhost:8000` | Public-facing URL for OAuth redirects |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
 | `CORS_MAX_AGE` | No | `600` | Preflight cache max-age in seconds |
-| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `vault`, or `aws` |
+| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `openbao`, `vault`, or `aws` |
 | `FARNA_CONTROL_OIDC_PROVIDERS` | No | `[]` | JSON array of OIDC provider configs. **Deprecated**; use the admin SSO providers UI. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | – | OTLP/HTTP exporter endpoint (port 4318). The shipped exporters are HTTP/protobuf, so a gRPC endpoint on 4317 cannot be used |
 | `FARNA_CONTROL_E2B_API_KEY` | For E2B | – | E2B sandbox API key for runtime provider |
@@ -696,7 +1013,8 @@ docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml up -d
 
 The overlay adds a filtered, digest-pinned Docker socket proxy (no published
 host ports; the engine socket is mounted read-only) and points the all-in-one
-`farna-control` container - the API and both SAQ workers - at it through
+`farna-control` container - the API and all three SAQ workers (two runs workers
+plus the system worker) - at it through
 `FARNA_CONTROL_DOCKER_HOST`. It also declares a dedicated workspace bridge under
 a fixed engine-side name, so provisioned workspaces attach to it and never join
 the stack's default network.
@@ -720,21 +1038,29 @@ more than one pull request still applies. See
 for the endpoint allowlist and the container hardening defaults.
 
 **What runs.** The `farna-control` service runs the **all-in-one image**: one
-container whose `supervisord` starts the API (`uvicorn`), `nginx`, and **both
-SAQ queue workers** - `saq-runs` executes pipeline runs and `saq-system` owns
-the `system` queue (`fire_due_triggers`, i.e. every cron and polling trigger,
-plus the system crons). The workers run *inside* the application container
+container whose `supervisord` starts the API (`uvicorn`), `nginx`, and **all
+three SAQ worker programs** - `saq-runs` and `saq-runs-2` are two independent
+consumers of the `runs` queue that execute pipeline runs (the default two runs
+workers, FAR-3543), and `saq-system` owns the `system` queue
+(`fire_due_triggers`, i.e. every cron and polling trigger, plus the system
+crons). The workers run *inside* the application container
 deliberately: that is what guarantees they receive exactly the same environment
 the API receives (compose `environment:` + the project `.env`), with no second
 copy of `DATABASE_URL` / `SECRET_KEY` / `FERNET_KEY` to fall out of sync. It is
 also why the image is "all-in-one" rather than an API-only artifact.
+
+An existing deployment upgrading to the two-worker image starts the second
+`runs` program automatically; each SAQ worker defaults its Postgres pool to 20
+so the three worker pools + API pool (90 connections) fit the bundled Postgres
+100-connection limit, with the system cron engine's ~1 real connection inside
+the remaining headroom.
 
 Worker output lands beside the API and nginx logs, under
 `/var/log/supervisor/` inside the container:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.prod.yml exec farna-control \
-  tail -f /var/log/supervisor/saq-runs.out.log     # also: saq-system.*, backend.*, nginx.*
+  tail -f /var/log/supervisor/saq-runs.out.log     # also: saq-runs-2.*, saq-system.*, backend.*, nginx.*
 ```
 
 The native single-install script is a *different* path - it installs a
@@ -742,7 +1068,10 @@ self-contained bundle (own Python runtime, PostgreSQL, Redis) for a workstation
 or single machine without Docker; it does not bootstrap this Compose stack.
 Download it to a file and run it rather than streaming it into a shell:
 `install.sh` verifies every download's sha256 before executing anything, and a
-`curl ... | bash` pipe skips that verification entirely. A deployment whose
+`curl ... | bash` pipe skips that verification entirely. The Linux installer
+accepts a pre-MXC bundle with no `mxc/` directory (leaving any already-installed
+executor tree untouched); a bundle that carries or declares `mxc/` must contain
+a valid, verifiable executor tree. A deployment whose
 reverse proxy publishes the installer entry point serves it at a stable URL; the
 GitHub raw URL always works as a fallback. The stable URL ships in the bundled
 Caddy config (`deploy/caddy/Caddyfile`), the Fly nginx ingress
@@ -783,7 +1112,7 @@ branch. The Helm frontend configmap
 | Database | PostgreSQL 16 (separate container) |
 | Application + web tier | uvicorn + nginx inside the single `farna-control` container, under supervisord |
 | Task scheduling | SAQ system-worker cron (`fire_due_triggers`) - the `saq-system` program in the **same** container's supervisord |
-| Task queue | SAQ Redis queue, consumed by the `saq-runs` program in the **same** container's supervisord |
+| Task queue | SAQ Redis queue, consumed by the two `saq-runs` programs (`saq-runs`, `saq-runs-2`) in the **same** container's supervisord |
 | Rate limiting | Redis sliding window |
 | Concurrency | Single backend replica, multiple simultaneous requests |
 
@@ -811,12 +1140,14 @@ operator sees the pressure before any enqueue is refused. If you point
 `REDIS_URL` at an external/managed Redis, that instance's bound and eviction
 policy are yours to set.
 
-The two queue workers are **not** separate compose services here - they are
+The queue workers are **not** separate compose services here - they are
 supervisord programs inside the `farna-control` container
-(`deploy/supervisor/supervisord.conf`), which is what keeps the deployment
+(`deploy/supervisor/supervisord.conf`): two runs workers (`saq-runs` and
+`saq-runs-2`, with `SAQ_RUNS_WORKER_COUNT="2"` and indexes 0/1) plus one system
+worker (`saq-system`). That is what keeps the deployment
 "all-in-one": one artifact, one environment, no duplicated credentials block.
-They run the same commands the root `docker-compose.yml` uses for its
-separate `saq-runner` / `saq-system` services. On an existing deployment
+They run the same commands the root `docker-compose.yml` uses for its separate
+`saq-runner` (two replicas by default since FAR-3543) / `saq-system` services. On an existing deployment
 whose `.env` predates this, add the now-required variables before upgrading
 (`FARNA_CONTROL_DB_PASSWORD`, `SAQ_AUTH_USERNAME`, `SAQ_AUTH_PASSWORD`) - a database
 already initialized on the old `changeme` default keeps that value until you
@@ -881,15 +1212,27 @@ with the single `alembic upgrade heads` and the 2026-11-26 run re-validated the
 chart. `deploy/helm/farna-control/README.md` §Validation Status carries the full
 evidence and the open follow-ups.
 
-Also observed on that fresh install and owned separately (FAR-2803, not fixed):
-the boot seed logs an RLS rejection for `environment_profiles` and leaves the
-table empty, so a fresh install currently ships no default environment profiles.
-It did not block readiness or the pipeline run above.
+The 2026-11-26 run also observed (FAR-2803, since fixed): the boot seed logged an
+RLS rejection for `environment_profiles` and left the table empty. Current
+behaviour (FAR-2803 + FAR-3490) seeds a runner profile only for the execution
+engines configured on the install: **Bundled Runner (Docker)** when a Docker
+endpoint is configured and passes the FAR-1038 TLS gate, **Kubernetes Runner**
+when `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling and the `kubernetes-asyncio`
+SDK is available, and no shipped profile for E2B (profile-less default route). A
+default chart with no engine configured therefore ships no seeded environment
+profile; configure an engine (see "First Run: Configure an Execution Engine" in
+`deploy/helm/farna-control/README.md`) and restart so the boot seed creates the
+matching profile.
 
-One further limitation is by design for now and is **not** validated behaviour:
-the chart takes no pre-upgrade database snapshot (FAR-2675 is open), so a failed
-migration on the Helm path has nothing to restore, and `helm rollback` reverts
-Kubernetes objects only, never data. Recovery on Kubernetes is unproven.
+The Helm chart takes a verified pre-upgrade database snapshot from its single
+pre-install/pre-upgrade migration Job before Alembic runs (FAR-2675), written as
+the owner role to a separate retained PVC with the shared disk guard and bounded
+retention. Recovery on Kubernetes is controller-managed: stop the release's
+writers, restore the snapshot with a one-off `farna-control restore` pod, then
+`helm rollback` and verify. `helm rollback` itself reverts Kubernetes objects
+only and never restores data. The chart README carries the exact procedure and
+its limits; keep an off-cluster backup because the snapshot PVC is
+cluster-local.
 
 **First admin on Kubernetes.** The Kubernetes path is the automated path, so the
 chart sets `FARNA_CONTROL_FIRST_RUN_SETUP: "false"`: browser first-run setup is

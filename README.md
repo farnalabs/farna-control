@@ -228,10 +228,17 @@ workers and web application to a Kubernetes cluster (Kubernetes 1.25+, Helm
 role with CREATEROLE + CREATEDB and creates the app and system roles on startup.
 Install it by following the
 [chart README](deploy/helm/farna-control/README.md). Validated end to end on an
-EKS cluster on 2026-11-26 (chart and app version 0.3.330). The chart takes no
-pre-upgrade database snapshot, so `helm rollback` reverts Kubernetes objects only
-and does not restore data, and Kubernetes recovery is not validated; see the
-chart README's [Validation Status](deploy/helm/farna-control/README.md#validation-status).
+EKS cluster on 2026-11-26 (chart and app version 0.3.330). The pre-install and
+pre-upgrade migration Job takes a verified pre-upgrade database snapshot on a
+separate retained PVC (`migration.snapshot.*`, default `<fullname>-snapshots`)
+before Alembic when a migration is pending, and skips the dump for a pristine
+database. Recovery is controller-managed: stop the release's writers, restore
+that snapshot with a one-off `farna-control restore` pod, then run `helm
+rollback`; `helm rollback` reverts Kubernetes objects only and never restores
+data. The chart README carries the
+[recovery procedure](deploy/helm/farna-control/README.md#recovering-from-a-failed-migration-kubernetes)
+and its limits, and the kind restore rehearsal is recorded in
+[Validation Status](deploy/helm/farna-control/README.md#validation-status).
 
 ## Documentation
 

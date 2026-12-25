@@ -32,13 +32,13 @@ ORG = uuid.uuid4()
 _TERMINALIZER_CASES = [
     pytest.param(
         ch._terminalize_expired_hitl_reviews,
-        "hitl_review_expired",
+        "hitl.review_expired",
         CANCEL_REASON_HITL_REVIEW_EXPIRED,
         id="expired-review",
     ),
     pytest.param(
         ch._terminalize_hitl_review_missing,
-        "hitl_review_missing",
+        "hitl.review_missing",
         CANCEL_REASON_HITL_REVIEW_MISSING,
         id="review-missing",
     ),

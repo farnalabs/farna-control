@@ -1,0 +1,470 @@
+{
+  "provenance": {
+    "kind": "synthetic_reference_wire_fixture",
+    "recorded_from_live_provider": false,
+    "live_parity_claimed": false,
+    "description": "Hand-authored reference request and response shapes for the Beta Python-stack rules projection binding. These are deterministic conformance fixtures derived from the farna-bootstrapper rule source layout and the rules-projection port contract, not recorded from a live target.",
+    "source": "backend/src/farna/adapters/rules_projection/__init__.py and the farna-bootstrapper .farna/resources rule and guidance layout"
+  },
+  "fixtures": [
+    {
+      "name": "rules_projection:python:compile",
+      "operation": "compile_rules",
+      "arguments": {
+        "stack_tuple": "python-uv-pytest",
+        "source": {
+          ".farna/config.jsonc": "{\n  \"schemaVersion\": 1\n}\n",
+          ".farna/resources/rules/fixer.md": "---\nkind: rule\nid: fixer\ndisplayName: Fixer\n---\n\nFix the root cause.\n",
+          ".farna/resources/guidance/bootstrap-core.md": "---\nkind: guidance\nid: bootstrap-core\ndisplayName: Core contract\nload: always\n---\n\nShared repository contract.\n",
+          ".farna/resources/guidance/architecture.md": "---\nkind: guidance\nid: architecture\ndisplayName: Architecture\nload: scoped\n---\n\nArchitecture guidance.\n"
+        }
+      },
+      "request": {
+        "operation": "compile_rules",
+        "stack_tuple": "python-uv-pytest",
+        "source_paths": [
+          ".farna/config.jsonc",
+          ".farna/resources/guidance/architecture.md",
+          ".farna/resources/guidance/bootstrap-core.md",
+          ".farna/resources/rules/fixer.md"
+        ]
+      },
+      "response": {
+        "stack_tuple": "python-uv-pytest",
+        "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+        "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "source_digests": [
+          {
+            "path": ".farna/config.jsonc",
+            "digest": "sha256:609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c"
+          },
+          {
+            "path": ".farna/resources/guidance/architecture.md",
+            "digest": "sha256:b07f43c782f845794f67527cf39dedd0a03f951b62a1995f57a897bc3bc09ae6"
+          },
+          {
+            "path": ".farna/resources/guidance/bootstrap-core.md",
+            "digest": "sha256:3ef8f2805ef432024e9deb5a4fe4b7be87f8bf3b2fc35be8d02bafe8b7fca2b8"
+          },
+          {
+            "path": ".farna/resources/rules/fixer.md",
+            "digest": "sha256:30215ab9d89445a97ad68d27910c0dd9acd1b1fd16b119290410f65a7257c914"
+          }
+        ],
+        "documents": [
+          {
+            "source_path": ".farna/resources/guidance/architecture.md",
+            "target_path": ".farna-guidance/architecture.md",
+            "kind": "guidance",
+            "document_id": "architecture",
+            "display_name": "Architecture",
+            "content": "Architecture guidance.\n",
+            "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972"
+          },
+          {
+            "source_path": ".farna/resources/rules/fixer.md",
+            "target_path": ".farna-rules/fixer.md",
+            "kind": "rule",
+            "document_id": "fixer",
+            "display_name": "Fixer",
+            "content": "Fix the root cause.\n",
+            "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9"
+          },
+          {
+            "source_path": ".farna/resources/guidance/bootstrap-core.md",
+            "target_path": "AGENTS.md",
+            "kind": "guidance",
+            "document_id": "agents",
+            "display_name": "AGENTS.md",
+            "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+            "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b"
+          }
+        ]
+      }
+    },
+    {
+      "name": "rules_projection:python:pin-digest",
+      "operation": "pin_digest",
+      "arguments": {
+        "stack_tuple": "python-uv-pytest",
+        "artefact": {
+          "stack_tuple": "python-uv-pytest",
+          "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+          "source_digests": [
+            {
+              "path": ".farna/config.jsonc",
+              "digest": "sha256:609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c"
+            },
+            {
+              "path": ".farna/resources/guidance/architecture.md",
+              "digest": "sha256:b07f43c782f845794f67527cf39dedd0a03f951b62a1995f57a897bc3bc09ae6"
+            },
+            {
+              "path": ".farna/resources/guidance/bootstrap-core.md",
+              "digest": "sha256:3ef8f2805ef432024e9deb5a4fe4b7be87f8bf3b2fc35be8d02bafe8b7fca2b8"
+            },
+            {
+              "path": ".farna/resources/rules/fixer.md",
+              "digest": "sha256:30215ab9d89445a97ad68d27910c0dd9acd1b1fd16b119290410f65a7257c914"
+            }
+          ],
+          "documents": [
+            {
+              "source_path": ".farna/resources/guidance/architecture.md",
+              "target_path": ".farna-guidance/architecture.md",
+              "kind": "guidance",
+              "document_id": "architecture",
+              "display_name": "Architecture",
+              "content": "Architecture guidance.\n",
+              "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972"
+            },
+            {
+              "source_path": ".farna/resources/rules/fixer.md",
+              "target_path": ".farna-rules/fixer.md",
+              "kind": "rule",
+              "document_id": "fixer",
+              "display_name": "Fixer",
+              "content": "Fix the root cause.\n",
+              "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9"
+            },
+            {
+              "source_path": ".farna/resources/guidance/bootstrap-core.md",
+              "target_path": "AGENTS.md",
+              "kind": "guidance",
+              "document_id": "agents",
+              "display_name": "AGENTS.md",
+              "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+              "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b"
+            }
+          ]
+        }
+      },
+      "request": {
+        "operation": "pin_digest",
+        "stack_tuple": "python-uv-pytest",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "response": {
+        "stack_tuple": "python-uv-pytest",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803"
+      }
+    },
+    {
+      "name": "rules_projection:python:drift-in-sync",
+      "operation": "detect_drift",
+      "arguments": {
+        "stack_tuple": "python-uv-pytest",
+        "source": {
+          ".farna/config.jsonc": "{\n  \"schemaVersion\": 1\n}\n",
+          ".farna/resources/rules/fixer.md": "---\nkind: rule\nid: fixer\ndisplayName: Fixer\n---\n\nFix the root cause.\n",
+          ".farna/resources/guidance/bootstrap-core.md": "---\nkind: guidance\nid: bootstrap-core\ndisplayName: Core contract\nload: always\n---\n\nShared repository contract.\n",
+          ".farna/resources/guidance/architecture.md": "---\nkind: guidance\nid: architecture\ndisplayName: Architecture\nload: scoped\n---\n\nArchitecture guidance.\n"
+        },
+        "compiled": {
+          "stack_tuple": "python-uv-pytest",
+          "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+          "source_digests": [
+            {
+              "path": ".farna/config.jsonc",
+              "digest": "sha256:609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c"
+            },
+            {
+              "path": ".farna/resources/guidance/architecture.md",
+              "digest": "sha256:b07f43c782f845794f67527cf39dedd0a03f951b62a1995f57a897bc3bc09ae6"
+            },
+            {
+              "path": ".farna/resources/guidance/bootstrap-core.md",
+              "digest": "sha256:3ef8f2805ef432024e9deb5a4fe4b7be87f8bf3b2fc35be8d02bafe8b7fca2b8"
+            },
+            {
+              "path": ".farna/resources/rules/fixer.md",
+              "digest": "sha256:30215ab9d89445a97ad68d27910c0dd9acd1b1fd16b119290410f65a7257c914"
+            }
+          ],
+          "documents": [
+            {
+              "source_path": ".farna/resources/guidance/architecture.md",
+              "target_path": ".farna-guidance/architecture.md",
+              "kind": "guidance",
+              "document_id": "architecture",
+              "display_name": "Architecture",
+              "content": "Architecture guidance.\n",
+              "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972"
+            },
+            {
+              "source_path": ".farna/resources/rules/fixer.md",
+              "target_path": ".farna-rules/fixer.md",
+              "kind": "rule",
+              "document_id": "fixer",
+              "display_name": "Fixer",
+              "content": "Fix the root cause.\n",
+              "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9"
+            },
+            {
+              "source_path": ".farna/resources/guidance/bootstrap-core.md",
+              "target_path": "AGENTS.md",
+              "kind": "guidance",
+              "document_id": "agents",
+              "display_name": "AGENTS.md",
+              "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+              "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b"
+            }
+          ]
+        },
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "request": {
+        "operation": "detect_drift",
+        "stack_tuple": "python-uv-pytest",
+        "source_paths": [
+          ".farna/config.jsonc",
+          ".farna/resources/guidance/architecture.md",
+          ".farna/resources/guidance/bootstrap-core.md",
+          ".farna/resources/rules/fixer.md"
+        ],
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "response": {
+        "state": "in_sync",
+        "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "detail": "repository rule source and compiled rule artefact are in sync"
+      }
+    },
+    {
+      "name": "rules_projection:python:drift-source-changed",
+      "operation": "detect_drift",
+      "arguments": {
+        "stack_tuple": "python-uv-pytest",
+        "source": {
+          ".farna/config.jsonc": "{\n  \"schemaVersion\": 1\n}\n",
+          ".farna/resources/rules/fixer.md": "---\nkind: rule\nid: fixer\ndisplayName: Fixer\n---\n\nFix the root cause.\n",
+          ".farna/resources/guidance/bootstrap-core.md": "---\nkind: guidance\nid: bootstrap-core\ndisplayName: Core contract\nload: always\n---\n\nShared repository contract.\n",
+          ".farna/resources/guidance/architecture.md": "---\nkind: guidance\nid: architecture\ndisplayName: Architecture\nload: scoped\n---\n\nArchitecture guidance updated.\n"
+        },
+        "compiled": {
+          "stack_tuple": "python-uv-pytest",
+          "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+          "source_digests": [
+            {
+              "path": ".farna/config.jsonc",
+              "digest": "sha256:609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c"
+            },
+            {
+              "path": ".farna/resources/guidance/architecture.md",
+              "digest": "sha256:b07f43c782f845794f67527cf39dedd0a03f951b62a1995f57a897bc3bc09ae6"
+            },
+            {
+              "path": ".farna/resources/guidance/bootstrap-core.md",
+              "digest": "sha256:3ef8f2805ef432024e9deb5a4fe4b7be87f8bf3b2fc35be8d02bafe8b7fca2b8"
+            },
+            {
+              "path": ".farna/resources/rules/fixer.md",
+              "digest": "sha256:30215ab9d89445a97ad68d27910c0dd9acd1b1fd16b119290410f65a7257c914"
+            }
+          ],
+          "documents": [
+            {
+              "source_path": ".farna/resources/guidance/architecture.md",
+              "target_path": ".farna-guidance/architecture.md",
+              "kind": "guidance",
+              "document_id": "architecture",
+              "display_name": "Architecture",
+              "content": "Architecture guidance.\n",
+              "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972"
+            },
+            {
+              "source_path": ".farna/resources/rules/fixer.md",
+              "target_path": ".farna-rules/fixer.md",
+              "kind": "rule",
+              "document_id": "fixer",
+              "display_name": "Fixer",
+              "content": "Fix the root cause.\n",
+              "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9"
+            },
+            {
+              "source_path": ".farna/resources/guidance/bootstrap-core.md",
+              "target_path": "AGENTS.md",
+              "kind": "guidance",
+              "document_id": "agents",
+              "display_name": "AGENTS.md",
+              "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+              "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b"
+            }
+          ]
+        },
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "request": {
+        "operation": "detect_drift",
+        "stack_tuple": "python-uv-pytest",
+        "source_paths": [
+          ".farna/config.jsonc",
+          ".farna/resources/guidance/architecture.md",
+          ".farna/resources/guidance/bootstrap-core.md",
+          ".farna/resources/rules/fixer.md"
+        ],
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "response": {
+        "state": "source_changed",
+        "source_digest": "sha256:dd9d11df7575b7caaf18cff1ccbc3f9b2e5c8f0b25863931297db09792d854e0",
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "detail": "repository rule source changed since the compiled rule artefact was produced"
+      }
+    },
+    {
+      "name": "rules_projection:python:project",
+      "operation": "project_rules",
+      "arguments": {
+        "stack_tuple": "python-uv-pytest",
+        "artefact": {
+          "stack_tuple": "python-uv-pytest",
+          "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+          "source_digests": [
+            {
+              "path": ".farna/config.jsonc",
+              "digest": "sha256:609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c"
+            },
+            {
+              "path": ".farna/resources/guidance/architecture.md",
+              "digest": "sha256:b07f43c782f845794f67527cf39dedd0a03f951b62a1995f57a897bc3bc09ae6"
+            },
+            {
+              "path": ".farna/resources/guidance/bootstrap-core.md",
+              "digest": "sha256:3ef8f2805ef432024e9deb5a4fe4b7be87f8bf3b2fc35be8d02bafe8b7fca2b8"
+            },
+            {
+              "path": ".farna/resources/rules/fixer.md",
+              "digest": "sha256:30215ab9d89445a97ad68d27910c0dd9acd1b1fd16b119290410f65a7257c914"
+            }
+          ],
+          "documents": [
+            {
+              "source_path": ".farna/resources/guidance/architecture.md",
+              "target_path": ".farna-guidance/architecture.md",
+              "kind": "guidance",
+              "document_id": "architecture",
+              "display_name": "Architecture",
+              "content": "Architecture guidance.\n",
+              "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972"
+            },
+            {
+              "source_path": ".farna/resources/rules/fixer.md",
+              "target_path": ".farna-rules/fixer.md",
+              "kind": "rule",
+              "document_id": "fixer",
+              "display_name": "Fixer",
+              "content": "Fix the root cause.\n",
+              "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9"
+            },
+            {
+              "source_path": ".farna/resources/guidance/bootstrap-core.md",
+              "target_path": "AGENTS.md",
+              "kind": "guidance",
+              "document_id": "agents",
+              "display_name": "AGENTS.md",
+              "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+              "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b"
+            }
+          ]
+        }
+      },
+      "request": {
+        "operation": "project_rules",
+        "stack_tuple": "python-uv-pytest",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
+      },
+      "response": {
+        "stack_tuple": "python-uv-pytest",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "provenance_class": "reported",
+        "detection_only": true,
+        "label": "detection-only",
+        "files": [
+          {
+            "path": ".farna-guidance/architecture.md",
+            "content": "Architecture guidance.\n",
+            "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          },
+          {
+            "path": ".farna-rules/fixer.md",
+            "content": "Fix the root cause.\n",
+            "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          },
+          {
+            "path": "AGENTS.md",
+            "content": "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n",
+            "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          }
+        ],
+        "detection_only_outputs": [
+          {
+            "source_kind": "projected_rule_file",
+            "source_name": "projected-rule:sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
+            "output": {
+              "stack_tuple": "python-uv-pytest",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+              "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
+              "provenance_class": "reported"
+            },
+            "summary": "Projected rule file recorded as reported detection-only data.",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          },
+          {
+            "source_kind": "projected_rule_file",
+            "source_name": "projected-rule:sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
+            "output": {
+              "stack_tuple": "python-uv-pytest",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+              "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
+              "provenance_class": "reported"
+            },
+            "summary": "Projected rule file recorded as reported detection-only data.",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          },
+          {
+            "source_kind": "projected_rule_file",
+            "source_name": "projected-rule:sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
+            "output": {
+              "stack_tuple": "python-uv-pytest",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+              "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
+              "provenance_class": "reported"
+            },
+            "summary": "Projected rule file recorded as reported detection-only data.",
+            "author": "python-workspace-rules",
+            "provenance_class": "reported",
+            "detection_only": true,
+            "label": "detection-only"
+          }
+        ]
+      }
+    }
+  ]
+}

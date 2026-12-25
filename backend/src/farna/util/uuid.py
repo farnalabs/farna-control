@@ -14,25 +14,6 @@ import uuid
 from typing import Any
 
 
-def canonical_uuid_text(value: Any) -> str | None:
-    """Return canonical UUID text for a value, preserving unknown text.
-
-    Template and import JSON may spell a UUID uppercase, braced or padded.
-    Non-UUID text is preserved (stripped) so malformed references are reported.
-    """
-    if value is None:
-        return None
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return str(uuid.UUID(text))
-    except (AttributeError, TypeError, ValueError):
-        return text
-
-
 def coerce_uuid(value: Any) -> uuid.UUID | None:
     """Return ``value`` as a ``uuid.UUID`` or ``None`` when it is not a valid UUID.
 
@@ -54,3 +35,25 @@ def coerce_uuid(value: Any) -> uuid.UUID | None:
         return uuid.UUID(value)
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+def canonical_uuid_text(value: Any) -> str | None:
+    """Return the canonical UUID text for *value*; preserve unknown text.
+
+    Template/import JSON can spell a UUID uppercase, braced or padded.
+    Reference guards look rows up by canonical ``str(uuid.UUID)`` so a
+    non-canonical spelling must normalise to the same key or the guard misses a
+    live reference. Non-UUID text is preserved (stripped) so malformed
+    references are still reported rather than silently dropped.
+    """
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return str(uuid.UUID(text))
+    except (AttributeError, TypeError, ValueError):
+        return text
