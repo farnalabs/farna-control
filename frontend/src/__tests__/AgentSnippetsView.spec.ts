@@ -463,4 +463,77 @@ describe('AgentSnippetsView', () => {
     expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_deleted'))
     expect(wrapper.find('[data-testid="snippet-empty"]').exists()).toBe(true)
   })
+
+  it('creates a folder and reloads the library on success', async () => {
+    postMock.mockResolvedValue({ data: FOLDER, error: undefined })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-new-folder-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-folder-name', 'Guides')
+    getMock.mockClear()
+    clickDialogButton('snippet-folder-save')
+    await flushPromises()
+    expect(postMock).toHaveBeenCalledWith('/api/v1/snippet-folders', { body: { name: 'Guides' } })
+    expect(getMock).toHaveBeenCalledWith('/api/v1/snippets', expect.anything())
+  })
+
+  it('surfaces a version save error and keeps the editor open', async () => {
+    postMock.mockResolvedValue({ error: { detail: 'Version rejected' } })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-body', 'changed body')
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('Version rejected')
+    expect(putMock).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a tag save error after updating the snippet fields', async () => {
+    putMock.mockResolvedValue({ error: { detail: 'Tags rejected' } })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('Tags rejected')
+  })
+
+  it('falls back to the saved response when the reloaded list omits the snippet', async () => {
+    let saved = false
+    getMock.mockImplementation((path: string) => path === '/api/v1/snippet-folders'
+      ? Promise.resolve({ data: [], error: undefined })
+      : Promise.resolve({ data: { items: saved ? [] : [SNIPPET], total: saved ? 0 : 1, has_more: false }, error: undefined }))
+    const savedSnippet = { ...SNIPPET, name: 'Renamed guide' }
+    patchMock.mockResolvedValue({ data: savedSnippet, error: undefined })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-name', 'Renamed guide')
+    saved = true
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(patchMock).toHaveBeenCalledWith('/api/v1/snippets/{snippet_id}', expect.objectContaining({
+      body: { name: 'Renamed guide', folder_id: null },
+    }))
+    expect(wrapper.find('[data-testid="snippet-empty"]').exists()).toBe(true)
+  })
+
+  it('ignores a delete confirmation once an external query change clears the selection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { wrapper, router } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-delete-button"]').trigger('click')
+    await flushPromises()
+    getMock.mockImplementation((path: string) => path === '/api/v1/snippet-folders'
+      ? Promise.resolve({ data: [], error: undefined })
+      : Promise.resolve({ data: { items: [], total: 0, has_more: false }, error: undefined }))
+    await router.push({ path: '/agents/snippets', query: { search: 'gone' } })
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    clickDialogButton('snippet-delete-confirm')
+    await flushPromises()
+    expect(deleteMock).not.toHaveBeenCalled()
+  })
 })
