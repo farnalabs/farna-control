@@ -43,6 +43,10 @@ NS_DIAG_TAIL_LINES="${NS_DIAG_TAIL_LINES:-60}"
 NS_RUN_LABEL_KEY="farna-control.run.id"
 
 ns_log() { printf '[%s %s] %s\n' "${NS_LOG_TAG}" "$(date -u +%H:%M:%S)" "$*"; }
+ns_log_inspect_error() {
+  local pid="$1"
+  printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+}
 
 ns_with_timeout() {
   local seconds="$1"
@@ -373,14 +377,15 @@ ns_install_bundle() {
 }
 
 ns_process_command() {
+  local pid="$1"
   local raw=""
   local ps_rc=0
-  raw="$(ps -p "$1" -o command= 2>/dev/null)" || ps_rc=$?
+  raw="$(ps -p "${pid}" -o command= 2>/dev/null)" || ps_rc=$?
   if [[ "${ps_rc}" -ne 0 ]]; then
     if [[ "${ps_rc}" -ne 1 ]]; then
       return 1
     fi
-    if [[ -d "/proc/$1" ]] || kill -0 "$1" 2>/dev/null; then
+    if [[ -d "/proc/${pid}" ]] || kill -0 "${pid}" 2>/dev/null; then
       return 1
     fi
     return 0
@@ -390,9 +395,11 @@ ns_process_command() {
 }
 
 ns_stop_target_status() {
+  local pid="$1"
+  local expected="$2"
   local cmd=""
-  cmd="$(ns_process_command "$1")" || return 2
-  if [[ -n "${cmd}" && "${cmd}" == "$2" ]]; then
+  cmd="$(ns_process_command "${pid}")" || return 2
+  if [[ -n "${cmd}" && "${cmd}" == "${expected}" ]]; then
     return 0
   fi
   return 1
@@ -462,7 +469,7 @@ print("\n".join(pids))
         if [[ "${pid}" =~ ^[0-9]+$ ]]; then
           pids+=("${pid}")
           if ! cmd="$(ns_process_command "${pid}")"; then
-            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            ns_log_inspect_error "${pid}"
             inspect_failed=1
             cmd=""
           fi
@@ -605,7 +612,7 @@ PY
           status=0
           ns_stop_target_status "${pid}" "${expected}" || status=$?
           if [[ "${status}" -eq 2 ]]; then
-            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            ns_log_inspect_error "${pid}"
             inspect_failed=1
             remaining=1
           elif [[ "${status}" -eq 0 ]]; then
@@ -659,7 +666,7 @@ PY
           status=0
           ns_stop_target_status "${pid}" "${expected}" || status=$?
           if [[ "${status}" -eq 2 ]]; then
-            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            ns_log_inspect_error "${pid}"
             inspect_failed=1
           elif [[ "${status}" -eq 0 ]]; then
             kill -TERM "${pid}" 2>/dev/null || true
@@ -675,7 +682,7 @@ PY
           status=0
           ns_stop_target_status "${pid}" "${expected}" || status=$?
           if [[ "${status}" -eq 2 ]]; then
-            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            ns_log_inspect_error "${pid}"
             inspect_failed=1
           elif [[ "${status}" -eq 0 ]]; then
             kill -KILL "${pid}" 2>/dev/null || true
@@ -694,7 +701,7 @@ PY
             status=0
             ns_stop_target_status "${pid}" "${expected}" || status=$?
             if [[ "${status}" -eq 2 ]]; then
-              printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+              ns_log_inspect_error "${pid}"
               inspect_failed=1
               remaining=1
             elif [[ "${status}" -eq 0 ]]; then
