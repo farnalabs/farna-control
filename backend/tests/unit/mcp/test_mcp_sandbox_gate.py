@@ -120,6 +120,9 @@ class _AgentResult:
     def scalars(self) -> _AgentScalars:
         return _AgentScalars(self._rows)
 
+    def scalar_one_or_none(self) -> object | None:
+        return self._rows[0] if self._rows else None
+
 
 class _GraphWriteSession:
     """Minimal session double for ``_replace_pipeline_graph_txn``.
