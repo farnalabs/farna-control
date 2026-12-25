@@ -285,22 +285,11 @@ describe('preset helpers', () => {
   })
 })
 
-describe('presetsImmediate option', () => {
-  it('skips the presets request until loadPresets is called when disabled', async () => {
+describe('presets loading', () => {
+  it('loads the presets catalogue immediately on creation', async () => {
     mockGet.mockClear()
-    let form: ModelBackendForm | undefined
-    const Host = defineComponent({
-      setup() {
-        form = useModelBackendForm(suppliedChoices, { presetsImmediate: false })
-        return () => h('div')
-      },
-    })
-    mount(Host)
-    await flushPromises()
+    await mountForm()
 
-    expect(mockGet).not.toHaveBeenCalled()
-    form!.loadPresets()
-    await flushPromises()
     expect(mockGet).toHaveBeenCalledWith('/api/v1/model-backends/presets')
   })
 })

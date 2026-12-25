@@ -187,6 +187,7 @@ def _backend_row(provider: str, default_params: dict[str, Any]) -> SimpleNamespa
         credentials_ciphertext=b"encrypted",
         default_params=default_params,
         visibility="org",
+        status="active",
         owner_team_id=None,
         tier="native",
         fallback_backend_ids=None,

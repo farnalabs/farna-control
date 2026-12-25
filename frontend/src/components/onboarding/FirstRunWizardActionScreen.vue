@@ -128,7 +128,6 @@ import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
 
 const props = defineProps<{
-  modelBackendConfigured: boolean
   runnerReadiness: components['schemas']['RunnerReadiness'] | null
   dismissing: boolean
   dismissError: string | null

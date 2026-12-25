@@ -12,9 +12,9 @@ HealthReasonCode = Literal[
     "unknown",
 ]
 
+_CREDENTIAL_CODE_PATTERN = re.compile(r"\b(?:401|403)\b")
+
 _CREDENTIAL_MARKERS = (
-    "401",
-    "403",
     "invalid_api_key",
     "invalid api key",
     "incorrect_api_key",
@@ -27,8 +27,9 @@ _CREDENTIAL_MARKERS = (
     "api key is invalid",
 )
 
+_RATE_LIMIT_CODE_PATTERN = re.compile(r"\b429\b")
+
 _RATE_LIMIT_MARKERS = (
-    "429",
     "rate_limit",
     "rate limit",
     "rate-limit",
@@ -72,9 +73,9 @@ def classify_health_failure(
         return "model_not_found"
     if re.search(r"\bmodel\b", text) and "does not exist" in text:
         return "model_not_found"
-    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+    if _RATE_LIMIT_CODE_PATTERN.search(text) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return "rate_limited"
-    if any(marker in text for marker in _CREDENTIAL_MARKERS):
+    if _CREDENTIAL_CODE_PATTERN.search(text) or any(marker in text for marker in _CREDENTIAL_MARKERS):
         return "invalid_credentials"
     if status_code is not None:
         if status_code in (401, 403):

@@ -52,7 +52,6 @@
       <FirstRunWizardActionScreen
         v-else-if="screen === 'action'"
         v-model:spec="spec"
-        :model-backend-configured="modelBackendConfigured"
         :runner-readiness="runnerReadiness"
         :dismissing="store.dismissing"
         :dismiss-error="store.error"
@@ -190,7 +189,6 @@ const headingText = computed(() =>
     : t('components.onboarding.FirstRunWizard.title'),
 )
 
-const modelBackendConfigured = computed(() => store.readiness?.model_backend_configured === true)
 const runnerReadiness = computed(() => store.readiness?.runner_readiness ?? null)
 
 const closeBlocked = computed(

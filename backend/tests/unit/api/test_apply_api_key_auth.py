@@ -178,6 +178,7 @@ class TestApplyApiKeyAuth:
         backend.credentials_ciphertext = b"ciphertext"
         backend.default_params = {"temperature": 0.5}
         backend.visibility = "org"
+        backend.status = "active"
         backend.owner_team_id = None
         backend.tier = "native"
         backend.fallback_backend_ids = None

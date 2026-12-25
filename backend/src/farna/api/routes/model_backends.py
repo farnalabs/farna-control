@@ -787,8 +787,6 @@ def _to_response(
     # read for exactly this reason; a model backend must use the SAME canonical
     # masker so a non-secret value is never returned raw.
     default_params = mask_config_json(default_params)
-    raw_status = getattr(mb, "status", None)
-    status = raw_status if isinstance(raw_status, str) else "active"
     return ModelBackendResponse(
         id=mb.id,
         organisation_id=mb.organisation_id,
@@ -797,7 +795,7 @@ def _to_response(
         provider=mb.provider,
         model_id=mb.model_id,
         has_credentials=bool(mb.credentials_ciphertext),
-        status=status,
+        status=mb.status,
         base_url=response_base_url,
         default_params=default_params,
         visibility=mb.visibility,

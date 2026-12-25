@@ -20,6 +20,15 @@ from farna.model_backends.health import classify_health_failure
         ("Health check timed out", "timeout"),
         ("All connection attempts failed", "unreachable"),
         ("Connection refused", "unreachable"),
+        (
+            "This model's maximum context length is 8192 tokens. You requested 4032 tokens.",
+            "unknown",
+        ),
+        ("This model's maximum context length is 205401 tokens.", "unknown"),
+        ("4290 tokens exceeds the model limit", "unknown"),
+        ("Invalid payload (request id req_abc401)", "unknown"),
+        ("HTTP 401 Unauthorized", "invalid_credentials"),
+        ("status 429: slow down", "rate_limited"),
         ("boom", "unknown"),
     ],
     ids=[
@@ -35,6 +44,12 @@ from farna.model_backends.health import classify_health_failure
         "timed-out",
         "all-connections-failed",
         "connection-refused",
+        "context-length-4032-tokens",
+        "context-length-205401-tokens",
+        "rate-limit-4290-tokens",
+        "request-id-contains-401",
+        "http-401-unauthorized",
+        "status-429-detail",
         "unknown-detail",
     ],
 )
@@ -60,6 +75,13 @@ def test_classify_health_failure_prefers_structured_status_code() -> None:
     assert classify_health_failure("The /models endpoint does not exist", status_code=404) == "unreachable"
     assert classify_health_failure("GET /v1/models does not exist", status_code=404) == "unreachable"
     assert classify_health_failure("Configured model 'x' was not found in the provider's model list", status_code=404) == "model_not_found"
+
+
+def test_classify_health_failure_keeps_numeric_token_counts_out_of_classification() -> None:
+    detail = "This model's maximum context length is 8192 tokens. You requested 4032 tokens."
+    assert classify_health_failure(detail, status_code=400) == "unknown"
+    assert classify_health_failure(detail, status_code=401) == "invalid_credentials"
+    assert classify_health_failure("4290 tokens exceeds the model limit", status_code=429) == "rate_limited"
 
 
 def test_classify_health_failure_prefers_transport_error_kind() -> None:

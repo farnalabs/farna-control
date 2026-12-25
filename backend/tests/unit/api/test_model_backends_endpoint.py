@@ -52,6 +52,7 @@ def _make_backend(credentials_ciphertext: bytes = b"encrypted", tier: str = "nat
     mb.credentials_ciphertext = credentials_ciphertext
     mb.default_params = {}
     mb.visibility = "org"
+    mb.status = "active"
     mb.owner_team_id = None
     mb.tier = tier
     mb.fallback_backend_ids = None

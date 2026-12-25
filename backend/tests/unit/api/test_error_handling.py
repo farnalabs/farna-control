@@ -1111,6 +1111,7 @@ def test_model_backend_create_persists_health_check_on_save(client: TestClient) 
     )
     mb.created_at = now
     mb.updated_at = now
+    mb.status = "active"
     mb.last_health_check_at = None
     mb.last_health_check_error = None
 
@@ -1193,6 +1194,7 @@ def test_model_backend_update_persists_health_check_on_key_rotation(client: Test
     )
     mb.created_at = now
     mb.updated_at = now
+    mb.status = "active"
     mb.last_health_check_at = None
     mb.last_health_check_error = None
 

@@ -60,10 +60,6 @@ export interface ModelBackendPresetListResponse {
   base_url_providers: string[]
 }
 
-export interface ModelBackendFormOptions {
-  presetsImmediate?: boolean
-}
-
 export function providerChoicesFromPresets(presets: ModelBackendPreset[]): ProviderOption[] {
   const seen = new Set<string>()
   const choices: ProviderOption[] = []
@@ -193,7 +189,6 @@ function emptyForm(): ModelBackendFormState {
  */
 export function useModelBackendForm(
   providerChoices: MaybeRefOrGetter<ProviderOption[]>,
-  options: ModelBackendFormOptions = {},
 ): ModelBackendForm {
   const { t, te } = useI18n()
 
@@ -201,7 +196,6 @@ export function useModelBackendForm(
     () => api.GET('/api/v1/model-backends/presets'),
     {
       initialValue: { items: [], base_url_providers: [] } as ModelBackendPresetListResponse,
-      immediate: options.presetsImmediate !== false,
     },
   )
 

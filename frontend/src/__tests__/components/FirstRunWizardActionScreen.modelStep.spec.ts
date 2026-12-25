@@ -52,7 +52,6 @@ const existingBackend = {
 function mountScreen(over: Record<string, unknown> = {}) {
   return mount(FirstRunWizardActionScreen, {
     props: {
-      modelBackendConfigured: false,
       runnerReadiness: { state: 'ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
       dismissing: false,
       dismissError: null,
@@ -135,7 +134,7 @@ describe('FirstRunWizardActionScreen model step seam', () => {
       }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     expect(wrapper.find('[data-testid="first-run-wizard-model-step"]').exists()).toBe(true)
