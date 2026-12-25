@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from farna.core.agent_resolution import load_agent_versions
 from farna.core.composite_engine.expander import (
     ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
     ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD,
@@ -710,6 +709,8 @@ async def _load_pinned_agent_versions(
     version_ids: set[uuid.UUID],
     organisation_id: uuid.UUID | None,
 ) -> dict[uuid.UUID, AgentVersion]:
+    from farna.core.agent_resolution import load_agent_versions
+
     return await load_agent_versions(session, organisation_id, version_ids)
 
 
