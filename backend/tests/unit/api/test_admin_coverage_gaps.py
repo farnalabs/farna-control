@@ -495,6 +495,25 @@ def test_regenerate_api_key_success(api: tuple[TestClient, AsyncMock], monkeypat
     assert data["lookup_prefix"] == "abcdef12"
 
 
+def test_regenerate_api_key_audits_secret_use_grant(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = api
+    key = MagicMock()
+    key.id = uuid.uuid4()
+    key.scope = "org"
+    monkeypatch.setattr("farna.auth.api_key.create_api_key", AsyncMock(return_value=(key, "mk_abcdef1234567890")))
+    audit = AsyncMock(return_value=None)
+    monkeypatch.setattr(admin, "append_audit_event_isolated", audit)
+    resp = client.post("/api/v1/admin/org/regenerate-api-key")
+    assert resp.status_code == 200
+    audit.assert_awaited_once()
+    kwargs = audit.await_args.kwargs
+    assert kwargs["event_type"] == "api_key_created"
+    assert kwargs["resource_id"] == key.id
+    assert kwargs["payload"]["role"] == "operator"
+    assert kwargs["payload"]["secret_use_granted"] is True
+    assert kwargs["payload"]["lookup_prefix"] == "mk_abcdef12****"
+
+
 @pytest.mark.parametrize(("exc", "expected"), _DB_ERROR_PARAMS)
 def test_regenerate_api_key_error_mapping(
     api: tuple[TestClient, AsyncMock],

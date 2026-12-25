@@ -2333,6 +2333,13 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
+    from farna.core.run_teardown import revoke_run_credentials_in_session
+
+    await revoke_run_credentials_in_session(
+        session,
+        run_id=run_id,
+        org_id=principal.organisation_id,
+    )
     if not was_paused:
         await finalize_cancelled_run(session, run_id=run_id, org_id=principal.organisation_id)
 
