@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "64b6bb74cf4e5e1587de353bf44f05fe02bef345",
   "batch_head_sha": "d69c80b87dcbc02f83bbefd2ad8109a1a4583bc8",
   "batch_id": "1798164866-f55f46c8",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-25T02:14:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "ce1eeed9-4f02-45cd-ad89-a15628f51d3a",
   "created_at": "2026-12-25T02:14:26Z",
-  "dispatched_at": "2026-12-25T02:20:40Z",
+  "dispatched_at": "2026-12-25T02:50:55Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -138,57 +137,6 @@
       "title": "fix(FAR-3494): align the native runner matrix with the two-worker default and portable timeout"
     }
   ],
-  "failed_at": "2026-12-25T02:40:34Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159846813074,
-      "name": "Validation: bdd (full suite)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159846813191,
-      "name": "Validation: tier1b testcontainers (light)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159847039806,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159854957724,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159846813074,
-        "name": "Validation: bdd (full suite)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159846813191,
-        "name": "Validation: tier1b testcontainers (light)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159847039806,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159854957724,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51708535247
-  },
   "included": [
     {
       "head_ref": "dist/far-3387-workspace-rules-surface",
@@ -240,8 +188,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51708535247
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -273,43 +223,8 @@
     }
   ],
   "repair_commit": "d69c80b87dcbc02f83bbefd2ad8109a1a4583bc8",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: bdd (full suite)"
-        ],
-        "key": "job:Validation: bdd (full suite)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "job:Validation: tier1b testcontainers (light)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 6/6)",
-      "job:Validation: bdd (full suite)",
-      "job:Validation: tier1b testcontainers (light)"
-    ],
-    "run_id": 51708535247
-  },
-  "run_id": 51708535247,
-  "updated_at": "2026-12-25T02:50:52Z",
-  "validation_conclusion": "failure",
+  "run_id": 51712383005,
+  "updated_at": "2026-12-25T02:51:26Z",
   "validation_pr_number": 4757,
   "version": 1
 }
