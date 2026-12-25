@@ -320,6 +320,22 @@ async def test_snippet_kind_check_rejects_unknown_value(db: AsyncEngine) -> None
             await conn.execute(Base.metadata.tables["snippets"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="Bad", slug="bad", kind="tooling"))
 
 
+@pytest.mark.parametrize(
+    ("table_name", "row"),
+    [
+        ("snippet_folders", {"name": ""}),
+        ("snippets", {"name": "", "slug": "empty-name", "kind": "role"}),
+        ("tags", {"name": ""}),
+    ],
+)
+async def test_empty_name_is_rejected_by_check_constraint(db: AsyncEngine, table_name: str, row: dict[str, object]) -> None:
+    async with db.begin() as conn:
+        org_id, _account_id = await _seed_org_and_account(conn)
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(Base.metadata.tables[table_name].insert().values(id=uuid.uuid4(), organisation_id=org_id, **row))
+
+
 async def test_snippet_version_number_is_unique_per_snippet(db: AsyncEngine) -> None:
     async with db.begin() as conn:
         org_id, _account_id = await _seed_org_and_account(conn)
