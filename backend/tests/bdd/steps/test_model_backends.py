@@ -389,6 +389,7 @@ def _model_backend_row(
         default_params={},
         visibility="org",
         tier="native",
+        status="active",
         account_id=_CRUD_USER_ID,
         fallback_backend_ids=fallback_backend_ids,
     )
@@ -479,6 +480,8 @@ def _drive_model_backend_crud(
                 row.created_at = now
             if row.updated_at is None:
                 row.updated_at = now
+            if row.status is None:
+                row.status = "active"
 
     mock_session.add = MagicMock(side_effect=added.append)
     mock_session.flush = AsyncMock(side_effect=_flush_added_rows)
@@ -972,6 +975,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
         default_params={},
         visibility="org",
         tier="native",
+        status="active",
         account_id=_HC_USER_ID,
     )
     mb.created_at = now

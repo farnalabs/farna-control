@@ -37,6 +37,7 @@ def _make_mock_backend(name: str = "backend", provider: str = "openai", model_id
     b.visibility = "org"
     b.owner_team_id = None
     b.tier = "native"
+    b.status = "active"
     b.fallback_backend_ids = None
     b.account_id = USER_ID
     b.created_at = datetime.now(UTC)
