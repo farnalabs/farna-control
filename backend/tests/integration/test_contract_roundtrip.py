@@ -3124,6 +3124,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "catalogue_source": {
             "identifier": "persona-pull-request-reviewer",
             "version": "1.0.0",
@@ -3162,6 +3163,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "catalogue_source": {
                 "identifier": "persona-specification-implementer",
                 "version": "1.0.0",
@@ -3607,6 +3609,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "created_by": "contract-roundtrip",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
@@ -3751,6 +3754,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "created_by": "00000000-0000-0000-0000-000000000002",
                 "created_at": "2026-01-02T03:04:05Z",
                 "updated_at": "2026-01-02T03:04:05Z",
+                "diverged_from_source": False,
             }
         ],
         "total": 1,
