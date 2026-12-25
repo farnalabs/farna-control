@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "6db243d191f216125ea51357520e43f5d18830b8",
-  "batch_head_sha": "f073f15709789f6a9d73c196e1fcd4a4c7cac06f",
+  "batch_head_sha": "9a13cb8a98143855b39712bddb87116617ba8a0b",
   "batch_id": "1798185688-62cd5de7",
   "branch": "batch/1798185688-62cd5de7",
   "checkpointed_at": "2026-12-25T08:01:45Z",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "c1bf35e5-a177-44ed-92e6-8cedd4fc2414",
   "created_at": "2026-12-25T08:01:28Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-25T08:06:34Z",
   "excluded": [
     {
       "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
@@ -153,13 +153,7 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3517-agent-resolver",
       "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
@@ -173,8 +167,14 @@
       "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-25T08:05:46Z",
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51752485216,
+  "updated_at": "2026-12-25T08:07:05Z",
+  "validation_pr_number": 4765,
   "version": 1
 }
