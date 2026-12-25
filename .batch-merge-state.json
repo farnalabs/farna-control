@@ -104,6 +104,137 @@
       "title": "feat(FAR-3520): harness, model and runner capability validation"
     }
   ],
+  "failed_at": "2026-12-25T14:08:56Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160125217361,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125217566,
+      "name": "Validation: bdd (full suite)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438642,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438649,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438653,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438670,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438686,
+      "name": "Validation: integration shard 4/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438697,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438710,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438755,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438782,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160125438808,
+      "name": "Validation: backend unit (shard 3/6)"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160125217361,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125217566,
+        "name": "Validation: bdd (full suite)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438642,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438649,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438653,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438670,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438686,
+        "name": "Validation: integration shard 4/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438697,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438710,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438755,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438782,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160125438808,
+        "name": "Validation: backend unit (shard 3/6)"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51795110091
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -214,7 +345,7 @@
     "batch_size": 10,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51786495483
   ],
@@ -349,7 +480,8 @@
   ],
   "repair_commit": "ea35fb31fb9b4040a3efe824df4a0054961e5988",
   "run_id": 51795110091,
-  "updated_at": "2026-12-25T13:51:17Z",
+  "updated_at": "2026-12-25T14:08:56Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
 }
