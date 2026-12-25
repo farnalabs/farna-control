@@ -26,9 +26,12 @@ _ADD_FILE_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_files ADD CONSTRAIN
 _ADD_FILE_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_files ADD CONSTRAINT ck_agent_version_files_mode_payload CHECK (coalesce(mode, 'include') = 'remove' OR (content IS NOT NULL AND sha256 IS NOT NULL AND length(sha256) = 64)) NOT VALID"
 _ADD_MCP_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_mcp_servers ADD CONSTRAINT ck_agent_version_mcp_servers_mode CHECK (mode IS NULL OR mode IN ('include', 'override', 'repin', 'remove')) NOT VALID"
 _ADD_SECRET_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_secret_refs ADD CONSTRAINT ck_agent_version_secret_refs_mode CHECK (mode IS NULL OR mode IN ('include', 'override', 'remove')) NOT VALID"
-_ADD_SECRET_PAYLOAD_CHECK_SQL = (
-    "ALTER TABLE public.agent_version_secret_refs ADD CONSTRAINT ck_agent_version_secret_refs_mode_payload CHECK (coalesce(mode, 'include') = 'remove' OR (secret_key IS NOT NULL AND substr(secret_key, 1, 11) = 'secretref://' AND length(secret_key) > 11 AND secret_key NOT LIKE '% %')) NOT VALID"
-)
+_ADD_SECRET_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_secret_refs ADD CONSTRAINT ck_agent_version_secret_refs_mode_payload CHECK (coalesce(mode, 'include') = 'remove' OR (secret_key IS NOT NULL AND substr(secret_key, 1, length('secretref://')) = 'secretref://' AND length(secret_key) > length('secretref://') AND secret_key NOT LIKE '% %')) NOT VALID"
+_VALIDATE_FILE_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_files VALIDATE CONSTRAINT ck_agent_version_files_mode"
+_VALIDATE_FILE_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_files VALIDATE CONSTRAINT ck_agent_version_files_mode_payload"
+_VALIDATE_MCP_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_mcp_servers VALIDATE CONSTRAINT ck_agent_version_mcp_servers_mode"
+_VALIDATE_SECRET_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_secret_refs VALIDATE CONSTRAINT ck_agent_version_secret_refs_mode"
+_VALIDATE_SECRET_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_secret_refs VALIDATE CONSTRAINT ck_agent_version_secret_refs_mode_payload"
 
 
 def upgrade() -> None:
@@ -52,6 +55,11 @@ def upgrade() -> None:
     op.execute(_ADD_MCP_MODE_CHECK_SQL)  # migration-gate: additive-sql
     op.execute(_ADD_SECRET_MODE_CHECK_SQL)  # migration-gate: additive-sql
     op.execute(_ADD_SECRET_PAYLOAD_CHECK_SQL)  # migration-gate: additive-sql
+    op.execute(_VALIDATE_FILE_MODE_CHECK_SQL)  # migration-gate: additive-sql
+    op.execute(_VALIDATE_FILE_PAYLOAD_CHECK_SQL)  # migration-gate: additive-sql
+    op.execute(_VALIDATE_MCP_MODE_CHECK_SQL)  # migration-gate: additive-sql
+    op.execute(_VALIDATE_SECRET_MODE_CHECK_SQL)  # migration-gate: additive-sql
+    op.execute(_VALIDATE_SECRET_PAYLOAD_CHECK_SQL)  # migration-gate: additive-sql
 
 
 def downgrade() -> None:
