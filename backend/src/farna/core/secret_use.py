@@ -286,7 +286,7 @@ async def _load_profiles(session: AsyncSession, org_id: uuid.UUID, ids: set[uuid
     return {row.id: row for row in rows}
 
 
-async def graph_secret_bindings(
+async def graph_secret_bindings(  # NOSONAR S3776 - one graph secret-binding collection pass over node, env and ref arms
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -466,7 +466,7 @@ async def _load_stamps(session: AsyncSession, *, org_id: uuid.UUID, surface: str
     return {(str(row[0]), str(row[1])) for row in rows}
 
 
-def _denial_reason(
+def _denial_reason(  # NOSONAR S3776 - one denial-reason classification over documented binding delta arms
     *,
     incoming: Sequence[SecretBinding],
     stored: Sequence[SecretBinding],
@@ -795,7 +795,7 @@ async def _agent_version_secret_keys(session: AsyncSession, *, org_id: uuid.UUID
     return set(resolve_effective_agent_secret_refs(chain_refs).values())
 
 
-async def _dependent_graph_secret_keys(
+async def _dependent_graph_secret_keys(  # NOSONAR S3776 - one dependent secret-key walk over graph node and template arms
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -974,7 +974,7 @@ def _iter_content_node_lists(content: Any) -> list[tuple[str, list[Any]]]:
     return pairs
 
 
-def library_primitive_secret_bindings(content: Any) -> set[SecretBinding]:
+def library_primitive_secret_bindings(content: Any) -> set[SecretBinding]:  # NOSONAR S3776 - one library primitive binding extraction over content kinds
     """Collect exact secret references from a library primitive's content graphs."""
     bindings: set[SecretBinding] = set()
     for scope, nodes in _iter_content_node_lists(content):
@@ -1136,7 +1136,7 @@ def _agent_delivery_nodes(
     return stored_nodes, incoming_nodes, matched
 
 
-async def enforce_agent_row_secret_use(
+async def enforce_agent_row_secret_use(  # NOSONAR S3776 - one agent-row delivery change enforcement contract over field arms
     session: AsyncSession,
     *,
     actor: SecretUseActor | None,

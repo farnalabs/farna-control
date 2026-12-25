@@ -31,6 +31,7 @@ branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
+_EMPTY_JSONB_SQL = "'[]'::jsonb"
 _TABLE = "snapshot_agent_pins"
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
@@ -86,10 +87,10 @@ def _create_snapshot_agent_pins() -> None:
         sa.Column("resolved_digest", sa.String(length=64), nullable=False),
         sa.Column("bundle_digest", sa.String(length=64), nullable=False),
         sa.Column("bootstrap_version_requirement", sa.String(length=100), nullable=True),
-        sa.Column("capabilities_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'[]'::jsonb"), nullable=False),
-        sa.Column("snippet_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'[]'::jsonb"), nullable=False),
-        sa.Column("file_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'[]'::jsonb"), nullable=False),
-        sa.Column("mcp_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'[]'::jsonb"), nullable=False),
+        sa.Column("capabilities_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text(_EMPTY_JSONB_SQL), nullable=False),
+        sa.Column("snippet_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text(_EMPTY_JSONB_SQL), nullable=False),
+        sa.Column("file_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text(_EMPTY_JSONB_SQL), nullable=False),
+        sa.Column("mcp_pins_json", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text(_EMPTY_JSONB_SQL), nullable=False),
         sa.Column("node_addendum_hash", sa.String(length=64), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_snapshot_agent_pins"),
         sa.ForeignKeyConstraint(

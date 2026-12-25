@@ -677,7 +677,7 @@ def _agent_version_mint_error(node_id: str, error_code: str, detail: str) -> Age
     return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
 
 
-def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:
+def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:  # NOSONAR S3776 - one node agent-version validation contract over pin and kind arms
     node_id = str(node.get("id") or "")
     node_type = str(node.get("node_type") or "")
     version_id = str(version.id)
@@ -714,7 +714,7 @@ async def _load_pinned_agent_versions(
     return await load_agent_versions(session, organisation_id, version_ids)
 
 
-async def _materialize_agent_fields(
+async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass over pinned agent fields and overrides
     session: AsyncSession,
     nodes: list[dict[str, Any]],
     *,

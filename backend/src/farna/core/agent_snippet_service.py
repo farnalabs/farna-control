@@ -28,6 +28,8 @@ from farna.db.crud.snippet_folder import (
 from farna.db.crud.tag import create_tag, delete_tag, set_snippet_tags
 from farna.db.models.snippet import Snippet, SnippetFolder, SnippetVersion, Tag
 
+_SNIPPET_NOT_FOUND = "Snippet not found"
+
 
 def _validated_slug(slug: str) -> str:
     try:
@@ -203,7 +205,7 @@ async def get_snippet_or_404(session: AsyncSession, snippet_id: uuid.UUID, *, or
     """Load a live snippet or raise the domain not-found error."""
     snippet = await get_snippet(session, snippet_id, org_id=org_id)
     if snippet is None:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     return snippet
 
 
@@ -220,7 +222,7 @@ async def update_snippet_service(
         await _validate_folder(session, updates["folder_id"], org_id=org_id)
     updated = await update_snippet(session, snippet.id, updates, org_id=org_id)
     if updated is None:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     await _audit(
         session,
         org_id=org_id,
@@ -243,7 +245,7 @@ async def delete_snippet_service(
     """Delete a snippet when unreferenced and audit the deletion."""
     deleted = await delete_snippet(session, snippet.id, org_id=org_id)
     if not deleted:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     await _audit(
         session,
         org_id=org_id,

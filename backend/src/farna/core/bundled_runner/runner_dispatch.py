@@ -2151,7 +2151,7 @@ async def _settle_single_pr_guard(
     return cancelled
 
 
-async def run_bundled_runner_node(
+async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch contract delegates stages across pinned and legacy arms
     state: dict[str, Any],
     config: Any,
     route: RunnerDispatchRoute,

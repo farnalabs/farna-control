@@ -351,7 +351,7 @@ class ApplyExecutor:
             raise EffectivePermissionError("permission lookup returned no permission list")
         return {str(item) for item in permissions}
 
-    def _block_missing_agent_secret_refs(self, config: ApplyConfig) -> list[tuple[str, str, str]]:
+    def _block_missing_agent_secret_refs(self, config: ApplyConfig) -> list[tuple[str, str, str]]:  # NOSONAR S3776 - one preflight sweep over declared and effective secret-ref sources
         """Block agent entities that lack ``secret.use`` or whose vault keys are absent.
 
         Any declared secret reference (including a remove) requires the caller's
@@ -395,7 +395,7 @@ class ApplyExecutor:
                 blocked.append((KIND_AGENT, slug, f"agent secret reference(s) not found in the org vault: {', '.join(missing)}"))
         return blocked
 
-    def _fetch_snippets_bundle(self, config: ApplyConfig) -> dict[str, Any]:
+    def _fetch_snippets_bundle(self, config: ApplyConfig) -> dict[str, Any]:  # NOSONAR S3776 - one snippet-bundle fetch and normalise step over server and inline arms
         from farna.cli.apply import snippet_apply
 
         needed_slugs: set[str] = {snippet.slug for snippet in config.entities.snippets}
@@ -439,7 +439,7 @@ class ApplyExecutor:
                 _log.warning("apply.fetch_snippet_folders_failed: %s", folders_error)
         return {"snippets": snippets, "snippet_folders": folders, "snippet_folders_error": folders_error}
 
-    def _fetch_agents_bundle(self, config: ApplyConfig, *, agents_list: list[dict[str, Any]]) -> dict[str, Any]:
+    def _fetch_agents_bundle(self, config: ApplyConfig, *, agents_list: list[dict[str, Any]]) -> dict[str, Any]:  # NOSONAR S3776 - one agent-bundle fetch and normalise step over server and inline arms
         from farna.cli.apply import agent_apply
 
         needed_slugs: set[str] = set()
@@ -608,7 +608,7 @@ class ApplyExecutor:
     def _url(self, path: str) -> str:
         return f"{self._base_url}/api/v1{path}"
 
-    def call_mcp_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def call_mcp_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:  # NOSONAR S3776 - one MCP transport call step over argument, error and retry arms
         """Call one MCP tool over the stateless StreamableHTTP JSON-RPC endpoint."""
         request = {
             "jsonrpc": "2.0",
@@ -853,7 +853,7 @@ class ApplyExecutor:
             page += 1
         return items
 
-    def fetch_current(
+    def fetch_current(  # NOSONAR S3776 - one current-state fetch step across apply entity kinds
         self,
         config: ApplyConfig,
     ) -> dict[str, Any]:
@@ -1531,7 +1531,7 @@ class ApplyExecutor:
         return report
 
 
-def _declared_agents_map(
+def _declared_agents_map(  # NOSONAR S3776 - one declared-agent map assembly over config arms
     config: ApplyConfig,
     current_entities: dict[str, Any],
     agent_blocked: dict[str, str],

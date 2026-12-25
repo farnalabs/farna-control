@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import OrgScoped
 
+_GRANT_LIVE_PREDICATE = "revoked_at IS NULL"
 AGENT_BUNDLE_GRANT_AUDIENCE = "agent-bundle-fetch"
 AGENT_BUNDLE_GRANT_REVOCATION_REASONS: tuple[str, ...] = (
     "node_completed",
@@ -68,15 +69,15 @@ class AgentBundleGrant(OrgScoped):
             "node_id",
             "attempt_id",
             unique=True,
-            postgresql_where=text("revoked_at IS NULL"),
-            sqlite_where=text("revoked_at IS NULL"),
+            postgresql_where=text(_GRANT_LIVE_PREDICATE),
+            sqlite_where=text(_GRANT_LIVE_PREDICATE),
         ),
         Index(
             "ix_agent_bundle_grants_live_run",
             "organisation_id",
             "run_id",
-            postgresql_where=text("revoked_at IS NULL"),
-            sqlite_where=text("revoked_at IS NULL"),
+            postgresql_where=text(_GRANT_LIVE_PREDICATE),
+            sqlite_where=text(_GRANT_LIVE_PREDICATE),
         ),
         Index("ix_agent_bundle_grants_node", "organisation_id", "run_id", "node_id"),
     )

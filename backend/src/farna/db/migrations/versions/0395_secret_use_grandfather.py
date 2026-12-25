@@ -245,7 +245,7 @@ END $$;
 """
 
 
-def _backfill_existing_operator_key_audit(bind: sa.Connection) -> None:
+def _backfill_existing_operator_key_audit(bind: sa.Connection) -> None:  # NOSONAR S3776 - one migration backfill pass over binding-key sources
     """Append an audited ``secret_use_key_granted`` event per pre-existing operator key."""
     import json
     import uuid

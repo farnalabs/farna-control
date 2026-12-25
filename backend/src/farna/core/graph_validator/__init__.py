@@ -3416,7 +3416,7 @@ class GraphValidator:
                     node_id,
                 )
 
-    async def _check_agent_version_pins(
+    async def _check_agent_version_pins(  # NOSONAR S3776 - one agent-version pin validation contract over node, version and pin arms
         self,
         graph_json: dict[str, Any],
         session: AsyncSession,

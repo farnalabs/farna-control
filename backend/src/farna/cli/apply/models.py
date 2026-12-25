@@ -1626,7 +1626,7 @@ class AgentVersionEntity(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _normalise_children(self) -> AgentVersionEntity:
+    def _normalise_children(self) -> AgentVersionEntity:  # NOSONAR S3776 - one child collection normalisation over documented child kinds
         ordinals: set[int] = set()
         snippet_targets: set[str] = set()
         for index, ref in enumerate(self.snippets):

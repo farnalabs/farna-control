@@ -90,6 +90,8 @@ _CODE_ENVIRONMENT_PROFILES_LIST_PROFILES = "environment_profiles.list_profiles"
 _CODE_ENVIRONMENT_PROFILES_GET_PROFILE = "environment_profiles.get_profile"
 _CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE = "environment_profiles.delete_profile"
 _CODE_ENVIRONMENT_PROFILES_RESTORE_PROFILE = "environment_profiles.restore_profile"
+_PROFILE_CREATE_PERMISSION = "environment_profile.create"
+_PIPELINE_NODE_REF_PREFIX = "pipeline_node:"
 
 
 _log = logging.getLogger(__name__)
@@ -308,7 +310,7 @@ async def list_profiles(
 async def create_profile(
     req: ProfileCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("environment_profile.create"),
+    principal: TenantPrincipal = require_permission(_PROFILE_CREATE_PERMISSION),
 ) -> ProfileResponse:
     try:
         async with session.begin():
@@ -337,7 +339,7 @@ async def create_profile(
                     session,
                     actor=actor_from_principal(principal),
                     surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
-                    operation="environment_profile.create",
+                    operation=_PROFILE_CREATE_PERMISSION,
                     resource_type="environment_profile",
                     resource_id=None,
                     incoming=incoming_bindings,
@@ -531,7 +533,7 @@ async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one d
         referenced_pipeline_ids: set[uuid.UUID] = set()
         referenced_snapshot_ids: set[uuid.UUID] = set()
         for ref in profile_references:
-            if ref.startswith("pipeline_node:"):
+            if ref.startswith(_PIPELINE_NODE_REF_PREFIX):
                 referenced_pipeline_ids.add(uuid.UUID(ref.split(":")[1]))
             elif ref.startswith(("snapshot:", "snapshot_node:", "snapshot_pin:")):
                 referenced_snapshot_ids.add(uuid.UUID(ref.split(":")[1]))
@@ -571,9 +573,9 @@ async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one d
         if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
             stranded.append(str(getattr(row, "id", "pipeline")))
     for ref in profile_references:
-        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
+        if ref.startswith((_PIPELINE_NODE_REF_PREFIX, "snapshot:", "snapshot_node:", "snapshot_pin:")):
             parts = ref.split(":")
-            owner = pipeline_owner_by_id.get(parts[1]) if ref.startswith("pipeline_node:") else pipeline_owner_by_id.get(snapshot_pipeline_by_id.get(parts[1], ""))
+            owner = pipeline_owner_by_id.get(parts[1]) if ref.startswith(_PIPELINE_NODE_REF_PREFIX) else pipeline_owner_by_id.get(snapshot_pipeline_by_id.get(parts[1], ""))
             if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
                 stranded.append(ref)
         elif ref.startswith("composite_template:"):
@@ -882,7 +884,7 @@ async def delete_profile(
 async def restore_profile(
     profile_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("environment_profile.create"),
+    principal: TenantPrincipal = require_permission(_PROFILE_CREATE_PERMISSION),
 ) -> ProfileResponse:
     try:
         async with session.begin():

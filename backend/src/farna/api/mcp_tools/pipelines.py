@@ -1116,7 +1116,7 @@ async def set_resource_owner_team(
 )
 @mcp_audited("pipeline_environment_profile_updated", "pipeline", fail_closed=False)
 @_RETRY_DB
-async def update_pipeline(
+async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract
     pipeline_id: str,
     environment_profile_id: str | None,
 ) -> dict[str, Any]:

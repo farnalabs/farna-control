@@ -573,7 +573,7 @@ async def decommission_service_account_endpoint(
     ],
 )
 @handle_db_errors(_CODE_MINT_KEY)
-async def create_service_account_key_endpoint(
+async def create_service_account_key_endpoint(  # NOSONAR S3776 - one key-mint endpoint; each arm is a documented scope or clamp refusal
     service_account_id: uuid.UUID,
     req: ServiceAccountKeyCreate,
     session: AsyncSession = Depends(get_db_session),

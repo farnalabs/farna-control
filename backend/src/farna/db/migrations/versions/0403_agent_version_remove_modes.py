@@ -22,6 +22,7 @@ down_revision: str | None = "0394_agent_bundle_grants"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
+_DEFAULT_MODE_SQL = "'include'"
 _ADD_FILE_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_files ADD CONSTRAINT ck_agent_version_files_mode CHECK (mode IS NULL OR mode IN ('include', 'override', 'remove')) NOT VALID"
 _ADD_FILE_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_files ADD CONSTRAINT ck_agent_version_files_mode_payload CHECK (coalesce(mode, 'include') = 'remove' OR (content IS NOT NULL AND sha256 IS NOT NULL AND length(sha256) = 64)) NOT VALID"
 _ADD_MCP_MODE_CHECK_SQL = "ALTER TABLE public.agent_version_mcp_servers ADD CONSTRAINT ck_agent_version_mcp_servers_mode CHECK (mode IS NULL OR mode IN ('include', 'override', 'repin', 'remove')) NOT VALID"
@@ -37,15 +38,15 @@ _VALIDATE_SECRET_PAYLOAD_CHECK_SQL = "ALTER TABLE public.agent_version_secret_re
 def upgrade() -> None:
     op.add_column(
         "agent_version_files",
-        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text("'include'")),
+        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text(_DEFAULT_MODE_SQL)),
     )
     op.add_column(
         "agent_version_mcp_servers",
-        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text("'include'")),
+        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text(_DEFAULT_MODE_SQL)),
     )
     op.add_column(
         "agent_version_secret_refs",
-        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text("'include'")),
+        sa.Column("mode", sa.String(length=20), nullable=True, server_default=sa.text(_DEFAULT_MODE_SQL)),
     )
     op.execute("ALTER TABLE public.agent_version_files ALTER COLUMN content DROP NOT NULL")  # migration-gate: additive-sql
     op.execute("ALTER TABLE public.agent_version_files ALTER COLUMN sha256 DROP NOT NULL")  # migration-gate: additive-sql

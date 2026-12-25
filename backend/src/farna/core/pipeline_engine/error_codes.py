@@ -182,6 +182,11 @@ _CODE_CONNECTOR_AIR_GAP_REFUSED = "connector.air_gap_refused"
 # the class name is what the executor publishes, so it needs this alias.
 _CODE_MODEL_AIR_GAP_REFUSED = "model.air_gap_refused"
 _CODE_SCOPE_VIOLATION = "scope.violation"
+_CODE_BOOTSTRAP_CONTROL_URL_MISSING = "bootstrap.control_url_missing"
+_CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED = "bootstrap.bootstrapper_failed"
+_CODE_AGENT_BUNDLE_UNREACHABLE = "agent_bundle.unreachable"
+_CODE_AGENT_BUNDLE_AUTH_FAILED = "agent_bundle.auth_failed"
+_CODE_AGENT_BUNDLE_INVALID = "agent_bundle.invalid"
 
 
 @dataclass(frozen=True)
@@ -549,13 +554,13 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Runner bundle-fetch token is missing.",
     ),
-    "bootstrap.control_url_missing": ErrorCodeSpec(
+    _CODE_BOOTSTRAP_CONTROL_URL_MISSING: ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="Runner bundle-fetch control URL is missing.",
     ),
-    "bootstrap.bootstrapper_failed": ErrorCodeSpec(
+    _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
@@ -621,19 +626,19 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Runner bootstrap wrapper failed without a typed stage error.",
     ),
-    "agent_bundle.unreachable": ErrorCodeSpec(
+    _CODE_AGENT_BUNDLE_UNREACHABLE: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
         guidance="Agent bundle fetch was unreachable or timed out.",
     ),
-    "agent_bundle.auth_failed": ErrorCodeSpec(
+    _CODE_AGENT_BUNDLE_AUTH_FAILED: ErrorCodeSpec(
         error_class="security",
         retryable=False,
         alert_severity="warning",
         guidance="Agent bundle fetch authentication or grant validation failed.",
     ),
-    "agent_bundle.invalid": ErrorCodeSpec(
+    _CODE_AGENT_BUNDLE_INVALID: ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
@@ -1287,33 +1292,33 @@ LEGACY_ALIASES: dict[str, str] = {
     # the capability refusal).
     "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
     "ScriptModeError": _CODE_SCRIPT_FAILED,
-    "AgentBundleGrantError": "bootstrap.bootstrapper_failed",
+    "AgentBundleGrantError": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
     "agent_bundle_digest_mismatch": "agent_bundle.digest_mismatch",
-    "agent_bundle_bootstrap_failed": "bootstrap.bootstrapper_failed",
-    "agent_bundle_bootstrap_timeout": "agent_bundle.unreachable",
-    "agent_bundle_control_url_unreachable": "agent_bundle.unreachable",
-    "agent_bundle_control_url_missing": "bootstrap.control_url_missing",
+    "agent_bundle_bootstrap_failed": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
+    "agent_bundle_bootstrap_timeout": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_missing": _CODE_BOOTSTRAP_CONTROL_URL_MISSING,
     "agent_bundle_control_url_invalid": "bootstrap.control_url_invalid",
-    "agent_bundle_grant_context_missing": "agent_bundle.auth_failed",
-    "agent_bundle_grant_mint_failed": "agent_bundle.auth_failed",
-    "agent_bundle_pin_missing": "agent_bundle.auth_failed",
-    "agent_bundle_pin_mismatch": "agent_bundle.auth_failed",
-    "agent_bundle_version_not_published": "agent_bundle.auth_failed",
-    "agent_bundle_run_missing": "agent_bundle.auth_failed",
-    "agent_bundle_run_terminal": "agent_bundle.auth_failed",
-    "agent_bundle_attempt_inactive": "agent_bundle.auth_failed",
-    "agent_bundle_attempt_invalid": "agent_bundle.auth_failed",
-    "agent_bundle_run_budget_exhausted": "agent_bundle.auth_failed",
-    "agent_bundle_text_missing": "agent_bundle.invalid",
-    "agent_bundle_run_budget_missing": "agent_bundle.invalid",
-    "agent_bundle_run_start_missing": "agent_bundle.invalid",
-    "agent_bundle_run_invalid": "agent_bundle.invalid",
-    "agent_bundle_org_invalid": "agent_bundle.invalid",
-    "agent_bundle_node_invalid": "agent_bundle.invalid",
-    "agent_bundle_version_invalid": "agent_bundle.invalid",
-    "agent_bundle_unreachable": "agent_bundle.unreachable",
-    "agent_bundle_auth_failed": "agent_bundle.auth_failed",
-    "agent_bundle_invalid": "agent_bundle.invalid",
+    "agent_bundle_grant_context_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_grant_mint_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_mismatch": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_version_not_published": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_terminal": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_inactive": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_invalid": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_budget_exhausted": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_text_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_budget_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_start_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_org_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_node_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_version_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_auth_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_invalid": _CODE_AGENT_BUNDLE_INVALID,
     "agent_bundle_too_large": "agent_bundle.too_large",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
@@ -1717,7 +1722,7 @@ def map_bootstrap_error_code(code: str | None) -> str:
     generic bootstrap failure code.
     """
     if not code:
-        return "bootstrap.bootstrapper_failed"
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
     if code in ERROR_CODE_REGISTRY:
         return code
     if code in LEGACY_ALIASES:
@@ -1725,12 +1730,12 @@ def map_bootstrap_error_code(code: str | None) -> str:
     if code == "digest_mismatch":
         return "bootstrap.digest_mismatch"
     if code == "missing_config":
-        return "bootstrap.control_url_missing"
+        return _CODE_BOOTSTRAP_CONTROL_URL_MISSING
     if code.startswith("bootstrap."):
-        return "bootstrap.bootstrapper_failed"
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
     if code.startswith("agent_bundle_"):
-        return LEGACY_ALIASES.get(code, "bootstrap.bootstrapper_failed")
-    return "bootstrap.bootstrapper_failed"
+        return LEGACY_ALIASES.get(code, _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED)
+    return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
 
 
 def class_for(code: str | None) -> str:

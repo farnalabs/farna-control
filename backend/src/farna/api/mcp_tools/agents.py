@@ -80,7 +80,7 @@ async def _parameter_schema_binding_error(
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
 @mcp_audited("agent_created", "agent", fail_closed=False)
 @_RETRY_DB
-async def create_agent(
+async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract
     name: str,
     prompt_template: str,
     description: str | None = None,

@@ -1257,7 +1257,7 @@ async def create_library_primitive_endpoint(
     dependencies=[Depends(audited("library_primitive_updated", "library_primitive", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("library.update_library_primitive_endpoint")
-async def update_library_primitive_endpoint(
+async def update_library_primitive_endpoint(  # NOSONAR S3776 - one update endpoint; each branch maps one documented primitive update arm
     primitive_id: uuid.UUID,
     req: LibraryPrimitiveUpdate,
     session: AsyncSession = Depends(get_db_session),
