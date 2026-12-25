@@ -36,8 +36,9 @@ export function persistLayoutOwnership(pipelineId: string, ownership: LayoutOwne
     const stored = readLayoutOwnership()
     stored[pipelineId] = ownership
     localStorage.setItem(LAYOUT_OWNERSHIP_STORAGE_KEY, JSON.stringify(stored))
-  } catch {
+  } catch (error) {
     // Layout persistence is an enhancement; the in-memory map remains authoritative.
+    console.warn('[PipelineEditorView] Failed to persist layout ownership', error)
   }
 }
 
@@ -54,6 +55,15 @@ interface ArrangeUndoSnapshot {
 }
 /** Anything the editor snapshots or re-positions: a raw node or a canvas node. */
 interface PositionedItem { id: string; position?: { x: number; y: number } | null }
+
+/** True when the graph already carries a meaningful saved arrangement. */
+function hasPlacedPositions(nodes: PositionedItem[]): boolean {
+  return nodes.some((node) => {
+    const x = Number(node?.position?.x)
+    const y = Number(node?.position?.y)
+    return Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)
+  })
+}
 
 export type LayoutFindNode = (id: string) => { dimensions?: { width?: number; height?: number } | null } | undefined
 
@@ -164,15 +174,6 @@ export function usePipelineEditorLayout({
     return nodes.map((node) => {
       const position = snapshot[node.id]
       return position ? { ...node, position: { ...position } } : node
-    })
-  }
-
-  /** True when the graph already carries a meaningful saved arrangement. */
-  function hasPlacedPositions(nodes: PositionedItem[]): boolean {
-    return nodes.some((node) => {
-      const x = Number(node?.position?.x)
-      const y = Number(node?.position?.y)
-      return Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)
     })
   }
 
