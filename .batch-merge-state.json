@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "ae91471a50d9531308aef71afcd80fa475c2ee51",
-  "batch_head_sha": "caec819ea1d98fdb17f1d6e185aa32a4861a5183",
+  "batch_head_sha": "a7313922b72c6004c8d4414a0af6e1aa474618bd",
   "batch_id": "1798170268-1ff805a0",
   "branch": "batch/1798170268-1ff805a0",
   "checkpointed_at": "2026-12-25T03:44:40Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "d2daed30-0c34-4cda-bb56-7b2b3ca63888",
   "created_at": "2026-12-25T03:44:28Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-25T03:51:39Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -140,13 +140,7 @@
       ],
       "number": 4748,
       "title": "feat(FAR-3375): enforce catalogue bundle target stack and capability requirements at mint"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3494-on-main",
       "head_sha": "ea565ca6b99145dd380da63f2e42148decdde544",
@@ -162,8 +156,14 @@
       "title": "fix(FAR-3494): align the native runner matrix with the two-worker default and portable timeout"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-25T03:50:23Z",
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51720032498,
+  "updated_at": "2026-12-25T03:52:10Z",
+  "validation_pr_number": 4758,
   "version": 1
 }
