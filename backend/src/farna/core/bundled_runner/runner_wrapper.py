@@ -126,7 +126,7 @@ class RunnerManifest:
 
     @classmethod
     def load(cls, path: Path) -> RunnerManifest:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707 - engine-provided wrapper manifest path, not LLM/HTTP input
         if not isinstance(payload, dict):
             raise WrapperError("bootstrap.manifest_invalid", "manifest must be an object")
         missing = [key for key in REQUIRED_MANIFEST_FIELDS if key not in payload]
@@ -532,7 +532,7 @@ def run(manifest_path: Path, command_path: Path) -> int:
     manifest = RunnerManifest.load(manifest_path)
     if not command_path.is_file():
         raise WrapperError("bootstrap.command_missing", "harness command file is missing")
-    command = command_path.read_text(encoding="utf-8")
+    command = command_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707 - engine-provided wrapper command path, not LLM/HTTP input
     if not command.strip():
         raise WrapperError("bootstrap.command_missing", "harness command file is empty")
     bootstrapper_path, bootstrapper_version = _require_bootstrapper()
@@ -544,7 +544,7 @@ def run(manifest_path: Path, command_path: Path) -> int:
         _materialise_local_source(output_dir)
     _run_bootstrapper(manifest, output_dir, bootstrapper_path)
     harness_env = _harness_env(output_dir, manifest)
-    result = subprocess.run(["bash", "-lc", command], env=harness_env, check=False)  # noqa: S603, S607
+    result = subprocess.run(["bash", "-lc", command], env=harness_env, check=False)  # noqa: S603, S607  # NOSONAR pythonsecurity:S6350 - executes the engine-written harness command file
     _write_provenance(
         manifest=manifest,
         output_dir=output_dir,

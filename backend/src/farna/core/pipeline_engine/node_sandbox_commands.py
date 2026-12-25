@@ -1371,7 +1371,7 @@ async def _exec_clear_dispatch_marker(ctx: _SandboxExecContext) -> None:
             org_id=ctx.org_id,
             run_id=ctx.run_id,
         )
-    except asyncio.CancelledError as exc:
+    except asyncio.CancelledError as exc:  # NOSONAR S7497 - deferred re-raise after grant-revocation cleanup
         clear_error = exc
     except Exception as exc:
         clear_error = exc
@@ -1385,7 +1385,7 @@ async def _exec_clear_dispatch_marker(ctx: _SandboxExecContext) -> None:
             attempt_id=ctx.attempt_key,
             reason="node_completed",
         )
-    except asyncio.CancelledError as exc:
+    except asyncio.CancelledError as exc:  # NOSONAR S7497 - deferred re-raise after grant-revocation cleanup
         if clear_error is None:
             clear_error = exc
     except Exception:
