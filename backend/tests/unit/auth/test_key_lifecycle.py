@@ -1039,14 +1039,3 @@ async def test_key_lifecycle_automation_cron_skips_audit_when_no_actions() -> No
     assert audit.await_count == 0
     assert totals["rotated"] == 0
     assert totals["organisations"] == 1
-
-
-def test_expiry_notice_event_is_registered_in_event_mapper() -> None:
-    from farna.core.notifier import EVENT_API_KEY_EXPIRING
-    from farna.core.notifier.event_mapper import _ACTION_URL_TEMPLATES, _BODY_TEMPLATES, _EVENT_CONFIG, _TITLE_TEMPLATES
-
-    config = _EVENT_CONFIG[EVENT_API_KEY_EXPIRING]
-    assert config["category"] == EXPIRY_NOTICE_CATEGORY
-    assert EVENT_API_KEY_EXPIRING in _TITLE_TEMPLATES
-    assert EVENT_API_KEY_EXPIRING in _BODY_TEMPLATES
-    assert EVENT_API_KEY_EXPIRING in _ACTION_URL_TEMPLATES

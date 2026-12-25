@@ -63,8 +63,9 @@ _log = logging.getLogger(__name__)
 
 #: Send a notice once a live key enters this many days before ``expires_at``.
 EXPIRY_NOTICE_WINDOW_DAYS = 7
-#: In-app notification category for an expiry notice (registered in
-#: ``core.notifier.event_mapper`` so notification preferences expose it).
+#: In-app notification category for an expiry notice. Emitted directly by the
+#: lifecycle sweep (targeted at the owner or org admins), not through the
+#: global webhook event registry.
 EXPIRY_NOTICE_CATEGORY = "api_key.expiring"
 #: Retention of the expiry-notice in-app row.
 EXPIRY_NOTICE_TTL_DAYS = 30

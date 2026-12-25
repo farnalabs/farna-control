@@ -52,7 +52,9 @@ from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import get_registry
 from farna.db.models.account import KIND_SERVICE, Account
 from farna.db.models.api_key import (
-    REVOCATION_REASON_ACCOUNT_DECOMMISSIONED,
+    REVOCATION_REASON_ACCOUNT_DECOMMISSIONED as _ACCOUNT_DECOMMISSIONED,
+)
+from farna.db.models.api_key import (
     REVOCATION_REASON_KEY_ROTATION,
     REVOCATION_REASON_OPERATOR,
     REVOCATION_REASON_RUN_TEARDOWN,
@@ -65,17 +67,9 @@ from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
 
-# Explicit re-export for callers (service accounts, docs) importing the
-# revocation reason from the API-key service. Referenced in the set below so
-# the import is live to linters, not an unused re-export.
-REVOCATION_REASONS: frozenset[str] = frozenset(
-    {
-        REVOCATION_REASON_OPERATOR,
-        REVOCATION_REASON_KEY_ROTATION,
-        REVOCATION_REASON_RUN_TEARDOWN,
-        REVOCATION_REASON_ACCOUNT_DECOMMISSIONED,
-    }
-)
+# Explicit re-export for callers (service accounts, docs) importing the reason
+# from the API-key service.
+REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = _ACCOUNT_DECOMMISSIONED
 
 # KEYS-04/KEYS-05 revocation reasons are defined in ``farna.db.models.api_key``
 # and re-exported here so every existing importer keeps the same name.

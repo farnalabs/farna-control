@@ -752,6 +752,7 @@ async def get_orphaned_api_keys() -> dict[str, Any]:
     ),
 )
 @mcp_audited("api_key_updated", "api_key", fail_closed=True)
+@_RETRY_DB
 async def set_api_key_rotation_policy(key_id: str, rotation_interval_days: int | None) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
