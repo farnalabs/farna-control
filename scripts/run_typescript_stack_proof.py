@@ -65,7 +65,7 @@ from farna.core.repository_probe import (
     probe_repository_path,
 )
 from farna.reference_stack import install_reference_stack
-from farna.version_manifest import VersionManifest, load_manifest
+from farna.version_manifest import ProofCell, StackTuple, VersionManifest, load_manifest
 
 PROOF_CELL_ID: Final[str] = "typescript-pnpm-vitest-base"
 PROOF_CELL_KIND: Final[str] = "base_end_to_end"
@@ -106,6 +106,7 @@ UNCLAIMED_FIELDS: Final[tuple[tuple[str, str], ...]] = (
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _NODE_MAJOR = re.compile(r"Node\s+(\d+)")
 _INSTALLED_PACKAGES = ("typescript", "vitest", "eslint")
+_PACKAGE_JSON: Final[str] = "package.json"
 _WINDOWS_SHIM_SUFFIXES: Final[frozenset[str]] = frozenset({".cmd", ".bat"})
 _CMD_EXE: Final[str] = "cmd.exe"
 
@@ -149,24 +150,24 @@ def fixture_tree_digest(root: Path) -> str:
     for relative in files:
         digest.update(relative.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(hashlib.sha256((root / relative).read_bytes()).hexdigest().encode("ascii"))
+        digest.update(hashlib.sha256((root / relative).read_bytes()).hexdigest().encode("ascii"))  # NOSONAR pythonsecurity:S8707: root is the committed fixture directory or the operator-selected --fixture CLI path, and every relative entry comes from rglob over that root
         digest.update(b"\n")
     return f"sha256:{digest.hexdigest()}"
 
 
 def fixture_pin_versions(fixture_root: Path) -> dict[str, str]:
     """Read the exact tuple pins from the fixture's package.json and pnpm-lock.yaml."""
-    package_path = fixture_root / "package.json"
+    package_path = fixture_root / _PACKAGE_JSON
     lock_path = fixture_root / "pnpm-lock.yaml"
     try:
-        package = json.loads(package_path.read_text(encoding="utf-8"))
+        package = json.loads(package_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707: package_path is the operator-selected --fixture root's package.json, not untrusted input
     except (OSError, json.JSONDecodeError) as exc:
         raise StackProofError(f"could not read fixture package.json: {exc}") from exc
     package_manager = package.get("packageManager") if isinstance(package, dict) else None
     if not isinstance(package_manager, str) or not package_manager.startswith("pnpm@") or len(package_manager) <= len("pnpm@"):
         raise StackProofError("fixture package.json must declare an exact pnpm packageManager entry")
     try:
-        documents = list(yaml.safe_load_all(lock_path.read_text(encoding="utf-8")))
+        documents = list(yaml.safe_load_all(lock_path.read_text(encoding="utf-8")))  # NOSONAR pythonsecurity:S8707: lock_path is the operator-selected --fixture root's pnpm-lock.yaml, not untrusted input
     except (OSError, yaml.YAMLError) as exc:
         raise StackProofError(f"could not read fixture pnpm-lock.yaml: {exc}") from exc
     lock = next((document for document in documents if isinstance(document, dict) and "settings" in document), None)
@@ -350,7 +351,7 @@ def _resolve_pnpm(workdir: Path, pinned_version: str, timeout_seconds: int) -> t
 
 
 def _read_package_version(workdir: Path, package: str) -> str:
-    package_json = workdir / "node_modules" / package / "package.json"
+    package_json = workdir / "node_modules" / package / _PACKAGE_JSON
     try:
         parsed = json.loads(package_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -372,7 +373,7 @@ def _check(check_id: str, observations: Sequence[ProvenanceRecord], *, passed: b
 def _command_observations(role: CommandRole, exit_code: int, stdout: str, stderr: str, workdir: Path) -> tuple[ProvenanceRecord, ...]:
     observations: list[ProvenanceRecord] = [_observed(f"command.{role.value}.exit_code", exit_code)]
     if role == CommandRole.TOOLCHAIN:
-        installed = [package for package in _INSTALLED_PACKAGES if (workdir / "node_modules" / package / "package.json").is_file()]
+        installed = [package for package in _INSTALLED_PACKAGES if (workdir / "node_modules" / package / _PACKAGE_JSON).is_file()]
         if installed != list(_INSTALLED_PACKAGES):
             raise StackProofError(f"pnpm install did not install {', '.join(_INSTALLED_PACKAGES)}: found {installed}")
         observations.append(_observed("command.toolchain.installed_packages", ", ".join(installed)))
@@ -405,6 +406,58 @@ def _shared_reference_stack_observations(manifest: VersionManifest) -> tuple[Pro
     return tuple(observations)
 
 
+def _require_proof_targets(manifest: VersionManifest) -> StackTuple:
+    """Resolve the declared stack tuple and proof cell required by the proof script."""
+    stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == TYPESCRIPT_PNPM_VITEST_STACK_ID), None)
+    if stack is None:
+        raise StackProofError(f"manifest does not declare the {TYPESCRIPT_PNPM_VITEST_STACK_ID} stack tuple")
+    proof_cell = next((cell for cell in manifest.proof_cells if cell.id == PROOF_CELL_ID), None)
+    if proof_cell is None or proof_cell.stack != stack.id:
+        raise StackProofError(f"manifest does not declare the {PROOF_CELL_ID} proof cell for {stack.id}")
+    return stack
+
+
+def _run_probe_commands(
+    probe: RepositoryProbeResult,
+    workdir: Path,
+    *,
+    env: Mapping[str, str],
+    timeout_seconds: int,
+) -> tuple[list[dict[str, Any]], dict[str, tuple[ProvenanceRecord, ...]]]:
+    """Execute every probe-discovered command in the isolated proof workspace."""
+    probe_by_role = {command.role: command for command in probe.commands}
+    command_receipts: list[dict[str, Any]] = []
+    command_observations: dict[str, tuple[ProvenanceRecord, ...]] = {}
+    for role_value in (CommandRole.TOOLCHAIN.value, CommandRole.TEST.value, CommandRole.LINT.value):
+        role = CommandRole(role_value)
+        discovered = probe_by_role.get(role)
+        if discovered is None:
+            raise StackProofError(f"repository probe did not discover the {role_value} command")
+        expected = EXPECTED_COMMANDS[role_value]
+        if discovered.command != expected:
+            raise StackProofError(f"repository probe discovered {discovered.command!r} for {role_value}; expected {expected!r}")
+        argv = shlex.split(discovered.command)
+        completed = _run_command(argv, cwd=workdir, env=env, timeout_seconds=timeout_seconds)
+        if completed.returncode != 0:
+            raise StackProofError(
+                f"probe command {discovered.command!r} exited {completed.returncode}: {_normalised_output(completed.stderr) or _normalised_output(completed.stdout)}",
+            )
+        stdout = _normalised_output(completed.stdout)
+        stderr = _normalised_output(completed.stderr)
+        observations = _command_observations(role, completed.returncode, stdout, stderr, workdir)
+        command_observations[role_value] = observations
+        command_receipts.append(
+            {
+                "role": role_value,
+                "command": discovered.command,
+                "exit_code": completed.returncode,
+                "provenance": [_record_dict(discovered.provenance)],
+                "observations": [_record_dict(record) for record in observations],
+            },
+        )
+    return command_receipts, command_observations
+
+
 def run_typescript_stack_proof(
     fixture_root: Path = FIXTURE_ROOT,
     *,
@@ -412,12 +465,7 @@ def run_typescript_stack_proof(
 ) -> dict[str, Any]:
     """Execute the TypeScript supported-stack proof and return its receipt."""
     manifest = load_manifest()
-    stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == TYPESCRIPT_PNPM_VITEST_STACK_ID), None)
-    if stack is None:
-        raise StackProofError(f"manifest does not declare the {TYPESCRIPT_PNPM_VITEST_STACK_ID} stack tuple")
-    proof_cell = next((cell for cell in manifest.proof_cells if cell.id == PROOF_CELL_ID), None)
-    if proof_cell is None or proof_cell.stack != stack.id:
-        raise StackProofError(f"manifest does not declare the {PROOF_CELL_ID} proof cell for {stack.id}")
+    stack = _require_proof_targets(manifest)
     probe = probe_repository_path(TYPESCRIPT_PNPM_VITEST_STACK_ID, fixture_root)
     if probe.outcome is not ProbeOutcome.PASS:
         raise StackProofError(f"repository probe declined the fixture: {probe.reason_code} - {probe.reason}")
@@ -430,37 +478,12 @@ def run_typescript_stack_proof(
         workdir = Path(temporary) / "fixture"
         shutil.copytree(fixture_root, workdir, ignore=shutil.ignore_patterns("node_modules"))
         env, pnpm_resolution = _resolve_pnpm(workdir, pins["toolchain"], timeout_seconds)
-        probe_by_role = {command.role: command for command in probe.commands}
-        command_receipts: list[dict[str, Any]] = []
-        command_observations: dict[str, tuple[ProvenanceRecord, ...]] = {}
-        for role_value in (CommandRole.TOOLCHAIN.value, CommandRole.TEST.value, CommandRole.LINT.value):
-            role = CommandRole(role_value)
-            discovered = probe_by_role.get(role)
-            if discovered is None:
-                raise StackProofError(f"repository probe did not discover the {role_value} command")
-            expected = EXPECTED_COMMANDS[role_value]
-            if discovered.command != expected:
-                raise StackProofError(f"repository probe discovered {discovered.command!r} for {role_value}; expected {expected!r}")
-            argv = shlex.split(discovered.command)
-            completed = _run_command(argv, cwd=workdir, env=env, timeout_seconds=timeout_seconds)
-            if completed.returncode != 0:
-                raise StackProofError(
-                    f"probe command {discovered.command!r} exited {completed.returncode}: {_normalised_output(completed.stderr) or _normalised_output(completed.stdout)}",
-                )
-            stdout = _normalised_output(completed.stdout)
-            stderr = _normalised_output(completed.stderr)
-            observations = _command_observations(role, completed.returncode, stdout, stderr, workdir)
-            command_observations[role_value] = observations
-            command_receipts.append(
-                {
-                    "role": role_value,
-                    "command": discovered.command,
-                    "exit_code": completed.returncode,
-                    "provenance": [_record_dict(discovered.provenance)],
-                    "observations": [_record_dict(record) for record in observations],
-                },
-            )
-
+        command_receipts, command_observations = _run_probe_commands(
+            probe,
+            workdir,
+            env=env,
+            timeout_seconds=timeout_seconds,
+        )
         node_version = _version_output(["node", "--version"], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="node")
         node_major = _parse_node_major(node_version)
         pnpm_version = _version_output(["pnpm", "--version"], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="pnpm")
@@ -565,6 +588,39 @@ def _validate_records(records: Any, *, allowed: set[ProvenanceClass]) -> list[Pr
     return parsed
 
 
+def _verify_command_entry(
+    entry: Any,
+    probe_commands: Mapping[str, Any],
+    seen_roles: list[str],
+) -> list[str]:
+    """Validate one receipt command entry and return its problems."""
+    if not isinstance(entry, dict):
+        return ["receipt command entry is not an object"]
+    problems: list[str] = []
+    role = entry.get("role")
+    seen_roles.append(str(role))
+    discovered = probe_commands.get(str(role))
+    if discovered is None:
+        return [f"receipt command role {role!r} is not a probe-discovered role"]
+    if entry.get("command") != discovered.command:
+        problems.append(f"receipt command for {role!r} does not match the probe-discovered command {discovered.command!r}")
+    if entry.get("exit_code") != 0:
+        problems.append(f"receipt command for {role!r} did not exit 0 (recorded {entry.get('exit_code')!r})")
+    try:
+        provenance = _validate_records(entry.get("provenance"), allowed={ProvenanceClass.DERIVED})
+        observations = _validate_records(entry.get("observations"), allowed={ProvenanceClass.OBSERVED})
+    except StackProofError as exc:
+        problems.append(f"receipt command provenance for {role!r} is invalid: {exc}")
+        return problems
+    if len(provenance) != 1:
+        problems.append(f"receipt command for {role!r} must carry exactly one derived provenance record")
+    elif provenance[0].method != TYPESCRIPT_PNPM_VITEST_PROBE_METHOD or provenance[0].value != discovered.command:
+        problems.append(f"receipt command provenance for {role!r} does not match the probe method and command")
+    if not any(record.field == f"command.{role}.exit_code" and record.value == 0 for record in observations):
+        problems.append(f"receipt command for {role!r} has no observed exit-code record of 0")
+    return problems
+
+
 def _verify_commands(receipt: Mapping[str, Any], probe: RepositoryProbeResult) -> list[str]:
     problems: list[str] = []
     commands = receipt.get("commands")
@@ -573,31 +629,7 @@ def _verify_commands(receipt: Mapping[str, Any], probe: RepositoryProbeResult) -
     probe_commands = {command.role.value: command for command in probe.commands}
     seen_roles: list[str] = []
     for entry in commands:
-        if not isinstance(entry, dict):
-            problems.append("receipt command entry is not an object")
-            continue
-        role = entry.get("role")
-        seen_roles.append(str(role))
-        discovered = probe_commands.get(str(role))
-        if discovered is None:
-            problems.append(f"receipt command role {role!r} is not a probe-discovered role")
-            continue
-        if entry.get("command") != discovered.command:
-            problems.append(f"receipt command for {role!r} does not match the probe-discovered command {discovered.command!r}")
-        if entry.get("exit_code") != 0:
-            problems.append(f"receipt command for {role!r} did not exit 0 (recorded {entry.get('exit_code')!r})")
-        try:
-            provenance = _validate_records(entry.get("provenance"), allowed={ProvenanceClass.DERIVED})
-            observations = _validate_records(entry.get("observations"), allowed={ProvenanceClass.OBSERVED})
-        except StackProofError as exc:
-            problems.append(f"receipt command provenance for {role!r} is invalid: {exc}")
-            continue
-        if len(provenance) != 1:
-            problems.append(f"receipt command for {role!r} must carry exactly one derived provenance record")
-        elif provenance[0].method != TYPESCRIPT_PNPM_VITEST_PROBE_METHOD or provenance[0].value != discovered.command:
-            problems.append(f"receipt command provenance for {role!r} does not match the probe method and command")
-        if not any(record.field == f"command.{role}.exit_code" and record.value == 0 for record in observations):
-            problems.append(f"receipt command for {role!r} has no observed exit-code record of 0")
+        problems.extend(_verify_command_entry(entry, probe_commands, seen_roles))
     if sorted(seen_roles) != sorted(probe_commands):
         problems.append(f"receipt command roles {seen_roles} do not match probe roles {sorted(probe_commands)}")
     return problems
@@ -627,8 +659,7 @@ def _verify_conformance(receipt: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixture_root: Path = FIXTURE_ROOT) -> list[str]:
-    """Verify a committed proof receipt against the manifest, fixture and probe; return problems."""
+def _verify_identity_fields(receipt: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     if receipt.get("schema") != RECEIPT_SCHEMA:
         problems.append(f"receipt schema is {receipt.get('schema')!r}, expected {RECEIPT_SCHEMA!r}")
@@ -638,102 +669,144 @@ def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixtur
         problems.append(f"receipt kind is {receipt.get('kind')!r}, expected {PROOF_CELL_KIND!r}")
     if receipt.get("passed") is not True:
         problems.append("receipt is not marked passed")
+    return problems
 
+
+def _resolve_manifest_stack(manifest: VersionManifest) -> tuple[StackTuple | None, list[str]]:
     stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == TYPESCRIPT_PNPM_VITEST_STACK_ID), None)
     if stack is None:
-        return ["manifest does not declare the typescript-pnpm-vitest stack tuple"]
+        return None, ["manifest does not declare the typescript-pnpm-vitest stack tuple"]
+    return stack, []
+
+
+def _verify_stack_block(receipt: Mapping[str, Any], stack: StackTuple, expected_versions: dict[str, Any]) -> list[str]:
+    receipt_stack = receipt.get("stack")
+    if not isinstance(receipt_stack, dict):
+        return ["receipt stack block is missing"]
+    problems: list[str] = []
+    if receipt_stack.get("id") != stack.id or receipt_stack.get("name") != stack.name:
+        problems.append("receipt stack identity does not match the manifest tuple")
+    if receipt_stack.get("versions") != expected_versions:
+        problems.append(f"receipt stack versions {receipt_stack.get('versions')!r} do not match the manifest tuple {expected_versions!r}")
+    if receipt_stack.get("support_window") != stack.support_window:
+        problems.append("receipt support window does not match the manifest tuple")
+    return problems
+
+
+def _verify_fixture_block(receipt: Mapping[str, Any], fixture_root: Path) -> list[str]:
+    fixture_block = receipt.get("fixture")
+    if not isinstance(fixture_block, dict) or fixture_block.get("path") != FIXTURE_RELATIVE_PATH:
+        return [f"receipt fixture path is not {FIXTURE_RELATIVE_PATH!r}"]
+    try:
+        digest = fixture_tree_digest(fixture_root)
+    except StackProofError as exc:
+        return [str(exc)]
+    if fixture_block.get("tree_sha256") != digest:
+        return [f"receipt fixture digest does not match the committed fixture ({digest})"]
+    return []
+
+
+def _verify_digest(receipt: Mapping[str, Any], proof_cell: ProofCell | None) -> list[str]:
+    stored_digest = receipt.get("receipt_digest")
+    expected_digest = canonical_digest(receipt_body(receipt))
+    problems: list[str] = []
+    if stored_digest != expected_digest:
+        problems.append(f"receipt digest {stored_digest!r} does not match the canonical receipt body ({expected_digest})")
+    if proof_cell is not None and proof_cell.evidence and isinstance(stored_digest, str) and stored_digest not in proof_cell.evidence:
+        problems.append("manifest proof cell evidence does not record the receipt digest")
+    return problems
+
+
+def _verify_probe_block(receipt: Mapping[str, Any], fixture_root: Path) -> list[str]:
+    probe = probe_repository_path(TYPESCRIPT_PNPM_VITEST_STACK_ID, fixture_root)
+    if probe.outcome is not ProbeOutcome.PASS:
+        return [f"repository probe declined the fixture: {probe.reason_code} - {probe.reason}"]
+    problems: list[str] = []
+    recorded_probe = receipt.get("repository_probe")
+    if recorded_probe != probe.model_dump(mode="json", exclude_none=True):
+        problems.append("receipt repository probe block does not match a fresh probe of the committed fixture")
+    problems.extend(_verify_commands(receipt, probe))
+    return problems
+
+
+def _verify_pins(fixture_root: Path, expected_versions: dict[str, Any]) -> list[str]:
+    try:
+        pins = fixture_pin_versions(fixture_root)
+    except StackProofError as exc:
+        return [str(exc)]
+    if pins != expected_versions:
+        return [f"fixture pins {pins} do not match the manifest tuple {expected_versions}"]
+    return []
+
+
+def _verify_installed_versions(receipt: Mapping[str, Any], expected_versions: dict[str, Any]) -> list[str]:
+    installed = receipt.get("installed_versions")
+    if not isinstance(installed, dict):
+        return ["receipt installed_versions block is missing"]
+    problems: list[str] = []
+    expected_fields = (
+        ("typescript", "language", "installed TypeScript version does not match the tuple language version"),
+        ("vitest", "test", "installed vitest version does not match the tuple test version"),
+        ("eslint", "lint", "installed eslint version does not match the tuple lint version"),
+        ("pnpm", "toolchain", "installed pnpm version does not match the tuple toolchain version"),
+    )
+    for installed_key, version_key, message in expected_fields:
+        if installed.get(installed_key) != expected_versions[version_key]:
+            problems.append(message)
+    return problems
+
+
+def _verify_environment_block(receipt: Mapping[str, Any], stack: StackTuple) -> list[str]:
+    environment = receipt.get("environment")
+    if not isinstance(environment, dict):
+        return ["receipt environment block is missing"]
+    problems: list[str] = []
+    support_window = stack.support_window or ""
+    try:
+        expected_major = support_window_node_major(support_window)
+    except StackProofError as exc:
+        problems.append(str(exc))
+    else:
+        if environment.get("node_major") != expected_major:
+            problems.append(f"receipt Node major {environment.get('node_major')!r} does not match the tuple support window Node {expected_major}")
+    return problems
+
+
+def _verify_unclaimed(receipt: Mapping[str, Any]) -> list[str]:
+    unclaimed = receipt.get("unclaimed")
+    try:
+        unclaimed_records = _validate_records(unclaimed, allowed={ProvenanceClass.UNAVAILABLE})
+    except StackProofError as exc:
+        return [f"receipt unclaimed provenance is invalid: {exc}"]
+    fields = [record.field for record in unclaimed_records]
+    if fields != [field for field, _ in UNCLAIMED_FIELDS]:
+        return [f"receipt unclaimed fields {fields} do not match the expected unclaimed items"]
+    return []
+
+
+def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixture_root: Path = FIXTURE_ROOT) -> list[str]:
+    """Verify a committed proof receipt against the manifest, fixture and probe; return problems."""
+    stack, stack_problems = _resolve_manifest_stack(manifest)
+    if stack is None:
+        return stack_problems
+    problems = _verify_identity_fields(receipt)
+
     proof_cell = next((cell for cell in manifest.proof_cells if cell.id == PROOF_CELL_ID), None)
     if proof_cell is None or proof_cell.stack != stack.id or proof_cell.status != "passed":
         problems.append(f"manifest proof cell {PROOF_CELL_ID!r} is not a passed proof cell for {stack.id!r}")
     elif not proof_cell.evidence or RECEIPT_RELATIVE_PATH not in proof_cell.evidence:
         problems.append(f"manifest proof cell evidence does not name the receipt path {RECEIPT_RELATIVE_PATH}")
 
-    receipt_stack = receipt.get("stack")
     expected_versions = {key: stack.versions.get(key) for key in ("language", "toolchain", "package_manager", "test", "lint")}
-    if not isinstance(receipt_stack, dict):
-        problems.append("receipt stack block is missing")
-    else:
-        if receipt_stack.get("id") != stack.id or receipt_stack.get("name") != stack.name:
-            problems.append("receipt stack identity does not match the manifest tuple")
-        if receipt_stack.get("versions") != expected_versions:
-            problems.append(f"receipt stack versions {receipt_stack.get('versions')!r} do not match the manifest tuple {expected_versions!r}")
-        if receipt_stack.get("support_window") != stack.support_window:
-            problems.append("receipt support window does not match the manifest tuple")
-
-    fixture_block = receipt.get("fixture")
-    if not isinstance(fixture_block, dict) or fixture_block.get("path") != FIXTURE_RELATIVE_PATH:
-        problems.append(f"receipt fixture path is not {FIXTURE_RELATIVE_PATH!r}")
-    else:
-        try:
-            digest = fixture_tree_digest(fixture_root)
-        except StackProofError as exc:
-            problems.append(str(exc))
-        else:
-            if fixture_block.get("tree_sha256") != digest:
-                problems.append(f"receipt fixture digest does not match the committed fixture ({digest})")
-
-    stored_digest = receipt.get("receipt_digest")
-    expected_digest = canonical_digest(receipt_body(receipt))
-    if stored_digest != expected_digest:
-        problems.append(f"receipt digest {stored_digest!r} does not match the canonical receipt body ({expected_digest})")
-    if proof_cell is not None and proof_cell.evidence and isinstance(stored_digest, str) and stored_digest not in proof_cell.evidence:
-        problems.append("manifest proof cell evidence does not record the receipt digest")
-
-    probe = probe_repository_path(TYPESCRIPT_PNPM_VITEST_STACK_ID, fixture_root)
-    if probe.outcome is not ProbeOutcome.PASS:
-        problems.append(f"repository probe declined the fixture: {probe.reason_code} - {probe.reason}")
-    else:
-        recorded_probe = receipt.get("repository_probe")
-        if recorded_probe != probe.model_dump(mode="json", exclude_none=True):
-            problems.append("receipt repository probe block does not match a fresh probe of the committed fixture")
-        problems.extend(_verify_commands(receipt, probe))
-
-    try:
-        pins = fixture_pin_versions(fixture_root)
-    except StackProofError as exc:
-        problems.append(str(exc))
-    else:
-        if pins != expected_versions:
-            problems.append(f"fixture pins {pins} do not match the manifest tuple {expected_versions}")
-
-    installed = receipt.get("installed_versions")
-    if not isinstance(installed, dict):
-        problems.append("receipt installed_versions block is missing")
-    else:
-        if installed.get("typescript") != expected_versions["language"]:
-            problems.append("installed TypeScript version does not match the tuple language version")
-        if installed.get("vitest") != expected_versions["test"]:
-            problems.append("installed vitest version does not match the tuple test version")
-        if installed.get("eslint") != expected_versions["lint"]:
-            problems.append("installed eslint version does not match the tuple lint version")
-        if installed.get("pnpm") != expected_versions["toolchain"]:
-            problems.append("installed pnpm version does not match the tuple toolchain version")
-
-    environment = receipt.get("environment")
-    if not isinstance(environment, dict):
-        problems.append("receipt environment block is missing")
-    else:
-        support_window = stack.support_window or ""
-        try:
-            expected_major = support_window_node_major(support_window)
-        except StackProofError as exc:
-            problems.append(str(exc))
-        else:
-            if environment.get("node_major") != expected_major:
-                problems.append(f"receipt Node major {environment.get('node_major')!r} does not match the tuple support window Node {expected_major}")
-
+    problems.extend(_verify_stack_block(receipt, stack, expected_versions))
+    problems.extend(_verify_fixture_block(receipt, fixture_root))
+    problems.extend(_verify_digest(receipt, proof_cell))
+    problems.extend(_verify_probe_block(receipt, fixture_root))
+    problems.extend(_verify_pins(fixture_root, expected_versions))
+    problems.extend(_verify_installed_versions(receipt, expected_versions))
+    problems.extend(_verify_environment_block(receipt, stack))
     problems.extend(_verify_conformance(receipt))
-
-    unclaimed = receipt.get("unclaimed")
-    try:
-        unclaimed_records = _validate_records(unclaimed, allowed={ProvenanceClass.UNAVAILABLE})
-    except StackProofError as exc:
-        problems.append(f"receipt unclaimed provenance is invalid: {exc}")
-    else:
-        fields = [record.field for record in unclaimed_records]
-        if fields != [field for field, _ in UNCLAIMED_FIELDS]:
-            problems.append(f"receipt unclaimed fields {fields} do not match the expected unclaimed items")
-
+    problems.extend(_verify_unclaimed(receipt))
     return problems
 
 
@@ -756,6 +829,46 @@ def _probe_tool_version(argv: Sequence[str], *, timeout_seconds: int = 10) -> tu
     if completed.returncode != 0:
         return None, f"failed with exit code {completed.returncode}"
     return completed, None
+
+
+def _pnpm_probe_failure(pnpm: str, pinned_pnpm: str) -> str | None:
+    """Return why the resolved pnpm is unusable, or None when it matches the pin."""
+    probed, failure = _probe_tool_version([pnpm, "--version"])
+    if probed is None:
+        return f"pnpm --version {failure}"
+    reported_lines = _normalised_output(probed.stdout).splitlines()
+    reported = reported_lines[-1] if reported_lines else ""
+    if reported == pinned_pnpm:
+        return None
+    return f"pnpm --version reported {reported!r}, expected pinned {pinned_pnpm!r}"
+
+
+def _npm_probe_failure(npm: str) -> str | None:
+    """Return why the resolved npm is unusable, or None when it launches."""
+    probed, failure = _probe_tool_version([npm, "--version"])
+    if probed is not None:
+        return None
+    return f"npm --version {failure}"
+
+
+def _package_manager_unavailable_reason(pinned_pnpm: str) -> str | None:
+    """Return why no usable package manager is reachable for the pinned pnpm, or None when one is."""
+    pnpm = shutil.which("pnpm")
+    npm = shutil.which("npm")
+    if pnpm is None and npm is None:
+        return "neither pnpm nor npm is on PATH"
+    failures: list[str] = []
+    if pnpm is not None:
+        pnpm_failure = _pnpm_probe_failure(pnpm, pinned_pnpm)
+        if pnpm_failure is None:
+            return None
+        failures.append(pnpm_failure)
+    if npm is not None:
+        npm_failure = _npm_probe_failure(npm)
+        if npm_failure is None:
+            return None
+        failures.append(npm_failure)
+    return "; ".join(failures)
 
 
 def live_toolchain_unavailable_reason() -> str | None:
@@ -795,27 +908,7 @@ def live_toolchain_unavailable_reason() -> str | None:
         return str(exc)
     if actual_major != expected_major:
         return f"the live proof requires Node {expected_major}; this host has Node {actual_major}"
-    pnpm = shutil.which("pnpm")
-    npm = shutil.which("npm")
-    if pnpm is None and npm is None:
-        return "neither pnpm nor npm is on PATH"
-    failures: list[str] = []
-    if pnpm is not None:
-        probed, failure = _probe_tool_version([pnpm, "--version"])
-        if probed is None:
-            failures.append(f"pnpm --version {failure}")
-        else:
-            reported_lines = _normalised_output(probed.stdout).splitlines()
-            reported = reported_lines[-1] if reported_lines else ""
-            if reported == pinned_pnpm:
-                return None
-            failures.append(f"pnpm --version reported {reported!r}, expected pinned {pinned_pnpm!r}")
-    if npm is not None:
-        probed, failure = _probe_tool_version([npm, "--version"])
-        if probed is not None:
-            return None
-        failures.append(f"npm --version {failure}")
-    return "; ".join(failures)
+    return _package_manager_unavailable_reason(pinned_pnpm)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -831,7 +924,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     receipt_path = Path(args.receipt)
     if args.verify:
         try:
-            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707: receipt_path is the operator-selected --receipt CLI path in a local proof script, not untrusted input
         except (OSError, json.JSONDecodeError) as exc:
             sys.stderr.write(f"FAILED: could not read receipt {receipt_path}: {exc}\n")
             return 1
@@ -848,7 +941,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if args.write:
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")  # NOSONAR pythonsecurity:S8707: receipt_path is the operator-selected --receipt CLI path in a local proof script, not untrusted input
         sys.stdout.write(f"wrote {receipt_path} ({receipt['receipt_digest']})\n")
         return 0
     sys.stdout.write(json.dumps(receipt, indent=2) + "\n")

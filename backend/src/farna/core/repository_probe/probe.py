@@ -53,6 +53,7 @@ _PYTEST_INI: Final[str] = "pytest.ini"
 _RUFF_TOML: Final[str] = "ruff.toml"
 _RUFF_DOT_TOML: Final[str] = ".ruff.toml"
 _PACKAGE_JSON: Final[str] = "package.json"
+_PACKAGE_JSON_EVIDENCE_FIELD: Final[str] = "repository.package_json"
 _PNPM_LOCK: Final[str] = "pnpm-lock.yaml"
 _TSCONFIG_FILES: Final[tuple[str, ...]] = ("tsconfig.json",)
 _VITEST_CONFIG_FILES: Final[tuple[str, ...]] = (
@@ -449,7 +450,7 @@ def _eslint_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[
 def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -> RepositoryProbeResult:
     package_text = files.get(_PACKAGE_JSON)
     if package_text is None:
-        evidence = (_observed("repository.package_json", "package.json not present"),)
+        evidence = (_observed(_PACKAGE_JSON_EVIDENCE_FIELD, "package.json not present"),)
         return _decline(
             stack.id,
             stack.name,
@@ -460,7 +461,7 @@ def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -
     try:
         parsed_package = json.loads(package_text)
     except json.JSONDecodeError:
-        evidence = (_observed("repository.package_json", "package.json is not valid JSON"),)
+        evidence = (_observed(_PACKAGE_JSON_EVIDENCE_FIELD, "package.json is not valid JSON"),)
         return _decline(
             stack.id,
             stack.name,
@@ -469,7 +470,7 @@ def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -
             evidence=evidence,
         )
     if not isinstance(parsed_package, dict):
-        evidence = (_observed("repository.package_json", "package.json is not a JSON object"),)
+        evidence = (_observed(_PACKAGE_JSON_EVIDENCE_FIELD, "package.json is not a JSON object"),)
         return _decline(
             stack.id,
             stack.name,
