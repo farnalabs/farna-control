@@ -78,6 +78,7 @@ from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
+from farna.util.uuid import coerce_uuid
 
 _CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE = "environment_profiles.create_profile"
 _CODE_ENVIRONMENT_PROFILES_UPDATE_PROFILE = "environment_profiles.update_profile"
@@ -1063,15 +1064,7 @@ def _sandbox_probe_command(provider_type: str | None) -> list[str]:
 
 
 def _profile_org_uuid(profile: Any) -> uuid.UUID | None:
-    raw = getattr(profile, "organisation_id", None)
-    if isinstance(raw, uuid.UUID):
-        return raw
-    if isinstance(raw, str):
-        try:
-            return uuid.UUID(raw)
-        except ValueError:
-            return None
-    return None
+    return coerce_uuid(getattr(profile, "organisation_id", None))
 
 
 async def _emit_test_workspace_audit(
@@ -1103,6 +1096,95 @@ async def _emit_test_workspace_audit(
     )
 
 
+async def _profile_stream_refusal(profile: EnvironmentProfile) -> str | None:
+    """Return the first pre-dispatch refusal SSE event for *profile*, if any.
+
+    Air-gap mode refuses an off-perimeter substrate (e.g. e2b) BEFORE the hub is
+    built or a provider resolved; a local profile then goes through the same
+    fail-closed guards as dispatch. Both return a 'failed' event and refuse
+    before any sandbox is created.
+    """
+    air_gap_failure = _air_gap_refusal_event(profile)
+    if air_gap_failure is not None:
+        return air_gap_failure
+    return await _local_profile_test_refusal(profile)
+
+
+async def _resolve_stream_workspace(profile: EnvironmentProfile) -> tuple[Any | None, str | None]:
+    """Resolve the profile's selected allowlisted folder, or a refusal event.
+
+    An unsupported provider or a removed/unavailable folder is refused visibly
+    and audited with the same path-free events as dispatch.
+    """
+    provider_type = (profile.provider_type or "").strip().lower()
+    try:
+        reject_unsupported_workspace_selection(getattr(profile, "config_json", None), provider_type)
+        workspace = await resolve_selected_workspace(
+            profile_config=getattr(profile, "config_json", None),
+            org_id=_profile_org_uuid(profile),
+            session_factory=_workspace_session_factory(),
+            provider_type=provider_type,
+        )
+    except WorkspaceSelectionRefusedError as refusal:
+        await _emit_test_workspace_audit(
+            profile,
+            event_type="runner_workspace_mount_refused",
+            folder_id=refusal.folder_id,
+            code=refusal.code,
+        )
+        return None, _sse_event("failed", refusal.detail)
+    return workspace, None
+
+
+def _bind_stream_environment(profile: EnvironmentProfile, hub: RuntimeProviderHub) -> tuple[Any | None, str | None]:
+    """Mint the profile's execution-environment bindings, or a refusal event."""
+    try:
+        assembled = mint_installation_bindings(profile, hub=hub)
+    except UnboundSlotError as exc:
+        return None, _sse_event("failed", str(exc))
+    except BindingRefusedError as exc:
+        return None, _sse_event("failed", execution_environment_refusal_message(exc.decision))
+    return assembled.execution_environment, None
+
+
+async def _provision_stream_workspace(profile: EnvironmentProfile, binding: Any, selected_workspace: Any | None) -> str:
+    """Create the sandbox workspace and emit the path-free mount audit."""
+    spec = _build_workspace_spec(profile, workspace_folder=selected_workspace)
+    try:
+        provider_ref: str = await binding.create_workspace(spec)
+    except Exception:
+        if selected_workspace is not None:
+            await _emit_test_workspace_audit(
+                profile,
+                event_type="runner_workspace_mount_refused",
+                folder_id=selected_workspace.id,
+                code="workspace_provision_failed",
+                folder=selected_workspace,
+            )
+        raise
+    if selected_workspace is not None:
+        await _emit_test_workspace_audit(
+            profile,
+            event_type="runner_workspace_mounted",
+            folder_id=selected_workspace.id,
+            folder=selected_workspace,
+        )
+    return provider_ref
+
+
+async def _run_stream_probe(binding: Any, provider_ref: str, profile: EnvironmentProfile) -> str:
+    """Run the echo probe in the sandbox and return its SSE result payload."""
+    result = await binding.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
+    return json.dumps(
+        {
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms,
+        }
+    )
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -1111,97 +1193,30 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
     try:
         yield _sse_event("provisioning", "Creating sandbox...")
-
-        # FAR-1784: refuse an off-perimeter substrate (e.g. e2b) BEFORE the hub
-        # is built or a provider resolved, so no sandbox is created under
-        # air-gap mode. Follows the unconfigured-provider pattern below: a
-        # 'failed' event then return; OFF mode falls through unchanged.
-        air_gap_failure = _air_gap_refusal_event(profile)
-        if air_gap_failure is not None:
-            yield air_gap_failure
+        refusal = await _profile_stream_refusal(profile)
+        if refusal is not None:
+            yield refusal
             return
 
-        # FAR-3279: a local profile goes through the same fail-closed guards as
-        # dispatch BEFORE a hub is built or a workspace is provisioned.
-        local_failure = await _local_profile_test_refusal(profile)
-        if local_failure is not None:
-            yield local_failure
-            return
-
-        # FAR-3546: a profile carrying a workspace selection must exercise the
-        # SAME dispatch-time resolution against the current allowlist (and emit
-        # the same path-free audit events) rather than silently provisioning an
-        # ephemeral workspace. An unsupported provider or a removed/unavailable
-        # folder is refused visibly before the hub is built.
-        provider_type = (profile.provider_type or "").strip().lower()
-        selected_workspace: Any | None = None
-        try:
-            reject_unsupported_workspace_selection(getattr(profile, "config_json", None), provider_type)
-            selected_workspace = await resolve_selected_workspace(
-                profile_config=getattr(profile, "config_json", None),
-                org_id=_profile_org_uuid(profile),
-                session_factory=_workspace_session_factory(),
-                provider_type=provider_type,
-            )
-        except WorkspaceSelectionRefusedError as refusal:
-            await _emit_test_workspace_audit(
-                profile,
-                event_type="runner_workspace_mount_refused",
-                folder_id=refusal.folder_id,
-                code=refusal.code,
-            )
-            yield _sse_event("failed", refusal.detail)
+        selected_workspace, workspace_refusal = await _resolve_stream_workspace(profile)
+        if workspace_refusal is not None:
+            yield workspace_refusal
             return
 
         await asyncio.sleep(0.5)
 
         hub = _get_hub()
-        try:
-            assembled = mint_installation_bindings(profile, hub=hub)
-        except UnboundSlotError as exc:
-            yield _sse_event("failed", str(exc))
+        binding, bind_refusal = _bind_stream_environment(profile, hub)
+        if bind_refusal is not None:
+            yield bind_refusal
             return
-        except BindingRefusedError as exc:
-            yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
-            return
-        binding = assembled.execution_environment
 
-        spec = _build_workspace_spec(profile, workspace_folder=selected_workspace)
-        try:
-            provider_ref = await binding.create_workspace(spec)
-        except Exception:
-            if selected_workspace is not None:
-                await _emit_test_workspace_audit(
-                    profile,
-                    event_type="runner_workspace_mount_refused",
-                    folder_id=selected_workspace.id,
-                    code="workspace_provision_failed",
-                    folder=selected_workspace,
-                )
-            raise
-        if selected_workspace is not None:
-            await _emit_test_workspace_audit(
-                profile,
-                event_type="runner_workspace_mounted",
-                folder_id=selected_workspace.id,
-                folder=selected_workspace,
-            )
+        provider_ref = await _provision_stream_workspace(profile, binding, selected_workspace)
         yield _sse_event("provisioned", f"Workspace created via {binding.adapter_identity}: {provider_ref}")
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await binding.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
-        yield _sse_event(
-            "command_complete",
-            json.dumps(
-                {
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
-                    "exit_code": result.exit_code,
-                    "duration_ms": result.duration_ms,
-                }
-            ),
-        )
+        yield _sse_event("command_complete", await _run_stream_probe(binding, provider_ref, profile))
         await asyncio.sleep(0.3)
 
         yield _sse_event("destroying", "Destroying sandbox...")

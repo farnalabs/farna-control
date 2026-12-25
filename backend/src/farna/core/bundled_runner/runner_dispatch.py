@@ -1640,6 +1640,54 @@ async def _write_context_files(
         await _write_file_via_exec(provider, provider_ref, write_path, write_content)
 
 
+async def _emit_provision_mount_audit(
+    session_factory: Callable[..., Any] | None,
+    audit_org_uuid: uuid.UUID | None,
+    *,
+    event_type: str,
+    selected_workspace: Any | None,
+    request: _ProvisionRequest,
+    profile_id: str,
+    code: str | None = None,
+) -> None:
+    """Emit one path-free workspace mount audit when a folder was selected."""
+    if selected_workspace is None or audit_org_uuid is None:
+        return
+    await _emit_workspace_mount_audit(
+        session_factory,
+        audit_org_uuid,
+        event_type=event_type,
+        resource_id=selected_workspace.id,
+        payload=build_workspace_audit_payload(
+            provider_type=request.route.provider_type,
+            run_id=request.run_id,
+            node_id=request.node_id,
+            profile_id=profile_id,
+            folder_id=selected_workspace.id,
+            is_default=selected_workspace.is_default,
+            read_only=selected_workspace.read_only,
+            code=code,
+        ),
+    )
+
+
+async def _write_provision_inputs(provider: Any, provider_ref: str, request: _ProvisionRequest) -> None:
+    """Write input.json (bounded in exec mode) and the prompt into the sandbox."""
+    if request.sandbox_mode == "script":
+        await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
+        return
+    safe_input = request.input_json
+    if len(request.input_json) > 10240:
+        safe_input = json.dumps(
+            {
+                "_truncated": True,
+                "_key_count": len(request.raw_input) if isinstance(request.raw_input, dict) else 0,
+            }
+        )
+    await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, safe_input)
+    await _write_file_via_exec(provider, provider_ref, _PROMPT_PATH, request.rendered_prompt)
+
+
 async def _provision_workspace(
     session_factory: Callable[..., Any] | None,
     request: _ProvisionRequest,
@@ -1700,40 +1748,24 @@ async def _provision_workspace(
     try:
         provider_ref = await provider.create_workspace(spec)
     except Exception:
-        if selected_workspace is not None and audit_org_uuid is not None:
-            await _emit_workspace_mount_audit(
-                session_factory,
-                audit_org_uuid,
-                event_type="runner_workspace_mount_refused",
-                resource_id=selected_workspace.id,
-                payload=build_workspace_audit_payload(
-                    provider_type=request.route.provider_type,
-                    run_id=request.run_id,
-                    node_id=request.node_id,
-                    profile_id=profile_id,
-                    folder_id=selected_workspace.id,
-                    is_default=selected_workspace.is_default,
-                    read_only=selected_workspace.read_only,
-                    code="workspace_provision_failed",
-                ),
-            )
-        raise
-    if selected_workspace is not None and audit_org_uuid is not None:
-        await _emit_workspace_mount_audit(
+        await _emit_provision_mount_audit(
             session_factory,
             audit_org_uuid,
-            event_type="runner_workspace_mounted",
-            resource_id=selected_workspace.id,
-            payload=build_workspace_audit_payload(
-                provider_type=request.route.provider_type,
-                run_id=request.run_id,
-                node_id=request.node_id,
-                profile_id=profile_id,
-                folder_id=selected_workspace.id,
-                is_default=selected_workspace.is_default,
-                read_only=selected_workspace.read_only,
-            ),
+            event_type="runner_workspace_mount_refused",
+            selected_workspace=selected_workspace,
+            request=request,
+            profile_id=profile_id,
+            code="workspace_provision_failed",
         )
+        raise
+    await _emit_provision_mount_audit(
+        session_factory,
+        audit_org_uuid,
+        event_type="runner_workspace_mounted",
+        selected_workspace=selected_workspace,
+        request=request,
+        profile_id=profile_id,
+    )
     _emit_script_span_event(
         "script.provisioned",
         {"sandbox_id": provider_ref, "provider": "runner_docker", "mode": request.sandbox_mode},
@@ -1761,19 +1793,7 @@ async def _provision_workspace(
     )
 
     await _write_context_files(provider, provider_ref, request, session_factory=session_factory)
-    if request.sandbox_mode == "script":
-        await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
-    else:
-        safe_input = request.input_json
-        if len(request.input_json) > 10240:
-            safe_input = json.dumps(
-                {
-                    "_truncated": True,
-                    "_key_count": len(request.raw_input) if isinstance(request.raw_input, dict) else 0,
-                }
-            )
-        await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, safe_input)
-        await _write_file_via_exec(provider, provider_ref, _PROMPT_PATH, request.rendered_prompt)
+    await _write_provision_inputs(provider, provider_ref, request)
 
     return _ProvisionResult(attempt_key=attempt_key, provider_ref=provider_ref)
 

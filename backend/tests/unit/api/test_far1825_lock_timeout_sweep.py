@@ -96,6 +96,7 @@ _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "core/lifecycle_map/service.py": 1,  # C20 get_lifecycle_map_for_update
     "core/workflow_import_export/__init__.py": 1,  # C21 _get_existing_names (opt-in, unused)
     "core/assistant/context_source_service.py": 2,  # C22/C23 _upsert_context_source
+    "core/workspace_allowlist.py": 1,  # C28 _lock_org_settings (FAR-3546; unbounded)
 }
 
 # EVERY file under src/farna that takes a row lock (AST-detected: a
@@ -724,7 +725,7 @@ def _mapping_failure(
 
 
 def test_category_c_site_counts_match_the_inventory() -> None:
-    """The §3 category-C row-lock set is exactly 24 SQLAlchemy sites."""
+    """The §3 category-C row-lock set is exactly 25 SQLAlchemy sites."""
     measured: dict[str, int] = {}
     for rel in _C_SITE_LOCK_COUNTS:
         count = len(_row_lock_calls(_parse(rel)))
@@ -732,7 +733,7 @@ def test_category_c_site_counts_match_the_inventory() -> None:
             measured[rel] = count
 
     assert measured == _C_SITE_LOCK_COUNTS
-    assert sum(measured.values()) == 24  # §3 category C total
+    assert sum(measured.values()) == 25  # §3 category C total
 
 
 def test_every_file_taking_a_row_lock_is_in_the_inventory_allowlist() -> None:

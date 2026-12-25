@@ -6,7 +6,7 @@
     data-testid="runner-workspace-panel"
   >
     <div ref="panelRef">
-    <p v-if="capability" class="mb-4 text-xs text-muted-foreground" data-testid="runner-workspace-capability">
+    <p v-if="capabilitySummary" class="mb-4 text-xs text-muted-foreground" data-testid="runner-workspace-capability">
       {{ capabilitySummary }}
     </p>
 
@@ -135,7 +135,7 @@
             variant="secondary"
             size="sm"
             data-testid="runner-workspace-remove-cancel"
-            @click="cancelRemove"
+            @click="cancelRemove(folder)"
           >
             {{ $t('views.WorkspaceFoldersPanel.cancel') }}
           </Button>
@@ -230,9 +230,7 @@ const readOnlyHint = computed(() => {
 
 const defaultFolder = computed(() => folders.value.find((folder) => folder.is_default) ?? null)
 
-const localRunnerLabel = computed(() => {
-  const cap = capability.value
-  if (!cap) return ''
+function localRunnerLabel(cap: WorkspaceCapability): string {
   if (cap.local_runner_available) return t('views.WorkspaceFoldersPanel.local_ready')
   const keyByState: Record<string, string> = {
     executor_missing: 'views.WorkspaceFoldersPanel.local_executor_missing',
@@ -240,37 +238,36 @@ const localRunnerLabel = computed(() => {
   }
   const key = keyByState[cap.local_runner_state]
   return key ? t(key) : t('views.WorkspaceFoldersPanel.local_unavailable')
-})
+}
 
-const dockerRunnerLabel = computed(() => {
-  const cap = capability.value
-  if (!cap) return ''
+function dockerRunnerLabel(cap: WorkspaceCapability): string {
   return cap.docker_engine_configured
     ? t('views.WorkspaceFoldersPanel.docker_ready')
     : t('views.WorkspaceFoldersPanel.docker_not_configured')
-})
+}
 
-const defaultWorkspaceLabel = computed(() => {
-  const cap = capability.value
-  if (!cap) return ''
-  if (defaultFolder.value) {
+function defaultWorkspaceLabel(cap: WorkspaceCapability): string {
+  const folder = defaultFolder.value
+  if (folder) {
     if (!cap.default_workspace_exists) {
-      return t('views.WorkspaceFoldersPanel.default_allowlisted_missing', { name: defaultFolder.value.name })
+      return t('views.WorkspaceFoldersPanel.default_allowlisted_missing', { name: folder.name })
     }
-    return t('views.WorkspaceFoldersPanel.default_allowlisted', { name: defaultFolder.value.name })
+    return t('views.WorkspaceFoldersPanel.default_allowlisted', { name: folder.name })
   }
   return cap.default_workspace_exists
     ? t('views.WorkspaceFoldersPanel.default_not_allowlisted')
     : t('views.WorkspaceFoldersPanel.default_missing')
-})
+}
 
-const capabilitySummary = computed(() =>
-  t('views.WorkspaceFoldersPanel.capability_summary', {
-    local: localRunnerLabel.value,
-    docker: dockerRunnerLabel.value,
-    default_workspace: defaultWorkspaceLabel.value,
-  }),
-)
+const capabilitySummary = computed(() => {
+  const cap = capability.value
+  if (!cap) return ''
+  return t('views.WorkspaceFoldersPanel.capability_summary', {
+    local: localRunnerLabel(cap),
+    docker: dockerRunnerLabel(cap),
+    default_workspace: defaultWorkspaceLabel(cap),
+  })
+})
 
 watch(readOnlySupported, (supported) => {
   if (!supported) readOnlyInput.value = false
@@ -360,10 +357,9 @@ function requestRemove(folder: WorkspaceFolder) {
   void focusConfirmButton()
 }
 
-async function cancelRemove() {
-  const folderId = confirmingId.value
+async function cancelRemove(folder: WorkspaceFolder) {
   confirmingId.value = null
-  if (folderId) await focusRemoveButton(folderId)
+  await focusRemoveButton(folder.id)
 }
 
 async function removeFolder(folder: WorkspaceFolder) {

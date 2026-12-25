@@ -89,6 +89,7 @@ _log = logging.getLogger(__name__)
 _CODE_RUNNERS_STATUS = "runners.status"
 _CODE_RUNNERS_APPLY_TEMPLATE = "runners.apply_template"
 _CODE_RUNNERS_WORKSPACES = "runners.workspaces"
+_MSG_ORGANISATION_NOT_FOUND = "Organisation not found."
 
 #: qa F17: the preflight states are a closed contract — Literal types pin
 #: the wire shape AND the frontend derives its switches from the same union.
@@ -671,7 +672,7 @@ async def list_runner_workspace_folders_route(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Default workspace folder configuration is invalid: {exc}") from exc
     except LookupError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
     capability = await _runner_workspace_capability(folders)
     return RunnerWorkspaceFoldersResponse(
         folders=[_workspace_folder_response(folder) for folder in folders],
@@ -706,7 +707,7 @@ async def get_runner_workspace_capability(
         ) from exc
     except LookupError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
     return await _runner_workspace_capability(folders)
 
 
@@ -748,7 +749,7 @@ async def add_runner_workspace_folder_route(
     except WorkspaceFolderLimitError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
     await append_audit_event_isolated(
         session,
         principal,
@@ -794,7 +795,7 @@ async def remove_runner_workspace_folder_route(
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             removed = await remove_runner_workspace_folder(session, principal.organisation_id, folder_id)
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
     if removed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace folder not found in the allowlist.")
     await append_audit_event_isolated(

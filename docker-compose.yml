@@ -22,25 +22,25 @@ services:
     command:
       - |
         set -u
-        target="${WORKSPACE_TARGET:-/workspace}"
-        app_uid="${WORKSPACE_APP_UID:-10001}"
-        owner_source="${WORKSPACE_OWNER_FROM_DIR:-}"
-        if [ -n "$owner_source" ]; then
-          detected_uid="$(stat -c %u "$owner_source" 2>/dev/null || echo 0)"
-          if [ -n "$detected_uid" ] && [ "$detected_uid" != "0" ]; then
-            app_uid="$detected_uid"
+        target="$${WORKSPACE_TARGET:-/workspace}"
+        app_uid="$${WORKSPACE_APP_UID:-10001}"
+        owner_source="$${WORKSPACE_OWNER_FROM_DIR:-}"
+        if [ -n "$$owner_source" ]; then
+          detected_uid="$$(stat -c %u "$$owner_source" 2>/dev/null || echo 0)"
+          if [ -n "$$detected_uid" ] && [ "$$detected_uid" != "0" ]; then
+            app_uid="$$detected_uid"
           fi
         fi
-        host_path="${WORKSPACE_HOST_PATH:-}"
-        default_path="${WORKSPACE_DEFAULT_PATH:-}"
-        if [ -n "$host_path" ] && [ -n "$default_path" ] && [ "$host_path" != "$default_path" ]; then
-          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid ${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+        host_path="$${WORKSPACE_HOST_PATH:-}"
+        default_path="$${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$$host_path" ] && [ -n "$$default_path" ] && [ "$$host_path" != "$$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid $${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
           exit 0
         fi
-        if mkdir -p "$target" && chown "${app_uid}:1001" "$target" && chmod 2770 "$target"; then
-          echo "workspace-init: prepared ${target} for uid ${app_uid} and gid 1001 (mode 2770)"
+        if mkdir -p "$$target" && chown "$${app_uid}:1001" "$$target" && chmod 2770 "$$target"; then
+          echo "workspace-init: prepared $${target} for uid $${app_uid} and gid 1001 (mode 2770)"
         else
-          echo "workspace-init: WARNING could not prepare ${target} (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid ${app_uid} and gid 1001 can read/write the workspace." >&2
+          echo "workspace-init: WARNING could not prepare $${target} (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid $${app_uid} and gid 1001 can read/write the workspace." >&2
         fi
         exit 0
     environment:
@@ -157,6 +157,10 @@ services:
     # sets the umask and execs the service's existing entrypoint/command.
     group_add: ["1001"]
     entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
+    # Compose drops the image CMD when it overrides ``entrypoint`` (the created
+    # container has Cmd=null), so the wrapper's ``exec "$@"`` would run nothing
+    # and exit 0. State the image's CMD explicitly here.
+    command: ["./entrypoint.sh"]
     depends_on:
       db:
         condition: service_healthy

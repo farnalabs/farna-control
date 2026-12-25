@@ -48,9 +48,11 @@ def _compose(path: Path) -> dict:
 
 def _init_command(compose: dict) -> str:
     command = compose["services"]["workspace-init"]["command"]
-    if isinstance(command, list):
-        return "".join(str(part) for part in command)
-    return str(command)
+    raw = "".join(str(part) for part in command) if isinstance(command, list) else str(command)
+    # Compose treats ``$VAR`` in YAML as interpolation and collapses it at
+    # ``docker compose`` time; ``$$`` is its escape for a shell-side dollar.
+    # The raw YAML therefore carries ``$$`` and the container receives ``$``.
+    return raw.replace("$$", "$")
 
 
 def test_compose_workspace_init_provisions_writable_host_folder() -> None:
@@ -64,6 +66,8 @@ def test_compose_workspace_init_provisions_writable_host_folder() -> None:
         assert init["user"] == "0:0", f"{path.name}: init must run as root to chown the bind mount"
         assert init["restart"] == "no", f"{path.name}: one-shot init must not restart"
         assert init["entrypoint"] == ["/bin/sh", "-c"]
+        raw_command = "".join(str(part) for part in init["command"]) if isinstance(init["command"], list) else str(init["command"])
+        assert "$$target" in raw_command, f"{path.name}: shell variables must be Compose-escaped ($$) or Compose strips them"
         command = _init_command(compose)
         assert 'chown "${app_uid}:1001" "$target"' in command, f"{path.name}: expected owner {owner_uid}:1001"
         assert 'chmod 2770 "$target"' in command, f"{path.name}: setgid group-writable directory mode"
@@ -87,6 +91,8 @@ def test_compose_workspace_init_provisions_writable_host_folder() -> None:
             assert service.get("group_add") == ["1001"], f"{path.name}:{name} must join the Docker runner group 1001"
             entrypoint = service.get("entrypoint") or []
             assert any("umask 0002" in str(part) for part in entrypoint), f"{path.name}:{name} must run with umask 0002 for group-writable files"
+            if name == "backend":
+                assert service.get("command") == ["./entrypoint.sh"], f"{path.name}:{name} must keep the image CMD explicit (overriding entrypoint drops it)"
 
 
 @pytest.mark.parametrize(("path", "services", "expected_env", "expected_mount"), [(p, s, e, m) for p, s, _owner, e, m, _init in _STACKS])

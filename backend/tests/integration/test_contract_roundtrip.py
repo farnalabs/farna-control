@@ -515,6 +515,37 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
+    {
+        # FAR-3546 added the runner workspace allowlist management API. The
+        # path-free capability read and the admin-gated list are live against
+        # the shared org; their responses are validated against both contracts.
+        "path": "/api/v1/runners/workspaces",
+        "method": "get",
+        "operation_id": "list_runner_workspace_folders_route_api_v1_runners_workspaces_get",
+    },
+    {
+        "path": "/api/v1/runners/workspaces/capability",
+        "method": "get",
+        "operation_id": "get_runner_workspace_capability_api_v1_runners_workspaces_capability_get",
+    },
+    {
+        # The add route runs against the fresh write_org; the canonical host
+        # directory exists on the runner and is only recorded in the throwaway
+        # org's allowlist (no file is written or deleted).
+        "path": "/api/v1/runners/workspaces",
+        "method": "post",
+        "operation_id": "add_runner_workspace_folder_route_api_v1_runners_workspaces_post",
+        "request_json": {"path": str(_REPO_ROOT), "name": "Contract Roundtrip Workspace", "read_only": False},
+        "expected_status": 201,
+    },
+    {
+        # The remove route needs a real allowlisted folder id in the fresh
+        # write_org; the live harness seeds one through the real add route
+        # (and removes only that entry, never the folder).
+        "path": "/api/v1/runners/workspaces/{folder_id}",
+        "method": "delete",
+        "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -2614,6 +2645,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_default": True,
             "preflight": {"state": "ok"},
         },
+    },
+    "/api/v1/runners/workspaces": {
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default workspace",
+                "path": "/home/runner/.farna-control/workspace",
+                "read_only": False,
+                "is_default": True,
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "capability": {
+            "allowlist_enforced": True,
+            "local_runner_available": False,
+            "local_runner_state": "executor_missing",
+            "default_workspace_exists": True,
+            "local_supports_read_only": False,
+            "docker_supports_read_only": True,
+            "docker_engine_configured": False,
+            "workspace_selection_field": "config_json.workspace_folder_id",
+            "folders": [
+                {
+                    "id": "00000000-0000-0000-0000-0000000000e1",
+                    "name": "Default workspace",
+                    "read_only": False,
+                    "is_default": True,
+                }
+            ],
+        },
+    },
+    "post /api/v1/runners/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runners/workspaces/capability": {
+        "allowlist_enforced": True,
+        "local_runner_available": False,
+        "local_runner_state": "executor_missing",
+        "default_workspace_exists": True,
+        "local_supports_read_only": False,
+        "docker_supports_read_only": True,
+        "docker_engine_configured": False,
+        "workspace_selection_field": "config_json.workspace_folder_id",
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default workspace",
+                "read_only": False,
+                "is_default": True,
+            }
+        ],
+    },
+    "/api/v1/runners/workspaces/{folder_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/admin/air-gap/readiness": {
         "enabled": False,
@@ -5348,6 +5443,18 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    if "{folder_id}" in url:
+        # The delete route targets one allowlisted workspace folder. Seed it
+        # through the real add route in the same fresh org (recording the
+        # existing repo root as a folder); the delete only removes that
+        # allowlist entry and never touches the directory.
+        seeded_folder = await integration_client.post(
+            "/api/v1/runners/workspaces",
+            json={"path": str(_REPO_ROOT), "name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_folder.status_code == 201, f"seed POST /api/v1/runners/workspaces -> {seeded_folder.status_code}: {seeded_folder.text}"
+        url = url.replace("{folder_id}", seeded_folder.json()["id"])
     request_json = sample.get("request_json")
     if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
         request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}

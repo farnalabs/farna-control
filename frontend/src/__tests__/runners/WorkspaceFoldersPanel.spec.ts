@@ -353,4 +353,82 @@ describe('WorkspaceFoldersPanel', () => {
     expect(wrapper.find('[data-testid="runner-workspace-load-error"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
   })
+
+  it('falls back to the generic unavailable label for an unknown local runner state', async () => {
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { local_runner_available: false, local_runner_state: 'executor_stopped' }),
+    )
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="runner-workspace-capability"]').text()).toContain('Local runner: unavailable.')
+  })
+
+  it('clears the read-only choice when a reload loses read-only support', async () => {
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: true, docker_supports_read_only: true, local_supports_read_only: false }),
+    ).mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: false, docker_supports_read_only: false, local_supports_read_only: false }),
+    )
+    api.POST.mockResolvedValue({ data: ADDED, error: null })
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    const readOnly = wrapper.find('[data-testid="runner-workspace-readonly-input"]')
+    expect((readOnly.element as HTMLInputElement).disabled).toBe(false)
+    await readOnly.setValue(true)
+    expect((readOnly.element as HTMLInputElement).checked).toBe(true)
+    await wrapper.find('[data-testid="runner-workspace-path-input"]').setValue('/srv/projects/project')
+    await wrapper.find('[data-testid="runner-workspace-add"]').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="runner-workspace-readonly-input"]').element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('surfaces a thrown add failure as an alert and keeps the entered path', async () => {
+    api.POST.mockRejectedValueOnce(new TypeError('network down'))
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="runner-workspace-path-input"]').setValue('/srv/projects/project')
+    await wrapper.find('[data-testid="runner-workspace-add"]').trigger('click')
+    await flushPromises()
+
+    const error = wrapper.find('[data-testid="runner-workspace-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.attributes('role')).toBe('alert')
+    expect(error.text()).not.toBe('')
+    expect((wrapper.find('[data-testid="runner-workspace-path-input"]').element as HTMLInputElement).value).toBe('/srv/projects/project')
+  })
+
+  it('keeps the confirmation open and reports an API refusal when removal fails', async () => {
+    api.DELETE.mockResolvedValue({ data: undefined, error: problem('Database temporarily unavailable.') })
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="runner-workspace-remove-confirm"]').trigger('click')
+    await flushPromises()
+
+    const error = wrapper.find('[data-testid="runner-workspace-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Database temporarily unavailable.')
+    expect(wrapper.find('[data-testid="runner-workspace-remove-confirm"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
+  })
+
+  it('reports a thrown removal failure without dropping the folder', async () => {
+    api.DELETE.mockRejectedValueOnce(new TypeError('network down'))
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="runner-workspace-remove-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="runner-workspace-error"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
+  })
 })
