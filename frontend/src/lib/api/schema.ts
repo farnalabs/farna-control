@@ -3684,7 +3684,7 @@ export interface paths {
         put?: never;
         /**
          * Copy Agent Catalogue Bundle Endpoint
-         * @description Create an editable Agent copy that keeps its source bundle provenance.
+         * @description Create an editable Agent copy pinned to the selected bundle version.
          */
         post: operations["copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post"];
         delete?: never;
@@ -12649,10 +12649,44 @@ export interface components {
             connector_type_refs: {
                 [key: string]: unknown;
             }[];
-            /** Target Stack Tuple */
-            target_stack_tuple: string;
+            /** Compatible Stack Tuples */
+            compatible_stack_tuples: string[];
+            /** Compatible Stack Names */
+            compatible_stack_names: string[];
             /** Required Capabilities */
             required_capabilities: string[];
+            /** Deprecated */
+            deprecated: boolean;
+            /** Deprecation Notice */
+            deprecation_notice: string | null;
+            /** Replaced By Version */
+            replaced_by_version: string | null;
+            /** Available Versions */
+            available_versions: components["schemas"]["AgentCatalogueBundleVersionResponse"][];
+        };
+        /**
+         * AgentCatalogueBundleVersionResponse
+         * @description One declared version of an Agents catalogue bundle.
+         */
+        AgentCatalogueBundleVersionResponse: {
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Description */
+            description: string;
+            /** Required Environment Capabilities */
+            required_environment_capabilities: string[];
+            /** Compatible Stack Tuples */
+            compatible_stack_tuples: string[];
+            /** Compatible Stack Names */
+            compatible_stack_names: string[];
+            /** Deprecated */
+            deprecated: boolean;
+            /** Deprecation Notice */
+            deprecation_notice: string | null;
+            /** Replaced By Version */
+            replaced_by_version: string | null;
         };
         /** AgentCatalogueListResponse */
         AgentCatalogueListResponse: {
@@ -34732,6 +34766,8 @@ export interface operations {
     copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post: {
         parameters: {
             query?: {
+                /** @description Bundle version to pin; defaults to the current version */
+                version?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -34765,6 +34801,8 @@ export interface operations {
     add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post: {
         parameters: {
             query?: {
+                /** @description Bundle version to pin; defaults to the current version */
+                version?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

@@ -22,11 +22,17 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AgentCatalogueView from '../views/AgentCatalogueView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 
 const routerMock = useRouter() as unknown as { push: ReturnType<typeof vi.fn> }
 
 const DIGEST_PERSONA = 'sha256:' + '1'.repeat(64)
 const DIGEST_RUNTIME = 'sha256:' + '2'.repeat(64)
+
+const COMPATIBILITY = {
+  compatible_stack_tuples: ['python-uv-pytest'],
+  compatible_stack_names: ['Python with uv and pytest'],
+}
 
 const PERSONA_BUNDLE = {
   identifier: 'persona-pull-request-reviewer',
@@ -40,6 +46,23 @@ const PERSONA_BUNDLE = {
   agent_commands: null,
   required_environment_capabilities: [],
   connector_type_refs: [],
+  ...COMPATIBILITY,
+  required_capabilities: ['workspace.exec', 'workspace.file.read', 'pull_request.read'],
+  deprecated: false,
+  deprecation_notice: null,
+  replaced_by_version: null,
+  available_versions: [
+    {
+      version: '1.0.0',
+      digest: DIGEST_PERSONA,
+      description: 'Reviews a pull request and returns a decision.',
+      required_environment_capabilities: [],
+      ...COMPATIBILITY,
+      deprecated: false,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    },
+  ],
 }
 
 const RUNTIME_BUNDLE = {
@@ -54,6 +77,23 @@ const RUNTIME_BUNDLE = {
   agent_commands: ['git status --short'],
   required_environment_capabilities: ['git'],
   connector_type_refs: [],
+  ...COMPATIBILITY,
+  required_capabilities: ['workspace.create', 'workspace.exec', 'workspace.file.read', 'workspace.file.write', 'workspace.teardown'],
+  deprecated: false,
+  deprecation_notice: null,
+  replaced_by_version: null,
+  available_versions: [
+    {
+      version: '1.0.0',
+      digest: DIGEST_RUNTIME,
+      description: 'Starts each run with a short repository status check.',
+      required_environment_capabilities: ['git'],
+      ...COMPATIBILITY,
+      deprecated: false,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    },
+  ],
 }
 
 const COPY_AGENT = {
@@ -166,6 +206,206 @@ describe('AgentCatalogueView', () => {
     expect(copy).not.toMatch(/\bsell(?:er|ers|ing)?\b/)
   })
 
+
+
+  it('falls back to the bundle fields when available versions are empty', async () => {
+    const legacyBundle = {
+      ...PERSONA_BUNDLE,
+      available_versions: [],
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [legacyBundle], total: 1 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-version"]').text()).toBe('1.0.0')
+    expect(wrapper.find('[data-testid="agent-catalogue-digest"]').text()).toBe(DIGEST_PERSONA)
+    expect(wrapper.find('[data-testid="agent-catalogue-compatibility"]').text()).toBe(
+      'Compatible stacks: Python with uv and pytest',
+    )
+    expect(wrapper.find('[data-testid="agent-catalogue-version-select"]').exists()).toBe(false)
+  })
+
+  it('falls back to compatible tuple ids when display names are empty', async () => {
+    const bundleWithoutNames = {
+      ...PERSONA_BUNDLE,
+      compatible_stack_names: [],
+      available_versions: [
+        {
+          ...PERSONA_BUNDLE.available_versions[0],
+          compatible_stack_names: [],
+        },
+      ],
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [bundleWithoutNames], total: 1 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-compatibility"]').text()).toBe('Compatible stacks: python-uv-pytest')
+  })
+
+  it('ignores a non-string version selection value and a deprecated version with no notice', async () => {
+    const historical = {
+      version: '1.0.0',
+      digest: 'sha256:' + '3'.repeat(64),
+      description: 'Older review behaviour.',
+      required_environment_capabilities: [],
+      ...COMPATIBILITY,
+      deprecated: true,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    }
+    const modern = {
+      version: '1.1.0',
+      digest: 'sha256:' + '4'.repeat(64),
+      description: 'Current review behaviour.',
+      required_environment_capabilities: [],
+      ...COMPATIBILITY,
+      deprecated: false,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') {
+        return Promise.resolve({ items: [{ ...PERSONA_BUNDLE, version: '1.1.0', available_versions: [modern, historical] }], total: 1 })
+      }
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    const versionSelect = wrapper.findComponent(AppSelect)
+    versionSelect.vm.$emit('update:modelValue', 42)
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-version"]').text()).toBe('1.1.0')
+
+    versionSelect.vm.$emit('update:modelValue', '1.0.0')
+    await settle()
+    const notice = wrapper.find('[data-testid="agent-catalogue-deprecation-notice"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('Deprecated')
+    expect(notice.text()).not.toContain('Replaced by version')
+  })
+
+
+  it('uses the first available version when the selected version is no longer listed', async () => {
+    const onlyNewer = {
+      ...PERSONA_BUNDLE,
+      version: '1.0.0',
+      available_versions: [
+        {
+          ...PERSONA_BUNDLE.available_versions[0],
+          version: '2.0.0',
+          description: 'Newer bundle content.',
+        },
+      ],
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [onlyNewer], total: 1 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-version"]').text()).toBe('2.0.0')
+    expect(wrapper.text()).toContain('Newer bundle content.')
+  })
+
+  it('renders each bundle compatibility declaration', async () => {
+    const wrapper = mountView()
+    await settle()
+    const declarations = wrapper.findAll('[data-testid="agent-catalogue-compatibility"]').map((el) => el.text())
+    expect(declarations).toEqual([
+      'Compatible stacks: Python with uv and pytest',
+      'Compatible stacks: Python with uv and pytest',
+    ])
+  })
+
+  it('shows a deprecation notice for a historical version and pins it when copying or adding', async () => {
+    const historical = {
+      version: '1.0.0',
+      digest: 'sha256:' + '3'.repeat(64),
+      description: 'Older review behaviour.',
+      required_environment_capabilities: ['git'],
+      ...COMPATIBILITY,
+      deprecated: true,
+      deprecation_notice: 'Version 1.0.0 is deprecated. Use version 1.1.0.',
+      replaced_by_version: '1.1.0',
+    }
+    const current = {
+      version: '1.1.0',
+      digest: 'sha256:' + '4'.repeat(64),
+      description: 'Current review behaviour.',
+      required_environment_capabilities: [],
+      ...COMPATIBILITY,
+      deprecated: false,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    }
+    const versioned = {
+      ...PERSONA_BUNDLE,
+      version: '1.1.0',
+      digest: current.digest,
+      available_versions: [current, historical],
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [versioned], total: 1 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/pipelines') {
+        return Promise.resolve({ items: [{ id: 'pipe-1', name: 'Delivery Pipeline', archived_at: null }], total: 1, page: 1, page_size: 100 })
+      }
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    postMock.mockResolvedValue({ ...COPY_AGENT, diverged_from_source: false })
+    const wrapper = mountView()
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-deprecation-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-catalogue-version"]').text()).toBe('1.1.0')
+
+    const versionSelect = wrapper.findComponent(AppSelect)
+    expect(versionSelect.exists()).toBe(true)
+    versionSelect.vm.$emit('update:modelValue', '1.0.0')
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-version"]').text()).toBe('1.0.0')
+    expect(wrapper.find('[data-testid="agent-catalogue-digest"]').text()).toBe(historical.digest)
+    expect(wrapper.text()).toContain('Older review behaviour.')
+    const notice = wrapper.find('[data-testid="agent-catalogue-deprecation-notice"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('Deprecated')
+    expect(notice.text()).toContain('Version 1.0.0 is deprecated. Use version 1.1.0.')
+    expect(notice.text()).toContain('Replaced by version 1.1.0')
+
+    await wrapper.find('[data-testid="agent-catalogue-copy-button"]').trigger('click')
+    await settle()
+    expect(postMock).toHaveBeenCalledWith(
+      '/api/v1/agents/catalogue/{identifier}/copy',
+      { params: { path: { identifier: PERSONA_BUNDLE.identifier }, query: { version: '1.0.0' } } },
+    )
+
+    postMock.mockResolvedValue({ pipeline_id: 'pipe-1', node_id: 'node-1', node_type: 'agent', agent: COPY_AGENT })
+    await wrapper.find('[data-testid="agent-catalogue-add-button"]').trigger('click')
+    await settle()
+    await wrapper.find('[data-testid="agent-catalogue-pipeline-option-pipe-1"]').setValue(true)
+    await settle()
+    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await settle()
+    expect(postMock).toHaveBeenCalledWith(
+      '/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}',
+      { params: { path: { pipeline_id: 'pipe-1', identifier: PERSONA_BUNDLE.identifier }, query: { version: '1.0.0' } } },
+    )
+  })
+
   it('shows persistent based-on provenance and divergence for an existing copy', async () => {
     seedApi({ copies: [COPY_AGENT] })
     const wrapper = mountView()
@@ -190,7 +430,7 @@ describe('AgentCatalogueView', () => {
 
     expect(postMock).toHaveBeenCalledWith(
       '/api/v1/agents/catalogue/{identifier}/copy',
-      { params: { path: { identifier: PERSONA_BUNDLE.identifier } } },
+      { params: { path: { identifier: PERSONA_BUNDLE.identifier }, query: { version: PERSONA_BUNDLE.version } } },
     )
     expect(routerMock.push).toHaveBeenCalledWith({ name: 'agent-edit', params: { id: 'copy-1' } })
   })
@@ -223,7 +463,7 @@ describe('AgentCatalogueView', () => {
 
     expect(postMock).toHaveBeenCalledWith(
       '/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}',
-      { params: { path: { pipeline_id: 'pipe-1', identifier: PERSONA_BUNDLE.identifier } } },
+      { params: { path: { pipeline_id: 'pipe-1', identifier: PERSONA_BUNDLE.identifier }, query: { version: PERSONA_BUNDLE.version } } },
     )
     expect(routerMock.push).toHaveBeenCalledWith({ name: 'pipeline-editor', params: { id: 'pipe-1' } })
   })
@@ -248,7 +488,7 @@ describe('AgentCatalogueView', () => {
     expect(postMock).toHaveBeenCalledTimes(2)
     expect(postMock).toHaveBeenLastCalledWith(
       '/api/v1/agents/catalogue/{identifier}/copy',
-      { params: { path: { identifier: RUNTIME_BUNDLE.identifier } } },
+      { params: { path: { identifier: RUNTIME_BUNDLE.identifier }, query: { version: RUNTIME_BUNDLE.version } } },
     )
     expect(routerMock.push).toHaveBeenCalledWith({ name: 'agent-edit', params: { id: COPY_AGENT.id } })
   })

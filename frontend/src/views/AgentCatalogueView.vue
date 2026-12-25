@@ -66,24 +66,64 @@
             </span>
           </div>
           <h3 class="mt-2 text-base font-medium text-foreground">{{ bundle.name }}</h3>
-          <p class="mt-2 flex-1 text-sm text-muted-foreground">{{ bundle.description }}</p>
+          <p class="mt-2 flex-1 text-sm text-muted-foreground">{{ selectedDescription(bundle) }}</p>
 
           <dl class="mt-4 space-y-1 text-xs text-muted-foreground">
             <div class="flex gap-2">
               <dt class="font-medium">{{ $t('views.AgentCatalogueView.version_label') }}</dt>
-              <dd data-testid="agent-catalogue-version">{{ bundle.version }}</dd>
+              <dd data-testid="agent-catalogue-version">{{ selectedVersionFor(bundle) }}</dd>
             </div>
             <div class="flex flex-wrap gap-2">
               <dt class="font-medium">{{ $t('views.AgentCatalogueView.digest_label') }}</dt>
-              <dd class="break-all font-mono" data-testid="agent-catalogue-digest">{{ bundle.digest }}</dd>
+              <dd class="break-all font-mono" data-testid="agent-catalogue-digest">{{ selectedDigest(bundle) }}</dd>
             </div>
           </dl>
 
+          <div v-if="versionOptions(bundle).length > 1" class="mt-3">
+            <label
+              :for="`agent-catalogue-version-${bundle.identifier}`"
+              class="mb-1 block text-xs font-medium text-muted-foreground"
+            >
+              {{ $t('views.AgentCatalogueView.version_select_label') }}
+            </label>
+            <AppSelect
+              :model-value="selectedVersionFor(bundle)"
+              :input-id="`agent-catalogue-version-${bundle.identifier}`"
+              :aria-label="$t('views.AgentCatalogueView.version_select_label')"
+              :options="versionSelectOptions(bundle)"
+              option-label="label"
+              option-value="value"
+              class="w-full"
+              data-testid="agent-catalogue-version-select"
+              @update:model-value="onVersionChange(bundle, $event)"
+            />
+          </div>
+
+          <p class="mt-3 text-xs text-muted-foreground" data-testid="agent-catalogue-compatibility">
+            {{ compatibleText(compatibleStackNames(bundle)) }}
+          </p>
+
+          <Notice
+            v-if="selectedDeprecated(bundle)"
+            variant="warning"
+            live="polite"
+            :title="$t('views.AgentCatalogueView.deprecated')"
+            :message="selectedDeprecationNotice(bundle) ?? ''"
+            padding="sm"
+            radius="md"
+            class="mt-3 text-xs"
+            data-testid="agent-catalogue-deprecation-notice"
+          >
+            <p v-if="selectedReplacedByVersion(bundle)">
+              {{ $t('views.AgentCatalogueView.replaced_by', { version: selectedReplacedByVersion(bundle) }) }}
+            </p>
+          </Notice>
+
           <p
-            v-if="bundle.required_environment_capabilities.length > 0"
+            v-if="selectedRequiredEnvironmentCapabilities(bundle).length > 0"
             class="mt-3 text-xs text-muted-foreground"
           >
-            {{ needsText(bundle.required_environment_capabilities) }}
+            {{ needsText(selectedRequiredEnvironmentCapabilities(bundle)) }}
           </p>
 
           <div v-if="canCurate" class="mt-4 flex flex-wrap gap-2">
@@ -228,11 +268,14 @@
 import { computed } from 'vue'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useAgentCatalogue } from '../composables/useAgentCatalogue'
+import type { AgentCatalogueBundle } from '../composables/useAgentCatalogue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
+import Notice from '../components/shared/Notice.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
@@ -247,6 +290,18 @@ const {
   error,
   loadCatalogue,
   bundles,
+  versionOptions,
+  selectedVersionFor,
+  selectVersion,
+  selectedDigest,
+  selectedDescription,
+  selectedRequiredEnvironmentCapabilities,
+  compatibleStackNames,
+  compatibleText,
+  selectedDeprecated,
+  selectedDeprecationNotice,
+  selectedReplacedByVersion,
+  versionSelectOptions,
   copyingIdentifier,
   copyError,
   copies,
@@ -271,4 +326,8 @@ const {
   openAddDialog,
   confirmAddToPipeline,
 } = useAgentCatalogue()
+
+function onVersionChange(bundle: AgentCatalogueBundle, value: unknown): void {
+  if (typeof value === 'string') selectVersion(bundle, value)
+}
 </script>

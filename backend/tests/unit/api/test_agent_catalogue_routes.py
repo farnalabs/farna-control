@@ -209,6 +209,76 @@ def test_add_to_pipeline_saved_none_returns_404(client: tuple[TestClient, AsyncM
     assert response.json()["detail"] == "Pipeline not found"
 
 
+def test_copy_unknown_bundle_version_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", params={"version": "9.9.9"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle version not found"
+
+
+def test_add_unknown_bundle_version_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post(
+        f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer",
+        params={"version": "9.9.9"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle version not found"
+
+
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", "post"),
+        (f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer", "post"),
+    ],
+)
+def test_catalogue_selection_refuses_an_incompatible_stack_tuple(
+    client: tuple[TestClient, AsyncMock],
+    path: str,
+    method: str,
+) -> None:
+    http, _session = client
+    with patch(f"{_PREFIX}current_run_stack_tuple", return_value="typescript-pnpm-vitest"):
+        response = getattr(http, method)(path)
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert "catalogue_bundle.stack_tuple_mismatch" in detail
+    assert "python-uv-pytest" in detail
+    assert "typescript-pnpm-vitest" in detail
+
+
+def test_copy_selects_and_pins_the_requested_version(client: tuple[TestClient, AsyncMock]) -> None:
+    http, session = client
+    created = _agent_row()
+    with (
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=created) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+    ):
+        response = http.post("/api/v1/agents/catalogue/persona-specification-implementer/copy", params={"version": "1.0.0"})
+    assert response.status_code == 201, response.text
+    assert create.await_args.kwargs["bundle"].version == "1.0.0"
+    assert session.begin.called
+
+
+def test_add_selects_the_requested_version(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_reapply_team_gate_inside_mutation_txn", new_callable=AsyncMock, return_value=_locked_pipeline()),
+        patch(f"{_PREFIX}_load_locked_pipeline_graph", new_callable=AsyncMock, return_value=([], [])),
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_save_locked_graph", new_callable=AsyncMock, return_value=([], [], [])),
+    ):
+        response = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer",
+            params={"version": "1.0.0"},
+        )
+    assert response.status_code == 201, response.text
+    assert create.await_args.kwargs["bundle"].version == "1.0.0"
+
+
 @pytest.mark.parametrize(
     ("path", "method"),
     [
@@ -231,3 +301,19 @@ def test_catalogue_mutations_require_operator_role(
     response = getattr(http, method)(path)
     assert response.status_code == 403, response.text
     assert "requires 'operator' role" in response.json()["detail"]
+
+
+def test_copy_with_blank_selection_params_uses_defaults(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+    ):
+        response = http.post(
+            "/api/v1/agents/catalogue/persona-specification-implementer/copy",
+            params={"version": " "},
+        )
+    assert response.status_code == 201, response.text
+    bundle = create.await_args.kwargs["bundle"]
+    assert bundle.identifier == "persona-specification-implementer"
+    assert bundle.version == "1.0.0"

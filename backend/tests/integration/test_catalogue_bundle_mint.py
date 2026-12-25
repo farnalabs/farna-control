@@ -9,21 +9,37 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+import farna.catalogue_bundle_content as catalogue_bundle_content
 import farna.catalogue_bundle_requirements as catalogue_requirements
 from farna.catalogue_bundle_requirements import (
+    CATALOGUE_BUNDLE_CURRENT_VERSIONS,
     CATALOGUE_BUNDLE_REQUIRED_CAPABILITY_MISSING_CODE,
+    CATALOGUE_BUNDLE_REQUIREMENTS,
     CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE,
     CatalogueBundleCapabilityMissingError,
+    CatalogueBundleRequirements,
     CatalogueBundleStackMismatchError,
+    CatalogueCapabilityRequirement,
+    get_catalogue_bundle_requirements,
 )
-from farna.core.agent_catalogue import catalogue_source_payload, get_agent_catalogue_bundle
+from farna.core.agent_catalogue import (
+    AgentCatalogueBundle,
+    AgentCatalogueBundleContent,
+    agent_catalogue_bundle_payload,
+    bundle_digest,
+    catalogue_source_payload,
+    get_agent_catalogue_bundle,
+    resolve_pinned_agent_catalogue_bundle,
+)
 from farna.db.crud.run import create_run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
 pytestmark = pytest.mark.integration
@@ -102,8 +118,14 @@ async def _seed_pipeline_profile_snapshot(
     return pipeline_id, profile_id, snapshot_id
 
 
-async def _seed_catalogue_agent(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID, identifier: str) -> uuid.UUID:
-    bundle = get_agent_catalogue_bundle(identifier)
+async def _seed_catalogue_agent(
+    engine: AsyncEngine,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    identifier: str,
+    version: str | None = None,
+) -> uuid.UUID:
+    bundle = get_agent_catalogue_bundle(identifier, version)
     assert bundle is not None
     agent_id = uuid.uuid4()
     async with engine.begin() as conn:
@@ -221,5 +243,103 @@ async def test_catalogue_absent_required_capability_fails_at_mint_with_named_err
         assert "pull_request.read" in str(error)
         assert "unbound:source_host" in str(error)
         assert await _run_count(db_engine, pipeline_id) == 0
+    finally:
+        await _cleanup(db_engine, pipeline_id=pipeline_id, snapshot_id=snapshot_id, profile_id=profile_id, agent_id=agent_id)
+
+
+def _register_new_current_version(monkeypatch: pytest.MonkeyPatch) -> tuple[AgentCatalogueBundle, str]:
+    identifier = "runtime-repository"
+    old_bundle = get_agent_catalogue_bundle(identifier, "1.0.0")
+    old_requirements = get_catalogue_bundle_requirements(identifier, "1.0.0")
+    assert old_bundle is not None
+    assert old_requirements is not None
+    new_content = AgentCatalogueBundleContent(
+        identifier=old_bundle.identifier,
+        name=old_bundle.name,
+        kind=old_bundle.kind,
+        description="Current repository runtime that also needs pull request reads.",
+        prompt_template=old_bundle.prompt_template,
+        agent_commands=old_bundle.agent_commands,
+        required_environment_capabilities=old_bundle.required_environment_capabilities,
+        connector_type_refs=old_bundle.connector_type_refs,
+    )
+    provisional = AgentCatalogueBundle(
+        identifier=new_content.identifier,
+        name=new_content.name,
+        kind=new_content.kind,
+        version="1.1.0",
+        description=new_content.description,
+        prompt_template=new_content.prompt_template,
+        agent_commands=new_content.agent_commands,
+        required_environment_capabilities=new_content.required_environment_capabilities,
+        connector_type_refs=new_content.connector_type_refs,
+    )
+    new_requirements = CatalogueBundleRequirements(
+        identifier=identifier,
+        version="1.1.0",
+        compatible_stack_tuples=("python-uv-pytest",),
+        required_capabilities=(
+            *old_requirements.required_capabilities,
+            CatalogueCapabilityRequirement(port="source_host", capability="pull_request.read"),
+        ),
+        content_digest=bundle_digest(provisional),
+    )
+    deprecated_old = replace(
+        old_requirements,
+        deprecated=True,
+        deprecation_notice="Version 1.0.0 is deprecated. Use version 1.1.0.",
+        replaced_by_version="1.1.0",
+    )
+    updated_requirements = dict(CATALOGUE_BUNDLE_REQUIREMENTS)
+    updated_requirements[(identifier, "1.0.0")] = deprecated_old
+    updated_requirements[(identifier, "1.1.0")] = new_requirements
+    updated_versions = dict(CATALOGUE_BUNDLE_CURRENT_VERSIONS)
+    updated_versions[identifier] = "1.1.0"
+    updated_content = dict(catalogue_bundle_content.CATALOGUE_BUNDLE_CONTENT_VERSIONS)
+    updated_content[(identifier, "1.1.0")] = new_content
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_REQUIREMENTS", updated_requirements)
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_CURRENT_VERSIONS", updated_versions)
+    monkeypatch.setattr(catalogue_bundle_content, "CATALOGUE_BUNDLE_CONTENT_VERSIONS", updated_content)
+    return old_bundle, bundle_digest(old_bundle)
+
+
+async def test_catalogue_pinned_historical_version_resolves_after_deprecation(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_bundle, old_digest = _register_new_current_version(monkeypatch)
+    org_id, account_id = await _seed_org_account(db_engine)
+    agent_id = await _seed_catalogue_agent(db_engine, org_id, account_id, "runtime-repository", "1.0.0")
+    pipeline_id, profile_id, snapshot_id = await _seed_pipeline_profile_snapshot(db_engine, org_id, account_id, agent_id=agent_id)
+    try:
+        factory = async_sessionmaker(db_engine, expire_on_commit=False)
+        run = await _mint(factory, org_id, pipeline_id, snapshot_id, account_id)
+        assert await _run_count(db_engine, pipeline_id) == 1
+        current = get_agent_catalogue_bundle("runtime-repository")
+        assert current is not None
+        assert current.version == "1.1.0"
+        assert current.deprecated is False
+        resolved = resolve_pinned_agent_catalogue_bundle("runtime-repository", old_bundle.version, old_digest)
+        assert resolved.version == "1.0.0"
+        assert resolved.deprecated is True
+        assert resolved.deprecation_notice == "Version 1.0.0 is deprecated. Use version 1.1.0."
+        assert resolved.description == old_bundle.description
+        payload = agent_catalogue_bundle_payload(current)
+        deprecated_entry = next(entry for entry in payload["available_versions"] if entry["version"] == "1.0.0")
+        assert deprecated_entry["deprecated"] is True
+        assert deprecated_entry["deprecation_notice"] == "Version 1.0.0 is deprecated. Use version 1.1.0."
+        async with factory() as session:
+            snapshot_row = (
+                await session.execute(
+                    select(RunBindingSnapshot).where(
+                        RunBindingSnapshot.run_id == run.id,
+                        RunBindingSnapshot.slot == "execution_environment",
+                    )
+                )
+            ).scalar_one()
+            agents = {entry["agent_id"]: entry for entry in snapshot_row.binding_config["conformance_agents"]}
+            pinned = agents[str(agent_id)]["catalogue_source"]
+            assert pinned["version"] == "1.0.0"
+            assert pinned["digest"] == old_digest
     finally:
         await _cleanup(db_engine, pipeline_id=pipeline_id, snapshot_id=snapshot_id, profile_id=profile_id, agent_id=agent_id)

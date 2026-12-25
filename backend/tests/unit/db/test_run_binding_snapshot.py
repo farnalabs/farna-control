@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -12,7 +13,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.binding_snapshot.mint as binding_mint
+import farna.catalogue_bundle_content as catalogue_bundle_content
 import farna.catalogue_bundle_requirements as catalogue_requirements
+import farna.core.agent_catalogue as agent_catalogue
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot import (
     BindingSnapshotIncompleteError,
@@ -27,10 +30,19 @@ from farna.binding_snapshot import (
 from farna.binding_snapshot.schema import SlotBindingSnapshot
 from farna.catalogue_bundle_requirements import (
     CatalogueBundleCapabilityMissingError,
+    CatalogueBundleRequirements,
     CatalogueBundleStackMismatchError,
     CatalogueBundleUnknownError,
+    CatalogueCapabilityRequirement,
+    get_catalogue_bundle_requirements,
 )
-from farna.core.agent_catalogue import catalogue_source_payload, get_agent_catalogue_bundle
+from farna.core.agent_catalogue import (
+    AgentCatalogueBundle,
+    AgentCatalogueBundleContent,
+    bundle_digest,
+    catalogue_source_payload,
+    get_agent_catalogue_bundle,
+)
 from farna.core.capability_manifest import load_capability_manifest
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.run import create_run
@@ -1090,8 +1102,8 @@ async def test_historical_batch_loader_fails_closed_on_an_incomplete_snapshot(se
         await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[run.id])
 
 
-async def _seed_catalogue_agent(session: AsyncSession, identifier: str) -> uuid.UUID:
-    bundle = get_agent_catalogue_bundle(identifier)
+async def _seed_catalogue_agent(session: AsyncSession, identifier: str, version: str | None = None) -> uuid.UUID:
+    bundle = get_agent_catalogue_bundle(identifier, version)
     assert bundle is not None
     agent_id = uuid.uuid4()
     session.add(
@@ -1209,3 +1221,90 @@ async def test_catalogue_malformed_provenance_fails_mint_with_named_error(sessio
     error = excinfo.value
     assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_UNKNOWN_CODE
     assert "<missing>" in str(error)
+
+
+def _register_new_current_version(monkeypatch: pytest.MonkeyPatch) -> tuple[AgentCatalogueBundle, str]:
+    identifier = "runtime-repository"
+    old_bundle = get_agent_catalogue_bundle(identifier, "1.0.0")
+    old_requirements = get_catalogue_bundle_requirements(identifier, "1.0.0")
+    assert old_bundle is not None
+    assert old_requirements is not None
+    new_content = AgentCatalogueBundleContent(
+        identifier=old_bundle.identifier,
+        name=old_bundle.name,
+        kind=old_bundle.kind,
+        description="Current repository runtime that also needs pull request reads.",
+        prompt_template=old_bundle.prompt_template,
+        agent_commands=old_bundle.agent_commands,
+        required_environment_capabilities=old_bundle.required_environment_capabilities,
+        connector_type_refs=old_bundle.connector_type_refs,
+    )
+    provisional = AgentCatalogueBundle(
+        identifier=new_content.identifier,
+        name=new_content.name,
+        kind=new_content.kind,
+        version="1.1.0",
+        description=new_content.description,
+        prompt_template=new_content.prompt_template,
+        agent_commands=new_content.agent_commands,
+        required_environment_capabilities=new_content.required_environment_capabilities,
+        connector_type_refs=new_content.connector_type_refs,
+    )
+    new_requirements = CatalogueBundleRequirements(
+        identifier=identifier,
+        version="1.1.0",
+        compatible_stack_tuples=("python-uv-pytest",),
+        required_capabilities=(
+            *old_requirements.required_capabilities,
+            CatalogueCapabilityRequirement(port="source_host", capability="pull_request.read"),
+        ),
+        content_digest=bundle_digest(provisional),
+    )
+    deprecated_old = replace(
+        old_requirements,
+        deprecated=True,
+        deprecation_notice="Version 1.0.0 is deprecated. Use version 1.1.0.",
+        replaced_by_version="1.1.0",
+    )
+    updated_requirements = dict(catalogue_requirements.CATALOGUE_BUNDLE_REQUIREMENTS)
+    updated_requirements[(identifier, "1.0.0")] = deprecated_old
+    updated_requirements[(identifier, "1.1.0")] = new_requirements
+    updated_versions = dict(catalogue_requirements.CATALOGUE_BUNDLE_CURRENT_VERSIONS)
+    updated_versions[identifier] = "1.1.0"
+    updated_content = dict(catalogue_bundle_content.CATALOGUE_BUNDLE_CONTENT_VERSIONS)
+    updated_content[(identifier, "1.1.0")] = new_content
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_REQUIREMENTS", updated_requirements)
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_CURRENT_VERSIONS", updated_versions)
+    monkeypatch.setattr(catalogue_bundle_content, "CATALOGUE_BUNDLE_CONTENT_VERSIONS", updated_content)
+    return old_bundle, bundle_digest(old_bundle)
+
+
+async def test_catalogue_pinned_historical_version_mints_after_deprecation(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    old_bundle, old_digest = _register_new_current_version(monkeypatch)
+    agent_id = await _seed_catalogue_agent(session, "runtime-repository", "1.0.0")
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    agents = {entry["agent_id"]: entry for entry in execution_row.binding_config["conformance_agents"]}
+    pinned = agents[str(agent_id)]["catalogue_source"]
+    assert pinned["version"] == "1.0.0"
+    assert pinned["digest"] == old_digest
+    current = get_agent_catalogue_bundle("runtime-repository")
+    assert current is not None
+    assert current.version == "1.1.0"
+    resolved = agent_catalogue.resolve_pinned_agent_catalogue_bundle("runtime-repository", old_bundle.version, old_digest)
+    assert resolved.version == "1.0.0"
+    assert resolved.deprecated is True
+    assert resolved.description == old_bundle.description
