@@ -43,6 +43,7 @@ from farna.core.housekeeping import (
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
 from farna.db.models.composite_template import CompositeTemplate
@@ -63,12 +64,15 @@ from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
 from farna.db.models.webhook import WebhookDedupHash
+from farna.db.soft_delete import register_soft_delete_filter
 
 # ``onboarding_progress`` uses a Postgres-only ARRAY column and cannot be
 # rendered on SQLite — exclude it, the scanners never touch it.
 _TABLE_NAMES = {
     "accounts",
     "agents",
+    "agent_versions",
+    "agent_version_secret_refs",
     "composite_templates",
     "connector_instances",
     "environment_profiles",
@@ -158,6 +162,8 @@ def _agent(
     parameter_schema_id: uuid.UUID | None = None,
     input_schema_id: uuid.UUID | None = None,
     output_schema_id: uuid.UUID | None = None,
+    connector_type_refs: list[dict] | None = None,
+    deleted_at: datetime | None = None,
 ) -> Agent:
     return Agent(
         id=uuid.uuid4(),
@@ -170,8 +176,34 @@ def _agent(
         output_schema_version="1",
         prompt_template="prompt",
         model_backend_id=model_backend_id,
-        connector_type_refs=[],
+        connector_type_refs=connector_type_refs or [],
         parameter_schema_id=parameter_schema_id,
+        deleted_at=deleted_at,
+    )
+
+
+def _agent_version(
+    *,
+    organisation_id: uuid.UUID,
+    model_backend_id: uuid.UUID | None = None,
+    parameter_schema_id: uuid.UUID | None = None,
+    input_schema_id: uuid.UUID | None = None,
+    output_schema_id: uuid.UUID | None = None,
+) -> AgentVersion:
+    return AgentVersion(
+        id=uuid.uuid4(),
+        organisation_id=organisation_id,
+        agent_id=uuid.uuid4(),
+        version_no=1,
+        kind="inline_llm",
+        model_backend_id=model_backend_id,
+        parameter_schema_id=parameter_schema_id,
+        input_schema_id=input_schema_id,
+        input_schema_version="1" if input_schema_id is not None else None,
+        output_schema_id=output_schema_id,
+        output_schema_version="1" if output_schema_id is not None else None,
+        required_environment_capabilities=[],
+        permissions_json={},
     )
 
 
@@ -1011,6 +1043,35 @@ class TestOrphanSecrets:
 
         assert _candidate_names(candidates) == ["orphan"]
 
+    async def test_agent_version_secret_ref_still_shields_secret(self, session: AsyncSession) -> None:
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="version_secret", encrypted_value=b"x"))
+        session.add(
+            AgentVersionSecretRef(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_A,
+                agent_version_id=uuid.uuid4(),
+                env_var="VERSION_SECRET",
+                secret_key="secretref://version_secret",
+            )
+        )
+        await session.commit()
+        assert not await _scan_orphan_secrets(session, _ORG_A)
+
+    async def test_soft_deleted_agent_still_shields_secret(self, session: AsyncSession) -> None:
+        register_soft_delete_filter()
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="agent_secret", encrypted_value=b"x"))
+        session.add(
+            _agent(
+                organisation_id=_ORG_A,
+                name="retired-agent",
+                model_backend_id=uuid.uuid4(),
+                connector_type_refs=[{"secret_key": "agent_secret"}],
+                deleted_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+        assert not await _scan_orphan_secrets(session, _ORG_A)
+
     async def test_returns_empty_when_org_has_no_secrets(self, session: AsyncSession) -> None:
         session.add(
             ConnectorInstance(
@@ -1171,6 +1232,52 @@ class TestUnusedModelBackends:
 
         assert _candidate_names(candidates) == ["unused"]
 
+    async def test_soft_deleted_agent_and_version_shield_backends(self, session: AsyncSession) -> None:
+        register_soft_delete_filter()
+        used_by_soft_deleted_agent = ModelBackend(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="soft-used",
+            display_name="Soft Used",
+            provider="openai",
+            model_id="gpt-4o",
+            credentials_ciphertext=b"x",
+            account_id=_ACCOUNT,
+        )
+        used_by_version = ModelBackend(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="version-used",
+            display_name="Version Used",
+            provider="anthropic",
+            model_id="claude-sonnet-4",
+            credentials_ciphertext=b"x",
+            account_id=_ACCOUNT,
+        )
+        unused = ModelBackend(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="unused",
+            display_name="Unused",
+            provider="openai",
+            model_id="gpt-4o-mini",
+            credentials_ciphertext=b"x",
+            account_id=_ACCOUNT,
+        )
+        session.add_all([used_by_soft_deleted_agent, used_by_version, unused])
+        session.add(
+            _agent(
+                organisation_id=_ORG_A,
+                name="retired-agent",
+                model_backend_id=used_by_soft_deleted_agent.id,
+                deleted_at=datetime.now(UTC),
+            )
+        )
+        session.add(_agent_version(organisation_id=_ORG_A, model_backend_id=used_by_version.id))
+        await session.commit()
+        candidates = await _scan_unused_model_backends(session, _ORG_A)
+        assert _candidate_names(candidates) == ["unused"]
+
 
 class TestUnusedSsoProviders:
     async def test_flags_providers_with_no_sso_accounts(self, session: AsyncSession) -> None:
@@ -1232,6 +1339,26 @@ class TestUnusedParameterSchemas:
         # deleted_at filter, "other-org" is out of scope.
         assert _candidate_names(candidates) == ["unused"]
 
+    async def test_soft_deleted_agent_and_version_shield_parameter_schemas(self, session: AsyncSession) -> None:
+        register_soft_delete_filter()
+        used_by_agent = ParameterSchema(id=uuid.uuid4(), organisation_id=_ORG_A, name="used-agent", version=1, account_id=_ACCOUNT)
+        used_by_version = ParameterSchema(id=uuid.uuid4(), organisation_id=_ORG_A, name="used-version", version=1, account_id=_ACCOUNT)
+        unused = ParameterSchema(id=uuid.uuid4(), organisation_id=_ORG_A, name="unused", version=1, account_id=_ACCOUNT)
+        session.add_all([used_by_agent, used_by_version, unused])
+        session.add(
+            _agent(
+                organisation_id=_ORG_A,
+                name="retired-agent",
+                model_backend_id=uuid.uuid4(),
+                parameter_schema_id=used_by_agent.id,
+                deleted_at=datetime.now(UTC),
+            )
+        )
+        session.add(_agent_version(organisation_id=_ORG_A, parameter_schema_id=used_by_version.id))
+        await session.commit()
+        candidates = await _scan_unused_parameter_schemas(session, _ORG_A)
+        assert _candidate_names(candidates) == ["unused"]
+
 
 class TestUnusedSchemas:
     async def test_flags_schemas_not_used_by_agents_or_pins(self, session: AsyncSession) -> None:
@@ -1259,6 +1386,28 @@ class TestUnusedSchemas:
         # "agent-input" is referenced via an agent input pin, "pinned" via a
         # snapshot schema pin, "system-schema" is system-owned, and
         # "other-org" is out of scope.
+        assert _candidate_names(candidates) == ["unused"]
+
+
+class TestUnusedSchemasSoftDeletedAgentAndVersion:
+    async def test_soft_deleted_agent_and_version_schema_refs_shield_schemas(self, session: AsyncSession) -> None:
+        register_soft_delete_filter()
+        used_by_agent = Schema(id=uuid.uuid4(), organisation_id=_ORG_A, name="agent-schema", account_id=_ACCOUNT)
+        used_by_version = Schema(id=uuid.uuid4(), organisation_id=_ORG_A, name="version-schema", account_id=_ACCOUNT)
+        unused = Schema(id=uuid.uuid4(), organisation_id=_ORG_A, name="unused", account_id=_ACCOUNT)
+        session.add_all([used_by_agent, used_by_version, unused])
+        session.add(
+            _agent(
+                organisation_id=_ORG_A,
+                name="retired-agent",
+                model_backend_id=uuid.uuid4(),
+                input_schema_id=used_by_agent.id,
+                deleted_at=datetime.now(UTC),
+            )
+        )
+        session.add(_agent_version(organisation_id=_ORG_A, input_schema_id=used_by_version.id))
+        await session.commit()
+        candidates = await _scan_unused_schemas(session, _ORG_A)
         assert _candidate_names(candidates) == ["unused"]
 
 

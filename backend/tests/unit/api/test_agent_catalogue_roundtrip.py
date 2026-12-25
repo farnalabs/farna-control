@@ -40,6 +40,7 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000103")
 _TABLE_NAMES = {
     "accounts",
     "agents",
+    "agent_versions",
     "audit_events",
     "audit_chain_heads",
     "checks",

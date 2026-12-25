@@ -395,6 +395,8 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     // through to the agent label.
     expect(vm.nodeTypeLabel('connector')).not.toBe(vm.nodeTypeLabel('agent'))
     expect(vm.nodeTypeLabel('connector')).toBeTruthy()
+    expect(vm.nodeTypeLabel('composite')).toBe('Composite')
+    expect(vm.nodeTypeLabel('composite')).not.toBe(vm.nodeTypeLabel('agent'))
 
     // FAR-2089: registered on the canvas alongside the other node types, so it
     // renders its own card instead of VueFlow's unstyled default box.

@@ -47,6 +47,7 @@ from farna.db.background import apply_background_grant
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
+from tests.integration._agent_cleanup import delete_agent_rows
 
 pytestmark = pytest.mark.integration
 
@@ -1144,7 +1145,7 @@ async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_de
         node_runner._conformance_ctx_cv.set(None)
         clear_run_binding_snapshot()
         async with db_engine.begin() as conn:
-            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await delete_agent_rows(conn, org_id=org_id, agent_ids=[agent_id])
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
 
 

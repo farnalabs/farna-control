@@ -128,6 +128,7 @@ from farna.core.workflow_import_export import (
     suggest_import_name,
 )
 from farna.db.crud.agent import create_agent, get_agent, list_agents_by_name
+from farna.db.crud.agent_version import append_published_version
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -4295,6 +4296,7 @@ async def _bind_installed_agent_model_backend(
     if not eligible or current_backend_id == target_backend_key:
         return None
     agent.model_backend_id = model_backend_id
+    await append_published_version(session, agent, source="authored")
     return agent_key
 
 

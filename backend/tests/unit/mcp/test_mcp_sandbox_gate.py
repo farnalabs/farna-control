@@ -325,6 +325,7 @@ async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
         patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
         patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
         patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        patch("farna.core.agent_command_sync.append_published_version", new_callable=AsyncMock) as append_mock,
         pytest.raises(SandboxOverlayValidationError, match="mutually exclusive"),
     ):
         await _replace_pipeline_graph_txn(
@@ -343,6 +344,7 @@ async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
     assert session.rolled_back
     assert not session.committed
     assert not agent_row.agent_commands
+    assert append_mock.await_count == 1
     replace_mock.assert_not_awaited()
 
 
