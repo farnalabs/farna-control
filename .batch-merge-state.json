@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e75d8cabba7dff6e17ddf079fb6180a22f1e991a",
-  "batch_head_sha": "e75d8cabba7dff6e17ddf079fb6180a22f1e991a",
+  "batch_head_sha": "13ef227933c3089194db4bce0aa2443054990bde",
   "batch_id": "1798173926-5b83bee6",
   "branch": "batch/1798173926-5b83bee6",
   "checkpointed_at": "2026-12-25T04:45:38Z",
@@ -125,12 +125,7 @@
       "title": "feat(FAR-3578): functional System > Organisations management screen"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3375-catalogue-mint",
       "head_sha": "8d513db1340695d4fd1f1024a4121b51173eb5c5",
@@ -147,8 +142,13 @@
       "title": "feat(FAR-3375): enforce catalogue bundle target stack and capability requirements at mint"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T04:45:43Z",
+  "updated_at": "2026-12-25T04:49:33Z",
   "version": 1
 }
