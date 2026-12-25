@@ -354,7 +354,7 @@ async def _find_team_scope_mismatches(  # noqa: UP047 - Python 3.11 preflight AS
     CRITICAL 1 - with team-blind visibility an absent row is definitive), the
     model-backend half keeps ignoring it (parity note: its rule is unchanged).
     """
-    from farna.core.graph_validator._types import try_parse_uuid, try_parse_uuids
+    from farna.util.uuid import try_parse_uuid, try_parse_uuids
 
     if not entries:
         return [], []
