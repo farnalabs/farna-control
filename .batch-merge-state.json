@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
   "batch_head_sha": "ea35fb31fb9b4040a3efe824df4a0054961e5988",
   "batch_id": "1798189772-dd15bdd1",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "4435d363-00b4-403e-ab9e-3428d2fcc58f",
   "created_at": "2026-12-25T09:09:32Z",
-  "dispatched_at": "2026-12-25T12:39:48Z",
+  "dispatched_at": "2026-12-25T13:50:43Z",
   "excluded": [
     {
       "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
@@ -104,137 +103,6 @@
       "title": "feat(FAR-3520): harness, model and runner capability validation"
     }
   ],
-  "failed_at": "2026-12-25T12:55:00Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160097741884,
-      "name": "Validation: bdd (full suite)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097741897,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097741923,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097741934,
-      "name": "Validation: tier1b testcontainers (light)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097741960,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097742214,
-      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957010,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957034,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957042,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957044,
-      "name": "Validation: integration shard 4/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957052,
-      "name": "Validation: integration shard 3/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160097957053,
-      "name": "Validation: backend unit (shard 3/6)"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160097741884,
-        "name": "Validation: bdd (full suite)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097741897,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097741923,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097741934,
-        "name": "Validation: tier1b testcontainers (light)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097741960,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097742214,
-        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957010,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957034,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957042,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957044,
-        "name": "Validation: integration shard 4/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957052,
-        "name": "Validation: integration shard 3/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160097957053,
-        "name": "Validation: backend unit (shard 3/6)"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51786495483
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -345,8 +213,10 @@
     "batch_size": 10,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51786495483
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -477,124 +347,8 @@
     }
   ],
   "repair_commit": "ea35fb31fb9b4040a3efe824df4a0054961e5988",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-        ],
-        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: bdd (full suite)"
-        ],
-        "key": "job:Validation: bdd (full suite)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "job:Validation: integration shard 3/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 4/4"
-        ],
-        "key": "job:Validation: integration shard 4/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "job:Validation: tier1b testcontainers (light)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 5/6)",
-      "job:Validation: bdd (full suite)",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 3/4",
-      "job:Validation: integration shard 4/4",
-      "job:Validation: tier1b testcontainers (light)"
-    ],
-    "run_id": 51786495483
-  },
-  "run_id": 51786495483,
-  "updated_at": "2026-12-25T13:50:39Z",
-  "validation_conclusion": "failure",
+  "run_id": 51795110091,
+  "updated_at": "2026-12-25T13:51:14Z",
   "validation_pr_number": 4767,
   "version": 1
 }
