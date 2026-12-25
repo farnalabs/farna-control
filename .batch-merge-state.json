@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "5c9a5a85b5e08ba5a397c54560295eff0e321f74",
+  "batch_head_sha": "c69ae0234f29671c50a5bc055c5ab9bd381701bd",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -402,9 +402,18 @@
       "group_total": 12,
       "partial": false,
       "sha": "5c9a5a85b5e08ba5a397c54560295eff0e321f74"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: backend unit (shard 5/6)",
+      "group_total": 12,
+      "partial": false,
+      "sha": "c69ae0234f29671c50a5bc055c5ab9bd381701bd"
     }
   ],
-  "repair_commit": "5c9a5a85b5e08ba5a397c54560295eff0e321f74",
+  "repair_commit": "c69ae0234f29671c50a5bc055c5ab9bd381701bd",
   "repair_progress": {
     "groups": [
       {
@@ -508,12 +517,13 @@
       "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
       "job:Validation: backend non-unit suites",
       "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 3/6)"
+      "job:Validation: backend unit (shard 3/6)",
+      "job:Validation: backend unit (shard 5/6)"
     ],
     "run_id": 51786495483
   },
   "run_id": 51786495483,
-  "updated_at": "2026-12-25T13:32:29Z",
+  "updated_at": "2026-12-25T13:34:51Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
