@@ -73,7 +73,7 @@ export function parseRunnerPinEntry(pins: unknown, nodeId: string): RunnerResolu
   const leaves = pins.leaves
   if (!isRecord(leaves)) return null
   const entry = leaves[nodeId]
-  if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, 'effective_profile_id')) {
+  if (!isRecord(entry) || !Object.hasOwn(entry, 'effective_profile_id')) {
     return null
   }
   const rawEffective = entry.effective_profile_id
