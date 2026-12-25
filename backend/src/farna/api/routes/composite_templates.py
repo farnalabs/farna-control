@@ -7,7 +7,6 @@ from typing import Any, Literal, TypeGuard
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,8 +30,7 @@ from farna.core.composite_engine.expander import (
     _PARAM_PLACEHOLDER_RE,
     _PROMPT_FIELDS,
 )
-from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID
-from farna.core.feature_flags import resolve_node_environment_profile_binding
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.db.crud.composite_template import (
     create_composite_template,
     get_composite_template,
@@ -41,9 +39,7 @@ from farna.db.crud.composite_template import (
     soft_delete_composite_template,
     update_composite_template,
 )
-from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.composite_template import CompositeTemplate
-from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.rls import set_rls_org
 
 _MSG_COMPOSITE_TEMPLATE_NOT_FOUND = "Composite template not found"
@@ -237,73 +233,35 @@ async def list_composite_templates_endpoint(
     )
 
 
-async def _validate_sub_graph_environment_profiles(  # NOSONAR S3776 - recursive sub-graph binding validation contract
+async def _validate_sub_graph_environment_profiles(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     graph: dict[str, Any],
 ) -> None:
+    """Validate a composite template graph via the shared binding helper.
+
+    Templates are org-wide (no owner team), so the helper runs in its
+    composite-template mode: it traverses nested composite templates, rejects
+    the server-reserved runtime stamp, and refuses team-private profiles that
+    an org-wide template cannot safely bind.
+    """
     raw_nodes = graph.get("nodes")
     if not isinstance(raw_nodes, list):
         return
-    declared: list[tuple[str, str, Any]] = []
-    for raw in raw_nodes:
-        if not isinstance(raw, dict):
-            continue
-        node_id = str(raw.get("id") or "")
-        if "_resolved_environment_profile_id" in raw:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"_resolved_environment_profile_id is server-reserved and cannot be supplied by clients (node '{node_id}')",
-            )
-        raw_profile = raw.get("environment_profile_id")
-        if raw_profile is None:
-            continue
-        node_type = str(raw.get("node_type") or "")
-        if node_type not in ("sandbox_agent", "composite"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node '{node_id}' is {node_type or 'unknown'})",
-            )
-        declared.append((node_id, node_type, raw_profile))
-    if not declared:
-        return
-    if not await resolve_node_environment_profile_binding(org_id=org_id, session=session):
+    try:
+        await validate_node_environment_profile_bindings(
+            session,
+            raw_nodes,
+            org_id,
+            None,
+            mode="composite_template",
+        )
+    except EnvironmentProfileBindingError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="node_environment_profile_binding_disabled: node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag",
-        )
-    profile_ids: set[uuid.UUID] = set()
-    for node_id, _node_type, raw_profile in declared:
-        try:
-            profile_ids.add(raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile)))
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' has an invalid environment_profile_id value",
-            ) from None
-    async with team_blind_org_scope(session, org_id):
-        rows = (
-            (
-                await session.execute(
-                    select(EnvironmentProfile).where(
-                        EnvironmentProfile.id.in_(list(profile_ids)),
-                        EnvironmentProfile.organisation_id == org_id,
-                        EnvironmentProfile.deleted_at.is_(None),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-    found = {row.id for row in rows}
-    for node_id, _node_type, raw_profile in declared:
-        profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))
-        if profile_id not in found:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' environment_profile_id '{profile_id}' does not resolve to an environment profile in this organisation",
-            )
+            detail=str(exc),
+        ) from None
 
 
 @router.post(
