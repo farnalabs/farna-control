@@ -453,6 +453,9 @@ async def require_agent(session: AsyncSession, agent_id: uuid.UUID, org_id: uuid
 
 async def lock_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid.UUID) -> Agent | None:
     """Lock an agent identity row for version allocation and publication."""
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    await set_mutation_row_lock_timeout(session)
     result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.organisation_id == org_id).with_for_update())
     return result.scalar_one_or_none()
 
@@ -470,6 +473,9 @@ async def lock_agent_version(
     org_id: uuid.UUID,
 ) -> AgentVersion | None:
     """Lock one agent version row for a draft edit or publication."""
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    await set_mutation_row_lock_timeout(session)
     result = await session.execute(select(AgentVersion).where(AgentVersion.id == version_id, AgentVersion.organisation_id == org_id).with_for_update())
     return result.scalar_one_or_none()
 

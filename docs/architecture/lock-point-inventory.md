@@ -17,9 +17,9 @@
 ## 1. Method (reproducible enumeration)
 
 > **FAR-1825 re-derivation (this branch).** §1's commands were re-run against the
-> branch tip, not trusted from the previous snapshot: **66**
-> `.with_for_update(` + **4** `with_for_update=` = **70** SQLAlchemy call sites
-> (+2 raw SQL = **72** row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, and the composed FAR-3518 batch added C28 `create_snippet_version`). The kwarg grep returns **5** lines, but one
+> branch tip, not trusted from the previous snapshot: **68**
+> `.with_for_update(` + **4** `with_for_update=` = **72** SQLAlchemy call sites
+> (+2 raw SQL = **74** row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, and the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`). The kwarg grep returns **5** lines, but one
 > (`cron_helpers.py:6884`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:308`, `account.py:137`,
 > `cron_helpers.py:5849`, `cron_helpers.py:7021`). The +5 since the FAR-1833
@@ -45,16 +45,16 @@
 > so the `.with_for_update()` call site is gone. The counts below reflect this
 > removal (D4 is now "none" in §3).
 >
-> Category C is **25** sites (FAR-3577 C24/C25 plus FAR-3516 C26 `append_published_version` and C27 `update_agent`, plus C28 `create_snippet_version`).
+> Category C is **27** sites (FAR-3577 C24/C25 plus FAR-3516 C26 `append_published_version` and C27 `update_agent`, plus FAR-3518 C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`).
 
 Counts below are **measured**, not estimated. The two enumeration commands are:
 
 ```bash
 # (1) SQLAlchemy call sites – the lint-safe way to skip doc/comment prose,
 #     because prose never writes a leading dot or an `=`:
-grep -rn '\.with_for_update(' backend/src/farna --include='*.py' | wc -l   # 66
+grep -rn '\.with_for_update(' backend/src/farna --include='*.py' | wc -l   # 68
 grep -rn 'with_for_update='  backend/src/farna --include='*.py' | wc -l   #  5  (4 session.get kwargs + 1 docstring mention)
-# total SQLAlchemy row-lock call sites: 70  (66 + 4 kwarg code sites)
+# total SQLAlchemy row-lock call sites: 72  (68 + 4 kwarg code sites)
 
 # (2) raw SQL `FOR UPDATE` occurrences. NOTE: the filter is LOOSE – it also
 #     matches docstring/prose mentions of `FOR UPDATE`, so do not read the raw
@@ -78,11 +78,11 @@ hit; the raw `file:line` set is exactly reproducible from command (1).
 
 | Form | Measured |
 |---|---|
-| SQLAlchemy `.with_for_update(...)` | 66 |
+| SQLAlchemy `.with_for_update(...)` | 68 |
 | SQLAlchemy `session.get(..., with_for_update=True)` | 4 |
-| **SQLAlchemy row-lock call sites (total)** | **70** |
+| **SQLAlchemy row-lock call sites (total)** | **72** |
 | Raw SQL `FOR UPDATE` in locking DML | 2 |
-| **Total row-lock sites** | **72** |
+| **Total row-lock sites** | **74** |
 | Non-locking `FOR UPDATE` occurrence (RLS policy DDL) | 1 |
 
 > **Note:** The above counts include D4 (`export_org_data`) as a `.with_for_update()` site.
@@ -182,7 +182,7 @@ unrelated writer or is held across non-lock work.
 | B9 | `api/routes/api_keys.py:307` | `_enforce_user_key_quota` | FOR UPDATE (`session.get`) | caller txn | Locks the **Account** row to serialize the per-user API-key mint quota (read-count-mint). | **watch** – shares the Account row with the preferences lock C8, so unrelated account writes serialize against key minting. |
 | B10 | `api/routes/product_analytics_identity.py:359` | `_lock_rotation_anchor` | FOR UPDATE | caller txn | Locks the per-instance identity row as the rotation critical-section anchor; **fails closed** if the anchor row is missing (a no-row `FOR UPDATE` takes no lock). Rotatable identity/sequence state, not a secret – grouped here as the closest rotation bucket. | no. |
 
-### C – entity CRUD (25)
+### C – entity CRUD (27)
 
 > **FAR-1832 removed C1, C2 and C3** (analytics-consent read, sandbox-concurrency
 > writer, HITL-window writer): each is now a single-statement atomic settings patch
@@ -224,6 +224,8 @@ unrelated writer or is held across non-lock work.
 | C26 | `db/crud/agent_version.py` | `append_published_version` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3516) | Agent version allocation RMW for legacy/direct Agent writes. | no. |
 | C27 | `db/crud/agent.py` | `update_agent` | FOR UPDATE + `populate_existing` | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3516) | Agent edit RMW locking the row before applying updates and version allocation. | no. |
 | C28 | `db/crud/snippet.py` | `create_snippet_version` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3518) | Snippet version allocation RMW: locks the owning snippet row before computing `max(version_no) + 1`. | no. |
+| C29 | `db/crud/agent_version.py` | `lock_agent` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3518) | Serializes draft create/edit, publish and archive against the owning agent identity row. | no. |
+| C30 | `db/crud/agent_version.py` | `lock_agent_version` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3518) | Locks one agent version row for a draft edit, publication or archive. | no. |
 ### D – operational / other (14 lock sites; D4 retained as a none-row)
 
 > **D7, D9 and D14 have been removed.** **FAR-1822** removed D7 (the `cron_helpers`
@@ -283,9 +285,9 @@ unrelated writer or is held across non-lock work.
 |---|---|---|---|
 | A – pipeline/trigger serialization | 19 | 1 (R2) | **20** |
 | B – credential rotation | 10 | 0 | **10** |
-| C – entity CRUD | 25 | 0 | **25** |
+| C – entity CRUD | 27 | 0 | **27** |
 | D – operational/other | 14 | 1 (R1) | **15** |
-| **Total** | **70** | **2** | **72** |
+| **Total** | **72** | **2** | **74** |
 
 These are the §3 counts as they stand on this branch: the FAR-1801 authoring snapshot
 with D7 retired by FAR-1822, C1/C2/C3/D14 removed by FAR-1832, D9 retired by
@@ -297,9 +299,10 @@ FAR-1825 re-ran §1's commands against the branch tip and read **63** SQLAlchemy
 at that point (59 `.with_for_update(` + 4 `with_for_update=`). The current merged
 inventory adds the FAR-3577 C24/C25 sites and the FAR-3516 C26 `append_published_version`
 and C27 `update_agent` sites, and the composed FAR-3518 batch adds the FAR-3523 C28
-`create_snippet_version` site, bringing the measured totals to **70** SQLAlchemy sites
-(66 `.with_for_update(` + 4 kwarg code sites) and **72** total row-lock sites
-(plus 2 raw SQL); category C is **25** sites. See §3, §5 and §10.
+`create_snippet_version` site plus C29 `lock_agent` and C30 `lock_agent_version`,
+bringing the measured totals to **72** SQLAlchemy sites
+(68 `.with_for_update(` + 4 kwarg code sites) and **74** total row-lock sites
+(plus 2 raw SQL); category C is **27** sites. See §3, §5 and §10.
 
 Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), plus
 single-use rows for credentials/entities.
@@ -628,20 +631,20 @@ and **D17** `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (the FAR-
 locked re-read at `7021`, same reconcile transaction bound); and **D18**
 `core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C was exactly
 **20** sites at that historical snapshot; after FAR-3577 (C24/C25), FAR-3516 (C26/C27)
-and FAR-3518 (C28) the current category-C total is **25** sites.
+and FAR-3518 (C28/C29/C30) the current category-C total is **27** sites.
 
 **Post-FAR-1823 (D4 excluded):** the `.with_for_update(` count is 58, SQLAlchemy
 total is 62, and total row-lock sites is 64. D4 (`export_org_data`) is now "none"
 in §3, so it is not counted as a row-lock site. D18 is the additional FAR-2028 lock
-listed in §3. The current merged branch-tip totals are **66** `.with_for_update(` +
-4 kwarg = **70** SQLAlchemy call sites, plus 2 raw SQL = **72** row-lock sites
-(category C = **25**).
+listed in §3. The current merged branch-tip totals are **68** `.with_for_update(` +
+4 kwarg = **72** SQLAlchemy call sites, plus 2 raw SQL = **74** row-lock sites
+(category C = **27**).
 
 **Disposition of every category-C site** (the `txn` column in §3 carries the per-row note):
 
 - **Bounded by this sweep, at the request transaction's first lock:**
   C4 (create transaction helper), C7, C8, C9, C12, C13, C14, C15, C16, C17, C18, C19, C20, C22, C23,
-  C24, C25, C26, C27, C28.
+  C24, C25, C26, C27, C28, C29, C30.
   Each now issues `set_mutation_row_lock_timeout(session)` before its first
   `SELECT … FOR UPDATE`. The helper is transaction-scoped (`SET LOCAL lock_timeout`,
   Postgres-only), so a contended row raises SQLSTATE 55P03 – never an unbounded wait.
@@ -737,7 +740,7 @@ at the top of its mutation transaction):
   active, non-break-glass human system-admin Account row in id order so two concurrent
   revokes cannot both observe a surviving admin.
 
-With those two sites the total was 22; with the FAR-3516 C26/C27 additions the §3 category-C total is **24** SQLAlchemy row-lock sites; with the FAR-3518 C28 addition it is **25**.
+With those two sites the total was 22; with the FAR-3516 C26/C27 additions the §3 category-C total is **24** SQLAlchemy row-lock sites; with the FAR-3518 C28/C29/C30 additions it is **27**.
 `db/crud/last_admin_guard.py` was also added to `_ROW_LOCK_FILES` in
 `backend/tests/unit/api/test_far1825_lock_timeout_sweep.py`.
 
@@ -756,13 +759,15 @@ SQLAlchemy row-lock sites; measured branch-tip totals are 65 `.with_for_update(`
 
 ---
 
-### FAR-3518 addition – C28 `create_snippet_version`
+### FAR-3518 additions – C28 `create_snippet_version`, C29 `lock_agent`, C30 `lock_agent_version`
 
-FAR-3518 adds one category-C row lock: `db/crud/snippet.py::create_snippet_version` takes
+FAR-3518 adds three category-C row locks: `db/crud/snippet.py::create_snippet_version` takes
 `SELECT … FOR UPDATE` on the owning Snippet row before computing `max(version_no) + 1`,
-serializing concurrent immutable-version appends. It is bounded with
-`set_mutation_row_lock_timeout(session)` before the lock (FAR-1825 pattern); the REST route
-uses `@handle_db_errors` (55P03 → 409) and the MCP tool uses the shared lock-timeout
-classifier. With this site, §3 category-C total is **25** SQLAlchemy row-lock sites;
-measured branch-tip totals are 66 `.with_for_update(` + 4 `with_for_update=` = 70
-SQLAlchemy call sites (+2 raw SQL = 72 row-lock sites).
+serializing concurrent immutable-version appends, and
+`db/crud/agent_version.py::lock_agent` / `lock_agent_version` lock the owning Agent and
+AgentVersion rows for draft create/edit, publish and archive. Each is bounded with
+`set_mutation_row_lock_timeout(session)` before the lock (FAR-1825 pattern); the REST routes
+use `@handle_db_errors` (55P03 → 409) and the MCP tools use the shared lock-timeout
+classifier. With these sites, §3 category-C total is **27** SQLAlchemy row-lock sites;
+measured branch-tip totals are 68 `.with_for_update(` + 4 `with_for_update=` = 72
+SQLAlchemy call sites (+2 raw SQL = 74 row-lock sites).
