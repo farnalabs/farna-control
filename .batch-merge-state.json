@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "457be119208f14abac1a9c2c939e0fde191d86a0",
+  "batch_head_sha": "b589f3ba699f7e3580fe97ef2ac1e7fb281d22a2",
   "batch_id": "1798224158-980c31ab",
   "branch": "batch/1798224158-980c31ab",
   "checkpointed_at": "2026-12-25T18:42:56Z",
@@ -15,25 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798224158-980c31ab::4624": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798224158-980c31ab",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "pe\":\"text\",\"timestamp\":1798225042512,\"sessionID\":\"ses_d517052a3ffeJNtPwFovBaL0VG\",\"part\":{\"id\":\"prt_2ae909b77001Mtw6DnVGcR81HL\",\"messageID\":\"msg_2ae907393001DPAcT224TN44sY\",\"sessionID\":\"ses_d517052a3ffeJNtPwFovBaL0VG\",\"type\":\"text\",\"text\":\"Cannot safely resolve this merge: the forbidden path `backend/tests/architecture/mutation_survivor_baseline.json` conflicts on entries that must be regenerated, not hand-merged, and taking either side would drop one branch's survivor set. Per rule 5 I left all conflict markers (`backend/pyproject.toml`, `backend/tests/architecture/mutation_survivor_baseline.json`, `backend/tests/unit/core/test_environment_profile_binding_p0.py`) untouched and changed no files. This PR merge should be aborted by the orchestrator.\",\"time\":{\"start\":1798225042295,\"end\":1798225042444}}}\n{\"type\":\"step_finish\",\"timestamp\":1798225042512,\"sessionID\":\"ses_d517052a3ffeJNtPwFovBaL0VG\",\"part\":{\"id\":\"prt_2ae909c12001RcsiV3Ow5mYgm0\",\"reason\":\"stop\",\"messageID\":\"msg_2ae907393001DPAcT224TN44sY\",\"sessionID\":\"ses_d517052a3ffeJNtPwFovBaL0VG\",\"type\":\"step-finish\",\"tokens\":{\"total\":66017,\"input\":1770,\"output\":123,\"reasoning\":1148,\"cache\":{\"write\":0,\"read\":62976}},\"cost\":0.001217028}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/mutation_survivor_baseline.json"
-      ],
-      "last_failure_at": "2026-12-25T18:57:22Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4624,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "abecac5c-ffb5-4fd8-88b7-cd965e7e30fa",
   "created_at": "2026-12-25T18:42:38Z",
   "dispatched_at": null,
@@ -72,13 +53,7 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3519-snapshot-pinning",
       "head_sha": "570d61b9fb1d5cbaddb2c6ed9fb6b975c5852d3e",
@@ -95,7 +70,13 @@
       ],
       "number": 4624,
       "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3520-capability-validation",
       "head_sha": "d8a015b953192f3ae634f04beb5002914eddb6cf",
@@ -273,6 +254,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T18:58:23Z",
+  "updated_at": "2026-12-25T19:04:23Z",
   "version": 1
 }
