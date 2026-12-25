@@ -712,5 +712,6 @@ async def test_delete_agent_clears_bindings_and_unblocks_backend_delete(rls_sess
         bindings_specs=[_binding_spec(mb.id, test_user)],
     )
     assert await delete_agent(rls_session, agent.id) is True
-    assert await list_bindings_for_agent(rls_session, agent.id, org_id=test_org) == []
+    remaining_bindings = await list_bindings_for_agent(rls_session, agent.id, org_id=test_org)
+    assert not remaining_bindings
     assert await delete_model_backend(rls_session, mb.id) is True
