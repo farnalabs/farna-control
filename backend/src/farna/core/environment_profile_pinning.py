@@ -9,7 +9,6 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
 from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
 from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 from farna.util.uuid import canonical_uuid_text
@@ -163,6 +162,7 @@ async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered
     from sqlalchemy import select
 
     from farna.core.feature_flags import resolve_node_environment_profile_binding
+    from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH
     from farna.db.crud.team_scope import team_blind_org_scope
     from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.environment_profile import EnvironmentProfile
@@ -418,6 +418,8 @@ def set_run_environment_profile_pins(pins: Any) -> None:
 
 
 def is_environment_profile_team_mismatch(profile: Any, pipeline_owner_team_id: uuid.UUID | None) -> bool:
+    from farna.core.team_visibility import environment_profile_team_mismatch
+
     return environment_profile_team_mismatch(
         getattr(profile, "visibility", None),
         getattr(profile, "owner_team_id", None),
