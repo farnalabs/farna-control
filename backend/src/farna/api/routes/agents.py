@@ -31,6 +31,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.agent_catalogue import agent_content_diverged
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
+from farna.core.feature_flags import resolve_farna_agents
 from farna.core.line_diff import iter_line_diffs
 from farna.core.prompt_optimizer import (
     LLMCallable,
@@ -56,8 +57,10 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
+from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -277,6 +280,26 @@ class AgentListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uuid.UUID) -> AgentResponse:
+    """Build the response, reading the frozen current version when farna_agents is on."""
+    response = AgentResponse.model_validate(agent)
+    if not hasattr(agent, "current_version_id"):
+        return response
+    version_id = agent.current_version_id
+    if not isinstance(version_id, uuid.UUID):
+        return response
+    if not await resolve_farna_agents(org_id=org_id, session=session):
+        return response
+    version = await session.get(AgentVersion, version_id)
+    if version is None:
+        return response
+    if version.status != "published":
+        return response
+    if version.prompt_template is None:
+        return response
+    return response.model_copy(update={field: getattr(version, field) for field in FROZEN_CONTENT_FIELDS})
 
 
 class PromptOptimizeRequest(BaseModel):
@@ -561,6 +584,7 @@ async def create_agent_endpoint(
     # gate the pipeline graph gets (an Agent's prompt/commands never pass
     # through the graph validator, only through here / the linked pipeline).
     _validate_agent_git_content(prompt_template=req.prompt_template, agent_commands=req.agent_commands)
+    response: AgentResponse
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -600,6 +624,7 @@ async def create_agent_endpoint(
                 schema_profile=req.schema_profile,
                 parameter_schema_id=parameter_schema_id,
             )
+            response = await _build_agent_response(session, agent, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
         raise HTTPException(
@@ -627,7 +652,7 @@ async def create_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    return AgentResponse.model_validate(agent)
+    return response
 
 
 @router.get("/{agent_id}")
@@ -783,11 +808,11 @@ async def _write_agent_patch(
                     schema_id=updates["parameter_schema_id"],
                     org_id=principal.organisation_id,
                 )
-            updated = await update_agent(session, agent_id, updates)
+            updated = await update_agent(session, agent_id, updates, actor_account_id=principal.account_id)
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
             await session.refresh(updated)
-            return AgentResponse.model_validate(updated)
+            return await _build_agent_response(session, updated, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         raise HTTPException(
@@ -802,6 +827,7 @@ async def _write_agent_patch(
         ) from None
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
+        raise_lock_timeout_conflict_if(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         _log.exception(_MSG_DATABASE_OPERATION_FAILED)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1029,6 +1055,7 @@ async def apply_optimized_prompt(
                 version_label=version,
                 optimized_from=req.optimize_version,
                 check_result_ids=req.check_result_ids,
+                actor_account_id=principal.account_id,
             )
     except IntegrityError:
         _log.exception(_CODE_AGENTS_APPLY_OPTIMIZED_PROMPT)
@@ -1180,7 +1207,7 @@ async def rollback_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
-            agent = await rollback_prompt_version(session, agent_id, version)
+            agent = await rollback_prompt_version(session, agent_id, version, actor_account_id=principal.account_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_ROLLBACK_PROMPT)
         raise HTTPException(

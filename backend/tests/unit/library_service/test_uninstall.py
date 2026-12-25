@@ -9,7 +9,8 @@ unknown entity types.
 from __future__ import annotations
 
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -313,6 +314,18 @@ class TestDeleteEntity:
         entity = MagicMock()
         session.scalar = AsyncMock(return_value=entity)
         await _delete_entity(session, "agent", _entity_id())
+        session.delete.assert_awaited_once_with(entity)
+
+    @pytest.mark.asyncio
+    async def test_versioned_agent_purges_versions_before_delete(self):
+        session = AsyncMock()
+        entity_id = _entity_id()
+        org_id = _org_id()
+        entity = SimpleNamespace(id=entity_id, organisation_id=org_id)
+        session.scalar = AsyncMock(return_value=entity)
+        with patch("farna.core.library_service.uninstall.purge_agent_versions", AsyncMock()) as purge:
+            await _delete_entity(session, "agent", entity_id)
+        purge.assert_awaited_once_with(session, org_id=org_id, agent_ids=[entity_id])
         session.delete.assert_awaited_once_with(entity)
 
     @pytest.mark.asyncio
