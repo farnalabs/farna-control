@@ -84,14 +84,38 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
-When the run has a minted binding snapshot, the record also carries
+It also carries `not_proven` — the first-class list of what the run did not
+cover or verify: every seam-coverage statement resolved from the persisted
+record whose state is not `enforced` (with its recorded reason, including
+synthesized missing or malformed coverage), an explicit unrecorded-coverage
+entry when a legacy row has no seam coverage, and every reported or unavailable
+per-field provenance fact. The list is `[]` only when the composer finds
+nothing uncovered or unverified (in Alpha `runtime_loop` is always reported as
+`not_applicable`, so a stored run normally carries at least that entry); an
+absent field is never treated as an empty list. When the run has a minted
+binding snapshot, the record also carries
 `binding_snapshot` — the frozen per-slot adapter identity, capabilities and
 deltas, model identity with per-field provenance and frozen binding
 configuration, rendered from the immutable `run_binding_snapshots` rows only
-(SNAP-02). Sensitive values in that frozen binding configuration are rendered
-through the same config mask as the source surfaces (never raw credentials).
-Raw node outputs and telemetry are deliberately excluded: they are
-large, potentially sensitive, and already represented in the run's audit events.
+(SNAP-02). Since SNAP-05 it also carries `snapshot_identity` — the owning
+`run_id` and `minted_at` read from those immutable rows plus a derived
+`snapshot_digest` (`sha256:…` over the schema version, identity values and
+ordered slots) — and
+`snapshot_identity_provenance`, the per-field provenance of those identity facts
+(observed for the row-sourced values, derived with
+`binding_snapshot.canonical_digest` for the digest) alongside each slot's
+`model_identity_provenance`. The digest is sealed over the masked rendered
+snapshot bytes (and resealed over the redacted bytes in a `redact=true` pack),
+so no raw credential-bearing value is hashed or emitted; an offline auditor can
+recompute it from the signed `run-record.json`. Sensitive values in that frozen
+binding configuration are rendered through the same config mask as the source
+surfaces (never raw credentials), and the signed artefact carries the same
+snapshot identity and provenance the run record API and receipt render, so the
+two can be compared offline (a `redact=true` pack reseals the digest over the
+redacted snapshot bytes while keeping the identity fields and provenance
+classes). Raw node outputs and telemetry are deliberately
+excluded: they are large, potentially sensitive, and already represented in the
+run's audit events.
 
 Because the record travels as an entry in the signed file list, the offline
 verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
@@ -444,6 +468,32 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 `1`, which means a tampered pack; see
 [Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
 
+### The published package (pip or uvx)
+
+The same verifier is published as the `farna-verifier` wheel on PyPI, so it can
+be installed by name instead of downloaded as a script. It requires **Python
+3.12 or newer**, and its only runtime dependency is `cryptography` (50.0.0 or
+later). Pin the release:
+
+```bash
+pip install 'farna-verifier==1.2.0'
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+To run it without installing into the current environment, use `uvx` with the
+same pin:
+
+```bash
+uvx --from farna-verifier==1.2.0 farna-verifier pack.json --public-key verification-key.pem
+```
+
+The package ships `scripts/verify_evidence_pack.py` verbatim as
+`farna_verifier._verify`, so the command shape, output, exit codes and
+`--self-check` are the ones described above. The wheel is published by the same
+`verifier-v<version>` release that carries the native binaries; see
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release)
+for the release assets and their verification.
+
 ### Checking the verifier itself (`--self-check`)
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
@@ -539,7 +589,7 @@ Prebuilt one-file verifier executables are published on their own GitHub
 release, separate from the product release, keyed by the verifier's own
 `TOOL_VERSION` (in `scripts/verify_evidence_pack.py`), not by the product
 version: the tag and release are `verifier-v<version>` (for example
-`verifier-v1.1.1`; print the current version with
+`verifier-v1.2.0`; print the current version with
 `python3 scripts/build_verifier_binary.py --print-version`). The release is
 never Latest. It carries the platform binaries named
 `farna-verifier-<version>-<os>-<arch>` (`farna-verifier-<version>-windows-x64.exe`
@@ -574,7 +624,7 @@ push or a dispatch on a tag ref would run the workflow file as it exists at that
 ref, so an off-main tag commit carrying an edited workflow would run its own
 edited copy. To run a release, open Actions, choose "Verifier release", select
 the `main` branch in the "Use workflow from" picker and supply the required
-`version` input (a bare semver such as `1.1.1`, or `verifier-v1.1.1`); any other
+`version` input (a bare semver such as `1.2.0`, or `verifier-v1.2.0`); any other
 dispatch ref fails closed. The workflow definition that runs is therefore
 main's reviewed copy. It resolves `refs/tags/verifier-v<version>` on origin to a
 commit SHA using git only (a missing tag fails), reads `TOOL_VERSION` from that
@@ -595,21 +645,34 @@ with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
 you need it.
 
 The verifier release is gated by a lightweight `approve` job bound to the GitHub
-Environment `verifier-release`: an operator creates that environment restricted
-to the `main` branch with required reviewers set (required reviewers are
-mandatory), and the `approve` job pauses for human approval before the build and
-release jobs start. That environment is an approval gate, not a secret boundary.
-No new signing credentials are needed: the build and sign job reuses the
-repository's existing release signing credentials (the same repository secrets
-the product release workflows use, documented in
-[release-process.md](release-process.md)), and `PYPI_TOKEN` publishes the wheel.
-The build job itself declares no environment, so its Azure OIDC subject stays the
-product signing jobs' existing main-branch binding
-(`repo:farnalabs/farna-control:ref:refs/heads/main`) that the federated
-credential matches. Because the signing credentials are repository secrets
-today, a same-repo pull request workflow that edits a workflow file can read
-repository secrets (fork pull requests receive none); moving shared secrets into
-a protected environment for every release workflow is tracked under FAR-3432.
+Environment `verifier-release-approval`: restricted to the `main` branch, with
+required reviewers `farnalabs` and `farna-reviewbot` and self-review prevented.
+The `approve` job pauses once for human approval before the build and release
+jobs start. That environment is the single approval gate and carries no secrets.
+
+The signing credentials are environment-scoped, not repository secrets. The
+`verifier-release` environment holds the same nine signing secrets the product
+release workflows use (`MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_DEVELOPER_ID_CERTIFICATE_P12`,
+`MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_API_KEY_P8`,
+`MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID`). It is restricted to the `main`
+branch with no required reviewers, so the verifier build and release jobs read
+the secrets without adding a second or third approval prompt. The
+repository-level copies of the signing secrets are deleted. A same-repo pull
+request workflow that edits a workflow file cannot read an environment secret: a
+job receives one only when it declares that environment, and the environment's
+protection rules must pass first. The verifier signing jobs bind
+`verifier-release`, so their Azure OIDC subject is
+`repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release`,
+which the `farna-signing-ci` app registration matches; its federated credentials
+cover the main branch (kept for reference and rollback) and the
+`environment:release`, `environment:release-automation` and
+`environment:verifier-release` subjects.
+The full environment table is in [release-process.md](release-process.md).
+
+`PYPI_TOKEN` publishes the wheel from the `pypi` environment: restricted to the
+`main` branch, with required reviewers `farnalabs` and `farna-reviewbot` and
+self-review prevented. The publish job declares it and pauses for approval.
 Verify the released binaries with the
 [release artefact verification ladder](#release-artefact-verification-ladder).
 
@@ -620,7 +683,8 @@ checked with `twine check`, and compared against any already-published version
 by file set and SHA-256 digest. An exact published match skips the upload; a
 strict subset from a partial upload resumes with `skip-existing`; a foreign file
 or digest mismatch is refused. The upload uses the pinned
-`pypa/gh-action-pypi-publish` action and the repository secret `PYPI_TOKEN` (with
+`pypa/gh-action-pypi-publish` action and the `pypi` environment secret
+`PYPI_TOKEN` (with
 PEP 740 attestations disabled while that token is the publisher; trusted
 publishing is tracked under FAR-3011), and every path that completes the state
 check, including the skip path, verifies the published file set and SHA-256
@@ -995,7 +1059,9 @@ pack and its published key were then handed to a separate
 `farna-control evidence verify` process with a scrubbed environment (no
 `DATABASE_URL`, no `REDIS_URL`, no signing-key variable, no Farna service
 running). The integration test that produced it is
-`backend/tests/integration/test_evidence_pack_run_record_e2e.py`.
+`backend/tests/integration/test_evidence_pack_run_record_e2e.py`. The capture
+predates the per-field provenance and NOT PROVEN additions; a current export's
+`run-record.json` additionally carries `field_provenance` and `not_proven`.
 
 ```
 == the signed manifest now covers the run/delivery record ==

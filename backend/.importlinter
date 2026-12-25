@@ -101,18 +101,14 @@ source_modules =
 forbidden_modules =
     farna.api
 ignore_imports =
+    # Pre-existing narrow seams: these core modules read FastAPI dependency
+    # helpers from farna.api.dependencies (org/request context accessors) rather
+    # than reaching into routes or app wiring. The health readiness seam that
+    # used to live here was moved into core.health (FAR-1491), so the remaining
+    # entries are limited to these dependency-injection helpers.
     farna.core.feature_flags -> farna.api.dependencies
     farna.core.logging_config -> farna.api.dependencies
     farna.core.dispatch -> farna.api.dependencies
-    # FAR-1446: the readiness-degradation alert runs as a system cron (core,
-    # saq_worker) and MUST evaluate health through the SAME code the
-    # /healthz/ready route runs - reimplementing the ~14 sub-checks in a
-    # second place is exactly the drift this feature exists to prevent. The
-    # import is lazy (inside the observer function, never at core import
-    # time) and reaches only the health route module, not the FastAPI app
-    # wiring - the same lazy in-function seam shape as the three dependencies
-    # entries above.
-    farna.core.health_alerts -> farna.api.routes.health
 
 [importlinter:contract:db-does-not-import-core]
 name = DB layer has no business logic imports
@@ -213,6 +209,11 @@ ignore_imports =
     # exceptions above: db.crud.run exposes the terminal write, classify.py is
     # the pure decision function.
     farna.db.crud.run -> farna.core.pipeline_engine.classify
+    # FAR-3057: write-time run error-code canonicalisation at the shared
+    # run-status boundary (update_run_status / transition_run / cancel_run)
+    # invokes the pure dependency-free mapping helper; all taxonomy logic
+    # stays in core.
+    farna.db.crud.run -> farna.core.pipeline_engine.error_codes
     # FAR-795: the create-time journey hydration write consults the per-org
     # agent-mint budget (consume_agent_mint_budget) before minting agent-sourced
     # journey rows, so the budget cap is enforced at the create path too. The
@@ -237,6 +238,11 @@ ignore_imports =
     # run-creation chokepoint) only invokes it. Same narrow cross-boundary
     # category as the FAR-208 guardrail seam above.
     farna.db.crud.run -> farna.core.guardrails.coverage
+    # The policy decision point records a policy decision for every run minted
+    # through create_run (the single chokepoint all run origins converge on);
+    # the DB layer only invokes the control-plane record helper, while policy
+    # authoring and decision semantics stay in core.
+    farna.db.crud.run -> farna.core.policy_decision.control_plane
     # FAR-3381: create_run's shared run-creation mint gate delegates the
     # installation's execution-environment binding validation to the
     # composition root's adapter-free validation module (hub selection through
@@ -257,6 +263,12 @@ ignore_imports =
     # helper (no core business logic flows into db), the same narrow
     # cross-boundary category as the pure-decision-function exemptions above.
     farna.db.seed_demo -> farna.core.demo
+    # FAR-3577 — the shared demo-account predicate (configured demo email or
+    # demo-org membership) lives in db.crud.account so the CLI recovery path and
+    # the admin system-admin grant/revoke route reuse ONE definition. It only
+    # READS the same neutral core.demo gate constants/config helper (same narrow
+    # category as the FAR-535 seed_demo exemption above).
+    farna.db.crud.account -> farna.core.demo
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,
     # templates, onboarding, library install, workflow import, clone)

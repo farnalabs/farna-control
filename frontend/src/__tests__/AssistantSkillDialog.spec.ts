@@ -1,20 +1,52 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import type { Mock } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '@/lib/api/schema'
 import AssistantSkillDialog from '../components/assistant/AssistantSkillDialog.vue'
 import type { SkillFormItem } from '../components/assistant/AssistantSkillDialog.vue'
-import { api } from '@/lib/api/client'
+type ProblemDetail = components['schemas']['ProblemDetail']
+type SkillCreate = components['schemas']['SkillCreate']
+
+interface MockApiResult {
+  data: null
+  error: Pick<ProblemDetail, 'detail'> | undefined
+}
+
+interface AssistantSkillRequestInit {
+  params?: { path: { skill_id: string } }
+  body?: SkillCreate
+}
+
+const { apiGet, apiPost, apiPut, apiDelete, getAccessToken } = vi.hoisted(() => ({
+  apiGet: vi.fn<(url: string, init?: AssistantSkillRequestInit) => Promise<MockApiResult>>().mockResolvedValue({
+    data: null,
+    error: undefined,
+  }),
+  apiPost: vi.fn<(url: string, init?: AssistantSkillRequestInit) => Promise<MockApiResult>>().mockResolvedValue({
+    data: null,
+    error: undefined,
+  }),
+  apiPut: vi.fn<(url: string, init?: AssistantSkillRequestInit) => Promise<MockApiResult>>().mockResolvedValue({
+    data: null,
+    error: undefined,
+  }),
+  apiDelete: vi.fn<(url: string, init?: AssistantSkillRequestInit) => Promise<MockApiResult>>().mockResolvedValue({
+    data: null,
+    error: undefined,
+  }),
+  getAccessToken: vi.fn<() => string>().mockReturnValue('mock-token'),
+}))
 
 vi.mock('@/lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: apiGet,
+    POST: apiPost,
+    PUT: apiPut,
+    DELETE: apiDelete,
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken,
 }))
 
 vi.mock('@/lib/api/formatError', () => ({
@@ -26,9 +58,46 @@ vi.mock('@/lib/api/formatError', () => ({
   },
 }))
 
-const apiPost = api.POST as unknown as Mock
-const apiPut = api.PUT as unknown as Mock
-const apiDelete = api.DELETE as unknown as Mock
+type SkillFormInput = Omit<SkillFormItem, 'body'> & { body?: string | null }
+
+interface AssistantSkillDialogVm {
+  dialogOpen: boolean
+  deleteOpen: boolean
+  editingId: string | null
+  saveError: string | null
+  openCreate: () => void
+  openEdit: (skill: SkillFormInput) => void
+  openDelete: (skill: SkillFormInput) => void
+  closeForm: () => void
+  onFormOpenChange: (open: boolean | undefined) => void
+}
+
+function isAssistantSkillDialogVm(value: object): value is AssistantSkillDialogVm {
+  return (
+    'openCreate' in value &&
+    typeof value.openCreate === 'function' &&
+    'openEdit' in value &&
+    typeof value.openEdit === 'function' &&
+    'openDelete' in value &&
+    typeof value.openDelete === 'function' &&
+    'closeForm' in value &&
+    typeof value.closeForm === 'function' &&
+    'onFormOpenChange' in value &&
+    typeof value.onFormOpenChange === 'function' &&
+    'dialogOpen' in value &&
+    'deleteOpen' in value &&
+    'editingId' in value &&
+    'saveError' in value
+  )
+}
+
+function dialogVm(wrapper: VueWrapper): AssistantSkillDialogVm {
+  const vm: object = wrapper.vm
+  if (!isAssistantSkillDialogVm(vm)) {
+    throw new Error('AssistantSkillDialog wrapper.vm is missing expected state or actions')
+  }
+  return vm
+}
 
 const dialogStub = { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' }
 const buttonStub = { template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>', props: ['disabled'] }
@@ -57,7 +126,7 @@ describe('AssistantSkillDialog', () => {
 
   it('renders create dialog when openCreate is called', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
     expect(wrapper.text()).toContain('Add Skill')
@@ -66,7 +135,7 @@ describe('AssistantSkillDialog', () => {
 
   it('has all form fields', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
     expect(wrapper.find('[data-testid="assistant-skills-form-name"]').exists()).toBe(true)
@@ -77,7 +146,7 @@ describe('AssistantSkillDialog', () => {
 
   it('renders edit dialog when openEdit is called', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     const skill: SkillFormItem = {
       id: 'skill-1',
       name: 'My Skill',
@@ -98,7 +167,7 @@ describe('AssistantSkillDialog', () => {
 
   it('populates form with null fields handled gracefully in openEdit', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openEdit({ id: 'skill-2', name: 'Minimal', description: null, triggers: null, body: null, active: false })
     await nextTick()
     expect((wrapper.find('[data-testid="assistant-skills-form-name"]').element as HTMLInputElement).value).toBe('Minimal')
@@ -110,7 +179,7 @@ describe('AssistantSkillDialog', () => {
 
   it('shows "Update" submit label in edit mode', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openEdit({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
     expect(wrapper.text()).toContain('Update')
@@ -118,7 +187,7 @@ describe('AssistantSkillDialog', () => {
 
   it('shows "Create" submit label in create mode', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
     expect(wrapper.text()).toContain('Create')
@@ -126,7 +195,7 @@ describe('AssistantSkillDialog', () => {
 
   it('closes form and resets editingId on closeForm', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
     expect(wrapper.text()).toContain('Add Skill')
@@ -140,7 +209,7 @@ describe('AssistantSkillDialog', () => {
 
   it('resets edit state only when the form dialog closes', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
 
     vm.openEdit({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     vm.saveError = 'boom'
@@ -164,7 +233,7 @@ describe('AssistantSkillDialog', () => {
 
   it('saves a new skill via POST', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -191,7 +260,7 @@ describe('AssistantSkillDialog', () => {
 
   it('parses comma-separated triggers', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -212,7 +281,7 @@ describe('AssistantSkillDialog', () => {
 
   it('updates an existing skill via PUT', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openEdit({ id: 'skill-1', name: 'Old', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -231,7 +300,7 @@ describe('AssistantSkillDialog', () => {
 
   it('emits saved on successful create', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -244,7 +313,7 @@ describe('AssistantSkillDialog', () => {
 
   it('emits saved on successful update', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openEdit({ id: 's-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -256,7 +325,7 @@ describe('AssistantSkillDialog', () => {
 
   it('does not save when name is empty', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -269,7 +338,7 @@ describe('AssistantSkillDialog', () => {
 
   it('does not save when name is whitespace only', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -281,10 +350,10 @@ describe('AssistantSkillDialog', () => {
   })
 
   it('shows error on POST failure', async () => {
-    apiPost.mockResolvedValue({ data: null, error: { detail: 'Name already exists' } } as any)
+    apiPost.mockResolvedValue({ data: null, error: { detail: 'Name already exists' } })
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -297,10 +366,10 @@ describe('AssistantSkillDialog', () => {
   })
 
   it('shows error on PUT failure', async () => {
-    apiPut.mockResolvedValue({ data: null, error: { detail: 'Not found' } } as any)
+    apiPut.mockResolvedValue({ data: null, error: { detail: 'Not found' } })
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openEdit({ id: 's-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -314,7 +383,7 @@ describe('AssistantSkillDialog', () => {
     apiPost.mockRejectedValue(new Error('Network error'))
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -330,7 +399,7 @@ describe('AssistantSkillDialog', () => {
     apiPost.mockReturnValue(new Promise(() => {})) // never resolves
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -343,7 +412,7 @@ describe('AssistantSkillDialog', () => {
 
   it('shows delete dialog when openDelete is called', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'To Delete', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -353,7 +422,7 @@ describe('AssistantSkillDialog', () => {
 
   it('confirms deletion and emits saved', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'To Delete', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -370,10 +439,10 @@ describe('AssistantSkillDialog', () => {
   })
 
   it('shows error on delete failure', async () => {
-    apiDelete.mockResolvedValue({ data: null, error: { detail: 'Cannot delete' } } as any)
+    apiDelete.mockResolvedValue({ data: null, error: { detail: 'Cannot delete' } })
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -387,7 +456,7 @@ describe('AssistantSkillDialog', () => {
     apiDelete.mockRejectedValue(new Error('Connection lost'))
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -400,7 +469,7 @@ describe('AssistantSkillDialog', () => {
 
   it('cancels deletion when cancel button is clicked', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -415,7 +484,7 @@ describe('AssistantSkillDialog', () => {
     apiDelete.mockReturnValue(new Promise(() => {})) // never resolves
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -429,7 +498,7 @@ describe('AssistantSkillDialog', () => {
     apiDelete.mockReturnValue(new Promise(() => {}))
 
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openDelete({ id: 'skill-1', name: 'X', description: null, triggers: null, body: '', active: true })
     await nextTick()
 
@@ -459,7 +528,7 @@ describe('AssistantSkillDialog', () => {
         },
       },
     })
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -475,10 +544,10 @@ describe('AssistantSkillDialog', () => {
 
   it('clears saveError when opening create dialog', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
 
     // First, trigger an error
-    apiPost.mockResolvedValue({ data: null, error: { detail: 'fail' } } as any)
+    apiPost.mockResolvedValue({ data: null, error: { detail: 'fail' } })
     vm.openCreate()
     await nextTick()
     await wrapper.find('[data-testid="assistant-skills-form-name"]').setValue('X')
@@ -487,7 +556,7 @@ describe('AssistantSkillDialog', () => {
     expect(wrapper.text()).toContain('Failed to create skill')
 
     // Now open create again - error should be cleared
-    apiPost.mockResolvedValue({ data: null, error: undefined } as any)
+    apiPost.mockResolvedValue({ data: null, error: undefined })
     vm.openCreate()
     await nextTick()
     expect(wrapper.text()).not.toContain('Failed to create skill')
@@ -495,7 +564,7 @@ describe('AssistantSkillDialog', () => {
 
   it('active checkbox defaults to true in create mode', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
     expect((wrapper.find('[data-testid="assistant-skills-form-active"]').element as HTMLInputElement).checked).toBe(true)
@@ -503,7 +572,7 @@ describe('AssistantSkillDialog', () => {
 
   it('submit is disabled when name is empty', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 
@@ -513,7 +582,7 @@ describe('AssistantSkillDialog', () => {
 
   it('submit is enabled when name is provided', async () => {
     const wrapper = mountDialog()
-    const vm = wrapper.vm as any
+    const vm = dialogVm(wrapper)
     vm.openCreate()
     await nextTick()
 

@@ -11,15 +11,41 @@ the FAR-3338 decision to run **two `saq-system` replicas** (replacing the
 |---|---|---|---|---|
 | `backend` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Stateless API; shared evidence Secret; boot guards/seeds idempotent; in-process loops guarded (below) |
 | `frontend` | 1 | RollingUpdate | omitted at 1 | Static SPA |
-| `saq-runner` | 1 | RollingUpdate | omitted at 1 | SAQ atomic dequeue + at-most-once run claim (`claim_run_async`); scale the runner for capacity |
-| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued/due/retry jobs and atomically refreshes a stale schedule (FAR-3338) |
+| `saq-runner` | 1 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | omitted at 1 | SAQ atomic dequeue + at-most-once run claim (`claim_run_async`); scale the runner for capacity. A worker-heartbeat readiness probe (`GET /healthz/worker` on 8082) makes Ready mean the pod's SAQ worker exists in Redis, and the outgoing worker refreshes its heartbeat until it exits (FAR-3492) |
+| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued/due/retry jobs and atomically refreshes a stale schedule (FAR-3338); the same worker-heartbeat readiness probe gates replacement |
+
+`saq-runner` and `saq-system` serve `GET /healthz/worker` on a dedicated
+`http-worker` container port (8082) when `FARNA_CONTROL_WORKER_READY_PORT` is
+set (the Helm chart sets it; Fly keeps its own worker-health endpoint and the
+other shapes leave it unset). It answers 200 only while this pod's own
+`saq:{queue}:stats` heartbeat entry is live in Redis and the worker is not
+shutting down; the handler fails closed (503) when the check cannot read Redis.
+Both workers also refresh their SAQ heartbeat every 10s (TTL 90s) for their
+whole lifetime including the drain, in every deployment shape (Helm, Fly,
+compose and the native launcher), so the outgoing worker stays visible until it
+exits. `maxSurge 1` / `maxUnavailable 0` plus this probe keep the old worker
+until the replacement's heartbeat is registered, so a graceful worker
+replacement does not leave the gating `runs` queue confirmed-empty and
+`/healthz/ready` stays 200 (FAR-3492).
 
 `pdb.yaml` already loops over all four workloads and renders a budget per
 workload only when that workload's `replicaCount >= 2`; at two replicas
 `minAvailable: 1` permits one voluntary disruption (a node drain) while keeping
 one replica serving. The Compose and native deployments still run one
 `saq-system` process inside supervisord; the two-replica shape is the Helm
-topology.
+topology. The Compose and native defaults do run two `saq-runs` workers
+(FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
+image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
+`saq-runner` replicaCount stays 1 because the chart ships no Docker engine by
+default and a live result for runner replicas on separate physical machines
+remains unproven: the `--mode separate-hosts` harness and its unit tests exist
+for two explicit Linux SSH hosts at the same clean checkout revision and tree, but no second
+independent Docker host is available
+(two replicas on one host sharing one Docker endpoint are proven in kind by
+`scripts/helm-runner-replicas-test.sh`; two Helm releases on distinct kind nodes
+against distinct Docker engines sharing one queue and machine id are proven by
+that script's `--mode distinct-engines`, while distinct engines inside one
+release are not a supported topology).
 
 ## Decision: two system workers are safe (FAR-3338)
 

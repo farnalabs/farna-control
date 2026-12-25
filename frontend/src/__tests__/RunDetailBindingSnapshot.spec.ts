@@ -13,6 +13,16 @@ beforeEach(() => {
 
 const bindingSnapshot = {
   schema_version: '1',
+  snapshot_identity: {
+    run_id: 'test-run-id',
+    minted_at: '2026-12-21T10:00:00+00:00',
+    snapshot_digest: 'sha256:' + 'c'.repeat(64),
+  },
+  snapshot_identity_provenance: {
+    run_id: { provenance_class: 'observed' },
+    minted_at: { provenance_class: 'observed' },
+    snapshot_digest: { provenance_class: 'derived', method: 'binding_snapshot.canonical_digest' },
+  },
   slots: [
     {
       slot: 'model_endpoint',
@@ -27,7 +37,9 @@ const bindingSnapshot = {
       model_requested_identities: ['snapshot-model'],
       model_served_identities: [],
       model_identity_origins: ['node_model_class'],
-      model_identity_provenance: {},
+      model_identity_provenance: {
+        model_requested_classes: { provenance_class: 'derived', method: 'run_snapshot.graph_json.nodes.model_class' },
+      },
       binding_config: { model_backends: [{ model_backend_id: 'backend-1', model_id: 'snapshot-model' }] },
     },
   ],
@@ -45,6 +57,9 @@ describe('RunDetailView — SNAP-02 binding snapshot', () => {
     expect(slot.text()).toContain('model_endpoint/custom v1')
     expect(slot.text()).toContain('snapshot-model')
     expect(slot.find('[data-testid="run-binding-snapshot-config"]').text()).toContain('"model_id": "snapshot-model"')
+    expect(card.find('[data-testid="run-binding-snapshot-digest"]').text()).toContain('sha256:' + 'c'.repeat(64))
+    expect(card.find('[data-testid="run-binding-snapshot-minted-at"]').text()).toContain('2026-12-21T10:00:00+00:00')
+    expect(card.find('[data-testid="run-binding-snapshot-provenance"]').text()).toContain('snapshot_identity.snapshot_digest')
   })
 
   it('renders no snapshot card for a legacy run with no minted snapshot', async () => {

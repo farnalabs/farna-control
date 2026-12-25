@@ -245,7 +245,7 @@ def test_enterprise_manager_matches_rfc_7643_mutability_and_types() -> None:
     assert reference.mutability == READ_WRITE
     assert manager.find_sub_attribute("displayName").mutability == READ_ONLY
     assert manager.implemented is True
-    assert reference.implemented is False
+    assert reference.implemented is True
 
 
 def test_enterprise_attributes_are_marked_implemented() -> None:
@@ -257,7 +257,7 @@ def test_enterprise_attributes_are_marked_implemented() -> None:
         "employeeNumber",
         "manager",
     ]
-    assert not ENTERPRISE_USER_SCHEMA.find("manager").find_sub_attribute("$ref").implemented
+    assert ENTERPRISE_USER_SCHEMA.find("manager").find_sub_attribute("$ref").implemented
 
 
 # ── Registry container and lookups ───────────────────────────────────

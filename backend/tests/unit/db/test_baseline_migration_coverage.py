@@ -65,17 +65,48 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 _EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
 
 
+_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
+    {
+        "invitations",
+        "onboarding_dismissal",
+        "policy_decisions",
+        "ticket_to_pr_deliveries",
+        "snippet_folders",
+        "snippets",
+        "snippet_versions",
+        "tags",
+        "snippet_tags",
+        "agent_versions",
+        "agent_version_snippets",
+        "agent_version_files",
+        "agent_version_mcp_servers",
+        "agent_version_secret_refs",
+    }
+)
+
+
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). ``invitations`` is
-    # excluded because its RLS is NOT in the frozen baseline: migration 0368
-    # enabled it later, together with the scoped pre-auth bootstrap grant, so the
-    # ``0351_baseline_rls`` text legitimately does not name it. Its policy shape
-    # is pinned by ``tests/integration/test_rls_policy_gate.py`` instead.
-    # ``onboarding_dismissal`` is excluded for the same reason: it is created
-    # post-baseline by migration 0382, which enables and forces its RLS with the
-    # org+account isolation policy, so ``0351_baseline_rls`` legitimately does
-    # not name it; its policy shape is pinned by the same RLS policy gate.
-    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations", "onboarding_dismissal"}}
+    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
+
+
+def test_policy_decisions_migration_enables_and_forces_rls() -> None:
+    """Migration 0389 owns RLS for policy_decisions; FORCE must not be lost."""
+    migration = _load_version_module("0389_policy_decisions.py")
+    source = (_VERSIONS / "0389_policy_decisions.py").read_text(encoding="utf-8")
+    assert migration.revision == "0389_policy_decisions"
+    assert "ALTER TABLE public.policy_decisions ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.policy_decisions FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.policy_decisions" in source
+
+
+def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
+    """Migration 0393 owns RLS for ticket_to_pr_deliveries; FORCE must not be lost."""
+    migration = _load_version_module("0393_ticket_to_pr_deliveries.py")
+    source = (_VERSIONS / "0393_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
+    assert migration.revision == "0393_ticket_to_pr_deliveries"
+    assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.ticket_to_pr_deliveries" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:

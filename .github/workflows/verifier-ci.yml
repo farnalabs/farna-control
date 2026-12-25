@@ -4,18 +4,16 @@
 # It calls the reusable verifier-binaries.yml workflow with NO signing
 # credentials and require_signing: false, so an all-empty platform credential
 # group only warns and the build gate stays usable without signing secrets. The
-# workflow declares no GitHub Environment and passes no secrets, and does not
-# grant id-token: write: the reusable workflow declares no permissions of its
-# own, so it inherits this caller's contents: read only, and its Azure
-# login/signing steps are gated on the signing secret group that is empty here,
-# so they never run.
+# reusable workflow binds this unsigned job to the unprotected `verifier-ci`
+# environment; it passes no secrets, and does not grant id-token: write. The
+# reusable workflow declares no permissions of its own, so it inherits this
+# caller's contents: read only, and its Azure login/signing steps are gated on
+# the signing secret group that is empty here, so they never run.
 #
-# This is NOT a secret boundary: repository secrets are readable by a same-repo
-# pull_request workflow that edits a workflow file (fork pull requests receive
-# none). The verifier release's `verifier-release` environment (verifier-release.yml)
-# is an approval gate, not a secret boundary; the release reuses the repository's
-# existing signing credentials (FAR-3448), and moving shared secrets into a
-# protected environment for every release workflow is tracked under FAR-3432.
+# The release signing credentials are scoped to protected GitHub Environments
+# (FAR-3432): a same-repo pull_request workflow that edits a workflow file can
+# no longer read them, and the verifier release's `verifier-release` environment
+# gates its signing jobs. This unsigned CI path holds no signing secrets.
 name: "Verifier CI"
 
 on:
@@ -58,10 +56,9 @@ jobs:
     uses: ./.github/workflows/verifier-binaries.yml
     with:
       ref: ${{ github.ref }}
-      # No signing secrets are passed. The verifier release's approval gate is
-      # the `approve` job bound to the `verifier-release` environment in
-      # verifier-release.yml, and it reuses the repository's existing signing
-      # credentials (FAR-3448).
+      # No signing secrets are passed. The reusable workflow binds this unsigned
+      # build to the unprotected `verifier-ci` environment; the verifier
+      # release uses its own `verifier-release` environment (FAR-3432).
       require_signing: false
     permissions:
       # No id-token: write here - this workflow never signs, and the reusable

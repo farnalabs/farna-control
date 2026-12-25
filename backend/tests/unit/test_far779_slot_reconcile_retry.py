@@ -167,7 +167,7 @@ class TestHeartbeatStaleRetry:
         assert "dispatched_at = NULL" in release_stmts[0]
         assert "dispatcher = NULL" in release_stmts[0]
         assert "heartbeat_at = NULL" in release_stmts[0]
-        assert "error_code = 'heartbeat_stale'" in release_stmts[0]
+        assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
         # The SQL CASE has both 'pending' and 'failed' as string literals;
         # the retry path is verified by released==0 + retried==1.
 

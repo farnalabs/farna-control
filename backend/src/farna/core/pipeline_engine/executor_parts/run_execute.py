@@ -55,7 +55,11 @@ from farna.core.environment_profile_pinning import set_run_environment_profile_p
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
-from farna.core.pipeline_engine.error_codes import is_check_blocked_code
+from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_for_write,
+    exception_error_code,
+    is_check_blocked_code,
+)
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.event_store import RunEventStore
@@ -117,15 +121,15 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     (:meth:`PipelineExecutor._transient_failure_detail`): a classified provider
     refusal first, then the sandbox failure's own canonical code
     (``sandbox.no_output_json`` / ``sandbox.queue_timeout`` / ...), then the
-    class name as the last resort for an exception with no known class code. The
-    raw class name is never lost: it stays in the terminal ``error_detail``.
+    exception's canonical code (``harness.executor_failed`` for an unclassified
+    generic failure). A raw exception class name is never the stored code.
     """
     if provider_code:
         return provider_code
     if isinstance(exc, SandboxNodeFailedError):
         resolved: str = _ref("sandbox_failure_error_code")(exc)
         return resolved
-    return type(exc).__name__
+    return exception_error_code(exc)
 
 
 async def _flush_and_close_broker(run_id: uuid.UUID) -> None:
@@ -597,7 +601,7 @@ class RunExecuteMixin(_ExecutorHost):
             if "checkpointer" in str(exc):
                 _log.warning("pipeline.resume_no_checkpointer", extra={"run_id": str(run_id)})
                 final_status = "failed"
-                error_code = "configuration_error"
+                error_code = "config.error"
                 error_detail = "Pipeline configuration is invalid (checkpointer unavailable)."
             else:
                 raise
@@ -628,12 +632,7 @@ class RunExecuteMixin(_ExecutorHost):
                 exc_info=exc,
             )
             final_status = "failed"
-            # FAR-3512: the dispatch-time per-node profile-pin mismatch is a
-            # typed config fault — persist its canonical code on the resume path
-            # too, never the raw exception class name.
-            from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
-
-            error_code = exc.error_code if isinstance(exc, EnvironmentProfilePinMismatchError) else type(exc).__name__
+            error_code = exception_error_code(exc)
         return final_status, error_code, error_detail, node_token_usage
 
     async def _resume_cleanup_and_finalize(
@@ -651,6 +650,7 @@ class RunExecuteMixin(_ExecutorHost):
         node_ids: set[str],
     ) -> Run:
         """Finalize the run after the stream phase (teardown has already run)."""
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         return await self._finalize_then_publish_completed(
             defer_close=final_status == "complete",
             run_id=run_id,
@@ -803,7 +803,7 @@ class RunExecuteMixin(_ExecutorHost):
             exc_info=exc,
         )
         final_status = "failed"
-        error_code = type(exc).__name__
+        error_code = exception_error_code(exc)
         # FAR-3512: the dispatch-time profile-pin refusal is a deterministic
         # config fault. Persist its canonical code and skip the retry policy
         # rather than letting a generic catch publish the class name.
@@ -1499,6 +1499,7 @@ class RunExecuteMixin(_ExecutorHost):
             connector_hub=connector_hub,
         )
 
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         # Phase 10: Finalize
         return await self._finalize_then_publish_completed(
             defer_close=final_status == "complete",
@@ -2683,7 +2684,7 @@ class RunExecuteMixin(_ExecutorHost):
                 attempt_cap,
                 provider_code=_provider_code,
             )
-        error_code = "node_cancelled"
+        error_code = "node.cancelled"
         if not graph_idempotent and execution_attempt_count < retries:
             # FAR-295: the run was NOT retried because a node in the
             # graph is non-idempotent (idempotent=false) — a retry

@@ -20,7 +20,6 @@ import {
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
 export type { LockedRouteReason } from './roleTierVisibility'
-
 declare module 'vue-router' {
   interface RouteMeta {
     requiresSystemAdmin?: boolean
@@ -37,7 +36,6 @@ declare module 'vue-router' {
     title?: string
   }
 }
-
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
@@ -125,11 +123,9 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 const SetupView = () => import('../views/SetupView.vue')
-
 import { documentTitleFor } from './pageMeta'
 export { focusRouteContent } from './pageMeta'
 export { documentTitleFor }
-
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -212,14 +208,16 @@ const router = createRouter({
       component: GovernanceStackView,
     },
     {
+      path: '/workspace-rules',
+      name: 'workspace-rules',
+      component: () => import('../views/WorkspaceRulesView.vue'),
+    },
+    {
       path: '/analytics',
       name: 'analytics',
       component: AnalyticsView,
     },
-    {
-      path: '/dashboard',
-      redirect: '/',
-    },
+    { path: '/dashboard', redirect: '/' },
     {
       path: '/library',
       name: 'library',
@@ -607,6 +605,11 @@ const router = createRouter({
       component: CopyPipelineWizard,
     },
     {
+      path: '/agents',
+      name: 'agent-catalogue',
+      component: () => import('../views/AgentCatalogueView.vue'),
+    },
+    {
       // FAR-2901: agents were API-only. One form view serves both the create
       // and the edit route; the route name selects the mode.
       path: '/agents/new',
@@ -623,10 +626,7 @@ const router = createRouter({
       name: 'pipeline-list',
       component: PipelineListView,
     },
-    {
-      path: '/templates',
-      redirect: '/library',
-    },
+    { path: '/templates', redirect: '/library' },
     {
       path: '/pipelines/:id/editor',
       name: 'pipeline-editor',
@@ -813,10 +813,8 @@ const router = createRouter({
 })
 
 type RouteLocationTarget = Parameters<Parameters<typeof router.beforeEach>[0]>[0]
-
 import { findUnhydratedGatedManifestPath, hydrateManifestMeta, resolveManifestEntry } from './manifestHydration'
 export { entryCarriesGate, findUnhydratedGatedManifestPath, hydrateManifestMeta } from './manifestHydration'
-
 /**
  * Resolve whether the current user holds at least one of the route's
  * manifest-declared permissions.  Extracted from the navigation guard to keep

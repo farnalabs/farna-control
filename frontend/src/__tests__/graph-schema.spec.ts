@@ -130,6 +130,19 @@ describe('canonical pipeline graph schema', () => {
     expect(result.success).toBe(false)
   })
 
+  it('accepts a node with a per-node environment_profile_id binding', () => {
+    const parsed = validateCanonicalGraph({
+      nodes: [
+        { ...node, node_type: 'sandbox_agent', environment_profile_id: 'prof-e2b' },
+        { ...node, id: TARGET_ID, node_type: 'manual', environment_profile_id: null },
+      ],
+      edges: [],
+    })
+
+    expect(parsed.nodes[0].environment_profile_id).toBe('prof-e2b')
+    expect(parsed.nodes[1].environment_profile_id).toBeNull()
+  })
+
   it('accepts loop and conditional routing edge fields', () => {
     const parsed = validateCanonicalGraph({
       nodes: [

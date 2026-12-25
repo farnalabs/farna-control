@@ -29,6 +29,7 @@ _loader.exec_module(mod)
 
 ReleasePreflightChecker = mod.ReleasePreflightChecker
 PreflightCheckResult = mod.PreflightCheckResult
+_REPO_ROOT = script_path.parent.parent
 
 
 def _make_dummy_repo(tmp_path: Path) -> Path:
@@ -39,7 +40,10 @@ def _make_dummy_repo(tmp_path: Path) -> Path:
 
     (tmp_path / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".github" / "workflows" / "macos-installer.yml").write_text("name: macOS\n", encoding="utf-8")
-    (tmp_path / ".github" / "workflows" / "windows-installer.yml").write_text("name: Windows\n# Find-Iscc probe\n", encoding="utf-8")
+    (tmp_path / ".github" / "workflows" / "windows-installer.yml").write_text(
+        "name: Windows\n# pinned Inno Setup proof\nsteps:\n  - run: |\n      . ./scripts/windows/inno-setup.ps1\n      Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
     (tmp_path / ".github" / "workflows" / "release-unified.yml").write_text(
         "outputs:\n  rc_tag: ${{ steps.rc-output.outputs.rc_tag }}\nid: rc-output\nrc_tag: ${{ needs.release.outputs.rc_tag }}\n",
         encoding="utf-8",
@@ -372,6 +376,159 @@ def test_inno_setup_availability_passes_with_valid_iss_and_workflow(tmp_path: Pa
     checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
     res = checker.check_inno_setup_availability()
     assert res.passed
+    assert "pinned install" in res.details
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_fails_when_pinned_install_missing(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+    assert "scripts/bundle-versions-windows.env" in res.details
+
+
+def test_inno_setup_availability_fails_when_pinned_install_omits_pins_path(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_ignores_commented_out_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  # Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_fails_when_require_iscc_missing(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_rejects_inline_comment_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: echo ok # Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_rejects_inline_comment_require_iscc(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: echo ok # ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_rejects_block_comment_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: |\n      <# Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env' #>\n      ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_rejects_block_comment_require_iscc(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: |\n      <#\n      ./scripts/test-windows-installer.ps1 -RequireIscc\n      #>\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+@pytest.mark.parametrize("flag", ["-RequireIscc:$False", "-RequireIscc:$FALSE", "-RequireIscc:false"])
+def test_inno_setup_availability_rejects_require_iscc_false_values(tmp_path: Path, flag: str):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        f"name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 {flag}\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_accepts_case_insensitive_powershell_commands(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: install-pinnedinnosetup -pinspath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -requireiscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+
+
+def test_inno_setup_availability_preserves_hashes_inside_quoted_proofs(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        'name: Windows\nsteps:\n  - run: Write-Host "note #1"; Install-PinnedInnoSetup -PinsPath \'scripts/bundle-versions-windows.env\'\n  - run: Write-Host \'it\'\'s #2\'; Write-Host "escaped `" #3"; Write-Host "say ""hi"" #4"; ./scripts/test-windows-installer.ps1 -RequireIscc\n',
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+
+
+def test_inno_setup_availability_passes_for_repo_windows_workflow():
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=_REPO_ROOT)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+    assert "pinned install" in res.details
+    assert "-RequireIscc" in res.details
 
 
 def test_inno_setup_availability_is_skipped_when_windows_not_included(tmp_path: Path):
@@ -1413,7 +1570,7 @@ def test_run_all_checks_aggregates_multiple_failures_in_single_run(tmp_path: Pat
     checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo, env={})
     results = checker.run_all_checks()
 
-    assert len(results) == 11
+    assert len(results) == 12
 
     failed = [r for r in results if not r.passed]
     failed_names = [r.name for r in failed]
@@ -1426,6 +1583,7 @@ def test_run_all_checks_aggregates_multiple_failures_in_single_run(tmp_path: Pat
     assert "macOS installer inputs" in passed_names
     assert "rc_tag output defined and propagated" in passed_names
     assert "Helm chart artefact validation" in passed_names
+    assert "Signing canary green on main" in passed_names
 
 
 def test_run_all_checks_skips_windows_checks_by_default(tmp_path: Path, monkeypatch):
@@ -1438,7 +1596,7 @@ def test_run_all_checks_skips_windows_checks_by_default(tmp_path: Path, monkeypa
     by_name = {result.name: result for result in results}
     azure = by_name["Azure Trusted Signing secrets presence"]
 
-    assert len(results) == 11
+    assert len(results) == 12
     # Windows-only file/payload checks are explicitly skipped, not silently dropped.
     assert "Skipped" in by_name["Inno Setup availability on Windows"].details
     assert "Skipped" in by_name["Windows native artifacts payload present"].details
@@ -1459,6 +1617,10 @@ def test_run_all_checks_passes_for_alpha_when_release_secrets_present(tmp_path: 
     monkeypatch.setattr(mod.shutil, "which", lambda name: None if name in {"helm", "uv"} else f"/usr/bin/{name}")
 
     def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if "run" in cmd and "list" in cmd:
+            if "signing-canary.yml" in cmd:
+                return 0, json.dumps([{"databaseId": 51129871266, "status": "completed", "conclusion": "success"}]), ""
+            return 0, "[]", ""
         # Freeze state and merge-conflict git probes stay clean.
         if "ls-remote" in cmd:
             return 2, "", ""
@@ -1468,7 +1630,8 @@ def test_run_all_checks_passes_for_alpha_when_release_secrets_present(tmp_path: 
             return 0, "treeoid123\n", ""
         return 0, "", ""
 
-    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=dict(_RELEASE_SECRETS_ENV), run_cmd=fake_run)
+    env = dict(_RELEASE_SECRETS_ENV) | {"GH_TOKEN": "token-123", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=env, run_cmd=fake_run)
     results = checker.run_all_checks()
 
     failed = [r for r in results if not r.passed]
@@ -1498,6 +1661,162 @@ def test_run_all_checks_fails_when_windows_included_without_prerequisites(tmp_pa
     assert not by_name["Windows native artifacts payload present"].passed
     assert not by_name["Azure Trusted Signing secrets presence"].passed
     assert not all(r.passed for r in results)
+
+
+# -----------------------------------------------------------------------------
+# 12. Signing canary green on main (FAR-3125)
+# -----------------------------------------------------------------------------
+_CANARY_ENV = {
+    "GH_TOKEN": "token-123",
+    "GITHUB_REPOSITORY": "farnalabs/farna-control",
+}
+
+
+def _canary_checker(
+    tmp_path: Path,
+    *,
+    mode: str = "cut",
+    env: dict[str, str] | None = None,
+    run_cmd: object = None,
+) -> ReleasePreflightChecker:
+    repo = _make_dummy_repo(tmp_path)
+    resolved_env = dict(_CANARY_ENV) if env is None else env
+    return ReleasePreflightChecker(
+        mode=mode,
+        version="0.1.0",
+        repo_root=repo,
+        env=resolved_env,
+        run_cmd=run_cmd if callable(run_cmd) else None,
+    )
+
+
+def test_signing_canary_is_exempt_in_dry_run(tmp_path: Path):
+    """A dry-run rehearsal publishes nothing, so it needs no signing self-test (and must not query)."""
+
+    def fail_if_called(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        raise AssertionError(f"dry-run must not query the signing canary: {cmd}")
+
+    checker = _canary_checker(tmp_path, mode="dry-run", env={}, run_cmd=fail_if_called)
+    res = checker.check_signing_canary()
+    assert res.passed
+    assert "Dry-run mode" in res.details
+
+
+@pytest.mark.parametrize("mode", ["cut", "recut", "promote"])
+def test_signing_canary_passes_when_latest_main_run_succeeded(tmp_path: Path, mode: str):
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        seen.append(cmd)
+        return 0, json.dumps([{"databaseId": 51129871266, "status": "completed", "conclusion": "success"}]), ""
+
+    checker = _canary_checker(tmp_path, mode=mode, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert res.passed
+    assert "51129871266" in res.details
+    assert "signing-canary.yml" in seen[0]
+    assert "--repo" in seen[0]
+    assert "farnalabs/farna-control" in seen[0]
+    assert "--branch" in seen[0]
+    assert "main" in seen[0]
+
+
+def test_signing_canary_fails_when_latest_main_run_failed(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps([{"databaseId": 123, "status": "completed", "conclusion": "failure"}]), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "not successful" in res.details
+    assert "failure" in res.details
+
+
+def test_signing_canary_fails_when_latest_main_run_not_completed(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps([{"databaseId": 123, "status": "in_progress", "conclusion": None}]), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "not completed" in res.details
+    assert "in_progress" in res.details
+
+
+def test_signing_canary_fails_closed_when_no_run_exists(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, "[]", ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "No signing-canary.yml run" in res.details
+
+
+def test_signing_canary_fails_closed_when_query_errors(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 1, "", "HTTP 403: Resource not accessible"
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "Could not query" in res.details
+    assert "HTTP 403" in res.details
+
+
+def test_signing_canary_fails_closed_when_output_is_unparseable(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, "not json", ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "Could not parse" in res.details
+
+
+def test_signing_canary_fails_closed_on_unexpected_payload(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps({"not": "a list"}), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "No signing-canary.yml run" in res.details
+
+
+def test_signing_canary_fails_closed_without_gh_context(tmp_path: Path):
+    checker = _canary_checker(tmp_path, env={})
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "GH_TOKEN" in res.details
+    assert "GITHUB_REPOSITORY" in res.details
+
+
+def test_run_all_checks_refuses_a_real_release_when_signing_canary_is_red(tmp_path: Path, monkeypatch):
+    repo = _make_dummy_repo(tmp_path)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None if name in {"helm", "uv"} else f"/usr/bin/{name}")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if "run" in cmd and "list" in cmd:
+            if "signing-canary.yml" in cmd:
+                return 0, json.dumps([{"databaseId": 123, "status": "completed", "conclusion": "failure"}]), ""
+            return 0, "[]", ""
+        if "ls-remote" in cmd:
+            return 2, "", ""
+        if "rev-parse" in cmd:
+            return 0, "111111\n", ""
+        if "merge-base" in cmd or "merge-tree" in cmd:
+            return 0, "treeoid123\n", ""
+        return 0, "", ""
+
+    env = dict(_RELEASE_SECRETS_ENV) | dict(_CANARY_ENV)
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=env, run_cmd=fake_run)
+    results = checker.run_all_checks()
+    by_name = {result.name: result for result in results}
+
+    assert "Signing canary green on main" in by_name
+    assert not by_name["Signing canary green on main"].passed
+    assert "not successful" in by_name["Signing canary green on main"].details
 
 
 def test_format_markdown_summary_contains_all_checks_and_details():

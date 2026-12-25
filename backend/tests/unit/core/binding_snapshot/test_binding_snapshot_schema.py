@@ -184,6 +184,11 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.manifest_digest.startswith("sha256:")
         if snapshot.slot in {"model_endpoint", "execution_environment"}:
             assert snapshot.resolved_capabilities
+        elif snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.resolved_capabilities
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            assert len(snapshot.binding_config["policy_bundle"]["digest"]) == 64
         else:
             assert not snapshot.resolved_capabilities
             assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
@@ -559,6 +564,41 @@ def test_execution_environment_capabilities_follow_concrete_provider_class(
     assert {delta.capability for delta in execution_slot.capability_deltas} == expected_deltas
 
 
+def test_execution_environment_slot_pins_identity_digest_contract_capabilities_and_degrades() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
+    inputs = _mint_inputs()
+    inputs["environment_profile"].provider_type = "e2b"
+    slot = next(snapshot for snapshot in build_slot_snapshots(**inputs) if snapshot.slot == "execution_environment")
+    assert slot.slot == "execution_environment"
+    assert slot.contract_version == "1.0"
+    assert slot.adapter_identifier == "e2b"
+    assert slot.adapter_version
+    assert slot.adapter_digest.startswith("sha256:")
+    assert slot.manifest_digest.startswith("sha256:")
+    assert set(slot.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+    assert "log.tail" in slot.resolved_capabilities
+    assert slot.capability_deltas
+    for delta in slot.capability_deltas:
+        assert delta.port == Port.EXECUTION_ENVIRONMENT
+        assert delta.contract_version == slot.contract_version
+        assert delta.adapter_identifier == slot.adapter_identifier
+        assert delta.adapter_version == slot.adapter_version
+        assert delta.reason
+        assert delta.effect
+        assert delta.reference
+    assert {delta.capability for delta in slot.capability_deltas} == {"egress.mediate"}
+
+    docker_inputs = _mint_inputs()
+    docker_inputs["environment_profile"].provider_type = "runner_docker"
+    docker_slot = next(snapshot for snapshot in build_slot_snapshots(**docker_inputs) if snapshot.slot == "execution_environment")
+    assert docker_slot.adapter_identifier == "runner_docker"
+    docker_degrades = {delta.capability: delta for delta in docker_slot.capability_deltas}
+    assert set(docker_degrades) == {"egress.mediate", "isolation.enforce", "log.tail"}
+    assert docker_degrades["log.tail"].required is False
+    assert docker_degrades["log.tail"].reason == "not_declared"
+
+
 def test_unresolved_execution_environment_provider_records_unbound_state() -> None:
     inputs = _mint_inputs()
     inputs["environment_profile"].provider_type = "not-a-real-provider"
@@ -607,9 +647,20 @@ def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
     assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
 
 
-def test_default_run_records_honest_unbound_deltas_for_every_unbound_slot() -> None:
+def test_default_run_pins_default_execution_adapter_and_records_honest_unbound_slots() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
     snapshots = build_slot_snapshots()
+    execution = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    assert execution.adapter_identifier == "e2b"
+    assert set(execution.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     for snapshot in snapshots:
+        if snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            continue
+        if snapshot.slot == "execution_environment":
+            continue
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
         assert not snapshot.resolved_capabilities
         assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities
@@ -761,3 +812,18 @@ def test_execution_environment_capabilities_parity_across_provider_types(provide
     assert manifest.supported_capabilities == expected
     assert manifest.supported_capabilities == frozenset(execution_environment_capabilities_for_provider_type(provider_type))
     assert set(manifest.required_capabilities) <= set(manifest.supported_capabilities)
+
+
+def test_policy_slots_pin_the_bundle_identity_and_digest() -> None:
+    from farna.policy_bundle_pin import PolicyBundlePin
+
+    pin = PolicyBundlePin(bundle_id="pinned-floor", version="2026.12.7", digest="a" * 64)
+    snapshots = build_slot_snapshots(policy_bundle_pin=pin)
+    for slot in ("policy_decision", "policy_enforcement"):
+        snapshot = next(item for item in snapshots if item.slot == slot)
+        assert snapshot.adapter_identifier == pin.bundle_id
+        assert snapshot.adapter_version == pin.version
+        assert snapshot.adapter_digest == f"sha256:{pin.digest}"
+        assert snapshot.binding_config["policy_bundle"] == pin.to_dict()
+        assert snapshot.binding_config["read_only"] is True
+        assert not snapshot.capability_deltas

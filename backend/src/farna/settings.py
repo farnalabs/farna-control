@@ -20,6 +20,46 @@ _log = logging.getLogger(__name__)
 _MIN_KEY_LEN = 32
 _POSTGRES_ASYNC_PREFIX = "postgresql+asyncpg://"
 _SQLITE_SCHEME_PREFIX = "sqlite"
+_SAQ_RUNS_WORKER_COUNT_ENV = "SAQ_RUNS_WORKER_COUNT"
+_SAQ_RUNS_WORKER_INDEX_ENV = "SAQ_RUNS_WORKER_INDEX"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        _log.warning("Invalid %s value %r, falling back to %s", name, raw, default)
+        return default
+
+
+def effective_local_concurrency(
+    total: int,
+    *,
+    worker_count: int | None = None,
+    worker_index: int | None = None,
+) -> int:
+    """Return the local-agent concurrency share for one SAQ ``runs`` worker.
+
+    ``total`` is the deployment-wide budget. Without a worker index the share
+    is the floor ``total // count``; with an explicit index the remainder goes
+    to the first ``total % count`` workers. The result is at least 1.
+    """
+    count = worker_count if worker_count is not None else _env_int(_SAQ_RUNS_WORKER_COUNT_ENV, 1)
+    if count <= 1:
+        return total
+    index = worker_index
+    if index is None:
+        raw_index = os.environ.get(_SAQ_RUNS_WORKER_INDEX_ENV)
+        if raw_index is not None and raw_index.strip():
+            index = _env_int(_SAQ_RUNS_WORKER_INDEX_ENV, 0)
+    if index is None:
+        return max(1, total // count)
+    if index < 0 or index >= count:
+        index = 0
+    return max(1, total // count + (1 if index < total % count else 0))
 
 
 def _dsn_backend(url: str, *, setting: str) -> str:
@@ -395,16 +435,18 @@ class Settings(BaseSettings):
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
 
-    # Version-notification update check. DEFAULT OFF: when disabled
-    # the instance makes zero outbound requests. When enabled it is a plain GET
-    # of ``update_check_feed_url`` with no instance identifier, version or
-    # payload. A private/internal (RFC1918) mirror is reachable only when the
-    # shared SSRF policy allows it (``SSRF_ALLOW_PRIVATE_RANGES`` or an explicit
-    # ``allow_networks`` list). The admin surface can override these
-    # (system_config ``update_check.config``).
-    update_check_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_UPDATE_CHECK_ENABLED")
+    # Version-notification update check. DEFAULT OFF: when the egress ceiling
+    # is false the instance constructs and calls NO HTTP client on any update
+    # check path (status, manual run, automatic checks). The stored admin config
+    # (system_config ``update_check.config``) controls only the automatic-check
+    # toggle, feed URL and interval; it can NEVER override this environment
+    # ceiling. When true, a manual admin check is a plain GET of the feed URL
+    # with no instance identifier, version or payload. A private/internal
+    # (RFC1918) mirror is reachable only when the shared SSRF policy allows it
+    # (``SSRF_ALLOW_PRIVATE_RANGES`` or an explicit ``allow_networks`` list).
+    update_check_egress_allowed: bool = Field(False, validation_alias="FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED")
     update_check_feed_url: str = Field("", validation_alias="FARNA_CONTROL_UPDATE_CHECK_FEED_URL")
-    # Minimum spacing a periodic runner would honour; at most one check per
+    # Minimum spacing an automatic runner would honour; at most one check per
     # interval. There is deliberately NO boot-time or scheduled check wired yet.
     update_check_interval_seconds: int = Field(default=86400, ge=3600, validation_alias="FARNA_CONTROL_UPDATE_CHECK_INTERVAL_SECONDS")
 
@@ -615,6 +657,7 @@ class Settings(BaseSettings):
     # is ready for production use.  Consumed in node_runner before host-side
     # ref resolution.
     workspace_inputs_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED")
+    repository_probe_root: str | None = Field(None, validation_alias="FARNA_CONTROL_REPOSITORY_PROBE_ROOT")
     # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): path to the devtools-owned
     # model-management.json registry the sandbox_agent ``model_class`` seam
     # resolves through at snapshot mint. None (default) = no registry: nodes
@@ -1025,6 +1068,7 @@ class Settings(BaseSettings):
     # configured value; the runtime effective pool may exceed it (it is a
     # runtime override), matching the Redis guard's behaviour.
     saq_worker_db_pool_size: int = Field(default=65, alias="SAQ_WORKER_DB_POOL_SIZE", ge=1, le=200)
+    saq_runs_worker_count: int = Field(default=2, alias="SAQ_RUNS_WORKER_COUNT", ge=1, le=4)
     # SAQ Redis client pool size (Upstash connection budget — F2).
     # Default 20 satisfies the invariant for the default concurrency of 5
     # (20 >= 5 + 5 reserve). NOTE the real invariant: SAQ's dequeue() uses a
@@ -1234,6 +1278,12 @@ class Settings(BaseSettings):
     auth_max_attempts: int = Field(10, ge=1, validation_alias="FARNA_CONTROL_AUTH_MAX_ATTEMPTS")
     auth_window_seconds: int = Field(60, validation_alias="FARNA_CONTROL_AUTH_WINDOW_SECONDS")
 
+    auth_account_lockout_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED")
+    auth_account_max_attempts: int = Field(5, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS")
+    auth_account_window_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS")
+    auth_account_lockout_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS")
+    auth_account_max_lockout_seconds: int = Field(3600, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS")
+
     # Structured logging level (default: INFO). Per-module override via FARNA_CONTROL_LOG_LEVEL_<MODULE>.
     log_level: str = Field("INFO", validation_alias="FARNA_CONTROL_LOG_LEVEL")
 
@@ -1321,7 +1371,7 @@ class Settings(BaseSettings):
     plugin_discovery: bool = Field(True, validation_alias="FARNA_CONTROL_PLUGIN_DISCOVERY")
 
     # Secrets backend — determines how connector/backend credentials are stored.
-    # Options: "fernet" (default), "vault", "aws". Env var: FARNA_CONTROL_SECRETS_BACKEND.
+    # Options: "fernet" (default), "vault", "openbao", "aws". Env var: FARNA_CONTROL_SECRETS_BACKEND.
     secrets_backend: str = Field("fernet", validation_alias="FARNA_CONTROL_SECRETS_BACKEND")
 
     # Vault configuration (used when FARNA_CONTROL_SECRETS_BACKEND=vault)
@@ -1329,6 +1379,13 @@ class Settings(BaseSettings):
     vault_token: str = Field("")
     vault_role_id: str = Field("")
     vault_secret_id: str = Field("")
+
+    # OpenBao configuration (used when FARNA_CONTROL_SECRETS_BACKEND=openbao)
+    openbao_addr: str = Field("")
+    openbao_token: str = Field("", repr=False)
+    openbao_role_id: str = Field("")
+    openbao_secret_id: str = Field("", repr=False)
+    openbao_namespace: str = Field("")
 
     # AWS Secrets Manager configuration (used when FARNA_CONTROL_SECRETS_BACKEND=aws)
     aws_access_key_id: str = Field("")
@@ -1859,6 +1916,13 @@ class Settings(BaseSettings):
     def stripe_enabled(self) -> bool:
         """True when both Stripe keys are configured (purchase fulfilment active)."""
         return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @model_validator(mode="after")
+    def _validate_auth_account_lockout(self) -> "Settings":
+        """The per-account cool-down ceiling must not sit below its base."""
+        if self.auth_account_max_lockout_seconds < self.auth_account_lockout_seconds:
+            raise ValueError(f"FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS must be >= FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS ({self.auth_account_max_lockout_seconds} < {self.auth_account_lockout_seconds})")
+        return self
 
     @model_validator(mode="after")
     def _fallback_hitl_cancel_grace_env(self) -> "Settings":

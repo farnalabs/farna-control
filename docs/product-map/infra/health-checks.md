@@ -5,6 +5,7 @@ adr: [ADR 021 (worker-resilience)]
 delivery-tasks: []
 code:
   - backend/src/farna/api/routes/health.py
+  - backend/src/farna/core/health.py
   - backend/src/farna/core/health_alerts.py
   - backend/src/farna/core/alert_context.py
   - backend/src/farna/core/watchdog/worker_liveness.py
@@ -15,6 +16,7 @@ unit-tests:
   - backend/tests/unit/api/test_health.py
   - backend/tests/unit/api/routes/test_health.py
   - backend/tests/unit/core/test_health_alerts.py
+  - backend/tests/unit/core/test_health_branches.py
   - backend/tests/unit/core/test_alert_context.py
   - backend/tests/unit/core/watchdog/test_worker_liveness.py
   - backend/tests/unit/test_watchdog_config.py
@@ -81,8 +83,8 @@ surface via `feat-infra-health`.
       firing the readiness alert, because no hygiene reading was taken. Only a completed
       reading graded over a threshold gates.
       <!-- behaviour: health-checks-07 | tests: backend/tests/unit/api/test_health.py::test_timeout_reports_degraded_never_unavailable, backend/tests/unit/api/test_health.py::test_timeout_keeps_overall_ok_while_the_sub_check_stays_visible, backend/tests/unit/api/test_health.py::test_evaluate_readiness_does_not_degrade_on_a_timeout_alone, backend/tests/unit/api/test_health.py::test_crashed_probe_alone_leaves_aggregate_ok_with_visible_sub_check -->
-- [x] SAQ worker liveness check – a stopped runs-queue worker pool for 4+ consecutive probe ticks 503s readiness (Plan F7); a missing or unreadable system queue reports `degraded` (advisory, HTTP 200) and never 503s (FAR-3507)
-      <!-- behaviour: health-checks-08 | tests: backend/tests/unit/api/test_health.py::test_stale_four_probes_unavailable_when_gated, backend/tests/unit/api/test_health.py::test_dead_queue_escalates_to_unavailable, backend/tests/unit/api/test_health.py::test_missing_system_queue_stays_degraded_never_unavailable, backend/tests/unit/api/test_health.py::test_system_queue_read_failure_is_advisory, backend/tests/unit/api/test_health.py::test_live_runs_queue_resets_counter_after_system_advisory -->
+- [x] SAQ worker liveness check – a stopped runs-queue worker pool for 4+ consecutive confirmed-empty probe ticks 503s readiness (Plan F7); a missing or unreadable system queue reports `degraded` (advisory, HTTP 200) and never 503s (FAR-3507). An unreadable runs-queue store read is undeterminable: `degraded` and never advancing the confirmed-empty counter, escalating to `unavailable` only once the store outage has been sustained for 300s (FAR-3491); a confirmed-empty read inside the 240s Redis store-restart grace is `degraded` (worker heartbeats may not have re-registered yet), then confirmed-empty gates normally after the grace (FAR-3491)
+      <!-- behaviour: health-checks-08 | tests: backend/tests/unit/api/test_health.py::test_stale_four_probes_unavailable_when_gated, backend/tests/unit/api/test_health.py::test_dead_queue_escalates_to_unavailable, backend/tests/unit/api/test_health.py::test_missing_system_queue_stays_degraded_never_unavailable, backend/tests/unit/api/test_health.py::test_system_queue_read_failure_is_advisory, backend/tests/unit/api/test_health.py::test_live_runs_queue_resets_counter_after_system_advisory, backend/tests/unit/api/test_health.py::test_undeterminable_degrades_then_escalates_only_after_sustained_outage, backend/tests/unit/api/test_health.py::test_a_successful_read_resets_the_undeterminable_store_outage_timer, backend/tests/unit/api/test_health.py::test_undeterminable_does_not_touch_the_confirmed_empty_counter, backend/tests/unit/api/test_health.py::test_confirmed_empty_inside_redis_restart_grace_degrades_without_gating, backend/tests/unit/api/test_health.py::test_confirmed_empty_outside_redis_restart_grace_still_escalates, backend/tests/unit/api/test_health.py::test_within_grace_true_only_below_the_threshold -->
 - [x] System-cron liveness watchdog – fire_due_triggers missing past 2x its cadence reports `degraded` (advisory, HTTP 200) and never 503s (FAR-3507)
       <!-- behaviour: health-checks-09 | tests: backend/tests/unit/api/test_health.py::test_stale_heartbeat_degrades_never_unavailable, backend/tests/unit/api/test_health.py::test_no_heartbeat_anywhere_degrades_never_unavailable, backend/tests/unit/api/test_health.py::test_redis_read_error_degrades_never_unavailable -->
 - [x] Stale-run recovery sweep outcome – ADVISORY, never gates readiness: a missing or
@@ -95,9 +97,11 @@ surface via `feat-infra-health`.
       worker's cron is silently dead and the fleet can no longer terminalize
       stalled/never-dispatched runs – 503s readiness. The never-run tier reports `ok`
       during the first 120s boot grace (first-boot warm-up, FAR-3482) and
-      `unavailable` after it; the >300s stale tier is NEVER graced (a present key is
+      `unavailable` after it; a missing stats key inside the 240s Redis store-restart
+      grace reports `degraded` (the volatile key may not have been rewritten yet,
+      FAR-3491); the >300s stale tier is NEVER graced (a present key is
       a content reading, so it always gates)
-      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable, backend/tests/unit/api/routes/test_health.py::test_missing_stats_inside_boot_grace_ok, backend/tests/unit/api/routes/test_health.py::test_missing_stats_outside_boot_grace_unavailable, backend/tests/unit/api/routes/test_health.py::test_stale_beyond_unavailable_inside_boot_grace_still_unavailable -->
+      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable, backend/tests/unit/api/routes/test_health.py::test_missing_stats_inside_boot_grace_ok, backend/tests/unit/api/routes/test_health.py::test_missing_stats_outside_boot_grace_unavailable, backend/tests/unit/api/routes/test_health.py::test_stale_beyond_unavailable_inside_boot_grace_still_unavailable, backend/tests/unit/api/routes/test_health.py::test_missing_stats_inside_redis_restart_grace_degrades_without_gating, backend/tests/unit/api/routes/test_health.py::test_missing_stats_past_redis_restart_grace_still_gates, backend/tests/unit/api/routes/test_health.py::test_present_but_stale_stats_are_never_graced -->
 - [x] Dispatcher reconcile detail counters (FAR-1621) – `_format_reconcile_detail`
       renders the outcome counters on every tier, including the per-org
       bounded-failure family so an alert email can tell the cases apart without
@@ -115,7 +119,7 @@ surface via `feat-infra-health`.
       `last_error=None` and carry their stage in the matching WARNING log line
       instead
       <!-- behaviour: health-checks-12 | tests: backend/tests/unit/api/routes/test_health.py::test_fresh_run_detail_surfaces_per_org_bounded_failure_counters, backend/tests/unit/api/routes/test_health.py::test_fresh_run_detail_defaults_the_per_org_counters_to_zero -->
-- [x] Fleet worker / fleet system-cron aggregation (deployment-scoped worker health, ADR 043; the system queue and cron heartbeat are degraded-advisory per FAR-3507)
+- [x] Fleet worker / fleet system-cron aggregation (deployment-scoped worker health, ADR 043; the system queue and cron heartbeat are degraded-advisory per FAR-3507; the runs queue gates on confirmed-empty, or on an unreadable store sustained for 300s — a brief unreadable-read blip and a post-Redis-restart empty read inside the 240s grace are degraded per FAR-3491)
       <!-- behaviour: health-checks-13 | tests: backend/tests/unit/api/test_health.py::test_any_live_worker_on_each_queue_ok, backend/tests/unit/api/test_health.py::test_fresh_heartbeat_on_any_machine_ok, backend/tests/unit/api/test_health.py::test_fleet_outage_unavailable_on_any_process_group, backend/tests/unit/api/test_health.py::test_fleet_wide_cron_death_degrades_never_unavailable_on_any_process_group -->
 - [x] Break-glass watchdog exposure is advisory and never contributes to readiness
       <!-- behaviour: health-checks-14 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_break_glass_degraded_stays_advisory -->
@@ -123,15 +127,19 @@ surface via `feat-infra-health`.
       <!-- behaviour: health-checks-15 | tests: backend/tests/unit/api/test_health.py::test_settings_defaults_apply, backend/tests/unit/api/test_health.py::test_per_check_timeout_falls_back_to_global, backend/tests/unit/api/test_health.py::test_per_check_timeout_override_wins, backend/tests/unit/api/test_health.py::test_database_check_times_out -->
 - [x] Overall status: `unavailable` if any gate is `unavailable`, `degraded` if any gate
       is `degraded`. Gates are `database`, `redis`, `checkpointer`, `migrations`,
-      `saq_workers` (the runs queue and undeterminable reads; the system queue is
-      degraded-advisory), a COMPLETED `db_hygiene` reading, and `dispatcher_reconcile` at
-      its `unavailable` tier only. `system_crons` and the system-queue arm of
-      `saq_workers` can report `degraded` but never `unavailable` (FAR-3507). Advisory
+      `saq_workers` (the runs queue's confirmed-empty state; the system queue is
+      degraded-advisory, an undeterminable store read is degraded until sustained
+      for 300s, and a post-Redis-restart empty read inside the store-restart grace
+      is degraded non-gating per FAR-3491),
+      a COMPLETED `db_hygiene` reading, and `dispatcher_reconcile` at its
+      `unavailable` tier only (a missing key inside the Redis store-restart grace is
+      degraded, FAR-3491). `system_crons` and the system-queue arm of `saq_workers`
+      can report `degraded` but never `unavailable` (FAR-3507). Advisory
       checks are listed in the body but excluded from the aggregate: `break_glass`,
       `event_loop_lag`, `stale_run_recovery`, `slot_reconciliation`, `hitl_park_sweep`,
       `runner_workspace_reconcile`, `runner_marker_sweep`, `runner_health_probe`, the
       `degraded` tier of `dispatcher_reconcile`, and a database-hygiene probe that did
-      not complete (FAR-1510). Source of truth: `evaluate_readiness` in health.py
+      not complete (FAR-1510). Source of truth: `evaluate_readiness` in `core/health.py`
       <!-- behaviour: health-checks-16 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_all_ok, backend/tests/unit/api/test_health.py::test_healthz_ready_degraded_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_system_worker_lag_is_degraded_200, backend/tests/unit/api/test_health.py::test_healthz_ready_dispatcher_degraded_stays_advisory, backend/tests/unit/api/test_health.py::test_hygiene_cannot_supply_the_503 -->
 - [x] 503 status code when overall unavailable
       <!-- behaviour: health-checks-17 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall -->
@@ -169,7 +177,7 @@ surface via `feat-infra-health`.
       except that a confirmed RECOVERY edge while excluded closes the incident
       record silently so a distinct later incident can alert after
       re-inclusion (`core/health_alerts.py`, `core/saq_worker.py`,
-      `api/routes/health.py` `evaluate_readiness`, `test_health_alerts.py`)
+      `core/health.py` `evaluate_readiness`, `test_health_alerts.py`)
       <!-- behaviour: health-checks-22 | tests: backend/tests/unit/core/test_health_alerts.py -->
 - [x] Advisory / dead-sweep failures alert in-app (FAR-1571): the readiness
       aggregate deliberately EXCLUDES the advisory checks, so keying
@@ -189,7 +197,7 @@ surface via `feat-infra-health`.
       failure already gates the aggregate, while its not-measured probe is advisory
       per FAR-1510) never page, and `event_loop_lag` (a transient stall diagnostic)
       is gated by magnitude rather than silenced outright (FAR-1771): under 250 ms
-      (`_LOOP_LAG_DEGRADED_MS`, `api/routes/health.py`) it reads `ok` and stays
+      (`_LOOP_LAG_DEGRADED_MS`, `core/health.py`) it reads `ok` and stays
       quiet, 250 ms to 1 s reads `degraded` and is visible in the readiness payload
       but never pages, and 1 s or above (`SEVERE_EVENT_LOOP_STALL_MS`,
       `core/health_alerts.py`) reads `degraded`, flips `observed_state` and is

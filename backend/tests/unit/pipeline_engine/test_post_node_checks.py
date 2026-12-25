@@ -157,7 +157,7 @@ async def test_passing_json_schema_check_completes_and_persists(monkeypatch: pyt
 
 async def test_blocking_json_schema_check_failure_transitions_to_check_failed(monkeypatch: pytest.MonkeyPatch):
     """A failing json_schema check with failure_behaviour=block -> CheckBlockedError
-    propagates and the run transitions to check_failed / check_blocked."""
+    propagates and the run transitions to check_failed / check.blocked."""
     executor, _ = _make_executor(monkeypatch=monkeypatch)
     check_def = _json_schema_check_def(failure_behaviour="block")
     # "summary" is missing -> schema validation fails.
@@ -171,9 +171,9 @@ async def test_blocking_json_schema_check_failure_transitions_to_check_failed(mo
 
     final_status, error_code, error_detail, _node_token_usage = result
     assert final_status == "check_failed"
-    assert error_code == "check_blocked"
+    assert error_code == "check.blocked"
     assert error_detail is not None
-    assert ("run_failed", {"error": "check_blocked", "detail": error_detail}) in [c.args for c in broker.publish.call_args_list]
+    assert ("run_failed", {"error": "check.blocked", "detail": error_detail}) in [c.args for c in broker.publish.call_args_list]
 
 
 async def test_no_check_definitions_runs_no_checks_and_completes(monkeypatch: pytest.MonkeyPatch):

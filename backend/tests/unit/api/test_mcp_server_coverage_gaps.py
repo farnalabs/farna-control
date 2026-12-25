@@ -2550,6 +2550,20 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert result["error"] == "binding_refused"
         assert "workspace.exec" in result["detail"]
 
+    async def test_catalogue_bundle_refusal_maps_with_its_named_detail(self) -> None:
+        from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError
+
+        error = CatalogueBundleStackMismatchError(
+            bundle_identifier="runtime-repository",
+            required_stack_tuple="python-uv-pytest",
+            run_stack_tuple="typescript-pnpm-vitest",
+        )
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_refused"
+        assert "runtime-repository" in result["detail"]
+        assert "typescript-pnpm-vitest" in result["detail"]
+
     async def test_migration_required_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=ProgrammingError("s", {}, Exception())):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))

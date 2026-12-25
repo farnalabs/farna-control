@@ -16,8 +16,10 @@ Covered behaviours (all merged on main via #4274 / #4275):
   and a forced append failure rolls the mutation back;
 * a broken/unmigrated database never answers a read with an empty collection
   (ProgrammingError -> 501, SQLAlchemyError -> 503);
-* ``active`` is membership-scoped: PUT/PATCH echo it, GET reports it, an
-  ``active=true`` revives a tombstoned membership without lifting a ban;
+* ``active`` is the conjunction of the global account flag and a live
+  membership: PUT/PATCH echo it, GET reports it, ``active=false`` stays visible
+  (200 active=false), ``active=true`` reactivates a deactivated membership
+  without lifting a ban, and DELETE hides (404);
 * a group member ref must resolve to a live human with a live membership in the
   caller's organisation: non-UUID, unknown, cross-org, tombstoned, service-
   principal and break-glass refs are all 400 ``invalidValue`` naming only the
@@ -141,6 +143,20 @@ async def _membership_deactivated(engine: AsyncEngine, org_id: uuid.UUID, accoun
             await conn.execute(
                 text(
                     "SELECT deactivated_at IS NOT NULL FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid",
+                ),
+                {"aid": str(account_id), "oid": str(org_id)},
+            )
+        ).first()
+    return None if row is None else bool(row[0])
+
+
+async def _membership_scim_deleted(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> bool | None:
+    """``scim_deleted_at IS NOT NULL`` for the membership, or None when absent."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT scim_deleted_at IS NOT NULL FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid",
                 ),
                 {"aid": str(account_id), "oid": str(org_id)},
             )
@@ -382,6 +398,7 @@ async def test_full_cycle_leaves_accounts_active_unchanged(
     assert delete.status_code == 204, delete.text
     assert (await _account_row(db_engine, account_id))["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, account_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, account_id) is True
 
 
 async def test_operator_ban_survives_a_full_cycle(
@@ -401,11 +418,11 @@ async def test_operator_ban_survives_a_full_cycle(
     assert put.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
 
-    # A revive re-enables the membership; it must not lift the operator ban.
     patch = await scim_client.patch(f"/scim/v2/Users/{banned_id}", json=_patch_active(True), headers=scim_headers())
     assert patch.status_code == 200, patch.text
-    assert patch.json()["active"] is True
+    assert patch.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, banned_id) is False
 
     delete = await scim_client.delete(f"/scim/v2/Users/{banned_id}", headers=scim_headers())
     assert delete.status_code == 204, delete.text
@@ -526,7 +543,7 @@ async def test_list_users_sqlalchemy_error_maps_to_503(
 # ── membership-scoped ``active`` ─────────────────────────────────────
 
 
-async def test_put_active_false_echoes_false_and_get_is_404(
+async def test_put_active_false_echoes_false_and_get_is_200_inactive(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -539,12 +556,14 @@ async def test_put_active_false_echoes_false_and_get_is_404(
     assert put.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 404, get.text
-    assert get.json()["scimType"] == "noTarget"
+    assert get.status_code == 200, get.text
+    assert get.json()["active"] is False
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, live_id) is False
+    assert (await _account_row(db_engine, live_id))["active"] is True
 
 
-async def test_patch_active_false_echoes_false_and_get_is_404(
+async def test_patch_active_false_echoes_false_and_get_is_200_inactive(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -556,12 +575,13 @@ async def test_patch_active_false_echoes_false_and_get_is_404(
     assert patch.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 404, get.text
-    assert get.json()["scimType"] == "noTarget"
+    assert get.status_code == 200, get.text
+    assert get.json()["active"] is False
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, live_id) is False
 
 
-async def test_put_active_true_revives_a_tombstoned_membership(
+async def test_put_active_true_revives_a_deactivated_membership(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -578,9 +598,10 @@ async def test_put_active_true_revives_a_tombstoned_membership(
     assert get.status_code == 200, get.text
     assert get.json()["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
 
-async def test_patch_active_true_revives_a_tombstoned_membership(
+async def test_patch_active_true_revives_a_deactivated_membership(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -592,6 +613,7 @@ async def test_patch_active_true_revives_a_tombstoned_membership(
     assert patch.status_code == 200, patch.text
     assert patch.json()["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
 
 async def test_revive_does_not_lift_an_operator_ban(
@@ -607,8 +629,9 @@ async def test_revive_does_not_lift_an_operator_ban(
     revive = await scim_client.patch(f"/scim/v2/Users/{banned_id}", json=_patch_active(True), headers=scim_headers())
 
     assert revive.status_code == 200, revive.text
-    assert revive.json()["active"] is True
+    assert revive.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, banned_id) is False
 
 
 # ── cross-org and break-glass group membership ───────────────────────
@@ -618,7 +641,8 @@ _INVALID_MEMBER_KINDS = (
     "non_uuid",
     "unknown",
     "out_of_org",
-    "tombstoned",
+    "deactivated",
+    "scim_deleted",
     "service_principal",
     "break_glass",
 )
@@ -632,8 +656,10 @@ def _invalid_member_value(kind: str, seed: ScimSeed) -> str:
         return str(uuid.uuid4())
     if kind == "out_of_org":
         return str(seed.foreign_account_id)
-    if kind == "tombstoned":
+    if kind == "deactivated":
         return str(seed.suspended_id)
+    if kind == "scim_deleted":
+        return str(seed.deleted_id)
     if kind == "service_principal":
         return str(seed.service_id)
     if kind == "break_glass":
@@ -852,6 +878,73 @@ async def test_group_creation_persists_a_valid_member(
     assert after_remove.status_code == 200, after_remove.text
     assert not after_remove.json()["members"]
     assert await _team_member_count(db_engine, group_id) == 0
+
+
+async def test_get_and_list_groups_honour_attribute_projection(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    group_name = _unique_group_name()
+    created = await scim_client.post(
+        "/scim/v2/Groups",
+        json=_group_body(group_name, [scim_seed.live_id], external_id=_unique_external_id("projection")),
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["id"]
+
+    included = await scim_client.get(
+        f"/scim/v2/Groups/{group_id}",
+        params={"attributes": "displayName,members.value"},
+        headers=scim_headers(),
+    )
+    assert included.status_code == 200, included.text
+    payload = included.json()
+    assert set(payload) == {"schemas", "id", "meta", "displayName", "members"}
+    assert payload["displayName"] == group_name
+    assert payload["members"] == [{"value": str(scim_seed.live_id)}]
+    assert payload["meta"]["resourceType"] == "Group"
+    assert "externalId" not in payload
+
+    excluded = await scim_client.get(
+        f"/scim/v2/Groups/{group_id}",
+        params={"excludedAttributes": "displayName,members,externalId"},
+        headers=scim_headers(),
+    )
+    assert excluded.status_code == 200, excluded.text
+    excluded_payload = excluded.json()
+    assert set(excluded_payload) == {"schemas", "id", "meta"}
+    assert excluded_payload["meta"]["resourceType"] == "Group"
+
+    listed = await scim_client.get(
+        "/scim/v2/Groups",
+        params={"attributes": "displayName,members.value"},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    list_payload = listed.json()
+    assert list_payload["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:ListResponse"]
+    assert list_payload["totalResults"] == 1
+    assert list_payload["itemsPerPage"] == 1
+    assert list_payload["startIndex"] == 1
+    resource = list_payload["Resources"][0]
+    assert set(resource) == {"schemas", "id", "meta", "displayName", "members"}
+    assert resource["members"] == [{"value": str(scim_seed.live_id)}]
+    assert resource["meta"]["resourceType"] == "Group"
+
+    listed_excluded = await scim_client.get(
+        "/scim/v2/Groups",
+        params={"excludedAttributes": "displayName,members"},
+        headers=scim_headers(),
+    )
+    assert listed_excluded.status_code == 200, listed_excluded.text
+    excluded_list_payload = listed_excluded.json()
+    assert excluded_list_payload["totalResults"] == 1
+    assert excluded_list_payload["itemsPerPage"] == 1
+    assert excluded_list_payload["startIndex"] == 1
+    excluded_resource = excluded_list_payload["Resources"][0]
+    assert set(excluded_resource) == {"schemas", "id", "meta", "externalId"}
+    assert excluded_resource["meta"]["resourceType"] == "Group"
 
 
 # ── externalId (FAR-3226) ────────────────────────────────────────────
@@ -1153,3 +1246,78 @@ async def test_partial_unique_indexes_enforce_per_org_external_id(
                     "ext": external_id,
                 },
             )
+
+
+async def test_group_mixed_case_write_payloads_round_trip_canonical(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    group_name = _unique_group_name()
+    created_resp = await scim_client.post(
+        "/scim/v2/Groups",
+        json={
+            "SCHEMAS": [_GROUP_SCHEMA],
+            "DISPLAYNAME": group_name,
+            "MEMBERS": [{"VALUE": str(scim_seed.admin_id), "TYPE": "User", "$REF": f"http://test/scim/v2/Users/{scim_seed.admin_id}"}],
+            "EXTERNALID": f"case-group-{uuid.uuid4().hex[:10]}",
+        },
+        headers=scim_headers(),
+    )
+    assert created_resp.status_code == 201, created_resp.text
+    created = created_resp.json()
+    assert created["displayName"] == group_name
+    assert created["members"] == [
+        {
+            "value": str(scim_seed.admin_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.admin_id}",
+            "type": "User",
+        }
+    ]
+    group_id = created["id"]
+
+    replaced_resp = await scim_client.put(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "SCHEMAS": [_GROUP_SCHEMA],
+            "DISPLAYNAME": f"{group_name} Replaced",
+            "MEMBERS": [{"Value": str(scim_seed.live_id), "Type": "User"}],
+            "externalid": f"case-group-{uuid.uuid4().hex[:10]}",
+        },
+        headers=scim_headers(),
+    )
+    assert replaced_resp.status_code == 200, replaced_resp.text
+    replaced = replaced_resp.json()
+    assert replaced["displayName"] == f"{group_name} Replaced"
+    assert replaced["members"] == [
+        {
+            "value": str(scim_seed.live_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.live_id}",
+            "type": "User",
+        }
+    ]
+
+    patched_resp = await scim_client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "SCHEMAS": [_PATCH_SCHEMA],
+            "OPERATIONS": [
+                {"OP": "replace", "PATH": "DISPLAYNAME", "VALUE": f"{group_name} Patched"},
+                {
+                    "OP": "add",
+                    "PATH": "MEMBERS",
+                    "VALUE": [{"VALUE": str(scim_seed.admin_id), "TYPE": "User"}],
+                },
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert patched_resp.status_code == 200, patched_resp.text
+    patched = patched_resp.json()
+    assert patched["displayName"] == f"{group_name} Patched"
+    member_ids = {member["value"] for member in patched["members"]}
+    assert member_ids == {str(scim_seed.live_id), str(scim_seed.admin_id)}
+
+    fetched = await scim_client.get(f"/scim/v2/Groups/{group_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["displayName"] == f"{group_name} Patched"
+    assert {member["value"] for member in fetched.json()["members"]} == member_ids

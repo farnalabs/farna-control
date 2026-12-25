@@ -142,6 +142,20 @@ _RETENTION_AUDIT_LOG_KEY = "saq.retention_cleanup.audit_failed"
 _SYSTEM_WEB_HOST = policy.SYSTEM_WORKER_HEALTH_HOST
 _SYSTEM_WEB_PORT = policy.SYSTEM_WORKER_HEALTH_PORT
 
+# FAR-3492: opt-in worker readiness HTTP endpoint. The Kubernetes chart sets
+# FARNA_CONTROL_WORKER_READY_PORT=8082 and probes GET /healthz/worker so a new
+# saq-runner/saq-system pod is Ready only once its SAQ worker heartbeat exists
+# in Redis. Left unset elsewhere (Fly serves its own worker health endpoint on
+# 8082 from deploy/fly/entrypoint.sh; compose/launcher do not need this).
+_WORKER_READY_PORT_ENV = "FARNA_CONTROL_WORKER_READY_PORT"
+_WORKER_READY_HOST = "0.0.0.0"  # noqa: S104  # nosec B104 - kubelet probes arrive on the pod IP; the readiness listener must bind all interfaces
+_WORKER_READY_PATH = "/healthz/worker"
+_WORKER_READY_CHECK_TIMEOUT_SECONDS = 2.0
+_WORKER_HEARTBEAT_REFRESH_SECONDS = 10.0
+_WORKER_HEARTBEAT_TTL_SECONDS = 90
+_WORKER_READY_CTX_RUNNER = "_worker_ready_runner"
+_WORKER_READY_CTX_HEARTBEAT = "_worker_heartbeat_task"
+
 
 class SystemWorkerBindError(RuntimeError):
     """The system worker's health port is held by another process (FAR-3069).
@@ -2457,7 +2471,7 @@ async def health_readiness_alert(_ctx: dict[str, Any]) -> dict[str, Any]:
 
     Delegates to :func:`farna.core.health_alerts.run_health_alert_check`,
     which evaluates readiness through the SAME code the ``/healthz/ready``
-    route runs (``api.routes.health.evaluate_readiness`` — no reimplemented
+    route runs (``core.health.evaluate_readiness`` — no reimplemented
     checks), and emails ``ALERT_EMAIL_TO`` on a confirmed transition into a
     degraded/unavailable state plus a matching recovery email when healthy
     again. Edge-triggered with a 2-tick hysteresis and Redis-backed dedup
@@ -2512,7 +2526,10 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
         # Redis broker, and hold a non-relaying Redis subscription. Flows
         # through both the custom system-web runner and the plain SAQ CLI;
         # SAQ awaits async lifecycle callbacks.
-        "startup": _startup_event_bus_hook,
+        # FAR-3492: the worker heartbeat refresher runs in every shape (so a
+        # draining worker stays visible in Redis), and the opt-in readiness
+        # endpoint is a no-op unless FARNA_CONTROL_WORKER_READY_PORT is set.
+        "startup": [_startup_event_bus_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
         # FAR-1627: on worker shutdown (SIGTERM drain -> cancel -> stop), hand
         # every still-in-flight run back for re-dispatch instead of letting it
         # wait out the 30-minute heartbeat TTL. Runs AFTER job cancellation by
@@ -2573,6 +2590,153 @@ async def _after_process_hook(ctx: dict[str, Any]) -> None:
     from farna.core.error_tracking.saq_hooks import after_process
 
     await after_process(ctx)
+
+
+def _worker_ready_port() -> int | None:
+    """Return the configured worker readiness port, or None when disabled.
+
+    A malformed value is a boot configuration error (fail hard, never fall
+    back to a default port that could silently expose a different listener).
+    """
+    raw = os.environ.get(_WORKER_READY_PORT_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be an integer port, got {raw!r}") from exc
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be within 1..65535, got {port}")
+    return port
+
+
+async def _worker_heartbeat_registered(worker: Worker[Any]) -> tuple[bool, str]:
+    """Whether *worker* currently has a live SAQ heartbeat entry in Redis.
+
+    This is the same source of truth ``/healthz/ready`` (_check_saq_workers)
+    reads: the ``saq:{queue}:stats`` sorted set counts an entry live while its
+    score is in the future. The handler fails closed (not-ready) when the
+    queue cannot be read — a readiness probe must never report ready on an
+    unknown state.
+    """
+    event = getattr(worker, "event", None)
+    if event is None:
+        return False, "worker has not started"
+    if event.is_set():
+        return False, "worker is shutting down"
+    try:
+        info = await asyncio.wait_for(worker.queue.info(), timeout=_WORKER_READY_CHECK_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("saq_worker.readiness_heartbeat_check_failed: %s", exc)
+        return False, "heartbeat check failed"
+    workers = info.get("workers") if isinstance(info, dict) else None
+    if isinstance(workers, dict) and worker.id in workers:
+        return True, "worker heartbeat registered"
+    return False, "worker heartbeat not registered"
+
+
+async def _refresh_worker_heartbeat(worker: Worker[Any]) -> None:
+    """Keep the worker's SAQ heartbeat live until the process exits.
+
+    SAQ's own ``worker_info`` upkeep sleeps between refreshes and stops on
+    SIGTERM, so a graceful drain can let the stats entry expire while the
+    worker is still alive and finishing in-flight jobs — during which the
+    replacement pod may not have registered yet. Refreshing every 10s (TTL
+    90s) keeps the deployment's runs-queue heartbeat continuous through the
+    drain, the same way the startup readiness probe keeps a replacement pod
+    not-Ready until its own heartbeat exists.
+    """
+    while True:
+        try:
+            await worker.worker_info(ttl=_WORKER_HEARTBEAT_TTL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("saq_worker.heartbeat_refresh_failed", exc_info=True)
+        await asyncio.sleep(_WORKER_HEARTBEAT_REFRESH_SECONDS)
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    """Retrieve a background task's exception so it is never silent."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _log.warning("saq_worker.readiness_task_failed: %s", exc)
+
+
+def _build_worker_ready_app(worker: Worker[Any]) -> Any:
+    """Build the aiohttp app that serves GET /healthz/worker for one worker."""
+    from aiohttp import web
+
+    async def _ready(_request: Any) -> Any:
+        ok, detail = await _worker_heartbeat_registered(worker)
+        return web.json_response(
+            {
+                "status": "ready" if ok else "not-ready",
+                "detail": detail,
+                "queue": getattr(worker.queue, "name", ""),
+            },
+            status=200 if ok else 503,
+        )
+
+    app = web.Application()
+    app.router.add_get(_WORKER_READY_PATH, _ready)
+    return app
+
+
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
+
+    Runs unconditionally (not only when the Kubernetes readiness endpoint is
+    enabled) so a draining worker stays visible in Redis in every deployment
+    shape, including Fly and compose.
+    """
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
+    heartbeat.add_done_callback(_consume_task_result)
+    ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
+
+
+async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: serve the opt-in worker readiness endpoint."""
+    port = _worker_ready_port()
+    if port is None:
+        return
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    from aiohttp import web
+
+    runner = web.AppRunner(_build_worker_ready_app(worker), access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, host=_WORKER_READY_HOST, port=port)
+    try:
+        await site.start()
+    except Exception:
+        await runner.cleanup()
+        raise
+    ctx[_WORKER_READY_CTX_RUNNER] = runner
+
+
+async def _stop_worker_readiness(ctx: dict[str, Any]) -> None:
+    """Stop the worker heartbeat refresher and readiness endpoint (fail-open)."""
+    heartbeat = ctx.pop(_WORKER_READY_CTX_HEARTBEAT, None)
+    if heartbeat is not None and not heartbeat.done():
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
+    runner = ctx.pop(_WORKER_READY_CTX_RUNNER, None)
+    if runner is None:
+        return
+    try:
+        await runner.cleanup()
+    except Exception:
+        _log.warning("saq_worker.readiness_server_cleanup_failed", exc_info=True)
 
 
 async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
@@ -2728,8 +2892,9 @@ async def _startup_event_bus_hook_impl(_ctx: dict[str, Any]) -> None:
 
 
 async def _shutdown_hooks(_ctx: dict[str, Any]) -> None:
-    """SAQ shutdown hook: hand runs back and flush the OTel providers."""
+    """SAQ shutdown hook: hand runs back, stop readiness, and flush OTel."""
     await _shutdown_handoff_hook(_ctx)
+    await _stop_worker_readiness(_ctx)
     try:
         from farna.otel_bridge import shutdown_otel
 
@@ -3370,7 +3535,7 @@ def _runs_worker_settings(queue_name: str) -> dict[str, Any]:
     """
     return {
         **_base_worker_settings(queue_name, _runs_functions()),
-        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook],
+        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
     }
 
 

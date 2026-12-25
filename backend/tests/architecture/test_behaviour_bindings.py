@@ -315,6 +315,8 @@ def test_unbound_report_is_generated_from_the_baseline():
     current = (REPO_ROOT / _bindings.REPORT_RELPATH).read_text(encoding="utf-8")
     expected = _bindings.render_report(_audit())
     assert current == expected, "docs/product-map/unbound-behaviours.md does not match the bindings - regenerate it with `uv run --project backend --no-sync python scripts/run_behaviour_bindings_baseline.py --write-baseline --write-report`"
+    counts = _audit().strength_counts()
+    assert sum(counts.values()) == _audit().bound_count, "the report's binding-strength counts must sum to the bound behaviour total"
 
 
 def test_baseline_ratchet_direction_is_shrink_only():

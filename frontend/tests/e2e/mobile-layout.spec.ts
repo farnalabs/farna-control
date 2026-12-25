@@ -89,7 +89,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   '/admin/housekeeping': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/admin/run-retention': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/settings/observability': 'system_admin_only — SYSTEM sidebar group',
-  '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group',
+  '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group (and required_roles [admin])',
   '/settings/rate-limits': 'system_admin_only — SYSTEM sidebar group',
   '/settings/runtime-config': 'system_admin_only — SYSTEM sidebar group',
   // --- required_permissions: renders for the staging org admin, which holds
@@ -97,14 +97,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   // GET /api/v1/auth/permissions falls through to setupLocalMockApi's
   // catch-all ({}), so the router's permission gate denies the route there ---
   '/settings/license': 'required_permissions [org.license.manage] unsatisfied on the local mock; FAR-2104 moved it out of the SYSTEM group, so the staging org admin reaches it and every check runs there',
-  // --- system_admin_only (FAR-2605): /settings/monitoring lives in the SYSTEM
-  // sidebar group and the backend gates it on
-  // require_system_permission("system.config.manage"), so an ordinary org
-  // admin is redirected to /. It was previously reachable only while the
-  // staging dev-mode preview flag rendered unreleased routes; the
-  // sidebar reshape now derives requiresSystemAdmin from the SYSTEM group, so
-  // the redirect is the intended gate for the e2e org-admin identity.
-  '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group; backend gate require_system_permission("system.config.manage")',
+  '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group',
   // --- feature_flag: assistant (FAR-2993): the assistant is HARD_DISABLED for
   // Alpha scope — no plan, licence or org feature_overrides entry can enable it
   // (backend HARD_DISABLED_FLAGS), so enforceRouteFeatureFlag bounces these

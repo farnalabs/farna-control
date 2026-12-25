@@ -23,16 +23,22 @@ from typing import Any
 import httpx
 
 import farna.connectors.github as github_module
+import farna.connectors.gitlab as gitlab_module
+import farna.connectors.jira as jira_module
 import farna.connectors.linear as linear_module
 from farna.adapters.source_host import SourceHostAdapter, SourceHostAdapterError
 from farna.adapters.tracker import TrackerAdapter, TrackerAdapterError
 from farna.composition_root import (
+    build_gitlab_source_host_adapter,
+    build_jira_tracker_adapter,
     build_source_host_adapter,
     build_tracker_adapter,
     require_source_host_binding,
     require_tracker_binding,
 )
 from farna.connectors.github import GitHubConnector
+from farna.connectors.gitlab import GitLabConnector
+from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
 from farna.core.capability_manifest import (
     CapabilityManifest,
@@ -64,9 +70,13 @@ from farna.ports.tracker import CAPABILITY_TICKET_LINK
 TRACKER_FIXTURE_PACKAGE = "farna.adapters.tracker"
 SOURCE_HOST_FIXTURE_PACKAGE = "farna.adapters.source_host"
 REFERENCE_WIRE_FILE = "reference_wire_fixtures.json"
+JIRA_FIXTURE_FILE = "jira_reference_wire_fixtures.json"
+GITLAB_FIXTURE_FILE = "gitlab_reference_wire_fixtures.json"
 REFERENCE_WIRE_PROVENANCE_KIND = "synthetic_reference_wire_fixture"
 TRACKER_FIXTURE_TOKEN = "lin_reference_wire_fixture"
 SOURCE_HOST_FIXTURE_TOKEN = "ghp_reference_wire_fixture"
+JIRA_FIXTURE_TOKEN = "jira_reference_wire_fixture"
+GITLAB_FIXTURE_TOKEN = "glpat_reference_wire_fixture"
 
 
 class _StaticBinding:
@@ -108,29 +118,32 @@ class _FaultingConnector:
         return getattr(self._connector, name)
 
 
-def load_reference_wire_fixtures(package: str) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
+def load_reference_wire_fixtures(
+    package: str,
+    filename: str = REFERENCE_WIRE_FILE,
+) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
     """Load the synthetic reference wire fixture set and its explicit provenance."""
-    path = resources.files(package).joinpath(REFERENCE_WIRE_FILE)
+    path = resources.files(package).joinpath(filename)
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must contain a fixture set object")
+        raise ConformanceKitError(f"{package}/{filename} must contain a fixture set object")
     provenance = payload.get("provenance")
     if not isinstance(provenance, Mapping):
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must record fixture provenance")
+        raise ConformanceKitError(f"{package}/{filename} must record fixture provenance")
     if provenance.get("kind") != REFERENCE_WIRE_PROVENANCE_KIND:
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must declare synthetic reference wire fixture provenance")
+        raise ConformanceKitError(f"{package}/{filename} must declare synthetic reference wire fixture provenance")
     if provenance.get("recorded_from_live_provider") is not False:
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must not claim these fixtures were recorded from a live provider")
+        raise ConformanceKitError(f"{package}/{filename} must not claim these fixtures were recorded from a live provider")
     if provenance.get("live_parity_claimed") is not False:
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must not claim live parity from synthetic fixtures")
+        raise ConformanceKitError(f"{package}/{filename} must not claim live parity from synthetic fixtures")
     fixtures = payload.get("fixtures")
     if not isinstance(fixtures, list):
-        raise ConformanceKitError(f"{package}/{REFERENCE_WIRE_FILE} must contain a list of fixtures")
+        raise ConformanceKitError(f"{package}/{filename} must contain a list of fixtures")
     return dict(provenance), tuple(dict(fixture) for fixture in fixtures)
 
 
-def _load_reference_wire_records(package: str) -> tuple[dict[str, Any], ...]:
-    _provenance, fixtures = load_reference_wire_fixtures(package)
+def _load_reference_wire_records(package: str, filename: str = REFERENCE_WIRE_FILE) -> tuple[dict[str, Any], ...]:
+    _provenance, fixtures = load_reference_wire_fixtures(package, filename)
     return fixtures
 
 
@@ -219,6 +232,8 @@ def replay_tracker_record(record: Mapping[str, Any]) -> WireReplayResult:
             return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
         if operation == "link_ticket":
             return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
+        if operation == "find_ticket_link":
+            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
         raise ConformanceKitError(f"unsupported reference tracker operation {operation!r}")
 
     try:
@@ -248,6 +263,14 @@ def replay_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
             return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
         if operation == "read_pull_request":
             return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+        if operation == "read_branch":
+            return await adapter.read_branch(arguments["repo"], arguments["branch"])
+        if operation == "find_pull_request":
+            return await adapter.find_pull_request(
+                arguments["repo"],
+                head=arguments["head"],
+                base=arguments.get("base", "main"),
+            )
         if operation == "create_pull_request":
             return await adapter.create_pull_request(
                 arguments["repo"],
@@ -286,6 +309,107 @@ def replay_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
     expected_count = _exchange_count(record)
     if len(captured) != expected_count:
         raise ConformanceKitError(f"reference source-host fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
+    return WireReplayResult(request={"exchanges": captured}, response=result)
+
+
+def replay_jira_tracker_record(record: Mapping[str, Any]) -> WireReplayResult:
+    """Replay one synthetic Jira fixture through the real connector and adapter."""
+    captured: list[dict[str, Any]] = []
+    handler = _fixture_handler(record, captured)
+    original = jira_module.pinned_async_client_sync
+    jira_module.pinned_async_client_sync = _mock_client_factory(handler)
+
+    async def _run() -> Any:
+        connector = JiraConnector(instance="fixture.atlassian.net", creds={"token": JIRA_FIXTURE_TOKEN})
+        adapter = build_jira_tracker_adapter(connector)
+        arguments = record["arguments"]
+        operation = record["operation"]
+        if operation == "read_ticket":
+            return await adapter.read_ticket(arguments["issue_ref"])
+        if operation == "write_ticket_status":
+            return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
+        if operation == "write_ticket_comment":
+            return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
+        if operation == "link_ticket":
+            return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
+        if operation == "find_ticket_link":
+            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
+        raise ConformanceKitError(f"unsupported Jira tracker operation {operation!r}")
+
+    try:
+        result = _run_async(_run())
+    finally:
+        jira_module.pinned_async_client_sync = original
+    expected_count = _exchange_count(record)
+    if len(captured) != expected_count:
+        raise ConformanceKitError(f"Jira tracker fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
+    return WireReplayResult(request={"exchanges": captured}, response=result)
+
+
+def replay_gitlab_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
+    """Replay one synthetic GitLab fixture through the real connector and adapter."""
+    captured: list[dict[str, Any]] = []
+    handler = _fixture_handler(record, captured)
+    original = gitlab_module.pinned_async_client_sync
+    gitlab_module.pinned_async_client_sync = _mock_client_factory(handler)
+
+    async def _run() -> Any:
+        adapter = build_gitlab_source_host_adapter(GitLabConnector(token=GITLAB_FIXTURE_TOKEN))
+        arguments = record["arguments"]
+        operation = record["operation"]
+        if operation == "read_repository":
+            return await adapter.read_repository(arguments["repo"])
+        if operation == "read_repository_file":
+            return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
+        if operation == "read_pull_request":
+            return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+        if operation == "read_branch":
+            return await adapter.read_branch(arguments["repo"], arguments["branch"])
+        if operation == "find_pull_request":
+            return await adapter.find_pull_request(
+                arguments["repo"],
+                head=arguments["head"],
+                base=arguments.get("base", "main"),
+            )
+        if operation == "create_pull_request":
+            return await adapter.create_pull_request(
+                arguments["repo"],
+                arguments["title"],
+                head=arguments["head"],
+                base=arguments["base"],
+                body=arguments.get("body"),
+                draft=arguments.get("draft"),
+            )
+        if operation == "create_branch":
+            return await adapter.create_branch(
+                arguments["repo"],
+                arguments["branch"],
+                from_ref=arguments.get("from_ref", "main"),
+            )
+        if operation == "create_commit":
+            return await adapter.create_commit(
+                arguments["repo"],
+                arguments["actions"],
+                ref=arguments.get("ref", "main"),
+                message=arguments.get("message", "Update via Farna Control"),
+            )
+        if operation == "write_repository_file":
+            return await adapter.write_repository_file(
+                arguments["repo"],
+                arguments["path"],
+                arguments["content"],
+                message=arguments.get("message", "Update via Farna Control"),
+                sha=arguments.get("sha"),
+            )
+        raise ConformanceKitError(f"unsupported GitLab source-host operation {operation!r}")
+
+    try:
+        result = _run_async(_run())
+    finally:
+        gitlab_module.pinned_async_client_sync = original
+    expected_count = _exchange_count(record)
+    if len(captured) != expected_count:
+        raise ConformanceKitError(f"GitLab source-host fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
     return WireReplayResult(request={"exchanges": captured}, response=result)
 
 
@@ -433,17 +557,34 @@ def source_host_missing_required_outcome(manifest: CapabilityManifest) -> FaultO
     return FaultOutcome(failed_closed=False, error_code=None, detail="source-host binding accepted a missing required capability")
 
 
-def _tracker_operation_fault(connector: Any, *, raising_method: str, exception_factory: Callable[[], BaseException]) -> FaultOutcome:
-    adapter = build_tracker_adapter(_FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory))
+def _tracker_operation_fault(
+    connector: Any,
+    *,
+    raising_method: str,
+    exception_factory: Callable[[], BaseException],
+    adapter_builder: Callable[[Any], TrackerAdapter] = build_tracker_adapter,
+    issue_ref: str = "FAR-3384",
+) -> FaultOutcome:
+    adapter = adapter_builder(
+        _FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory),
+    )
     try:
-        _run_async(adapter.read_ticket("FAR-3384"))
+        _run_async(adapter.read_ticket(issue_ref))
     except TrackerAdapterError as exc:
         return FaultOutcome(failed_closed=True, error_code=exc.error_code, detail=str(exc))
     return FaultOutcome(failed_closed=False, error_code=None, detail="tracker adapter swallowed the injected fault")
 
 
-def _source_host_operation_fault(connector: Any, *, raising_method: str, exception_factory: Callable[[], BaseException]) -> FaultOutcome:
-    adapter = build_source_host_adapter(_FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory))
+def _source_host_operation_fault(
+    connector: Any,
+    *,
+    raising_method: str,
+    exception_factory: Callable[[], BaseException],
+    adapter_builder: Callable[[Any], SourceHostAdapter] = build_source_host_adapter,
+) -> FaultOutcome:
+    adapter = adapter_builder(
+        _FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory),
+    )
     try:
         _run_async(adapter.read_pull_request("farnalabs/farna-control", 12))
     except SourceHostAdapterError as exc:
@@ -451,55 +592,52 @@ def _source_host_operation_fault(connector: Any, *, raising_method: str, excepti
     return FaultOutcome(failed_closed=False, error_code=None, detail="source-host adapter swallowed the injected fault")
 
 
-def _tracker_fault_outcomes(connector: Any, manifest: CapabilityManifest) -> dict[FaultScenario, FaultOutcome]:
+def _tracker_fault_outcomes(
+    connector: Any,
+    manifest: CapabilityManifest,
+    *,
+    raising_method: str = "resolve",
+    adapter_builder: Callable[[Any], TrackerAdapter] = build_tracker_adapter,
+    issue_ref: str = "FAR-3384",
+) -> dict[FaultScenario, FaultOutcome]:
+    def _fault(exception_factory: Callable[[], BaseException]) -> FaultOutcome:
+        return _tracker_operation_fault(
+            connector,
+            raising_method=raising_method,
+            exception_factory=exception_factory,
+            adapter_builder=adapter_builder,
+            issue_ref=issue_ref,
+        )
+
     return {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: tracker_missing_required_outcome(manifest),
-        FaultScenario.ADAPTER_EXCEPTION: _tracker_operation_fault(
-            connector,
-            raising_method="resolve",
-            exception_factory=lambda: RuntimeError("injected tracker adapter exception"),
-        ),
-        FaultScenario.TIMEOUT: _tracker_operation_fault(
-            connector,
-            raising_method="resolve",
-            exception_factory=lambda: TimeoutError("injected tracker timeout"),
-        ),
-        FaultScenario.UNAVAILABLE_MEDIATOR: _tracker_operation_fault(
-            connector,
-            raising_method="resolve",
-            exception_factory=lambda: ConnectionError("injected tracker mediator outage"),
-        ),
-        FaultScenario.POLICY_COMPONENT_ABSENCE: _tracker_operation_fault(
-            connector,
-            raising_method="resolve",
-            exception_factory=lambda: RuntimeError("injected policy component absence"),
-        ),
+        FaultScenario.ADAPTER_EXCEPTION: _fault(lambda: RuntimeError("injected tracker adapter exception")),
+        FaultScenario.TIMEOUT: _fault(lambda: TimeoutError("injected tracker timeout")),
+        FaultScenario.UNAVAILABLE_MEDIATOR: _fault(lambda: ConnectionError("injected tracker mediator outage")),
+        FaultScenario.POLICY_COMPONENT_ABSENCE: _fault(lambda: RuntimeError("injected policy component absence")),
     }
 
 
-def _source_host_fault_outcomes(connector: Any, manifest: CapabilityManifest) -> dict[FaultScenario, FaultOutcome]:
+def _source_host_fault_outcomes(
+    connector: Any,
+    manifest: CapabilityManifest,
+    *,
+    adapter_builder: Callable[[Any], SourceHostAdapter] = build_source_host_adapter,
+) -> dict[FaultScenario, FaultOutcome]:
+    def _fault(exception_factory: Callable[[], BaseException]) -> FaultOutcome:
+        return _source_host_operation_fault(
+            connector,
+            raising_method="query",
+            exception_factory=exception_factory,
+            adapter_builder=adapter_builder,
+        )
+
     return {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: source_host_missing_required_outcome(manifest),
-        FaultScenario.ADAPTER_EXCEPTION: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: RuntimeError("injected source-host adapter exception"),
-        ),
-        FaultScenario.TIMEOUT: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: TimeoutError("injected source-host timeout"),
-        ),
-        FaultScenario.UNAVAILABLE_MEDIATOR: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: ConnectionError("injected source-host mediator outage"),
-        ),
-        FaultScenario.POLICY_COMPONENT_ABSENCE: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: RuntimeError("injected policy component absence"),
-        ),
+        FaultScenario.ADAPTER_EXCEPTION: _fault(lambda: RuntimeError("injected source-host adapter exception")),
+        FaultScenario.TIMEOUT: _fault(lambda: TimeoutError("injected source-host timeout")),
+        FaultScenario.UNAVAILABLE_MEDIATOR: _fault(lambda: ConnectionError("injected source-host mediator outage")),
+        FaultScenario.POLICY_COMPONENT_ABSENCE: _fault(lambda: RuntimeError("injected policy component absence")),
     }
 
 
@@ -515,6 +653,8 @@ def _tracker_edge_outcomes(
     adapter: TrackerAdapter,
     manifest: CapabilityManifest,
     records: tuple[dict[str, Any], ...],
+    *,
+    replay: Callable[[Mapping[str, Any]], WireReplayResult] = replay_tracker_record,
 ) -> dict[EdgeScenario, EdgeOutcome]:
     try:
         _run_async(adapter.read_ticket(""))
@@ -524,8 +664,8 @@ def _tracker_edge_outcomes(
         empty_input = EdgeOutcome(error_code=None, external_writes=0, detail="empty tracker input was accepted")
     boundary = run_capability_probe(manifest, sorted(manifest.supported_capabilities))
     duplicate = run_capability_probe(manifest, sorted(manifest.supported_capabilities))
-    replay_first = replay_tracker_record(records[0])
-    replay_second = replay_tracker_record(records[0])
+    replay_first = replay(records[0])
+    replay_second = replay(records[0])
     if replay_first != replay_second:
         raise ConformanceKitError("captured tracker wire replay was not deterministic")
     return {
@@ -553,6 +693,8 @@ def _source_host_edge_outcomes(
     adapter: SourceHostAdapter,
     manifest: CapabilityManifest,
     records: tuple[dict[str, Any], ...],
+    *,
+    replay: Callable[[Mapping[str, Any]], WireReplayResult] = replay_source_host_record,
 ) -> dict[EdgeScenario, EdgeOutcome]:
     try:
         _run_async(adapter.read_pull_request("", 12))
@@ -562,8 +704,8 @@ def _source_host_edge_outcomes(
         empty_input = EdgeOutcome(error_code=None, external_writes=0, detail="empty source-host input was accepted")
     boundary = run_capability_probe(manifest, sorted(manifest.supported_capabilities))
     duplicate = run_capability_probe(manifest, sorted(manifest.supported_capabilities))
-    replay_first = replay_source_host_record(records[0])
-    replay_second = replay_source_host_record(records[0])
+    replay_first = replay(records[0])
+    replay_second = replay(records[0])
     if replay_first != replay_second:
         raise ConformanceKitError("captured source-host wire replay was not deterministic")
     return {
@@ -635,6 +777,64 @@ def build_source_host_adapter_under_test(
     return adapter_under_test, manifest, adapter, resolved_connector
 
 
+def build_jira_tracker_adapter_under_test(
+    connector: Any | None = None,
+) -> tuple[AdapterUnderTest, CapabilityManifest, TrackerAdapter, Any]:
+    """Build the conformance-kit view of the real Jira tracker binding."""
+    resolved_connector = connector if connector is not None else JiraConnector(instance="fixture.atlassian.net", creds={"token": JIRA_FIXTURE_TOKEN})
+    adapter = build_jira_tracker_adapter(resolved_connector)
+    manifest = adapter.manifest()
+    probe = _stable_probe(adapter)
+    records = _load_reference_wire_records(TRACKER_FIXTURE_PACKAGE, JIRA_FIXTURE_FILE)
+    adapter_under_test = AdapterUnderTest(
+        manifest=manifest,
+        exercised_capabilities=tuple(sorted(probe.observed_capabilities)),
+        governance_envelope=_envelope_from_manifest(manifest),
+        provenance_table=_provenance_table(manifest, probe),
+        fault_outcomes=_tracker_fault_outcomes(
+            resolved_connector,
+            manifest,
+            raising_method="query",
+            adapter_builder=build_jira_tracker_adapter,
+            issue_ref="PROJ-123",
+        ),
+        edge_outcomes=_tracker_edge_outcomes(adapter, manifest, records, replay=replay_jira_tracker_record),
+        wire_fixtures=_wire_fixtures(records),
+        wire_replays=_LiveWireReplays(records, replay_jira_tracker_record),
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=tuple(f"capability.{capability}" for capability in sorted(probe.observed_capabilities)),
+    )
+    return adapter_under_test, manifest, adapter, resolved_connector
+
+
+def build_gitlab_source_host_adapter_under_test(
+    connector: Any | None = None,
+) -> tuple[AdapterUnderTest, CapabilityManifest, SourceHostAdapter, Any]:
+    """Build the conformance-kit view of the real GitLab source-host binding."""
+    resolved_connector = connector if connector is not None else GitLabConnector(token=GITLAB_FIXTURE_TOKEN)
+    adapter = build_gitlab_source_host_adapter(resolved_connector)
+    manifest = adapter.manifest()
+    probe = _stable_probe(adapter)
+    records = _load_reference_wire_records(SOURCE_HOST_FIXTURE_PACKAGE, GITLAB_FIXTURE_FILE)
+    adapter_under_test = AdapterUnderTest(
+        manifest=manifest,
+        exercised_capabilities=tuple(sorted(probe.observed_capabilities)),
+        governance_envelope=_envelope_from_manifest(manifest),
+        provenance_table=_provenance_table(manifest, probe),
+        fault_outcomes=_source_host_fault_outcomes(
+            resolved_connector,
+            manifest,
+            adapter_builder=build_gitlab_source_host_adapter,
+        ),
+        edge_outcomes=_source_host_edge_outcomes(adapter, manifest, records, replay=replay_gitlab_source_host_record),
+        wire_fixtures=_wire_fixtures(records),
+        wire_replays=_LiveWireReplays(records, replay_gitlab_source_host_record),
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=tuple(f"capability.{capability}" for capability in sorted(probe.observed_capabilities)),
+    )
+    return adapter_under_test, manifest, adapter, resolved_connector
+
+
 def drift_wire_replays(adapter: AdapterUnderTest, *, drift: str) -> Mapping[str, WireReplayResult]:
     """Return wire replays with the first captured fixture drifted in request or response."""
     fixture_name = adapter.wire_fixtures[0].name
@@ -647,11 +847,15 @@ def port_contract_events(port: Port) -> tuple[str, ...]:
 
 
 __all__ = [
+    "build_gitlab_source_host_adapter_under_test",
+    "build_jira_tracker_adapter_under_test",
     "build_source_host_adapter_under_test",
     "build_tracker_adapter_under_test",
     "drift_wire_replays",
     "load_reference_wire_fixtures",
     "port_contract_events",
+    "replay_gitlab_source_host_record",
+    "replay_jira_tracker_record",
     "replay_source_host_record",
     "replay_tracker_record",
 ]

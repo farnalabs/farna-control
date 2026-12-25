@@ -121,9 +121,10 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 **Terminalization & Error Codes**
 - Canonical dotted error codes (`agent.failed`, `node.timeout`, `node.deadline_exceeded`, `check.blocked`, `harness.idempotency_gate`, `sandbox.tier_refused`)
 - Legacy aliases mapped via shared `map_legacy_code` table so dotted and legacy spellings behave identically
+- Write-time canonicalization: every production writer persists the canonical dotted code into `runs.error_code` — the shared run-status write boundary (`update_run_status`, `transition_run`, `cancel_run`) plus `fail_run_terminal` canonicalise through the shared alias table, while the raw terminalizers and direct stamp writers emit canonical constants directly; the executor never stores a raw exception class name as the code (`DockerError` → `sandbox.spawn`, `SandboxNodeFailedError` → `sandbox.no_output_json`, an unclassified generic executor failure → `harness.executor_failed`) and the raw class name is retained in `runs.error_detail`. Status-named terminal markers with no dotted taxonomy entry (`budget_exceeded`, the cost/spend-ceiling reasons, `dual_write_failed`, `compensation_failed`) pass through unchanged
 - Agent failure elevation (A1): self-reported agent failure elevates to `agent.failed` (feature-flagged)
 - Session-lost classification: envelope retained text surfaces classified to provider codes (e.g., `model.insufficient_funds` for HTTP 402) rather than masked as retryable `sandbox.no_output_json`
-- **Hard-stop terminal verdict (FAR-2888):** a `block` check or guardrail raises `CheckBlockedError` / `GuardrailBlockedError`, which the streaming exception wrapper maps to the committed terminal pair `check_failed` / `check_blocked`. The graph ends there, so no downstream node runs. A pipeline that sets `run_context_defaults.terminal_verdict` (shape `{"node_id": "<graph node id>"}`, frozen onto the run's snapshot) has the engine publish the verdict itself once the terminal status has committed. For a gate that ends the graph, that is the ONE post-commit tail `_run_post_finalize_side_effects` (the same tail `execute()` and `resume()` converge on, after `finalize_cost` has committed); a node-conversion save that would strand the opt-in is refused with a 422 at save time; and a policy-gate pin-mismatch hard stop (a terminal `check_failed` / `check_blocked` run that returns from `execute()` / `resume()` before finalize) publishes from the entry point immediately after its own terminalizing transaction commits; and an ingestion-edge guardrail block (a payload refused at creation, which leaves the run terminal before dispatch so it never reaches the executor at all) publishes through `core/dispatch.py::dispatch_run`, the post-commit dispatch seam, with the same snapshot config and forced `state="failure"` semantics. The named node must be a `connector` node whose binding routes the `write` verb (validated with a 422 at pipeline create/update and on every graph write, including the node-conversion save, the MCP full-graph replacement, the MCP connector-bind path and the snapshot rollback); the engine reads the SNAPSHOT's graph and defaults, merges the run's committed `input_payload` into the binding's `data` with the connector-node rule, forces `state="failure"` and a `description` naming the gate (from `runs.error_detail`, sanitised and capped), and writes through a fresh connector hub. Failure-isolated: a missing hub, a bad config or a failed write is logged and never raises out of the publish path or changes the already-committed status; only `check_blocked` publishes. The pure rules (config resolution, payload build) live in `core/pipeline_engine/terminal_publisher.py`.
+- **Hard-stop terminal verdict (FAR-2888):** a `block` check or guardrail raises `CheckBlockedError` / `GuardrailBlockedError`, which the streaming exception wrapper maps to the committed terminal pair `check_failed` / `check.blocked` (legacy `check_blocked` rows still resolve to the same code). The graph ends there, so no downstream node runs. A pipeline that sets `run_context_defaults.terminal_verdict` (shape `{"node_id": "<graph node id>"}`, frozen onto the run's snapshot) has the engine publish the verdict itself once the terminal status has committed. For a gate that ends the graph, that is the ONE post-commit tail `_run_post_finalize_side_effects` (the same tail `execute()` and `resume()` converge on, after `finalize_cost` has committed); a node-conversion save that would strand the opt-in is refused with a 422 at save time; and a policy-gate pin-mismatch hard stop (a terminal `check_failed` / `check.blocked` run that returns from `execute()` / `resume()` before finalize) publishes from the entry point immediately after its own terminalizing transaction commits; and an ingestion-edge guardrail block (a payload refused at creation, which leaves the run terminal before dispatch so it never reaches the executor at all) publishes through `core/dispatch.py::dispatch_run`, the post-commit dispatch seam, with the same snapshot config and forced `state="failure"` semantics. The named node must be a `connector` node whose binding routes the `write` verb (validated with a 422 at pipeline create/update and on every graph write, including the node-conversion save, the MCP full-graph replacement, the MCP connector-bind path and the snapshot rollback); the engine reads the SNAPSHOT's graph and defaults, merges the run's committed `input_payload` into the binding's `data` with the connector-node rule, forces `state="failure"` and a `description` naming the gate (from `runs.error_detail`, sanitised and capped), and writes through a fresh connector hub. Failure-isolated: a missing hub, a bad config or a failed write is logged and never raises out of the publish path or changes the already-committed status; only `check.blocked` publishes. The pure rules (config resolution, payload build) live in `core/pipeline_engine/terminal_publisher.py`.
 
 **Idempotency Gate (FAR-228)**
 - Guard A (early skip): node output carries `output_json.idempotency_gate` → skip re-firing `agent_signal` triggers
@@ -308,7 +309,7 @@ The baseline (ceiling) for each integration type is defined in a static map in `
 
 ### Model Backend Hub (`farna/model_backends/`)
 
-Registered LLM provider wrappers. Agents bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
+Registered LLM provider wrappers. Agent definitions bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
 
 Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which resolve the referenced Model Backend at provision time and keep its value host-side in the egress broker behind the per-run token (`FARNA_CONTROL_EGRESS_BROKER_TOKEN`) — never in the workspace env, mounted files or visible configuration. The container's OpenCode config points its provider at the control-plane broker proxy with the opaque token; the broker verifies the token and injects the provider credential on the outbound request (see Per-agent runner bindings below).
 
@@ -348,7 +349,7 @@ Accepts manual, webhook, cron, polling, and agent_signal trigger types. Creates 
 
 ### Audit Logger (`farna/core/audit_logger/`)
 
-Immutable event recording for all state-changing actions. Written in alpha; viewer/export is team-gated. All events carry `organisation_id`, `actor_id`, `action`, `resource_type`, `resource_id`, and `timestamp`. An export can be emitted as **offline-verifiable evidence**: an Ed25519-signed canonical manifest over the exported files and the re-derived chain result, publishable with the org's verification key and checkable with only the artifact + key; see [`docs/offline-verifiable-evidence.md`](offline-verifiable-evidence.md).
+Immutable event recording for all state-changing actions. Written in alpha; viewer/export is team-gated. All events carry `organisation_id`, `actor_id`, `action`, `resource_type`, `resource_id`, and `timestamp`. An export can be emitted as **offline-verifiable evidence**: an Ed25519-signed canonical manifest over the exported files and the re-derived chain result, publishable with the org's verification key and checkable with only the artifact + key; see [`docs/offline-verifiable-evidence.md`](offline-verifiable-evidence.md). Chain continuity is evaluated by one server-side evaluator (`continuity.py::evaluate_chain_continuity`): `GET /api/v1/admin/audit/verify` includes its `verified` / `lapse_detected` / `broken_chain` / `unverified` status and timestamps (`last_verified_at` is null while `unverified`; retry exhaustion under changing concurrent-snapshot observations is `unverified`, never `broken_chain`, while an identical head/count mismatch across fresh retries remains `broken_chain` only for an untruncated chain (a truncated chain is `unverified`)), the `/admin/audit` page renders a persistent chain-health block and distinguishes an inconclusive verify result from a broken chain, the `dispatcher_reconcile` sweep discovers organisations with chain heads or audit events, alerts once per incident through the Notifier (`audit_chain_lapse`) and clears open alert state only on a `verified` result, and the compliance evidence index carries the continuity status plus an explicit `continuity_gap` marker on the `audit_chain` artifact.
 
 ### Compliance Control Mapping (`farna/compliance/`)
 
@@ -388,6 +389,10 @@ Authentication and authorization – JWT, API keys, OIDC/SAML (v1), Basic Auth (
 ### Schema Registry (`farna/core/schema_registry/`)
 
 Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versioned (semver), reusable, and composable. Abstract schemas enable type-constraint matching during workflow import. Schema inference generates draft schemas from sample connector data.
+
+### Agents catalogue (`farna/core/agent_catalogue.py`)
+
+The buyer-facing Agents catalogue (`/agents`) lists a small set of prebuilt runtime and persona bundles. `GET /api/v1/agents/catalogue` reads the in-code bundles; `POST /api/v1/agents/catalogue/{identifier}/copy` creates an editable `Agent` entity from a bundle through the shared `create_agent` CRUD and stores immutable "based on" provenance (bundle identifier, exact version and content digest) in `agents.catalogue_source`; `AgentResponse.diverged_from_source` re-hashes the live Agent configuration against that digest to report divergence after the first edit. `POST /api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}` creates the same `Agent` entity and appends an `agent` node through the shared locked graph-write and snapshot path. The catalogue has no ratings, purchasing, listing or commerce surface, and copy/navigation use the plural label "Agents" only for this catalogue; the existing `Agent` entity is described as an "Agent definition" where plural copy could collide.
 
 ### Library Service (`farna/core/library_service/`)
 
@@ -686,12 +691,13 @@ hiccup must never become a dispatch outage.
   markers count as Docker-tier (fail-safe) and age out via the sweep.
 - **Tier-scoped default:** with the rollout flag
   (`RUNNER_CAPACITY_GATE_ENABLED`) ON and the org key ABSENT, the
-  Docker-tier default 4 gates Docker+Local dispatches only (e2b carries its
+  Docker-tier default 4 gates host-resource dispatches (Docker+Local+Kubernetes)
+  only (e2b carries its
   own platform-side quota and is neither counted into that bucket nor denied
   by it); an explicit value gates ALL runner dispatches; an explicit `null` is
   no gate; `0` is deny-all. Flag OFF keeps the pre-D8 behavior exactly: the
-  pre-D8 count population above (no advisory lock, no lock_timeout,
-  `enforced_cap` semantics; absent key = no gate), the legacy
+  pre-D8 count population above (no advisory lock; the bounded `lock_timeout`
+  applies in both flag states; `enforced_cap` semantics; absent key = no gate), the legacy
   `_uuid_to_lock_keys` keyspace on the resume path, and NO HITL tombstone.
   The flag is short-lived (removed at v1).
 - **HITL boundary (flag ON):** at interrupt handling, before the run enters
@@ -838,7 +844,7 @@ The posture for bound values (distinguish from the FAR-296 per-run minted key): 
 
 ### API keys
 
-Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
+Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Internal per-run sandbox keys (`run:<run_id>:node:<node_id>`, role `runner`, org scope, short TTL, linked to the run by `run_id`) are lifecycle credentials minted by `core/credential_issuer.py` for every sandbox dispatch, validated only until expiry, revoked at run finalization and by the compensating sweep (`auth/api_key.py::revoke_run_api_key_sweep`), and excluded from the user-facing API key listing on both REST and MCP (`auth/api_key.py::list_api_keys` filters by `run_id` and the internal name shape, so an expired or orphaned key stays hidden). Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
 
 Every key carries a **caller scope** (`scope` column, immutable post-mint):
 `org` (org-level machine identity, the historical default; includes
@@ -1019,7 +1025,9 @@ Hardcoded sliding-window rules enforced by `RateLimitMiddleware` (see `backend/s
 
 Pre-auth anonymous GETs have their own enumeration-defence rules (FAR-856 / FAR-1978 / FAR-2059), all 60/min per IP: `/api/v1/auth/login-context`, `/api/v1/auth/org-login/`, `/api/v1/auth/sso/providers`, `/api/v1/auth/oidc/` and `/api/v1/auth/saml/`. The demo auto-login rule is declared first so no later prefix can shadow it.
 
-Redis-backed sliding window (ZADD + ZREMRANGEBYSCORE). When Redis is unavailable the registry is a no-op limiter that allows every request, except the demo rule, which falls back to a process-local token-bucket floor (10/hour) that survives both a missing Redis and a runtime registry failure. Auth rate limiting requires Redis and is disabled without it (`FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`). Separate application-level limits use a per-process `TokenBucketRegistry` (the MCP `trigger_pipeline` 60/min and HITL-decision limits, and the guardrail-override limit).
+Redis-backed sliding window (ZADD + ZREMRANGEBYSCORE). When Redis is unavailable the registry is a no-op limiter that allows every request, except the demo rule, which falls back to a process-local token-bucket floor (10/hour) that survives both a missing Redis and a runtime registry failure. The per-IP auth backoff requires Redis and is disabled without it (`FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`). Separate application-level limits use a per-process `TokenBucketRegistry` (the MCP `trigger_pipeline` 60/min and HITL-decision limits, and the guardrail-override limit).
+
+Password login has a second, independent brute-force dimension that does not depend on Redis: a **per-account lockout** stored in PostgreSQL (`login_lockouts`, `backend/src/farna/auth/login_lockout.py`, migration `0393_login_lockouts`). Rotating source IPs cannot bypass it because every attempt for the same normalised email counts against one account-level counter. The key is a SHA-256 hash of the trimmed, lower-cased email address, so the table never stores the address and an unknown email is tracked identically to a real account; a locked account answers `429` with `Retry-After` (and the same generic message) for both, so the lockout is not an enumeration oracle. Each attempt is recorded atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike. Defaults: 5 failed attempts in a 900s window; the next attempt is refused with `429` and arms a 900s cool-down that doubles per repeat lockout (strike) up to 3600s, and the cool-down expires on its own. `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED` is the kill switch and the thresholds/windows are configurable via `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS`, `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` and `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS`. Live break-glass accounts are exempt from the per-account lockout (their random, non-discoverable addresses and high-entropy one-time credentials keep emergency recovery reachable without a practical enumeration oracle) but remain subject to the per-IP dimension. Each lockout trigger emits a `login_account_locked` audit event under the account's organisation (the earliest active membership) or the system org when no account resolves with an active membership, with the account id as resource and the email hash, strike count and cool-down in the payload (never the raw email), plus a structured log line. Because the state is in PostgreSQL, it survives a process or Redis restart; Redis per-IP backoff is ephemeral (the root compose Redis has no data volume, and the production compose Redis persists to a volume but runs `volatile-lru` under a maxmemory bound and relies on RDB snapshots, so it is not a durability guarantee for lockout state).
 
 The HITL budget is AGGREGATE per identity (JWT user, API-key prefix, or IP) across runs, gates, review actions, AND both surfaces; the bucket key normalizes the whole variable tail (FAR-611), so rotating gates, runs, or actions cannot dodge the 20/min cap (the 2026-09-05 bulk-approve sweep spread 22 decisions across per-gate buckets and was never throttled). The manual-output submit route (`/runs/{run_id}/manual/{review_id}/submit`, an approve-capability HITL surface whose path has no `/hitl/` segment, shares the SAME aggregate bucket, so a sweep alternating `/hitl/` review actions and `/manual/` submits exhausts one budget. MCP review actions sit behind the general `/mcp` 200/min rule rather than the HITL rule; they are machine-surface, human_only gates are already denied there, and tightening the MCP budget is follow-up work if MCP-side sweeps ever warrant it.
 
@@ -1228,7 +1236,21 @@ correction and variant weighted/batch runs; the dispatch-route resolution gate
 stays as a second fail-closed backstop before a sandbox job starts. The
 returned assembly drives the profile test's provisioning. Architecture tests
 confine concrete adapter imports, adapter assembly calls and runtime-provider
-binding selection to that package.
+binding selection to that package. The execution-environment adapter exposes
+the closed capability manifest through
+`RuntimeProviderAdapter.capability_manifest` (workspace create, exec, file
+read, file write and teardown required; `log.tail` and `isolation.enforce`
+provider-declared optional) and rejects an unknown capability, unknown contract
+version or incompatible major version with the named capability-manifest
+errors. Route resolution validates the selected provider against the required
+capability set through the same binding decision and fails closed with
+`SandboxCapabilityRefusedError` (code `missing_required_capability`) before a
+route is returned; the run-scoped dispatch seam checks the frozen
+execution-environment slot's pinned capabilities the same way before resolving
+a route regardless of whether a profile is bound (a profile-less snapshot pins
+the default E2B provider adapter), so a snapshot missing a required capability
+refuses before any workspace or job is created (a selected live provider is
+probed only, never provisioned).
 
 
 Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
@@ -1245,9 +1267,12 @@ providers). The tracker and source-host slots bind the named Beta adapters (`lin
 `github`) only from an active graph-bound configured connector of the matching type; with
 no such bound connector they record the same honest unbound state as any other unbound
 slot and never claim the reference capability surface. Slots with no bound concrete
-adapter (the four non-overlay slots, plus an execution-environment, model-endpoint,
-tracker or source-host slot with no binding) record an explicit unbound adapter identity
-with no claimed capabilities and a named `unbound` delta for every contract capability.
+adapter (the four non-overlay slots, plus an execution-environment slot bound to an
+unresolved provider, or a model-endpoint, tracker or source-host slot with no binding)
+record an explicit unbound adapter identity with no claimed capabilities and a named
+`unbound` delta for every contract capability. A profile-less run pins the default
+execution-environment provider adapter (`e2b`) in its execution-environment slot, matching
+the default route the hub resolves at mint and dispatch.
 The snapshot also records the model requested classes and identities
 (separate values, never joined) with per-field provenance, and the served model
 identity resolved at mint: a requested model class the gateway serves records
@@ -1271,12 +1296,23 @@ manifest and graph-validator model / environment checks resolve from the frozen 
 (loaded or minted once for a legacy run before execution), including after pause and
 resume, so later live model backend membership/config/name, agent
 capability/connector-grant/runner-binding or environment-profile changes or deletion
-cannot alter a minted run's dispatch facts. Historical reads — the run-detail response (run
+cannot alter a minted run's dispatch facts. Dispatch also refuses any run whose
+pinned execution-environment slot lacks a required capability, and a selected live
+provider whose probe lacks one, with the named `SandboxCapabilityRefusedError`
+(code `missing_required_capability`, mapped to the `sandbox.dispatch_unbound`
+error code) before any workspace or job is created; changing the live
+environment binding after mint leaves the historical snapshot unchanged.
+Historical reads — the run-detail response (run
 record page and first-run receipt) and the signed evidence-pack run record — render the
 frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
 adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
 with no minted snapshot renders a null snapshot on the run record and omits the field from
-the signed record.
+the signed record. The rendered snapshot also carries its snapshot-level identity (owning
+run id, mint timestamp and a derived canonical snapshot digest) and per-field provenance for
+those identity facts; the run record, first-run receipt and signed evidence-pack record
+render the same identity and provenance, the digest is sealed over the masked rendered
+snapshot bytes (and resealed after evidence redaction), and offline verification confirms
+the signed snapshot identity and provenance match the run record (SNAP-05).
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
@@ -1299,9 +1335,19 @@ canonical governance-envelope diff, per-field provenance table, fault battery,
 edge battery, wire fixtures (the kit's captured-wire component; the low-risk
 tracker/source-host bindings supply explicitly synthetic reference wire fixtures
 with provenance, not recorded live captures), redaction and credential checks and
-negative controls. The redaction and credential component rejects a credential leaked into an
+negative controls. The canonical governance-envelope diff asserts in every
+adapter run that the adapter's envelope equals the port's contract-reference
+envelope (the base-cell envelope for that port) field by field: schema, event
+identifiers, names, types and causal identifiers, policy decisions, audit
+events, provenance labels, identifiers, causal order and redaction markers.
+The only normalization is applied when an envelope is built: supplied event names
+are sorted into canonical contract order with deterministic
+`<port>:event:<ordinal>` identifiers and causal links; the diff itself does not
+sort, deduplicate or omit anything, so any real difference is reported as a
+path-qualified diagnostic. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
-require a named diagnostic for each and are themselves mutation-tested so a kit
+including a renamed event, a dropped causal identifier and reordered causal
+records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
 digest. The execution-environment conformance projection derives its manifest,
@@ -1330,32 +1376,41 @@ execution-environment manifest and routes registration through that gate with
 
 ### Tracker and source-host bindings
 
-The tracker and source-host ports carry the named Beta proof bindings in
-`farna.reference_bindings` and the pinned version manifest: `linear` for the
-tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
-`work_item.list` recorded as a capability delta) and `github` for the source-host
-port (required `branch.create`, `commit.create`, `pull_request.create`,
-`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
-`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
-assembled only by `farna.composition_root.tracker` and
-`farna.composition_root.source_host`. Each adapter exposes a closed capability
+The tracker and source-host ports carry named bindings in
+`farna.reference_bindings` and the pinned version manifest. The Beta proof
+tracker binding is `linear` and the added named tracker binding is `jira`
+(each requires `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` is recorded as a capability delta with the declared degraded
+mode). The Beta proof source-host binding is `github` and the added named
+source-host binding is `gitlab` (each requires `branch.create`, `commit.create`,
+`pull_request.create`, `pull_request.read` and `repo.read`; optional
+`repo.write`). The concrete `TrackerAdapter`/`JiraTrackerAdapter` and
+`SourceHostAdapter`/`GitLabSourceHostAdapter` live under `farna.adapters` and
+are assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`; the added bindings use the existing real
+`JiraConnector` and `GitLabConnector` (the GitLab connector exposes single-project
+read and branch-create resources for the source-host port). Each adapter exposes a closed capability
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for both bindings with synthetic reference wire
-fixtures stored beside each adapter package `reference_wire_fixtures.json` and
-declared with provenance `recorded_from_live_provider: false` and
+absent. The conformance kit runs for all four named bindings with synthetic reference
+wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
+for the Beta bindings, `jira_reference_wire_fixtures.json` and
+`gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
+provenance `recorded_from_live_provider: false` and
 `live_parity_claimed: false`. They are hand-authored from the connector
 implementation and the provider API contract, not recorded live captures, and
 cover every required tracker operation (`read_ticket`, `write_ticket_status`,
-`write_ticket_comment`, `link_ticket`) and every required/optional source-host
-capability operation (`read_repository`, `read_repository_file`,
-`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_ticket_comment`, `link_ticket`, `find_ticket_link`) and every
+required/optional source-host capability operation (`read_repository`,
+`read_repository_file`, `read_pull_request`, `find_pull_request`,
+`create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
 `write_repository_file`). Each replays through the real connector with exact
 method, path, request body shape and response assertions; request or response
 drift fails the kit's wire-fixture component. Production mint resolves the
 tracker and source-host slots only from the frozen graph's active configured
-connectors of type `linear` and `github`. API-created runs resolve the concrete
+connectors matching a port's named binding types (`linear` or `jira` for tracker;
+`github` or `gitlab` for source-host). API-created runs resolve the concrete
 adapters through `farna.composition_root.tracker` / `source_host` and pass that
 resolver into run creation; core-originated runs build the same closed manifest
 and structural probe facts through the neutral shared binding module
@@ -1381,9 +1436,69 @@ labelling port, adapter, capability, requirement, reason, effect and snapshot
 reference. A single-seam swap proof runs the production run-binding snapshot
 builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
-(not a second shipped named binding and not a live end-to-end cell), proving the
+(not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match.
+fields match. Each added named binding (`jira` tracker, `gitlab` source host)
+also has a single-seam swap cell resolved through the production configured-
+connector resolver and swapped through the same snapshot builder with no
+pipeline change; no live parity is claimed for these low-risk ports.
+
+### Governed ticket-to-PR loop
+
+`backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
+loop against a run created by the tracker event intake path. A tracker
+`webhook` trigger opts in through `config_json.ticket_to_pr` naming the
+repository, base branch and the tracker and source-host connector instances;
+`backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves those
+connectors through `ConnectorHub` (credentials decrypted once for the delivery
+and discarded), selects the named composition-root adapter for each bound
+connector type (`linear`/`jira` for tracker, `github`/`gitlab` for source host)
+and honours the run's mint snapshot binding, refusing a configured connector
+whose type conflicts with the bound slot. The control-plane policy decision point authors the
+`farna-control-ticket-to-pr-writes` bundle and, before any external write,
+records and enforces an allowing decision for `source_host.branch.create`,
+`source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
+missing matching rule raises `PolicyWriteRefusedError` before any branch, pull
+request or tracker write executes. The pending delivery claim is committed in
+its own transaction before the external writes and holds a write lease
+that is refreshed while the run is active, so a concurrent trigger records a
+pending deduplicated outcome instead of executing a second write. The claimed
+repository and base branch are stored on the delivery so a resume uses the
+original base branch. Before each external write the
+loop records a durable per-step intent on the delivery row (branch, pull request
+or ticket link), and each completed step is recorded in its own transaction, so
+a partial failure keeps a visible pending claim that refuses a duplicate write.
+For the GitHub binding, creating the branch seeds an initial empty commit above
+the base commit (the `source_host.branch.create` write action covers the branch
+and that initial commit) so the branch differs from its base before the pull
+request is opened.
+An explicit policy gate resumes a pending delivery only after re-verifying the
+recorded policy decisions: each recorded decision id must exist in the
+organisation with an allowing outcome that covers all three write actions, and
+the supplied gate is evaluated freshly for the resuming run, so a deny, a
+missing record or a fabricated decision id refuses the resume before any write.
+When a write succeeded externally but its completion marker was not persisted,
+the resumed run reads the existing branch ref, the open pull request for the
+branch and base, or the existing tracker linkage comment before creating
+anything, reconciling the step instead of duplicating it; if a lookup fails the
+delivery stays pending and no duplicate write is attempted. On success the loop
+records ticket
+linkage and pull-request evidence as per-field provenance records (observed
+provider fields, a derived branch name with a named method, unavailable fields
+with a reason) in the append-only evidence store under the run producer's
+`ticket_to_pr_` keys and in one `ticket_to_pr_deliveries` row (migration 0393,
+RLS enabled and forced, with the composite `(organisation_id, created_at)`
+index). The delivery's unique
+`(organisation, ticket_ref, repository)` key makes the loop idempotent: a
+repeated trigger for a completed ticket returns the existing delivery and
+records a `deduplicated` outcome without a second branch, pull-request or
+linkage write. A trigger on a pending delivery without a resuming explicit gate
+records a `pending` outcome (`deduplicated` true) without a write, while a
+trigger with an explicit gate resumes the remaining steps under the verified
+policy gate and lease. The end-to-end proof run drives the real tracker-intake route and
+background delivery, real Postgres, the real composition-root adapters and the
+real policy decision and enforcement points with in-process provider HTTP wire
+fixtures; it does not claim live provider parity.
 
 ### Conformance CI cell matrix
 
@@ -1414,18 +1529,48 @@ captured-wire fixture, and it reuses the reference capability set, governance
 events, provenance table, fault battery and edge battery. The alternate binding
 is validated by the versioned conformance kit before use, and each node is
 resolved through its selected binding's capability probe and binding decision;
-the contract-reference bindings do not invoke a live adapter. The generated
-block in `docs/ci-cell-matrix.md` records both cells with their binding
-assignment, the unchanged pipeline definition digest, the governance-envelope
-digest computed from the selected bindings' governance envelopes and whether the
-definition matches the base cell. The execution proof rejects a swap cell whose
-pipeline definition or governance-envelope digest does not match the base cell
-or its assigned bindings, whose binding swap moves no binding or a non-swapped
-port, whose pipeline node outcomes do not match the executed definition and
-bindings, or whose cell is missing. The proof covers a reference-derived
-alternate contract-reference fixture and does not claim an independently
-implemented alternate adapter. The pairwise, live parity and negative-control
-cell executions remain separate deliveries.
+the contract-reference bindings do not invoke a live adapter. Each cell's
+canonical governance envelope preserves every used port's canonical envelope
+exactly, keyed by port in closed-port order, with no sorting, deduplication,
+field merging or omission; the cell composition wrapper carries the schema
+`farna.cell-governance-envelope/1.0` while each used port's envelope keeps the
+canonical `farna.governance-envelope/1.0` schema. The generated block in `docs/ci-cell-matrix.md`
+records both cells with their binding assignment, the unchanged pipeline
+definition digest, the cell governance-envelope digest and the canonical
+governance-envelope diff between the base cell and each single-seam-swap cell
+(empty when identical), and whether the definition matches the base cell. The
+execution proof rejects a swap cell whose pipeline definition, canonical
+governance-envelope diff or governance-envelope digest does not match the base
+cell or its assigned bindings (reporting the path-qualified diff diagnostics),
+whose binding swap moves no binding or a non-swapped port, whose pipeline node
+outcomes do not match the executed definition and bindings, or whose cell is
+missing. The proof covers a reference-derived alternate contract-reference
+fixture and does not claim an independently implemented alternate adapter. The
+pairwise, live parity and negative-control cell executions remain separate
+deliveries.
+
+### Repository probe for named stack tuples
+
+`backend/src/farna/core/repository_probe/` probes a repository for a named stack
+tuple declared in the pinned version manifest. The Beta proof tuple
+`python-uv-pytest` inspects only fixed root-level configuration files
+(`pyproject.toml`, `uv.lock`, `pytest.ini`, `ruff.toml`, `.ruff.toml`) and
+either passes with the toolchain, test and lint commands discovered from
+observed repository facts or declines with a named reason (`unknown_stack`,
+`stack_not_supported`, `repository_unrecognised`, `toolchain_not_uv`,
+`test_tooling_not_pytest`, `lint_tooling_not_found`, `pyproject_invalid`,
+`repository_not_found`, `repository_path_not_allowed`). Each discovered command
+carries a derived provenance record naming the probe method and observed
+evidence records; a command is never labelled observed or estimated, and a
+missing tool is a decline rather than an empty command. No generic fallback
+probe exists, so a repository outside the named tuple is declined rather than
+claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
+`pipeline.create`) exposes the probe to the first-run wizard, which shows the
+named decline reason and stops without creating a run; an optional
+`FARNA_CONTROL_REPOSITORY_PROBE_ROOT` confines probed paths to a configured
+root. An architecture copy check
+(`backend/tests/architecture/test_repository_probe_copy.py`) rejects arbitrary
+repository support wording in buyer-facing copy and templates.
 
 ### Detection-only hooks and projected rules
 
@@ -1443,6 +1588,23 @@ architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`
 fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
+
+### Workspace rules surface
+
+The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+`/workspace-rules`) renders the read-only compiled rule artefact and links its
+repository source. `GET /api/v1/workspace-rules` returns the state from
+`organisations.workspace_rules_json` (migration `0400_workspace_rules`),
+evaluates the four named drift states through the rules-projection port and
+labels projected rule files as reported detection-only data. Only GET routes
+exist for the surface, so an edit attempt to the compiled artefact answers 405,
+and the ORM raises when a whole-value update changes a recorded compiled
+artefact field. The run binding
+snapshot records the compiled artefact digest in the `rules_projection` slot at
+mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
+the immutable snapshot rows only. The copy/architecture check
+(`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
+prevention claim is attached to projected rules or hook outputs.
 
 ### Boundary exceptions
 
@@ -1462,6 +1624,69 @@ consumer set. New boundary rules should first be added as import-linter
 contracts. Add a focused architecture test only when the rule is genuinely
 outside import-linter's contract vocabulary, and document the reason beside the
 test.
+
+## Policy decision and enforcement boundary
+
+The Beta reference stack splits policy decisions from enforcement. The policy
+decision point (`backend/src/farna/core/policy_decision/`) lives in the control
+plane and owns policy authoring, policy decisions and their evidence; it records
+each decision with the policy bundle identity, version and canonical digest in
+`policy_decisions`. The read-only contract both sides share lives in
+`backend/src/farna/core/policy_bundle/`. The thin policy enforcement point
+(`backend/src/farna/core/policy_enforcement/`) is the runtime/runner-side
+component: it consumes a read-only or baked policy bundle, imports only the
+read-only bundle view, and applies a control-plane outcome only when it is bound
+to that exact bundle version and digest and agrees with the bundle's rule effect
+(denying an unmatched action); it performs no policy authoring and owns no
+policy decision store. Architecture tests in
+`backend/tests/architecture/test_policy_decision_boundary.py` enforce that
+boundary. The run-mint path (`create_run`) records the control-plane decision
+through the policy decision point and pins the read-only baked control-plane
+policy bundle in the run binding snapshot's `policy_decision` and
+`policy_enforcement` slots (identity, version, canonical digest and a read-only
+baked artefact marker). The Bundled Runner dispatch path verifies the snapshot
+pin against the baked bundle and the recorded outcome before any job starts, so
+changing the baked bundle later leaves the historical snapshot and decision rows
+unchanged and fails dispatch closed on the pin mismatch. The runner provisions
+the baked bundle into the job workspace as a read-only artefact (mode `0444` in
+a `0555` directory), refuses runner-managed writes targeting the protected path,
+and re-verifies the read-only mode and digest before and after the job command:
+a modification or replacement that lands in the workspace is recorded as a
+`policy.violation.recorded` audit event through the existing background audit
+mechanism and fails the node closed. This guard is an in-container artefact
+control, not host-compromise protection. The legacy E2B route wiring,
+runner-image bundle bake and the packaging enforcement sidecar ship with
+follow-on FLOOR requirements.
+
+## Rules projection port
+
+The rules-projection port (`backend/src/farna/ports/rules_projection.py`) is a
+closed capability contract with `rules.compile`, `rules.digest.pin`,
+`rules.drift.detect` and `rules.project`. The Beta binding
+`python-workspace-rules` (`backend/src/farna/adapters/rules_projection/`) is
+assembled only by the composition root and supports the `python-uv-pytest`
+stack tuple; any other stack tuple fails closed with a named error, and the
+TypeScript stack projection is deferred to v1 with its own fixture and
+single-seam swap cell. The binding compiles bootstrapper-style
+`.farna/resources` rule and guidance sources into a read-only compiled rule
+artefact, pins its canonical digest, reports the four named drift states (in
+sync, source changed, compiled stale, source missing) and projects the compiled
+documents into workspace files. Synthetic reference conformance fixtures replay
+the Python-stack compile, pin, drift and project operations through the versioned
+conformance kit; the binding is recorded in the pinned version manifest with its
+capability proof. Known credential value formats and sensitive-key assignments in rule source
+(path, content or parsed frontmatter) or in a compiled artefact (content or
+metadata) fail closed with a named error naming only the offending path, so
+they are never projected. Encoded credential forms (escaped slashes, markdown
+punctuation escapes, repeated unicode or backslash escapes, percent-encoding
+and HTML entities) are normalised before matching, and plain-letter values
+under plural sensitive keys (including comment-separated block values and
+flow-collection entries) are refused unless they are placeholders, benign
+collections/identifiers, null/boolean markers or prose. Compiled rule targets are confined to
+`AGENTS.md`, `.farna-rules/` and `.farna-guidance/`. Projected rule files are reported, detection-only data
+recorded with reported provenance and the canonical detection-only label; they
+are never prevention and projection leaves the out-of-process sandbox floor
+properties unchanged.
 
 ## Testing Strategy
 

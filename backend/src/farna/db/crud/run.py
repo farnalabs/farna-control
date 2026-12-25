@@ -97,6 +97,18 @@ ERROR_CODE_CAPACITY_TIMEOUT = "capacity_timeout"
 # failures. The stale-run sweep exempts runs carrying these markers.
 CAPACITY_MARKERS = frozenset({ERROR_CODE_ORG_CAPACITY_LIMITED, ERROR_CODE_PIPELINE_CAPACITY})
 
+
+def _canonicalize_error_for_write(code: str, detail: str | None) -> tuple[str | None, str | None]:
+    """Lazy bridge to the shared write-time taxonomy canonicaliser.
+
+    Imported inside the call (not at module load) because ``farna.core.pipeline_engine``
+    imports the audit logger, which imports this CRUD module.
+    """
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_for_write
+
+    return canonicalize_error_for_write(code, detail)
+
+
 # FAR-967 F1: marker embedded in the error_detail of a run blocked by a
 # snapshot policy-gate pin fingerprint mismatch. The override seam
 # (``recovery.guardrail_override``) matches this literal to refuse remediating
@@ -2067,7 +2079,7 @@ def _stamp_guardrail_blocked_run(run: Run, guardrail_block_message: str) -> None
     never retried, and has no HITL gate to resume.
     """
     run.status = "check_failed"
-    run.error_code = "check_blocked"
+    run.error_code = "check.blocked"
     run.error_detail = guardrail_block_message
     run.completed_at = datetime.now(UTC)
 
@@ -2558,6 +2570,13 @@ async def create_run(
         admission_deferred=admission_deferred,
     )
     await _insert_created_run(session, run, pipeline_id=pipeline_id, rate_limit_key=opts.rate_limit_key)
+    # FLOOR-01: every run mint converges here, so the control-plane policy
+    # decision point records the run's dispatch decision in the same
+    # transaction. The runner dispatch path enforces that decision against the
+    # read-only baked bundle before a job starts.
+    from farna.core.policy_decision.control_plane import record_run_dispatch_policy_decision
+
+    await record_run_dispatch_policy_decision(session, organisation_id=org_id, run_id=run_id)
     capture_record(
         session,
         run_id=run_id,
@@ -4376,6 +4395,15 @@ async def update_run_status(
     _reject_unknown_options(options, _RUN_STATUS_UPDATE_OPTION_DEFAULTS, "update_run_status")
     resolved_options: dict[str, Any] = {name: options.get(name, default) for name, default in _RUN_STATUS_UPDATE_OPTION_DEFAULTS.items()}
     update = _RunStatusUpdate(**resolved_options)
+    # FAR-3057 write boundary: every taxonomy failure code is stored as its
+    # canonical dotted code (a raw exception class name resolves through the
+    # shared fallback and is retained in error_detail). Status-named terminal
+    # markers without a dotted taxonomy entry (budget_exceeded, cost/spend
+    # ceiling reasons, dual_write_failed) pass through unchanged, and the
+    # capacity markers are scheduling state consumed verbatim by the
+    # reconciliation predicates.
+    if update.error_code is not None and update.error_code not in CAPACITY_MARKERS:
+        update.error_code, update.error_detail = _canonicalize_error_for_write(update.error_code, update.error_detail)
     if status not in RUN_STATUS_WHITELIST:
         raise ValueError(f"invalid run status: {status!r}")
     if update.refund_claim_count and update.claim_token is None:
@@ -4694,6 +4722,9 @@ async def transition_run(
     ``None`` never clears a prior marker — callers use the ``clear_error_code``
     path of :func:`update_run_status` for that).
 
+    A provided failure code is canonicalised through the shared write-time
+    mapping before the UPDATE (capacity markers pass through).
+
     Returns ``True`` when exactly one row was transitioned (``RETURNING id``
     yielded a row), ``False`` when the guards rejected the write (superseded /
     wrong source state / cancellation requested / row missing).
@@ -4715,6 +4746,8 @@ async def transition_run(
     """
     if target_status not in RUN_STATUS_WHITELIST:
         raise ValueError(f"invalid run status: {target_status!r}")
+    if error_code is not None and error_code not in CAPACITY_MARKERS:
+        error_code, error_detail = _canonicalize_error_for_write(error_code, error_detail)
     if allowed_from is None:
         allowed_from = allowed_from_for_target(target_status)
     result = await session.execute(
@@ -4892,6 +4925,30 @@ async def count_active_runs_for_pipeline(
         include_pending=include_pending,
         exclude_run_id=exclude_run_id,
     )
+
+
+async def count_active_runs_by_pipeline(
+    session: AsyncSession,
+    pipeline_ids: Iterable[uuid.UUID],
+) -> dict[uuid.UUID, int]:
+    ids = sorted(set(pipeline_ids))
+    if not ids:
+        return {}
+    stmt = (
+        select(Run.pipeline_id, func.count())
+        .select_from(Run)
+        .where(
+            Run.pipeline_id.in_(ids),
+            Run.status.in_(sorted(PIPELINE_CAPACITY_STATUSES)),
+            Run.cancellation_requested.is_(False),
+        )
+        .group_by(Run.pipeline_id)
+    )
+    result = await session.execute(stmt)
+    counts: dict[uuid.UUID, int] = {}
+    for pipeline_id, count in result.all():
+        counts[pipeline_id] = int(count)
+    return counts
 
 
 async def count_active_runs_for_org(
@@ -5757,6 +5814,8 @@ async def cancel_run(
     error_code: str = "cancelled",
 ) -> uuid.UUID | None:
     """Atomically cancel a run that is still in pending/running status."""
+    if error_code not in CAPACITY_MARKERS:
+        error_code = _canonicalize_error_for_write(error_code, None)[0] or error_code
     result = await session.execute(
         text("""
             UPDATE runs

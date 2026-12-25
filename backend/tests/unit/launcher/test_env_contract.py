@@ -122,6 +122,46 @@ def _pattern(template: str) -> str:
     return template.replace("{names}", _NAME_CLASS)
 
 
+def _c_wide_string_array(source: str, array_name: str) -> list[str]:
+    """Extract the wide-string literal names from a C static array initializer."""
+    match = re.search(
+        rf"static const wchar_t \*const {re.escape(array_name)}\[\] = \{{(?P<body>.*?)\}};",
+        source,
+        re.DOTALL,
+    )
+    assert match is not None, f"{array_name} array not found"
+    return re.findall(r'L"([A-Za-z0-9_]+)"', match.group("body"))
+
+
+#: FAR-3537: the explicit operator-safe ``FARNA_CONTROL_*`` settings the Windows
+#: launcher forwards from the launching process. Deliberately an explicit list,
+#: never a prefix scan: secrets and the config.env-owned default stay out of the
+#: clean child environment.
+_EXPECTED_OPERATOR_ENV_ALLOWLIST: tuple[str, ...] = (
+    "FARNA_CONTROL_LOG_LEVEL",
+    "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+    "FARNA_CONTROL_ENV",
+    "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO",
+    "FARNA_CONTROL_WS_TOKEN_TTL_SECONDS",
+    "FARNA_CONTROL_ACCESS_TOKEN_MINUTES",
+    "FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS",
+    "FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED",
+    "FARNA_CONTROL_AUTH_MAX_ATTEMPTS",
+    "FARNA_CONTROL_AUTH_WINDOW_SECONDS",
+    "FARNA_CONTROL_TELEMETRY_ENABLED",
+    "FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
+    "FARNA_CONTROL_OTEL_SERVICE_NAME",
+)
+
+
 #: A service script is any file that WRITES or READS an environment variable the
 #: shipped app resolves. Each entry is deliberately explicit: adding a new
 #: producer is a review gate in itself.
@@ -377,19 +417,90 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     launcher = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
     written = _matched_names(launcher, _pattern(C_APPEND_ENV_WRITE), relative_path="scripts/windows/modulo-launcher.c")
 
-    # Exactly the four service-contract appends (bin dir, install root for the
-    # bundled MXC executor, and the SPA pair): the inherited-env allowlist
-    # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
-    # PATH/PYTHONPATH/PYTHONHOME. The browser first-run setup flag is
-    # deliberately absent: it is composed into config.env by config_source, not
-    # forced into the child environment, so an operator's value can win
-    # (FAR-3085 review).
+    # Exactly the four fixed service-contract appends (bin dir, install root
+    # for the bundled MXC executor, and the SPA pair): the inherited-env
+    # allowlist (L"SYSTEMROOT" and friends) is not a write, and the name class
+    # excludes PATH/PYTHONPATH/PYTHONHOME. The operator_env_allowlist
+    # pass-through (FAR-3537) is optional inherited input, not a fixed append,
+    # and is pinned by test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env.
+    # The browser first-run setup flag is deliberately absent: it is composed
+    # into config.env by config_source, not forced into the child environment,
+    # so an operator's value can win (FAR-3085 review).
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         env_contract.INSTALL_ROOT_ENV,
         env_contract.SERVE_SPA_ENV,
         env_contract.FRONTEND_DIST_ENV,
     }, written
+
+
+def test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env() -> None:
+    """FAR-3537: operator-safe FARNA_CONTROL_* settings pass through, others do not.
+
+    The launcher builds the child from a fixed allowlist, so an operator's
+    FARNA_CONTROL_SLOW_CALLBACK_WARN_MS (or log/timeout knob) set in the
+    launching process was silently dropped. It forwards an explicit,
+    operator-safe list instead: never arbitrary inherited env and never
+    secrets, keeping the clean child environment intentional.
+    """
+    launcher_script = next(script for script in _SERVICE_SCRIPTS if script.relative_path.endswith("launcher.c"))
+    launcher = launcher_script.path.read_text(encoding="utf-8")
+    operator_names = _c_wide_string_array(launcher, "operator_env_allowlist")
+    inherited_names = _c_wide_string_array(launcher, "inherited_allowlist")
+
+    assert tuple(operator_names) == _EXPECTED_OPERATOR_ENV_ALLOWLIST
+    assert len(operator_names) == len(set(operator_names))
+
+    # Required operator knobs, including the reported FAR-3535 setting.
+    for name in (
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+        "FARNA_CONTROL_LOG_LEVEL",
+        "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+    ):
+        assert name in operator_names
+
+    # Secret/credential and default-owned names stay out of the clean child env.
+    for forbidden in (
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
+        "FARNA_CONTROL_ADMIN_PASSWORD",
+        "FARNA_CONTROL_USERS",
+        "FARNA_CONTROL_SYSTEM_DATABASE_URL",
+        "FARNA_CONTROL_E2B_API_KEY",
+        "FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN",
+        "FARNA_CONTROL_LICENSE_KEY",
+        "FARNA_CONTROL_EVIDENCE_SIGNING_KEY",
+    ):
+        assert forbidden not in operator_names
+        assert forbidden not in inherited_names
+
+    # Wired: the allowlist loops through append_inherited_env as optional
+    # inherited values (absent/empty is skipped; never required).
+    assert "append_inherited_env(block, ENVIRONMENT_BLOCK_LEN, &used, operator_env_allowlist[index], FALSE)" in launcher
+    assert "for (index = 0; index < sizeof(operator_env_allowlist) / sizeof(operator_env_allowlist[0]); index++)" in launcher
+
+    # The parent environment is never copied wholesale: no GetEnvironmentStrings
+    # and CreateProcessW receives the constructed block, not NULL.
+    assert "GetEnvironmentStrings" not in launcher
+    assert "CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP, environment," in launcher
+
+    # Model the child environment the extracted allowlists build: the operator
+    # setting reaches the child; a secret, a non-allowlisted variable and a
+    # launcher-hostile interpreter/certificate variable are dropped.
+    parent_env = {
+        "SYSTEMROOT": r"C:\Windows",
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS": "250",
+        "FARNA_CONTROL_LOG_LEVEL": "DEBUG",
+        "FARNA_CONTROL_ADMIN_PASSWORD": "not-forwarded",
+        "SOME_OPERATOR_VAR": "not-allowlisted",
+        "OPENSSL_CONF": "hostile.cnf",
+    }
+    child_env = {name: parent_env[name] for name in (*inherited_names, *operator_names) if parent_env.get(name)}
+
+    assert child_env["SYSTEMROOT"] == r"C:\Windows"
+    assert child_env["FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"] == "250"
+    assert child_env["FARNA_CONTROL_LOG_LEVEL"] == "DEBUG"
+    for dropped in ("FARNA_CONTROL_ADMIN_PASSWORD", "SOME_OPERATOR_VAR", "OPENSSL_CONF"):
+        assert dropped not in child_env
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +612,9 @@ _STRIPPED_TEXT_MUST_KEEP: tuple[tuple[str, tuple[str, ...]], ...] = (
             'L"FARNA_CONTROL_INSTALL_ROOT"',
             'L"FARNA_CONTROL_SERVE_SPA"',
             'L"FARNA_CONTROL_FRONTEND_DIST"',
+            'L"FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"',
+            'L"FARNA_CONTROL_LOG_LEVEL"',
+            "operator_env_allowlist[index]",
         ),
     ),
     (

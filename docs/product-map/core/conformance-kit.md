@@ -22,10 +22,13 @@ status: covered
 
 The versioned conformance kit runs one component list against every adapter under
 test, real or fault-injecting fake: capability probe, canonical governance-envelope
-diff, per-field provenance table, fault battery, edge battery, wire fixtures
-(the kit's captured-wire component; the tracker and source-host bindings supply
-explicitly synthetic reference wire fixtures with provenance, not recorded live
-captures), redaction and credential checks and negative controls. The execution-environment projection derives its
+diff (field-exact comparison of schema, event identifiers, names, types and causal
+identifiers, policy decisions, audit events, provenance labels, identifiers, causal
+order and redaction markers against the port contract-reference envelope; only
+supplied event-name order is normalized at envelope build time), per-field provenance table, fault battery, edge battery, wire fixtures
+(the kit's captured-wire component; the tracker, source-host and
+rules-projection bindings supply explicitly synthetic reference wire fixtures
+with provenance, not recorded live captures), redaction and credential checks and negative controls. The execution-environment projection derives its
 manifest, observed capabilities, governance envelope, provenance records, real
 binding-refusal fault outcomes, probe/binding edge outcomes and live wire replays
 from the real `RuntimeProviderAdapter` and its provider; the fault-injecting fake
@@ -78,7 +81,7 @@ claim capability support before a recorded passing proof. Infra-only surface wit
 
 ## Known Gaps
 
-- Concrete reference-stack adapters for the remaining ports are registered by the binding tickets that follow. The execution-environment, tracker (`linear`, with synthetic reference wire fixtures) and source-host (`github`, with synthetic reference wire fixtures) adapters are registered; the low-risk tracker and source-host bindings use synthetic reference fixtures, not recorded live captures, and claim no live parity.
+- Concrete reference-stack adapters for the remaining ports are registered by the binding tickets that follow. The execution-environment, tracker (`linear`, with synthetic reference wire fixtures), source-host (`github`, with synthetic reference wire fixtures) and rules-projection (`python-workspace-rules`, with synthetic reference wire fixtures) adapters are registered; the low-risk tracker, source-host and rules-projection bindings use synthetic reference fixtures, not recorded live captures, and claim no live parity.
 
 ## QA History
 

@@ -18,8 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
-from farna.api.routes import health as health_mod
-from farna.api.routes.health import (
+from farna.core import health as health_mod
+from farna.core.health import (
     _LOOP_LAG_DEGRADED_MS,
     CheckResult,
     DbHygieneReading,
@@ -41,6 +41,8 @@ from farna.api.routes.health import (
     _live_worker_hostnames,
     _per_check_timeout,
     _read_cron_heartbeat_freshness,
+    _redis_uptime_seconds,
+    _redis_within_restart_grace,
     evaluate_readiness,
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
@@ -58,6 +60,13 @@ def _make_settings() -> Settings:
         admin_password="test",
         redis_url="redis://localhost:6379/0",
     )
+
+
+@pytest.fixture(autouse=True)
+def _api_contract_warm_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3492: readiness is gated on a background OpenAPI build; these route
+    tests exercise the check aggregation, not that unrelated one-time build."""
+    monkeypatch.setattr("farna.api.routes.health._api_contract_warm_ready", lambda _app: True)
 
 
 @pytest.fixture
@@ -79,14 +88,14 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     this autouse fixture defaults it to ``ok`` so they stay isolated from a
     real database, and resets its ADR 043 consecutive-probe counter.
     """
-    from farna.api.routes import health as health_mod
+    from farna.core import health as health_mod
 
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
     health_mod._consecutive_schema_alignment_unreadable_probes = 0
     health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
     schema_alignment_patch = patch(
-        "farna.api.routes.health._check_schema_alignment",
+        "farna.core.health._check_schema_alignment",
         AsyncMock(return_value=_ok_check("schema_alignment")),
     )
     schema_alignment_patch.start()
@@ -179,15 +188,15 @@ class TestReadiness:
 
     def test_healthz_ready_degraded_overall(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_degraded_check("redis not configured"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_degraded_check("redis not configured"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -201,15 +210,15 @@ class TestReadiness:
 
     def test_healthz_ready_unavailable_overall(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_unavailable_check("db down"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_unavailable_check("db down"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -221,15 +230,15 @@ class TestReadiness:
 
     def test_healthz_ready_all_ok(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -242,15 +251,15 @@ class TestReadiness:
 
     def test_healthz_ready_check_keys_present(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -267,15 +276,15 @@ class TestReadiness:
         stale past the 300s tier — wedged system worker) 503s readiness even
         when every other check is ok."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_unavailable_check("dispatcher_reconcile stale 360s")),
             ),
         ):
@@ -291,21 +300,21 @@ class TestReadiness:
         HTTP 200 (overall degraded), never 503, so a routine system-worker
         roll never removes the backend's Service endpoints."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
             patch(
-                "farna.api.routes.health._check_saq_workers",
+                "farna.core.health._check_saq_workers",
                 AsyncMock(return_value=_degraded_check("no live saq workers on queue(s) ['system'] (advisory)")),
             ),
             patch(
-                "farna.api.routes.health._check_system_crons",
+                "farna.core.health._check_system_crons",
                 AsyncMock(return_value=_degraded_check("no fresh fire_due_triggers cron heartbeat (advisory)")),
             ),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -323,15 +332,15 @@ class TestReadiness:
         advisory. A SINGLE missed tick never reaches this tier (see
         ``tests/unit/api/routes/test_health.py``)."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_degraded_check("dispatcher_reconcile stale 120s")),
             ),
         ):
@@ -346,19 +355,19 @@ class TestReadiness:
         reported in the body but never contributes to the readiness aggregate,
         so it cannot flip /healthz/ready to 503 and gate a deploy."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_break_glass",
+                "farna.core.health._check_break_glass",
                 return_value=_degraded_check("break-glass URL configured without a secret"),
             ),
         ):
@@ -373,17 +382,17 @@ class TestHttpTimeout:
     def test_healthz_ready_with_timeout_check(self, client: TestClient) -> None:
         with (
             patch(
-                "farna.api.routes.health._check_database",
+                "farna.core.health._check_database",
                 AsyncMock(return_value=_unavailable_check("timeout after 5s")),
             ),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -440,8 +449,8 @@ class TestPerCheckTimeouts:
     async def test_database_check_times_out(self) -> None:
         settings = _make_settings().model_copy(update={"health_timeout_seconds": 0.2})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_database()
         assert result.status == "unavailable"
@@ -458,8 +467,8 @@ class TestPerCheckTimeouts:
         redis_client = AsyncMock()
         redis_client.ping.side_effect = _hang
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=redis_client),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=redis_client),
         ):
             result = await _check_redis()
         assert result.status == "degraded"
@@ -472,8 +481,8 @@ class TestPerCheckTimeouts:
         health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_checkpointer()
         assert result.status == "degraded"
@@ -499,17 +508,17 @@ class TestPerCheckTimeouts:
         expected = CHECKPOINTER_MIGRATION_VERSION
         result_mock = MagicMock()
         result_mock.first.return_value = (expected,)
-        with patch("farna.api.routes.health.get_settings", return_value=settings):
+        with patch("farna.core.health.get_settings", return_value=settings):
             engine = AsyncMock()
             conn = AsyncMock()
             conn.__aenter__ = AsyncMock(return_value=conn)
             conn.__aexit__ = AsyncMock(return_value=None)
             conn.execute = AsyncMock(return_value=result_mock)
             engine.connect = lambda: conn
-            with patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory:
+            with patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory:
                 result = await _check_checkpointer()
 
-        engine_factory.assert_called_once_with(settings)
+        engine_factory.assert_called_once_with()
         assert result.status == "ok"
         assert result.detail == f"checkpointer schema accessible (migration version {expected} matches image version {expected})"
 
@@ -527,9 +536,9 @@ class TestPerCheckTimeouts:
         health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
-            caplog.at_level(logging.WARNING, logger="farna.api.routes.health"),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
+            caplog.at_level(logging.WARNING, logger="farna.core.health"),
         ):
             result = await _check_checkpointer()
 
@@ -554,8 +563,8 @@ class TestPerCheckTimeouts:
         health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -577,8 +586,8 @@ class TestPerCheckTimeouts:
         health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -604,8 +613,8 @@ class TestPerCheckTimeouts:
         engine.connect = lambda: conn
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_checkpointer()
 
@@ -628,8 +637,8 @@ class TestPerCheckTimeouts:
         engine.connect = lambda: conn
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_checkpointer()
 
@@ -649,7 +658,7 @@ class TestPerCheckTimeouts:
             import json
             from unittest.mock import AsyncMock, MagicMock, patch
 
-            from farna.api.routes import health as health_mod
+            from farna.core import health as health_mod
             from farna.migration_gate.checkpointer import CHECKPOINTER_MIGRATION_VERSION
             from farna.settings import Settings
 
@@ -672,17 +681,17 @@ class TestPerCheckTimeouts:
 
             async def _run():
                 with (
-                    patch("farna.api.routes.health.get_settings", return_value=settings),
-                    patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
-                    patch("farna.api.routes.health._check_database", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_redis", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_dispatcher_reconcile", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_sweep_stats_advisory", AsyncMock(return_value=ok)),
-                    patch("farna.api.routes.health._check_schema_alignment", AsyncMock(return_value=ok)),
+                    patch("farna.core.health.get_settings", return_value=settings),
+                    patch("farna.db.session.get_shared_engine", return_value=engine),
+                    patch("farna.core.health._check_database", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_redis", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_migrations", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_saq_workers", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_system_crons", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_dispatcher_reconcile", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_sweep_stats_advisory", AsyncMock(return_value=ok)),
+                    patch("farna.core.health._check_schema_alignment", AsyncMock(return_value=ok)),
                 ):
                     return await health_mod.evaluate_readiness()
 
@@ -710,12 +719,12 @@ class TestPerCheckTimeouts:
     async def test_migrations_check_times_out(self) -> None:
         settings = _make_settings().model_copy(update={"health_migrations_timeout_seconds": 0.2})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             # ScriptDirectory patched so the probe does not spawn a real
             # (lingering) migration-tree parse in a worker thread — this
             # test is about the DB-hang timeout, not the parse (FAR-1439).
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             script_cls.from_config.return_value.get_heads.return_value = {"0001"}
             result = await _check_migrations()
@@ -727,8 +736,8 @@ class TestPerCheckTimeouts:
     async def test_database_check_ok_reports_latency(self) -> None:
         settings = _make_settings().model_copy(update={"health_timeout_seconds": 1.0})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine") as engine_factory,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine") as engine_factory,
         ):
             engine = AsyncMock()
             conn = AsyncMock()
@@ -792,10 +801,10 @@ class TestCheckMigrationsDivergence:
             detail="clean",
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_FakeMigrationEngine(["0001"])),
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=clean),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeMigrationEngine(["0001"])),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
+            patch("farna.core.health.check_migration_divergence", return_value=clean),
         ):
             script_cls.from_config.return_value.get_heads.return_value = {"0001"}
             result = await _check_migrations()
@@ -812,13 +821,13 @@ class TestCheckMigrationsDivergence:
             detail="diverged",
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=diverged),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
+            patch("farna.core.health.check_migration_divergence", return_value=diverged),
         ):
             script_cls.from_config.return_value.get_heads.return_value = {"0001", "0100"}
             result = await _check_migrations()
@@ -831,11 +840,11 @@ class TestCheckMigrationsDivergence:
     async def test_divergence_check_error_is_fail_open(self) -> None:
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_FakeMigrationEngine(["0001"])),
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeMigrationEngine(["0001"])),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
             patch(
-                "farna.api.routes.health.check_migration_divergence",
+                "farna.core.health.check_migration_divergence",
                 side_effect=RuntimeError("divergence probe exploded"),
             ),
         ):
@@ -896,7 +905,7 @@ class TestFetchLatestDeployRunUrl:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": "https://github.com/o/r/actions/runs/42"}]}))
         factory = AsyncMock(return_value=client)
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             url = await _fetch_latest_deploy_run_url(settings)
 
         assert url == "https://github.com/o/r/actions/runs/42"
@@ -913,8 +922,8 @@ class TestFetchLatestDeployRunUrl:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": "https://github.com/o/r/actions/runs/1"}]}))
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.pinned_async_client", AsyncMock(return_value=client)),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.pinned_async_client", AsyncMock(return_value=client)),
         ):
             url = await _fetch_latest_deploy_run_url()
 
@@ -924,7 +933,7 @@ class TestFetchLatestDeployRunUrl:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": "https://github.com/o/r/actions/runs/7"}]}))
         factory = AsyncMock(return_value=client)
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             first = await _fetch_latest_deploy_run_url(settings)
             second = await _fetch_latest_deploy_run_url(settings)
 
@@ -933,13 +942,13 @@ class TestFetchLatestDeployRunUrl:
         factory.assert_awaited_once()
 
     async def test_expired_cache_refetches(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from farna.api.routes import health as health_mod
+        from farna.core import health as health_mod
 
         settings = self._settings(monkeypatch)
         health_mod._DEPLOY_RUN_URL_CACHE = ("https://stale", time.time() - 301)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": "https://github.com/o/r/actions/runs/9"}]}))
         factory = AsyncMock(return_value=client)
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             url = await _fetch_latest_deploy_run_url(settings)
 
         assert url == "https://github.com/o/r/actions/runs/9"
@@ -949,7 +958,7 @@ class TestFetchLatestDeployRunUrl:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse(raise_exc=RuntimeError("502 Bad Gateway")))
         factory = AsyncMock(return_value=client)
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             first = await _fetch_latest_deploy_run_url(settings)
             second = await _fetch_latest_deploy_run_url(settings)
 
@@ -961,26 +970,26 @@ class TestFetchLatestDeployRunUrl:
     async def test_empty_runs_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": []}))
-        with patch("farna.api.routes.health.pinned_async_client", AsyncMock(return_value=client)):
+        with patch("farna.core.health.pinned_async_client", AsyncMock(return_value=client)):
             assert await _fetch_latest_deploy_run_url(settings) is None
 
     async def test_non_string_html_url_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": 123}]}))
-        with patch("farna.api.routes.health.pinned_async_client", AsyncMock(return_value=client)):
+        with patch("farna.core.health.pinned_async_client", AsyncMock(return_value=client)):
             assert await _fetch_latest_deploy_run_url(settings) is None
 
     async def test_empty_html_url_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         settings = self._settings(monkeypatch)
         client = _FakeGitHubClient(_FakeGitHubResponse({"workflow_runs": [{"html_url": ""}]}))
-        with patch("farna.api.routes.health.pinned_async_client", AsyncMock(return_value=client)):
+        with patch("farna.core.health.pinned_async_client", AsyncMock(return_value=client)):
             assert await _fetch_latest_deploy_run_url(settings) is None
 
     async def test_no_token_skips_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
         monkeypatch.delenv("GITHUB_REVIEWBOT_PAT", raising=False)
         factory = AsyncMock()
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             assert await _fetch_latest_deploy_run_url(_make_settings()) is None
         factory.assert_not_awaited()
 
@@ -988,14 +997,14 @@ class TestFetchLatestDeployRunUrl:
         monkeypatch.setenv("GITHUB_TOKEN", "test-token")
         factory = AsyncMock()
         settings = _make_settings().model_copy(update={"deploy_run_repo": "  "})
-        with patch("farna.api.routes.health.pinned_async_client", factory):
+        with patch("farna.core.health.pinned_async_client", factory):
             assert await _fetch_latest_deploy_run_url(settings) is None
         factory.assert_not_awaited()
 
     async def test_client_construction_failure_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         settings = self._settings(monkeypatch)
         with patch(
-            "farna.api.routes.health.pinned_async_client",
+            "farna.core.health.pinned_async_client",
             AsyncMock(side_effect=RuntimeError("pin failed")),
         ):
             assert await _fetch_latest_deploy_run_url(settings) is None
@@ -1010,15 +1019,15 @@ class TestFetchLatestDeployRunUrl:
             detail="diverged",
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=diverged),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
+            patch("farna.core.health.check_migration_divergence", return_value=diverged),
             patch(
-                "farna.api.routes.health._fetch_latest_deploy_run_url",
+                "farna.core.health._fetch_latest_deploy_run_url",
                 AsyncMock(return_value="https://github.com/o/r/actions/runs/77"),
             ),
         ):
@@ -1038,14 +1047,14 @@ class TestFetchLatestDeployRunUrl:
             detail="diverged",
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
-            patch("farna.api.routes.health.ScriptDirectory") as script_cls,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=diverged),
-            patch("farna.api.routes.health._fetch_latest_deploy_run_url", AsyncMock(return_value=None)),
+            patch("farna.core.health.ScriptDirectory") as script_cls,
+            patch("farna.core.health.check_migration_divergence", return_value=diverged),
+            patch("farna.core.health._fetch_latest_deploy_run_url", AsyncMock(return_value=None)),
         ):
             script_cls.from_config.return_value.get_heads.return_value = {"0001"}
             result = await _check_migrations()
@@ -1053,6 +1062,67 @@ class TestFetchLatestDeployRunUrl:
         assert result.detail is not None
         assert "DIVERGENCE" in result.detail
         assert "latest deploy:" not in result.detail
+
+
+class _FakeInfoRedis:
+    """Fake redis exposing only INFO (server) for the restart-grace helper."""
+
+    def __init__(self, info: Any = None, *, fail: bool = False) -> None:
+        self._info = info
+        self._fail = fail
+
+    async def info(self, _section: str) -> Any:
+        if self._fail:
+            raise RuntimeError("redis down")
+        return self._info
+
+    async def aclose(self) -> None:
+        return None
+
+
+class TestRedisRestartGrace:
+    """FAR-3491: Redis's own uptime gates the store-restart grace window."""
+
+    async def _uptime(self, fake: _FakeInfoRedis) -> float | None:
+        with (
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+        ):
+            return await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_seconds_returned(self) -> None:
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": 7})) == 7.0
+
+    async def test_uptime_returns_none_on_read_failure(self) -> None:
+        assert await self._uptime(_FakeInfoRedis(fail=True)) is None
+
+    async def test_uptime_propagates_cancellation(self) -> None:
+        class _CancellingRedis(_FakeInfoRedis):
+            async def info(self, _section: str) -> Any:
+                raise asyncio.CancelledError
+
+        with (
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=_CancellingRedis()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_returns_none_on_unusable_payload(self) -> None:
+        assert await self._uptime(_FakeInfoRedis("not-a-dict")) is None
+        assert await self._uptime(_FakeInfoRedis({})) is None
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": "nope"})) is None
+
+    async def test_within_grace_true_only_below_the_threshold(self) -> None:
+        with patch("farna.core.health._redis_uptime_seconds", AsyncMock(return_value=5.0)):
+            assert await _redis_within_restart_grace(_make_settings()) is True
+        with patch(
+            "farna.core.health._redis_uptime_seconds",
+            AsyncMock(return_value=float(health_mod._REDIS_RESTART_GRACE_SECONDS)),
+        ):
+            assert await _redis_within_restart_grace(_make_settings()) is False
+        with patch("farna.core.health._redis_uptime_seconds", AsyncMock(return_value=None)):
+            assert await _redis_within_restart_grace(_make_settings()) is False
 
 
 class _FakeStatsRedis:
@@ -1107,27 +1177,29 @@ def reset_stale_probes() -> Generator[None, None, None]:
     that DO want the boot grace re-patch ``_START_TIME`` locally (inner patch
     wins while active).
     """
-    import farna.api.routes.health as health_mod
+    import farna.core.health as health_mod
 
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
     start_time_patch = patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
     start_time_patch.start()
     yield
     start_time_patch.stop()
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
 
 
 class TestConfiguredQueues:
     def test_system_queue_derived_with_prefix(self) -> None:
         settings = _make_settings().model_copy(update={"saq_runs_queue": "staging-runs"})
-        with patch("farna.api.routes.health.get_settings", return_value=settings):
+        with patch("farna.core.health.get_settings", return_value=settings):
             assert health_mod._configured_queues() == ["staging-runs", "staging-system"]
 
     def test_system_queue_falls_back_when_runs_not_in_name(self) -> None:
         settings = _make_settings().model_copy(update={"saq_runs_queue": "pipeline"})
-        with patch("farna.api.routes.health.get_settings", return_value=settings):
+        with patch("farna.core.health.get_settings", return_value=settings):
             assert health_mod._configured_queues() == ["pipeline", "system"]
 
 
@@ -1138,9 +1210,9 @@ class TestLiveWorkerHostnamesMsScores:
         settings = _make_settings()
         fake = _FakeStatsRedis(stats, blobs)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=now_ms / 1000),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=now_ms / 1000),
         ):
             return await _live_worker_hostnames("runs")
 
@@ -1185,9 +1257,9 @@ class TestCheckSaqWorkersPerQueue:
     ) -> CheckResult:
         settings = _make_settings().model_copy(update={"saq_hard_gate": saq_hard_gate})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames") as live,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames") as live,
         ):
 
             async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
@@ -1200,9 +1272,9 @@ class TestCheckSaqWorkersPerQueue:
         """One probe where EVERY queue read fails (undeterminable, ADR 043)."""
         settings = _make_settings().model_copy(update={"saq_hard_gate": saq_hard_gate})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=RuntimeError("redis down")),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", side_effect=RuntimeError("redis down")),
         ):
             return await _check_saq_workers()
 
@@ -1226,7 +1298,7 @@ class TestCheckSaqWorkersPerQueue:
     async def test_missing_system_queue_stays_degraded_never_unavailable(self, reset_stale_probes: None) -> None:
         """FAR-3507: a missing system-queue worker is background-plane liveness
         — degraded (HTTP 200) across any number of probes, never unavailable."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         results = [await self._run({"runs": {"machine-a"}, "system": set()}) for _ in range(5)]
         assert [r.status for r in results] == ["degraded"] * 5
@@ -1246,9 +1318,9 @@ class TestCheckSaqWorkersPerQueue:
         settings = _make_settings()
         results: list[CheckResult] = []
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=_mixed),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", side_effect=_mixed),
         ):
             for _ in range(5):
                 results.append(await _check_saq_workers())
@@ -1259,7 +1331,7 @@ class TestCheckSaqWorkersPerQueue:
     async def test_missing_system_queue_in_boot_grace_reports_ok(self, reset_stale_probes: None) -> None:
         """A missing system queue inside the boot grace reports ok and does not
         advance the gating counter — the advisory branch shares the grace."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
             result = await self._run({"runs": {"machine-a"}, "system": set()})
@@ -1271,7 +1343,7 @@ class TestCheckSaqWorkersPerQueue:
         """The gating queue's probe counter resets when runs is healthy even
         while the system queue stays missing, so the next runs outage starts
         its grace tier from 1/4."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         for _ in range(3):
             await self._run({"runs": set(), "system": {"machine-a"}})
@@ -1298,35 +1370,183 @@ class TestCheckSaqWorkersPerQueue:
         assert [r.status for r in statuses] == ["degraded", "degraded", "degraded", "unavailable"]
         assert "runs" in statuses[-1].detail
 
-    async def test_undeterminable_degrades_then_escalates_after_grace(self, reset_stale_probes: None) -> None:
-        """FAR-1158 (required test — the bounded fail-open / relaxation path):
-        an unreadable store reports degraded (non-gating) but advances the
-        SAME probe counter, escalating to unavailable after the grace tier —
-        a transient blip never gates, a sustained outage does."""
-        first = await self._run_read_error()
-        assert first.status == "degraded"
-        assert "undeterminable" in first.detail
-        statuses = [(await self._run_read_error()).status for _ in range(3)]
-        assert statuses == ["degraded", "degraded", "unavailable"]
+    async def test_undeterminable_degrades_then_escalates_only_after_sustained_outage(self, reset_stale_probes: None) -> None:
+        """FAR-3491: an unreadable store is undeterminable — degraded
+        (non-gating) and never advancing the confirmed-empty probe counter for
+        a brief shared-store blip; it escalates to unavailable only once the
+        store outage has been sustained (ADR 043 bounded fail-open)."""
+        import farna.core.health as health_mod
 
-    async def test_undeterminable_shares_counter_with_confirmed_empty(self, reset_stale_probes: None) -> None:
-        """Confirmed-empty and undeterminable advance ONE counter (ADR 043):
-        one read-error probe + three confirmed-empty probes reach the limit
-        together — the read error must not reset or isolate the tier."""
+        results = [await self._run_read_error() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "undeterminable" in results[-1].detail
+        assert "does not gate API readiness" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+        assert health_mod._undeterminable_store_since is not None
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        sustained = await self._run_read_error()
+        assert sustained.status == "unavailable"
+        assert sustained.detail is not None
+        assert "sustained shared-store outage" in sustained.detail
+
+    async def test_a_successful_read_resets_the_undeterminable_store_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491: a readable store ends the undeterminable outage, so a
+        later blip starts its sustained window from zero."""
+        import farna.core.health as health_mod
+
+        await self._run_read_error()
+        assert health_mod._undeterminable_store_since is not None
+        live = await self._run({"runs": {"machine-a"}, "system": {"machine-a"}})
+        assert live.status == "ok"
+        assert health_mod._undeterminable_store_since is None
+
+    async def test_undeterminable_does_not_touch_the_confirmed_empty_counter(self, reset_stale_probes: None) -> None:
+        """FAR-3491: confirmed-empty still gates after its grace tier, and a
+        read-error probe neither advances nor resets that counter — the
+        confirmed-empty evidence survives a transient store blip."""
+        import farna.core.health as health_mod
+
+        for _ in range(2):
+            assert (await self._run({"runs": set(), "system": set()})).status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        error = await self._run_read_error()
+        assert error.status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        third = await self._run({"runs": set(), "system": set()})
+        assert third.status == "degraded"
+        assert "(3/4 probes)" in third.detail
+        fourth = await self._run({"runs": set(), "system": set()})
+        assert fourth.status == "unavailable"
+
+    async def test_confirmed_empty_inside_redis_restart_grace_degrades_without_gating(self, reset_stale_probes: None) -> None:
+        """FAR-3491: right after a Redis restart the volatile worker heartbeat
+        keys may not have re-registered yet — a confirmed-empty read inside the
+        store-restart grace is degraded and never advances the gating counter."""
+        import farna.core.health as health_mod
+
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=RuntimeError("redis down")),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.core.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
-            mixed_error = await _check_saq_workers()
-        assert mixed_error.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "unavailable"
+            results = [await _check_fleet_saq_workers() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "Redis restarted" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_reports_ok_without_counter(self, reset_stale_probes: None) -> None:
+        """An undeterminable read inside the boot grace is ok and never
+        advances the gating counter, matching the confirmed-empty boot grace."""
+        import farna.core.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: an undeterminable read inside the boot grace is
+        not part of a sustained-outage window, so it clears any stale timer and
+        the first post-grace failure starts a fresh window."""
+        import farna.core.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._undeterminable_store_since is None
+        post_grace = await self._run_read_error()
+        assert post_grace.status == "degraded"
+
+    async def test_hard_gate_false_undeterminable_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: SAQ_HARD_GATE=false is alert-only, so it resets
+        the sustained-outage timer; re-enabling the hard gate starts a fresh
+        window instead of escalating from the stale start."""
+        import farna.core.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        relaxed = await self._run_read_error(saq_hard_gate=False)
+        assert relaxed.status == "ok"
+        assert relaxed.detail is not None
+        assert "SAQ_HARD_GATE=false" in relaxed.detail
+        assert health_mod._undeterminable_store_since is None
+        gated = await self._run_read_error(saq_hard_gate=True)
+        assert gated.status == "degraded"
+
+    async def test_redis_restart_grace_resets_a_partial_confirmed_empty_streak(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: a partial confirmed-empty streak from before a
+        Redis restart must not escalate the first probe after the restart
+        grace ends."""
+        import farna.core.health as health_mod
+
+        settings = _make_settings()
+        grace = AsyncMock(return_value=False)
+        with (
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.core.health._redis_within_restart_grace", grace),
+        ):
+            pre_restart = [await _check_fleet_saq_workers() for _ in range(3)]
+            assert [r.status for r in pre_restart] == ["degraded", "degraded", "degraded"]
+            assert health_mod._consecutive_stale_probes == 3
+            grace.return_value = True
+            during_grace = await _check_fleet_saq_workers()
+            assert during_grace.status == "degraded"
+            assert during_grace.detail is not None
+            assert "Redis restarted" in during_grace.detail
+            assert health_mod._consecutive_stale_probes == 0
+            grace.return_value = False
+            post_grace = await _check_fleet_saq_workers()
+        assert post_grace.status == "degraded"
+        assert post_grace.detail is not None
+        assert "(1/4 probes)" in post_grace.detail
+        assert health_mod._consecutive_stale_probes == 1
+
+    async def test_confirmed_empty_inside_redis_restart_grace_hard_gate_false_is_alert_only(self, reset_stale_probes: None) -> None:
+        """SAQ_HARD_GATE=false keeps its alert-only relaxation inside the
+        Redis store-restart grace (ok + warning, never a 503)."""
+        import farna.core.health as health_mod
+
+        settings = _make_settings().model_copy(update={"saq_hard_gate": False})
+        with (
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.core.health._redis_within_restart_grace", AsyncMock(return_value=True)),
+        ):
+            result = await _check_fleet_saq_workers()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "SAQ_HARD_GATE=false" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_confirmed_empty_outside_redis_restart_grace_still_escalates(self, reset_stale_probes: None) -> None:
+        """The store-restart grace is bounded: once Redis has been up past the
+        grace window an empty read is the normal confirmed-empty gate."""
+        import farna.core.health as health_mod
+
+        settings = _make_settings()
+        with (
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.core.health._redis_within_restart_grace", AsyncMock(return_value=False)),
+        ):
+            results = [await _check_fleet_saq_workers() for _ in range(4)]
+        assert [r.status for r in results] == ["degraded", "degraded", "degraded", "unavailable"]
+        assert results[-1].detail is not None
+        assert "no live saq workers" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_confirmed_empty_beats_sibling_read_failure(self, reset_stale_probes: None) -> None:
         """Aggregation precedence (ADR 043): a confirmed-empty queue forces
@@ -1341,9 +1561,9 @@ class TestCheckSaqWorkersPerQueue:
 
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=_mixed),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", side_effect=_mixed),
         ):
             result = await _check_saq_workers()
         assert result.status == "degraded"
@@ -1354,7 +1574,7 @@ class TestCheckSaqWorkersPerQueue:
         """Both fleet gates get boot grace (ADR 043): inside the 120s window a
         dead deployment reports ok AND the probe counter does not advance —
         the first post-grace probe is 1/4, not 5/4."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
             result = await self._run({"runs": set(), "system": set()})
@@ -1382,34 +1602,43 @@ class TestCheckSaqWorkersPerQueue:
 
     async def test_configured_queues_failure_is_undeterminable(self, reset_stale_probes: None) -> None:
         """Resolving the queue list can itself fail (bad config): readiness
-        must not crash — the failed read is classified undeterminable
-        (ADR 043 bounded fail-open), degrades on the first probe via the
-        shared counter, and names the ``<queue-config>`` sentinel."""
+        must not crash — the failed read is classified undeterminable, names
+        the ``<queue-config>`` sentinel, and still escalates after the probe
+        grace (even inside a Redis restart grace) because it is not a
+        transient Redis read failure."""
+        import farna.core.health as health_mod
+
         settings = _make_settings()
+        statuses: list[str] = []
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health._configured_queues",
+                "farna.core.health._configured_queues",
                 side_effect=RuntimeError("queue config exploded"),
             ),
+            patch("farna.core.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
+            for _ in range(3):
+                statuses.append((await _check_saq_workers()).status)
             result = await _check_saq_workers()
-        assert result.status == "degraded"
+        assert statuses == ["degraded", "degraded", "degraded"]
+        assert result.status == "unavailable"
         assert "undeterminable" in result.detail
         assert "<queue-config>" in result.detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_cancelled_queue_read_propagates(self, reset_stale_probes: None) -> None:
         """Cancellation is never swallowed (ADR 043): an in-flight queue read
         cancelled during shutdown must propagate, NOT be counted as a failed
         probe that would gate readiness."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs"])),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs"])),
             patch(
-                "farna.api.routes.health._live_worker_hostnames",
+                "farna.core.health._live_worker_hostnames",
                 side_effect=asyncio.CancelledError(),
             ),
             pytest.raises(asyncio.CancelledError),
@@ -1433,10 +1662,10 @@ class TestCheckSaqWorkersEndToEnd:
         settings = _make_settings().model_copy(update={"saq_hard_gate": True})
         fake = _PerQueueFakeStatsRedis(stats, blobs)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=self.NOW_MS / 1000),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=self.NOW_MS / 1000),
         ):
             return await _check_saq_workers()
 
@@ -1507,9 +1736,9 @@ class TestCheckFleetSaqWorkers:
     async def _run(self, live_by_queue: dict[str, set[str]], *, saq_hard_gate: bool = True) -> CheckResult:
         settings = _make_settings().model_copy(update={"saq_hard_gate": saq_hard_gate})
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames") as live,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames") as live,
         ):
 
             async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
@@ -1551,10 +1780,10 @@ class TestCheckFleetSaqWorkers:
         staying open forever."""
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
             patch(
-                "farna.api.routes.health._live_worker_hostnames",
+                "farna.core.health._live_worker_hostnames",
                 side_effect=RuntimeError("redis down"),
             ),
         ):
@@ -1578,9 +1807,9 @@ class TestCheckSaqWorkersProcessGroup:
     ) -> CheckResult:
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames") as live,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames") as live,
             patch.dict("os.environ", env, clear=False),
         ):
 
@@ -1613,9 +1842,9 @@ class TestCheckSaqWorkersProcessGroup:
     async def test_fleet_outage_unavailable_on_any_process_group(self, reset_stale_probes: None) -> None:
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", return_value=set()),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.core.health._live_worker_hostnames", return_value=set()),
             patch.dict("os.environ", {"FLY_MACHINE_ID": "app-1", "FLY_PROCESS_GROUP": "app"}, clear=False),
         ):
             statuses = [(await _check_saq_workers()).status for _ in range(4)]
@@ -1666,9 +1895,9 @@ class TestCheckFleetSystemCrons:
         settings = _make_settings().model_copy(update={"saq_hard_gate": saq_hard_gate})
         fake = _FakeHeartbeatRedis(heartbeats)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=self.NOW if now is None else now),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=self.NOW if now is None else now),
         ):
             return await _check_fleet_system_crons()
 
@@ -1693,7 +1922,7 @@ class TestCheckFleetSystemCrons:
         """Both fleet gates get boot grace (ADR 043): right after process
         start an absent fleet heartbeat reports ok, and the counter does not
         advance."""
-        import farna.api.routes.health as health_mod
+        import farna.core.health as health_mod
 
         with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
             result = await self._run({})
@@ -1721,8 +1950,8 @@ class TestCheckFleetSystemCrons:
                 return None
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_BrokenRedis()),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=_BrokenRedis()),
         ):
             results = [await _check_fleet_system_crons() for _ in range(4)]
         assert [r.status for r in results] == ["degraded"] * 4
@@ -1750,9 +1979,9 @@ class TestCheckSystemCronsProcessGroup:
         fake = _FakeHeartbeatRedis(heartbeats)
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=self.NOW),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=self.NOW),
             patch.dict("os.environ", {"FLY_MACHINE_ID": "app-1", "FLY_PROCESS_GROUP": "app"}, clear=False),
         ):
             result = await _check_system_crons()
@@ -1766,9 +1995,9 @@ class TestCheckSystemCronsProcessGroup:
         fake = _FakeHeartbeatRedis(heartbeats)
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=self.NOW),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=self.NOW),
             patch.dict("os.environ", {"FLY_MACHINE_ID": "machine-a", "FLY_PROCESS_GROUP": "worker"}, clear=False),
         ):
             result = await _check_system_crons()
@@ -1778,9 +2007,9 @@ class TestCheckSystemCronsProcessGroup:
         fake = _FakeHeartbeatRedis({})
         settings = _make_settings()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health.time.time", return_value=self.NOW),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.time.time", return_value=self.NOW),
             patch.dict("os.environ", {"FLY_MACHINE_ID": "machine-a", "FLY_PROCESS_GROUP": "worker"}, clear=False),
         ):
             statuses = [(await _check_system_crons()).status for _ in range(4)]
@@ -1821,13 +2050,13 @@ class TestMigrationsDivergence:
         script = MagicMock()
         script.get_heads.return_value = ["0001"]
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001", "0000"]),
             ),
-            patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
-            patch("farna.api.routes.health.check_migration_divergence", return_value=divergent),
+            patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
+            patch("farna.core.health.check_migration_divergence", return_value=divergent),
         ):
             result = await _check_migrations()
         assert result.status == "degraded"
@@ -1839,14 +2068,14 @@ class TestMigrationsDivergence:
         script = MagicMock()
         script.get_heads.return_value = ["0001"]
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
-            patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
-            patch("farna.api.routes.health.check_migration_divergence", side_effect=RuntimeError("boom")),
-            patch("farna.api.routes.health._log") as log,
+            patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
+            patch("farna.core.health.check_migration_divergence", side_effect=RuntimeError("boom")),
+            patch("farna.core.health._log") as log,
         ):
             result = await _check_migrations()
         # FAR-925: a crashed guard returns degraded, not ok — the check
@@ -1882,14 +2111,14 @@ class TestEventLoopStallGuard:
         script = MagicMock()
         script.get_heads.side_effect = _recorded_get_heads
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
             patch(
-                "farna.api.routes.health.check_migration_divergence",
+                "farna.core.health.check_migration_divergence",
                 return_value=DivergenceCheckResult(
                     diverged=False,
                     db_revisions={"0001"},
@@ -1916,13 +2145,13 @@ class TestEventLoopStallGuard:
             detail="clean",
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
-            patch("farna.api.routes.health.check_migration_divergence", return_value=clean),
+            patch("farna.core.health.check_migration_divergence", return_value=clean),
         ):
             first = await _check_migrations()
             second = await _check_migrations()
@@ -1933,19 +2162,19 @@ class TestEventLoopStallGuard:
     def test_readiness_reports_advisory_event_loop_lag_check_when_healthy(self, client: TestClient) -> None:
         """A stall-free probe surfaces an ok ``event_loop_lag`` check."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
         ):
@@ -1962,19 +2191,19 @@ class TestEventLoopStallGuard:
         failure mode — must surface on the advisory ``event_loop_lag`` check
         and must NOT gate readiness."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", new=_stalling_redis_check),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", new=_stalling_redis_check),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
         ):
@@ -1995,19 +2224,19 @@ class TestEventLoopStallGuard:
         severity gate's trigger, so it has to survive the payload — while the
         endpoint stays HTTP 200 (advisory; still never gates readiness)."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", new=_long_stalling_redis_check),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", new=_long_stalling_redis_check),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
         ):
@@ -2027,22 +2256,22 @@ class TestEventLoopStallGuard:
         WINDOW of the worst oversleep (so it can read the stack samples that
         cover exactly the freeze), and a stall-free probe never consults it."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
-            patch("farna.api.routes.health.report_event_loop_stall_attribution") as report,
+            patch("farna.core.health.report_event_loop_stall_attribution") as report,
         ):
             healthy = client.get("/healthz/ready")
             report.assert_not_called()
@@ -2050,22 +2279,22 @@ class TestEventLoopStallGuard:
         assert healthy.status_code == 200
 
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", new=_stalling_redis_check),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", new=_stalling_redis_check),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
-            patch("farna.api.routes.health.report_event_loop_stall_attribution") as report,
+            patch("farna.core.health.report_event_loop_stall_attribution") as report,
         ):
             stalled = client.get("/healthz/ready")
 
@@ -2103,21 +2332,21 @@ class TestEventLoopStallGuard:
         answers 200, and the stall warning still fires WITHOUT an
         attribution (the pre-FAR-1771 line) instead of erroring the probe.
         """
-        report_patch = patch("farna.api.routes.health.report_event_loop_stall_attribution", side_effect=report_result) if isinstance(report_result, Exception) else patch("farna.api.routes.health.report_event_loop_stall_attribution", return_value=report_result)
+        report_patch = patch("farna.core.health.report_event_loop_stall_attribution", side_effect=report_result) if isinstance(report_result, Exception) else patch("farna.core.health.report_event_loop_stall_attribution", return_value=report_result)
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", new=_stalling_redis_check),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", new=_stalling_redis_check),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health._check_decision_record_reconcile",
+                "farna.core.health._check_decision_record_reconcile",
                 AsyncMock(return_value=_ok_check("decision_record_reconcile")),
             ),
             report_patch,
@@ -2149,11 +2378,11 @@ class TestEventLoopStallGuard:
         yields an empty head set is retried on the next probe rather than
         pinned in the process-wide cache for the process's lifetime.
         """
-        from farna.api.routes import health as health_mod
+        from farna.core import health as health_mod
 
         script = MagicMock()
         script.get_heads.return_value = set()
-        with patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script):
+        with patch("farna.core.health.ScriptDirectory.from_config", return_value=script):
             first = health_mod._load_repo_heads(_make_settings())
             second = health_mod._load_repo_heads(_make_settings())
         assert first == set()
@@ -2210,7 +2439,7 @@ class TestDbProbesOffEventLoop:
             await asyncio.sleep(0)
             loop_ticked.set()
 
-        def _slow_engine_factory(_settings: Settings) -> _FakeMigrationEngine:
+        def _slow_engine_factory() -> _FakeMigrationEngine:
             recorded.append(threading.get_ident())
             # Blocks until the loop ticks; if the factory ran on the loop
             # thread this would time out because the ticker could not run.
@@ -2220,8 +2449,8 @@ class TestDbProbesOffEventLoop:
         settings = _make_settings().model_copy(update={"health_timeout_seconds": 5.0})
         ticker = asyncio.create_task(_ticker())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", side_effect=_slow_engine_factory),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", side_effect=_slow_engine_factory),
         ):
             result = await _check_database()
         await ticker
@@ -2241,11 +2470,11 @@ class TestDbProbesOffEventLoop:
         recorded: list[int] = []
         settings = _make_settings()
         patches: list[Any] = [
-            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.core.health.get_settings", return_value=settings),
         ]
 
         def _record_and_return(engine_obj: object) -> Any:
-            def _factory(_settings: Settings) -> object:
+            def _factory() -> object:
                 recorded.append(threading.get_ident())
                 return engine_obj
 
@@ -2277,21 +2506,21 @@ class TestDbProbesOffEventLoop:
                 orphaned_revisions=set(),
                 detail="clean",
             )
-            patches.append(patch("farna.api.routes.health._load_repo_heads", return_value={"0001"}))
-            patches.append(patch("farna.api.routes.health.check_migration_divergence", return_value=clean))
+            patches.append(patch("farna.core.health._load_repo_heads", return_value={"0001"}))
+            patches.append(patch("farna.core.health.check_migration_divergence", return_value=clean))
             check = _check_migrations
         else:
             engine = MagicMock()
-            patches.append(patch("farna.api.routes.health.get_version", return_value="0.4.10"))
-            patches.append(patch("farna.api.routes.health._image_head_revision", return_value="0001"))
+            patches.append(patch("farna.core.health.get_version", return_value="0.4.10"))
+            patches.append(patch("farna.core.health._image_head_revision", return_value="0001"))
             patches.append(
                 patch(
-                    "farna.api.routes.health._read_runtime_release_identity",
+                    "farna.core.health._read_runtime_release_identity",
                     AsyncMock(return_value=("0.4.10", "schema_release")),
                 )
             )
             check = _check_schema_alignment
-        patches.append(patch("farna.api.routes.health.get_or_create_engine", side_effect=_record_and_return(engine)))
+        patches.append(patch("farna.db.session.get_shared_engine", side_effect=_record_and_return(engine)))
 
         with ExitStack() as stack:
             for active_patch in patches:
@@ -2303,7 +2532,7 @@ class TestDbProbesOffEventLoop:
         assert recorded[0] != loop_thread, f"{probe} acquired the engine on the event-loop thread"
 
     def test_concurrent_heads_parses_are_single_flight(self) -> None:
-        from farna.api.routes import health as health_mod
+        from farna.core import health as health_mod
 
         health_mod._REPO_HEADS_CACHE = None
         entered = threading.Event()
@@ -2325,7 +2554,7 @@ class TestDbProbesOffEventLoop:
         try:
             with (
                 patch.object(health_mod, "_REPO_HEADS_LOCK", tracking),
-                patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
+                patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
             ):
                 first.start()
                 assert entered.wait(5.0)
@@ -2346,7 +2575,7 @@ class TestDbProbesOffEventLoop:
         assert results == [{"0001"}, {"0001"}]
 
     def test_heads_parse_lock_is_shared_with_migration_guard(self) -> None:
-        from farna.api.routes import health as health_mod
+        from farna.core import health as health_mod
         from farna.db import migration_guard
 
         assert health_mod._REPO_HEADS_LOCK is migration_guard.MIGRATION_TREE_PARSE_LOCK
@@ -2606,8 +2835,8 @@ class TestDbHygieneCheck:
         settings = _make_settings().model_copy(update=settings_updates)
         engine = _FakeHygieneEngine(row)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             return await _check_db_hygiene(), engine
 
@@ -2647,21 +2876,21 @@ class TestDbHygieneCheck:
         settings = _make_settings()
         engine = _FakeHygieneEngine(_HYGIENE_HEALTHY_ROW)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_db_hygiene()
-        engine_factory.assert_called_once_with(settings)
+        engine_factory.assert_called_once_with()
         assert result.status == "ok"
 
     async def test_timeout_reports_degraded_never_unavailable(self) -> None:
         settings_updates = {"health_db_hygiene_timeout_seconds": 0.2}
         with (
             patch(
-                "farna.api.routes.health.get_settings",
+                "farna.core.health.get_settings",
                 return_value=_make_settings().model_copy(update=settings_updates),
             ),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_db_hygiene()
         assert result.status == "degraded"
@@ -2678,8 +2907,8 @@ class TestDbHygieneCheck:
 
     async def test_probe_failure_reports_degraded_never_unavailable(self) -> None:
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_ExplodingHygieneEngine()),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.db.session.get_shared_engine", return_value=_ExplodingHygieneEngine()),
         ):
             result = await _check_db_hygiene()
         assert result.status == "degraded"
@@ -2769,18 +2998,18 @@ class TestDbHygieneAggregation:
 
     def test_degraded_hygiene_keeps_http_200_and_overall_degraded(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
             patch(
-                "farna.api.routes.health._check_db_hygiene",
+                "farna.core.health._check_db_hygiene",
                 AsyncMock(return_value=_degraded_check('DEAD-TUPLE BLOAT: worst table "runs"')),
             ),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -2795,15 +3024,15 @@ class TestDbHygieneAggregation:
 
     def test_healthy_hygiene_keeps_overall_ok(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -2817,18 +3046,18 @@ class TestDbHygieneAggregation:
         """Even the worst hygiene outcome leaves the 503 to the real gates:
         with hygiene degraded AND every other gate ok, the endpoint is 200."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
             patch(
-                "farna.api.routes.health._check_db_hygiene",
+                "farna.core.health._check_db_hygiene",
                 AsyncMock(return_value=CheckResult(status="degraded", detail="DEAD-TUPLE BLOAT: runs")),
             ),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
         ):
@@ -2861,19 +3090,19 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
         readiness email), while the body still shows db_hygiene as non-ok and
         names the real condition — hygiene was not measured."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             # The REAL _check_db_hygiene runs here, against an engine whose
             # connect() never returns — the production event-loop-stall shape.
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             resp = client.get("/healthz/ready")
         # The gate that fired the false emails: aggregate must stay ok, and
@@ -2895,18 +3124,18 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
         aggregate exactly as before FAR-1510 — the fix excludes only a probe
         that never produced a reading."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.api.routes.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeHygieneEngine(_HYGIENE_INCIDENT_ROW),
             ),
         ):
@@ -2926,17 +3155,17 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
         """The shared implementation (also what the health_readiness_alert
         cron emails from) must not degrade on a db_hygiene timeout alone."""
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await evaluate_readiness()
         assert result.status == "ok"
@@ -2960,17 +3189,17 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
         """
         # (a) the probe raises
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_ExplodingHygieneEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_ExplodingHygieneEngine()),
         ):
             raised = await evaluate_readiness()
         assert raised.status == "ok"
@@ -2982,17 +3211,17 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
 
         # (b) the query returns no row — same except branch, same verdict
         with (
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
-            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.core.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
             patch(
-                "farna.api.routes.health._check_dispatcher_reconcile",
+                "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=_FakeHygieneEngine(None)),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeHygieneEngine(None)),
         ):
             empty = await evaluate_readiness()
         assert empty.status == "ok"
@@ -3092,12 +3321,12 @@ class TestHealthRedisDeadlines:
     async def test_evaluate_readiness_shares_one_redis_client_per_evaluation(self) -> None:
         fake = _RecordingRedis()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake) as from_url,
-            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
-            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
-            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
-            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake) as from_url,
+            patch("farna.core.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.core.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.core.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.core.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
         ):
             result = await evaluate_readiness()
         assert from_url.call_count == 1
@@ -3112,9 +3341,9 @@ class TestHealthRedisDeadlines:
         settings = _make_settings().model_copy(update={"health_redis_timeout_seconds": 0.05})
         fake = _HangingRedis()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health._configured_queues", return_value=["runs", "system"]),
         ):
             async with asyncio.timeout(1.0):
                 redis_result = await _check_redis()
@@ -3140,9 +3369,9 @@ class TestHealthRedisDeadlines:
         settings = _make_settings()
         fake = _ConcurrentProbeRedis()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=settings),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
-            patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
+            patch("farna.core.health.get_settings", return_value=settings),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health._configured_queues", return_value=["runs", "system"]),
         ):
             async with asyncio.timeout(2.0):
                 live, failed = await _collect_fleet_queues(settings)
