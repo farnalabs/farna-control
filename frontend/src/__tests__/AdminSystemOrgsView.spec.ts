@@ -87,9 +87,24 @@ const MEMBERS_RESPONSE = {
       is_active: true,
     },
   ],
-  total: 2,
+  total: 4,
   page: 1,
   page_size: 20,
+}
+
+const VIEW_PAGE_SIZE = 10
+
+interface OrgsPageResponse {
+  data: {
+    items: OrgFixture[]
+    total: number
+    page: number
+    page_size: number
+  }
+}
+
+function orgsPage(items: OrgFixture[], total = items.length, page = 1): OrgsPageResponse {
+  return { data: { items, total, page, page_size: VIEW_PAGE_SIZE } }
 }
 
 function cloneOrgs(): OrgFixture[] {
@@ -145,7 +160,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
     if (url === '/api/v1/admin/orgs') {
-      return Promise.resolve({ data: cloneOrgs() })
+      return Promise.resolve(orgsPage(cloneOrgs()))
     }
     if (url === '/api/v1/admin/orgs/{org_id}/members' && options?.params?.path?.org_id) {
       return Promise.resolve({ data: cloneMembers() })
@@ -164,10 +179,10 @@ describe('orgErrorMessage', () => {
 
 describe('AdminSystemOrgsView list', () => {
   it('shows the loading state then the organisation table', async () => {
-    let resolveOrgs: (value: { data: OrgFixture[] }) => void = () => {}
+    let resolveOrgs: (value: OrgsPageResponse) => void = () => {}
     mockGet.mockImplementationOnce(
       () =>
-        new Promise<{ data: OrgFixture[] }>((resolve) => {
+        new Promise<OrgsPageResponse>((resolve) => {
           resolveOrgs = resolve
         }),
     )
@@ -176,7 +191,7 @@ describe('AdminSystemOrgsView list', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="admin-system-orgs-loading"]').exists()).toBe(true)
 
-    resolveOrgs({ data: cloneOrgs() })
+    resolveOrgs(orgsPage(cloneOrgs()))
     await settle()
 
     expect(wrapper.find('[data-testid="admin-system-orgs-loading"]').exists()).toBe(false)
@@ -185,6 +200,9 @@ describe('AdminSystemOrgsView list', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').text()).toContain('acme')
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').text()).toContain('team')
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-2"]').text()).toContain('Beta')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 1, page_size: VIEW_PAGE_SIZE } },
+    })
   })
 
   it('shows the error state and retries the list fetch', async () => {
@@ -206,7 +224,7 @@ describe('AdminSystemOrgsView list', () => {
   })
 
   it('shows the empty state when there are no organisations', async () => {
-    mockGet.mockResolvedValueOnce({ data: [] })
+    mockGet.mockResolvedValueOnce(orgsPage([]))
 
     const wrapper = mountView()
     await settle()
@@ -216,7 +234,7 @@ describe('AdminSystemOrgsView list', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-table"]').exists()).toBe(false)
   })
 
-  it('paginates the organisation table', async () => {
+  it('paginates the organisation table against the server', async () => {
     const manyOrgs: OrgFixture[] = Array.from({ length: 11 }, (_, index) => ({
       id: `org-${index + 1}`,
       name: `Org ${index + 1}`,
@@ -226,7 +244,12 @@ describe('AdminSystemOrgsView list', () => {
       created_at: '2026-01-01T00:00:00Z',
       member_count: index,
     }))
-    mockGet.mockResolvedValueOnce({ data: manyOrgs })
+    mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url !== '/api/v1/admin/orgs') return Promise.reject(new Error(`unexpected GET ${url}`))
+      const requestedPage = options?.params?.query?.page ?? 1
+      const start = (requestedPage - 1) * VIEW_PAGE_SIZE
+      return Promise.resolve(orgsPage(manyOrgs.slice(start, start + VIEW_PAGE_SIZE), manyOrgs.length, requestedPage))
+    })
 
     const wrapper = mountView()
     await settle()
@@ -235,13 +258,17 @@ describe('AdminSystemOrgsView list', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-11"]').exists()).toBe(false)
 
     await wrapper.find('[data-testid="admin-system-orgs-next"]').trigger('click')
-    await nextTick()
+    await settle()
 
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 2, page_size: VIEW_PAGE_SIZE } },
+    })
     expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').text()).toContain('Page 2 of 2')
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-11"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(false)
 
     await wrapper.find('[data-testid="admin-system-orgs-prev"]').trigger('click')
-    await nextTick()
+    await settle()
 
     expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').text()).toContain('Page 1 of 2')
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
@@ -257,15 +284,25 @@ describe('AdminSystemOrgsView list', () => {
       created_at: '2026-01-01T00:00:00Z',
       member_count: index,
     }))
-    mockGet.mockResolvedValueOnce({ data: manyOrgs })
-    mockDelete.mockResolvedValueOnce({})
+    let currentOrgs = manyOrgs
+    mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url !== '/api/v1/admin/orgs') return Promise.reject(new Error(`unexpected GET ${url}`))
+      const requestedPage = options?.params?.query?.page ?? 1
+      const start = (requestedPage - 1) * VIEW_PAGE_SIZE
+      return Promise.resolve(
+        orgsPage(currentOrgs.slice(start, start + VIEW_PAGE_SIZE), currentOrgs.length, requestedPage),
+      )
+    })
+    mockDelete.mockImplementationOnce(() => {
+      currentOrgs = manyOrgs.slice(0, 10)
+      return Promise.resolve({})
+    })
 
     const wrapper = mountView()
     await settle()
     await wrapper.find('[data-testid="admin-system-orgs-next"]').trigger('click')
-    await nextTick()
+    await settle()
 
-    mockGet.mockResolvedValueOnce({ data: manyOrgs.slice(0, 10) })
     await wrapper.find('[data-testid="admin-system-orgs-delete-org-11"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="admin-system-orgs-delete-slug-input"]').setValue('org-11')
@@ -641,7 +678,7 @@ describe('AdminSystemOrgsView delete', () => {
     await wrapper.find('[data-testid="admin-system-orgs-members-org-1"]').trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(true)
-    mockGet.mockResolvedValueOnce({ data: cloneOrgs().slice(1) })
+    mockGet.mockResolvedValueOnce(orgsPage(cloneOrgs().slice(1)))
 
     await wrapper.find('[data-testid="admin-system-orgs-delete-org-1"]').trigger('click')
     await nextTick()
@@ -681,7 +718,7 @@ describe('AdminSystemOrgsView members panel', () => {
 
   it('shows the members empty state and members load error retry', async () => {
     mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       if (url === '/api/v1/admin/orgs/{org_id}/members' && options?.params?.path?.org_id) {
         return Promise.resolve({ data: { items: [], total: 0, page: 1, page_size: 20 } })
       }
@@ -692,7 +729,7 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-empty"]').exists()).toBe(true)
 
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       return Promise.resolve({ error: { detail: 'members down' } })
     })
     await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
@@ -703,7 +740,7 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(error.text()).toContain('members down')
 
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       return Promise.resolve({ data: cloneMembers() })
     })
     await error.find('[data-testid="error-alert-retry"]').trigger('click')
@@ -762,6 +799,87 @@ describe('AdminSystemOrgsView members panel', () => {
     )
   })
 
+  it('rolls back a failed role change while a concurrent change on another member succeeds', async () => {
+    let resolveFirst: (value: { error: { detail: string } }) => void = () => {}
+    let resolveSecond: (value: { data: object }) => void = () => {}
+    mockPut
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ error: { detail: string } }>((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ data: object }>((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]').setValue('viewer')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').setValue('operator')
+    await nextTick()
+
+    resolveSecond({ data: { ...MEMBERS_RESPONSE.items[1], role: 'operator' } })
+    await settle()
+    resolveFirst({
+      error: { detail: 'Cannot remove the last admin. Promote another user to admin first.' },
+    })
+    await settle()
+
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').element as HTMLSelectElement).value).toBe(
+      'operator',
+    )
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]').element as HTMLSelectElement).value).toBe(
+      'admin',
+    )
+    const error = wrapper.find('[data-testid="admin-system-orgs-members-action-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('last admin')
+  })
+
+  it('completes a member removal while another member mutation is in flight', async () => {
+    let resolveDelete: (value: object) => void = () => {}
+    let resolvePut: (value: { data: object }) => void = () => {}
+    mockDelete.mockImplementationOnce(
+      () =>
+        new Promise<object>((resolve) => {
+          resolveDelete = resolve
+        }),
+    )
+    mockPut.mockImplementationOnce(
+      () =>
+        new Promise<{ data: object }>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]').setValue('viewer')
+    await nextTick()
+
+    resolveDelete({})
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member removed')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
+      params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
+    })
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 1, page_size: VIEW_PAGE_SIZE } },
+    })
+
+    resolvePut({ data: { ...MEMBERS_RESPONSE.items[0], role: 'viewer' } })
+    await settle()
+  })
+
   it('asks for confirmation before removing a member', async () => {
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
@@ -784,7 +902,7 @@ describe('AdminSystemOrgsView members panel', () => {
     const updatedOrgs = cloneOrgs()
     updatedOrgs[0].member_count = 1
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: updatedOrgs })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(updatedOrgs))
       return Promise.resolve({ data: cloneMembers() })
     })
 
@@ -800,7 +918,9 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
       params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
     })
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 1, page_size: VIEW_PAGE_SIZE } },
+    })
     const cells = wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').findAll('td')
     expect(cells[4].text()).toBe('1')
   })
@@ -850,7 +970,9 @@ describe('AdminSystemOrgsView members panel', () => {
     })
     expect(wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('User added')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 1, page_size: VIEW_PAGE_SIZE } },
+    })
   })
 
   it('shows the provision error (e.g. cross-tenant email conflict) in the add-user dialog', async () => {
@@ -916,7 +1038,7 @@ describe('AdminSystemOrgsView members panel', () => {
 
   it('paginates organisation members', async () => {
     mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       const page = options?.params?.query?.page ?? 1
       const item = page === 2 ? MEMBERS_RESPONSE.items[1] : MEMBERS_RESPONSE.items[0]
       return Promise.resolve({ data: { items: [{ ...item }], total: 45, page, page_size: 20 } })
@@ -939,7 +1061,7 @@ describe('AdminSystemOrgsView members panel', () => {
 
   it('steps back a page when the last member on the last page is removed', async () => {
     mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       const page = options?.params?.query?.page ?? 1
       const item = page === 2 ? MEMBERS_RESPONSE.items[1] : MEMBERS_RESPONSE.items[0]
       return Promise.resolve({
@@ -965,7 +1087,7 @@ describe('AdminSystemOrgsView members panel', () => {
     let resolveFirst: (value: { data: typeof MEMBERS_RESPONSE }) => void = () => {}
     let firstCall = true
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       if (firstCall) {
         firstCall = false
         return new Promise<{ data: typeof MEMBERS_RESPONSE }>((resolve) => {
@@ -995,7 +1117,7 @@ describe('AdminSystemOrgsView members panel', () => {
     let resolveFirst: (value: { error: { detail: string } }) => void = () => {}
     let firstCall = true
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       if (firstCall) {
         firstCall = false
         return new Promise<{ error: { detail: string } }>((resolve) => {
@@ -1107,7 +1229,24 @@ describe('AdminSystemOrgsView members panel', () => {
       params: { path: { org_id: 'org-1', account_id: 'acct-3' } },
     })
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member restored')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs', {
+      params: { query: { page: 1, page_size: VIEW_PAGE_SIZE } },
+    })
+  })
+
+  it('reports that membership is restored when the account itself is still inactive', async () => {
+    mockPost.mockResolvedValueOnce({
+      data: { ...MEMBERS_RESPONSE.items[2], is_active: false },
+    })
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').trigger('click')
+    await settle()
+
+    const status = wrapper.find('[data-testid="admin-system-orgs-members-action-status"]')
+    expect(status.text()).toContain('Membership restored')
+    expect(status.text()).toContain('still inactive')
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').exists()).toBe(true)
   })
 
   it('shows the restore error when the restore request fails', async () => {

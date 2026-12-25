@@ -1607,6 +1607,7 @@ export default {
       "status_member_removed": "Member removed from the organization",
       "restore_member": "Restore",
       "status_member_restored": "Member restored to the organization",
+      "status_member_restored_account_inactive": "Membership restored, but the account is still inactive",
       "add_member_dialog_title": "Add User",
       "add_member_dialog_description": "Provision a new user account in this organization.",
       "add_member_submit": "Add user",

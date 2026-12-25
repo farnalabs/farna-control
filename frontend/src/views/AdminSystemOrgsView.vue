@@ -44,7 +44,7 @@
       <DataTable
         class="mt-6"
         :columns="columns"
-        :rows="pagedRows"
+        :rows="rows"
         :row-clickable="false"
         data-testid="admin-system-orgs-table"
       >
@@ -63,8 +63,8 @@
           prev-testid="admin-system-orgs-prev"
           next-testid="admin-system-orgs-next"
           status-testid="admin-system-orgs-page-status"
-          @prev="page -= 1"
-          @next="page += 1"
+          @prev="goToPage(page - 1)"
+          @next="goToPage(page + 1)"
         />
       </div>
     </template>
@@ -101,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
@@ -125,6 +125,7 @@ const { t } = useI18n()
 const PAGE_SIZE = 10
 
 const orgs = ref<OrgListItem[]>([])
+const total = ref(0)
 const loading = ref(false)
 const loadError = ref('')
 const statusMessage = ref('')
@@ -133,6 +134,7 @@ const showCreate = ref(false)
 const selectedOrgId = ref<string | null>(null)
 const renameTarget = ref<OrgListItem | undefined>(undefined)
 const deleteTarget = ref<OrgListItem | undefined>(undefined)
+let loadSequence = 0
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('views.AdminSystemOrgsView.col_name') },
@@ -157,29 +159,43 @@ const rows = computed(() =>
   })),
 )
 
-const pageCount = computed(() => Math.max(1, Math.ceil(orgs.value.length / PAGE_SIZE)))
-const pagedRows = computed(() =>
-  rows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE),
-)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const selectedOrg = computed(() => orgs.value.find((org) => org.id === selectedOrgId.value) ?? null)
 
-watch(orgs, () => {
-  if (page.value > pageCount.value) page.value = pageCount.value
-})
-
 async function loadOrgs(): Promise<void> {
+  const sequence = ++loadSequence
   loading.value = true
   loadError.value = ''
   try {
-    orgs.value = throwOnError(await api.GET('/api/v1/admin/orgs'))
+    const response = throwOnError(
+      await api.GET('/api/v1/admin/orgs', {
+        params: { query: { page: page.value, page_size: PAGE_SIZE } },
+      }),
+    )
+    if (sequence !== loadSequence) return
+    const maxPage = Math.max(1, Math.ceil(response.total / PAGE_SIZE))
+    if (page.value > maxPage) {
+      page.value = maxPage
+      await loadOrgs()
+      return
+    }
+    orgs.value = response.items
+    total.value = response.total
   } catch (err) {
-    loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    if (sequence === loadSequence) {
+      loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    }
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 
 onMounted(loadOrgs)
+
+function goToPage(next: number): void {
+  page.value = next
+  void loadOrgs()
+}
 
 function findOrg(id: string): OrgListItem | undefined {
   return orgs.value.find((org) => org.id === id)

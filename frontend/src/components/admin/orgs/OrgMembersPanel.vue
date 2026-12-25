@@ -85,7 +85,7 @@
                   option-label="label"
                   option-value="value"
                   append-to="body"
-                  :disabled="busyAccountId === member.account_id || !member.is_active"
+                  :disabled="isBusy(member.account_id) || !member.is_active"
                   class="min-w-[8rem]"
                   :data-testid="`admin-system-orgs-member-role-${member.account_id}`"
                   @update:model-value="onRoleChange(member, $event)"
@@ -119,7 +119,7 @@
                   v-else
                   variant="secondary"
                   size="sm"
-                  :loading="busyAccountId === member.account_id"
+                  :loading="isBusy(member.account_id)"
                   :data-testid="`admin-system-orgs-member-restore-${member.account_id}`"
                   @click="restoreMember(member)"
                 >
@@ -136,7 +136,7 @@
                   <Button
                     variant="danger"
                     size="sm"
-                    :loading="busyAccountId === member.account_id"
+                    :loading="isBusy(member.account_id)"
                     :data-testid="`admin-system-orgs-member-remove-confirm-${member.account_id}`"
                     @click="removeMember(member)"
                   >
@@ -145,7 +145,7 @@
                   <Button
                     variant="secondary"
                     size="sm"
-                    :disabled="busyAccountId === member.account_id"
+                    :disabled="isBusy(member.account_id)"
                     :data-testid="`admin-system-orgs-member-remove-cancel-${member.account_id}`"
                     @click="removeConfirmId = null"
                   >
@@ -210,11 +210,45 @@ const loading = ref(false)
 const loadError = ref('')
 const actionError = ref('')
 const actionMessage = ref('')
-const busyAccountId = ref<string | null>(null)
+const busyAccounts = ref<Record<string, boolean>>({})
 const removeConfirmId = ref<string | null>(null)
 const addOpen = ref(false)
 let loadSequence = 0
-let mutationSequence = 0
+let orgEpoch = 0
+let nextMutationToken = 0
+const mutationTokens = new Map<string, number>()
+
+function isBusy(accountId: string): boolean {
+  return Boolean(busyAccounts.value[accountId])
+}
+
+function setBusy(accountId: string, busy: boolean): void {
+  if (busy) {
+    busyAccounts.value = { ...busyAccounts.value, [accountId]: true }
+    return
+  }
+  const next = { ...busyAccounts.value }
+  delete next[accountId]
+  busyAccounts.value = next
+}
+
+function beginMutation(accountId: string): { epoch: number; token: number } {
+  const token = ++nextMutationToken
+  mutationTokens.set(accountId, token)
+  setBusy(accountId, true)
+  return { epoch: orgEpoch, token }
+}
+
+function isCurrentMutation(accountId: string, token: number, epoch: number): boolean {
+  return epoch === orgEpoch && mutationTokens.get(accountId) === token
+}
+
+function endMutation(accountId: string, token: number, epoch: number): void {
+  if (epoch !== orgEpoch) return
+  if (mutationTokens.get(accountId) !== token) return
+  mutationTokens.delete(accountId)
+  setBusy(accountId, false)
+}
 
 const roleOptions = computed(() =>
   ORG_ROLES.map((value) => ({ value, label: t(`views.AdminSystemOrgsView.role_${value}`) })),
@@ -254,8 +288,9 @@ watch(
     actionError.value = ''
     actionMessage.value = ''
     removeConfirmId.value = null
-    busyAccountId.value = null
-    mutationSequence += 1
+    orgEpoch += 1
+    mutationTokens.clear()
+    busyAccounts.value = {}
     void loadMembers()
   },
 )
@@ -271,11 +306,10 @@ function onRoleChange(member: OrgMemberItem, role: unknown): void {
 }
 
 async function updateRole(member: OrgMemberItem, role: string): Promise<void> {
-  const sequence = ++mutationSequence
   const orgId = props.org.id
   const accountId = member.account_id
   const previousRole = member.role
-  busyAccountId.value = accountId
+  const { epoch, token } = beginMutation(accountId)
   actionError.value = ''
   actionMessage.value = ''
   members.value = members.value.map((item) =>
@@ -288,17 +322,17 @@ async function updateRole(member: OrgMemberItem, role: string): Promise<void> {
         body: { role },
       }),
     )
-    if (sequence !== mutationSequence) return
+    if (!isCurrentMutation(accountId, token, epoch)) return
     members.value = members.value.map((item) => (item.account_id === accountId ? updated : item))
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_role_updated')
   } catch (err) {
-    if (sequence !== mutationSequence) return
+    if (!isCurrentMutation(accountId, token, epoch)) return
     members.value = members.value.map((item) =>
       item.account_id === accountId ? { ...item, role: previousRole } : item,
     )
     actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
   } finally {
-    if (sequence === mutationSequence) busyAccountId.value = null
+    endMutation(accountId, token, epoch)
   }
 }
 
@@ -309,10 +343,9 @@ function askRemove(member: OrgMemberItem): void {
 }
 
 async function removeMember(member: OrgMemberItem): Promise<void> {
-  const sequence = ++mutationSequence
   const orgId = props.org.id
   const accountId = member.account_id
-  busyAccountId.value = accountId
+  const { epoch, token } = beginMutation(accountId)
   actionError.value = ''
   actionMessage.value = ''
   try {
@@ -321,7 +354,7 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
         params: { path: { org_id: orgId, account_id: accountId } },
       }),
     )
-    if (sequence !== mutationSequence) return
+    if (!isCurrentMutation(accountId, token, epoch)) return
     removeConfirmId.value = null
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_removed')
     if (members.value.length === 1 && page.value > 1) {
@@ -330,19 +363,18 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
     await loadMembers()
     emit('changed')
   } catch (err) {
-    if (sequence === mutationSequence) {
+    if (isCurrentMutation(accountId, token, epoch)) {
       actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
     }
   } finally {
-    if (sequence === mutationSequence) busyAccountId.value = null
+    endMutation(accountId, token, epoch)
   }
 }
 
 async function restoreMember(member: OrgMemberItem): Promise<void> {
-  const sequence = ++mutationSequence
   const orgId = props.org.id
   const accountId = member.account_id
-  busyAccountId.value = accountId
+  const { epoch, token } = beginMutation(accountId)
   actionError.value = ''
   actionMessage.value = ''
   try {
@@ -351,16 +383,18 @@ async function restoreMember(member: OrgMemberItem): Promise<void> {
         params: { path: { org_id: orgId, account_id: accountId } },
       }),
     )
-    if (sequence !== mutationSequence) return
+    if (!isCurrentMutation(accountId, token, epoch)) return
     members.value = members.value.map((item) => (item.account_id === accountId ? restored : item))
-    actionMessage.value = t('views.AdminSystemOrgsView.status_member_restored')
+    actionMessage.value = restored.is_active
+      ? t('views.AdminSystemOrgsView.status_member_restored')
+      : t('views.AdminSystemOrgsView.status_member_restored_account_inactive')
     emit('changed')
   } catch (err) {
-    if (sequence === mutationSequence) {
+    if (isCurrentMutation(accountId, token, epoch)) {
       actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
     }
   } finally {
-    if (sequence === mutationSequence) busyAccountId.value = null
+    endMutation(accountId, token, epoch)
   }
 }
 
