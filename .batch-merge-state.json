@@ -1,5 +1,225 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-25T09:07:32Z",
+  "attempt": 0,
+  "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
+  "batch_head_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
+  "batch_id": "1798189772-dd15bdd1",
+  "branch": "batch/1798189772-dd15bdd1",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-25T09:09:32Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
+      "number": 4676,
+      "reason": "merge conflict",
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_sha": "0a21e51dda1cc8e566971cb5693cdad11966df48",
+      "number": 4677,
+      "reason": "not green",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_sha": "66fbe17e9b9f4796ce0a21eeedd7cb72300dbffd",
+      "number": 4717,
+      "reason": "not approved",
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "b2c1d63bd0c3114313b70f448d044ca83bec0da9",
+      "number": 4725,
+      "reason": "not approved",
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_sha": "ba4714f031bb0fb7d1b70d37f663776dd54acaef",
+      "number": 4739,
+      "reason": "not approved",
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
+    },
+    {
+      "head_sha": "663d94d876dd089f0b62ac13153bf075bcb78d57",
+      "number": 4760,
+      "reason": "not approved",
+      "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 10,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3515-node-runner-ui",
+      "head_sha": "106f9956f26a149eabddc98ae7c24ad9ff60f1ab",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4604,
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_ref": "dist/far-3518-agent-apis",
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4623,
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_ref": "dist/far-3523-secret-use",
+      "head_sha": "a052f3602b3d8a77917deb76e1467f4781620c03",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4652,
+      "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
+    },
+    {
+      "head_ref": "dist/far-3525-agents-ui-scaffold",
+      "head_sha": "a93af0172be4d40ae3cbbdbc15f9ba118ed50d4e",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4653,
+      "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
+    },
+    {
+      "head_ref": "dist/far-3524-cli-apply-farna",
+      "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4654,
+      "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
+    },
+    {
+      "head_ref": "dist/far-3531-library-integration",
+      "head_sha": "e90599e5d053cdc833b1c59b735a1ef9dac0ff12",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4690,
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_ref": "dist/far-3519-snapshot-pinning",
+      "head_sha": "570d61b9fb1d5cbaddb2c6ed9fb6b975c5852d3e",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4624,
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_ref": "dist/far-3520-capability-validation",
+      "head_sha": "d8a015b953192f3ae634f04beb5002914eddb6cf",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4650,
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_ref": "dist/far-3521-bundle-endpoint-grant",
+      "head_sha": "035adea438b41c22bb57ff8dd55c30191170c9af",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4651,
+      "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
+    },
+    {
+      "head_ref": "dist/far-3522-runner-wrapper",
+      "head_sha": "ece1a3353bda0ca13abaa29510edcca0f2adfa17",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4681,
+      "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-25T09:09:32Z",
   "version": 1
 }
