@@ -33,6 +33,11 @@ perfectly valid JSON with `category: "billing", priority: "low"` and pass a
 `json_schema` check even when a human would flag that combination as wrong. Shape
 checks are necessary but never sufficient.
 
+Built-in `custom_function` operators such as `set_relation` (below) are also
+deterministic and can assert a relationship between two runtime output fields,
+so they provide correctness signal without a model; `human_set` remains the path
+for arbitrary human-authored business rules.
+
 ### `model_judge` is a soft signal, vulnerable to injection
 `model_judge` asks a model to score another model's output. Two problems:
 

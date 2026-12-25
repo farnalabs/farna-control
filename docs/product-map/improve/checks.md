@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/checks.py
   - backend/src/farna/core/check_engine/__init__.py
+  - backend/src/farna/core/check_engine/builtin_operators.py
   - backend/src/farna/core/check_engine/suite_run.py
   - backend/src/farna/core/check_engine/execute_suite_run.py
   - backend/src/farna/core/check_engine/coverage_gap.py
@@ -249,7 +250,8 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 - **`model_judge` is a soft signal, injection-prone by design** – the guarded
   delimiters reduce prompt-injection risk but the trustworthy path for
-  deterministic gating is `human_set` / regex / json_schema.
+  deterministic gating is `human_set` / `regex` / `json_schema` / the built-in
+  `custom_function` operators (such as `set_relation`).
 - **No long-horizon check-run scheduler in this surface** – suite execution is
   triggered/run via the suite machinery, not a standalone cron in the check API.
 
