@@ -485,6 +485,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
     environment_profile_id: uuid.UUID | None = None
+    agent_version_id: uuid.UUID | None = None
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -591,6 +592,9 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError(msg)
         if self.agent_version is not None and self.agent is None:
             msg = "agent_version requires agent"
+            raise ValueError(msg)
+        if self.agent_version_id is not None and self.node_type not in ("sandbox_agent", "agent"):
+            msg = "agent_version_id is only allowed on sandbox_agent and agent nodes"
             raise ValueError(msg)
         return self
 

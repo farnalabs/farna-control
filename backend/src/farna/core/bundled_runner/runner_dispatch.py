@@ -1490,6 +1490,7 @@ class _SandboxEnvSetupRequest:
     input_json: str
     provider: str
     runner_bindings: dict[str, str] | None = None
+    bootstrap_sink: list[Any] | None = None
 
 
 async def _resolve_sandbox_envs_with_script_setup(
@@ -1619,6 +1620,22 @@ async def _resolve_sandbox_envs_with_script_setup(
     if issued is not None:
         sandbox_envs["FARNA_CONTROL_API_KEY"] = issued.secret
         sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = issued.provenance
+    from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV, prepare_agent_bundle_bootstrap
+
+    bootstrap = await prepare_agent_bundle_bootstrap(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_def.get("node_id") or node_def.get("id", ""),
+        attempt_id=attempt_key,
+        agent_version_id=node_def.get("_resolved_agent_version_id"),
+        sandbox_timeout=sandbox_timeout,
+        provider_type=provider,
+    )
+    if request.bootstrap_sink is not None:
+        request.bootstrap_sink.append(bootstrap)
+    if bootstrap is not None:
+        sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
     assert_no_provider_credentials_in_container(environment=sandbox_envs)
 
     return sandbox_envs, script_lease_claimed
@@ -2291,6 +2308,7 @@ async def run_bundled_runner_node(
                 provider_type=route.provider_type,
             )
 
+        bootstrap_sink: list[Any] = []
         sandbox_envs, script_lease_claimed = await _resolve_sandbox_envs_with_script_setup(
             _SandboxEnvSetupRequest(
                 node_def=node_def,
@@ -2307,6 +2325,7 @@ async def run_bundled_runner_node(
                 input_json=input_json,
                 provider=route.provider_type,
                 runner_bindings=resolved_runner_bindings,
+                bootstrap_sink=bootstrap_sink,
             )
         )
 
@@ -2339,6 +2358,16 @@ async def run_bundled_runner_node(
             sandbox_mode=sandbox_mode,
         )
         stream_broker = _run_broker_for(run_id)
+        bootstrap = bootstrap_sink[0] if bootstrap_sink else None
+        if bootstrap is not None:
+            from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
+
+            await run_agent_bundle_bootstrap_fetch(
+                provider,
+                provider_ref,
+                bootstrap,
+                timeout_seconds=min(120.0, float(sandbox_timeout)),
+            )
 
         from farna.core.bundled_runner.policy_bundle_guard import verify_read_only_policy_bundle
 
@@ -2749,4 +2778,17 @@ async def _teardown_and_clear(
                 run_id=run_id,
             ),
             log_event="runner_dispatch.dispatch_marker_clear_failed",
+        )
+    if _attempt_key:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await _teardown_one_resource(
+            revoke_agent_bundle_grants_for_attempt_with_factory(
+                session_factory,
+                org_id=org_id,
+                run_id=run_id,
+                attempt_id=_attempt_key,
+                reason="node_completed",
+            ),
+            log_event="runner_dispatch.agent_bundle_grant_revoke_failed",
         )

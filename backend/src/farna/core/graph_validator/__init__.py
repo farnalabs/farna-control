@@ -54,6 +54,7 @@ from farna.core.model_class_registry import (
 )
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -63,6 +64,21 @@ from farna.db.models.parameter_set import ParameterSet
 from farna.db.models.pipeline import read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
+from farna.db.models.snapshot_agent_pin import (
+    AGENT_VERSION_AGENT_MISMATCH,
+    AGENT_VERSION_HARNESS_UNSUPPORTED,
+    AGENT_VERSION_KIND_MISMATCH,
+    AGENT_VERSION_KIND_NODE_TYPES,
+    AGENT_VERSION_MODEL_CLASS_MISSING,
+    AGENT_VERSION_NOT_FOUND,
+    AGENT_VERSION_NOT_PUBLISHED,
+    AGENT_VERSION_PIN_MISMATCH,
+    AGENT_VERSION_PIN_MISSING,
+    NODE_AGENT_VERSION_INVALID,
+    agent_pin_for_node,
+    agent_version_required_capabilities,
+    parse_agent_pins,
+)
 from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
@@ -570,6 +586,26 @@ def _check_composite_sub_edges(
             )
 
 
+def _check_required_capabilities(
+    subject_label: str,
+    required: list[str],
+    profile: EnvironmentProfile,
+    profile_caps: set[str],
+    result: ValidationResult,
+    *,
+    node_id: str | None = None,
+) -> None:
+    if not required:
+        return
+    missing = [c for c in required if c not in profile_caps]
+    if missing:
+        result.error(
+            "ENV_MISSING_CAPABILITIES",
+            f"{subject_label} requires capabilities {missing} not declared by EnvironmentProfile '{profile.name}'",
+            node_id,
+        )
+
+
 def _check_agent_capabilities(
     agent: Agent,
     profile: EnvironmentProfile,
@@ -579,16 +615,36 @@ def _check_agent_capabilities(
     node_id: str | None = None,
 ) -> None:
     """Flag an agent whose required capabilities are not declared by the profile."""
-    required: list[str] = agent.required_environment_capabilities or []
-    if not required:
-        return
-    missing = [c for c in required if c not in profile_caps]
-    if missing:
-        result.error(
-            "ENV_MISSING_CAPABILITIES",
-            f"Agent '{agent.name}' requires capabilities {missing} not declared by EnvironmentProfile '{profile.name}'",
-            node_id,
-        )
+    required: list[str] = list(agent.required_environment_capabilities or [])
+    _check_required_capabilities(f"Agent '{agent.name}'", required, profile, profile_caps, result, node_id=node_id)
+
+
+def _version_required_capabilities(version: AgentVersion | None, pin_entry: dict[str, Any] | None) -> tuple[str, list[str]]:
+    if pin_entry is not None:
+        caps = [str(cap) for cap in (pin_entry.get("capabilities") or [])]
+        if pin_entry.get("kind") == "harness" and pin_entry.get("harness"):
+            caps.append(f"harness:{pin_entry.get('harness')}")
+        return f"Agent version '{pin_entry.get('agent_version_id')}'", caps
+    if version is None:
+        return "Agent version", []
+    caps = agent_version_required_capabilities(version)
+    if version.kind == "harness" and version.harness:
+        caps.append(f"harness:{version.harness}")
+    return f"Agent version '{version.id}'", caps
+
+
+async def _load_agent_versions_for_validation(
+    session: AsyncSession,
+    org_id: uuid.UUID | None,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, AgentVersion]:
+    if not version_ids:
+        return {}
+    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
+    if org_id is not None:
+        stmt = stmt.where(AgentVersion.organisation_id == org_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
 
 
 #: Node key the save overlay uses to carry the label of the Agent whose
@@ -1850,6 +1906,7 @@ class GraphValidator:
             model_backend_pins=snapshot.model_backend_pins_json,
             environment_profile_id=snapshot.environment_profile_id,
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
+            agent_pins_json=getattr(snapshot, "agent_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
             pipeline_config=read_pipeline_config(snapshot),
@@ -1864,6 +1921,7 @@ class GraphValidator:
         model_backend_pins: list[dict[str, Any]] | None = None,
         environment_profile_id: uuid.UUID | None = None,
         environment_profile_pins_json: dict[str, Any] | None = None,
+        agent_pins_json: dict[str, Any] | None = None,
         pipeline_id: uuid.UUID | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
         guardrail_definitions: list[Any] | None = None,
@@ -1943,12 +2001,20 @@ class GraphValidator:
         self._check_schema_compatibility(graph_json, result)
         await self._check_connector_bindings(connector_bindings or [], session, result, graph_json=graph_json)
         await self._check_model_backends(model_backend_pins or [], session, result)
+        await self._check_agent_version_pins(
+            graph_json,
+            session,
+            result,
+            agent_pins_json=agent_pins_json,
+            org_id=org_id,
+        )
         await self._check_environment_capabilities(
             environment_profile_id,
             graph_json,
             session,
             result,
             environment_profile_pins_json=environment_profile_pins_json,
+            agent_pins_json=agent_pins_json,
             pipeline_id=pipeline_id,
             pipeline_owner_team_id=pipeline_owner_team_id,
             org_id=org_id,
@@ -2070,12 +2136,20 @@ class GraphValidator:
         await self._check_model_backends(snapshot.model_backend_pins_json, session, result)
 
         # Environment capability check.
+        await self._check_agent_version_pins(
+            snapshot.graph_json,
+            session,
+            result,
+            agent_pins_json=getattr(snapshot, "agent_pins_json", None),
+            org_id=getattr(snapshot, "organisation_id", None),
+        )
         await self._check_environment_capabilities(
             snapshot.environment_profile_id,
             snapshot.graph_json,
             session,
             result,
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
+            agent_pins_json=getattr(snapshot, "agent_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
         )
@@ -2152,7 +2226,7 @@ class GraphValidator:
             result,
             kind="node",
             key="nodes",
-            allowed=_GRAPH_NODE_FIELDS | {"environment_profile_id"},
+            allowed=_GRAPH_NODE_FIELDS | {"environment_profile_id", "agent_version_id"},
             code=GRAPH_UNKNOWN_NODE_FIELD,
         )
         GraphValidator._check_unknown_entries(
@@ -3346,6 +3420,130 @@ class GraphValidator:
                     node_id,
                 )
 
+    async def _check_agent_version_pins(
+        self,
+        graph_json: dict[str, Any],
+        session: AsyncSession,
+        result: ValidationResult,
+        *,
+        agent_pins_json: dict[str, Any] | None = None,
+        org_id: uuid.UUID | None = None,
+    ) -> None:
+        """Validate node ``agent_version_id`` pins against exact versions or snapshot pins."""
+        nodes = graph_json.get("nodes", []) if isinstance(graph_json, dict) else []
+        if not isinstance(nodes, list):
+            return
+        declared: list[tuple[dict[str, Any], str, uuid.UUID | None]] = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            raw_version = node.get("agent_version_id")
+            if raw_version is None:
+                continue
+            node_id = _string_or_default(node.get("id"))
+            node_type = str(node.get("node_type") or "")
+            if node_type not in ("sandbox_agent", "agent"):
+                result.error(
+                    NODE_AGENT_VERSION_INVALID,
+                    f"Node '{node_id}' declares agent_version_id, which is only allowed on sandbox_agent and agent nodes",
+                    node_id,
+                )
+                continue
+            version_id = try_parse_uuid(raw_version)
+            if version_id is None:
+                result.error(
+                    NODE_AGENT_VERSION_INVALID,
+                    f"Node '{node_id}' has an invalid agent_version_id value",
+                    node_id,
+                )
+                continue
+            if try_parse_uuid(node.get("id")) is None:
+                result.error(
+                    NODE_AGENT_VERSION_INVALID,
+                    f"Node '{node_id}' must have a UUID id when agent_version_id is pinned",
+                    node_id,
+                )
+                continue
+            declared.append((node, node_id, version_id))
+        if not declared:
+            return
+
+        if agent_pins_json is not None:
+            pins = parse_agent_pins(agent_pins_json)
+            for node, node_id, version_id in declared:
+                entry = agent_pin_for_node(pins, node_id)
+                if entry is None:
+                    result.error(
+                        AGENT_VERSION_PIN_MISSING,
+                        f"Node '{node_id}' pins agent_version_id '{version_id}' but the snapshot has no agent pin for it",
+                        node_id,
+                    )
+                    continue
+                if str(entry.get("agent_version_id")) != str(version_id):
+                    result.error(
+                        AGENT_VERSION_PIN_MISMATCH,
+                        f"Node '{node_id}' agent_version_id '{version_id}' does not match the snapshot pin '{entry.get('agent_version_id')}'",
+                        node_id,
+                    )
+                expected_node_type = AGENT_VERSION_KIND_NODE_TYPES.get(str(entry.get("kind")))
+                if expected_node_type != str(node.get("node_type") or ""):
+                    result.error(
+                        AGENT_VERSION_KIND_MISMATCH,
+                        f"Node '{node_id}' pins agent version kind {entry.get('kind')!r}, incompatible with node type {node.get('node_type')!r}",
+                        node_id,
+                    )
+                raw_agent_id = node.get("agent_id")
+                if raw_agent_id is not None and str(raw_agent_id) != str(entry.get("agent_id")):
+                    result.error(
+                        AGENT_VERSION_AGENT_MISMATCH,
+                        f"Node '{node_id}' agent_id '{raw_agent_id}' does not match the snapshot pin agent '{entry.get('agent_id')}'",
+                        node_id,
+                    )
+            return
+
+        versions_by_id = await _load_agent_versions_for_validation(session, org_id, {version_id for _, _, version_id in declared if version_id is not None})
+        for node, node_id, version_id in declared:
+            version = versions_by_id.get(version_id) if version_id is not None else None
+            if version is None:
+                result.error(
+                    AGENT_VERSION_NOT_FOUND,
+                    f"Node '{node_id}' agent_version_id '{version_id}' does not resolve to an agent version in this organisation",
+                    node_id,
+                )
+                continue
+            if str(version.status) != "published":
+                result.error(
+                    AGENT_VERSION_NOT_PUBLISHED,
+                    f"Node '{node_id}' agent_version_id '{version_id}' is {version.status!r}, not published",
+                    node_id,
+                )
+            if AGENT_VERSION_KIND_NODE_TYPES.get(str(version.kind)) != str(node.get("node_type") or ""):
+                result.error(
+                    AGENT_VERSION_KIND_MISMATCH,
+                    f"Node '{node_id}' agent_version_id '{version_id}' has kind {version.kind!r}, incompatible with node type {node.get('node_type')!r}",
+                    node_id,
+                )
+            raw_agent_id = node.get("agent_id")
+            if raw_agent_id is not None and str(raw_agent_id) != str(version.agent_id):
+                result.error(
+                    AGENT_VERSION_AGENT_MISMATCH,
+                    f"Node '{node_id}' agent_id '{raw_agent_id}' does not match pinned version agent '{version.agent_id}'",
+                    node_id,
+                )
+            if version.kind == "harness":
+                if version.harness is None:
+                    result.error(
+                        AGENT_VERSION_HARNESS_UNSUPPORTED,
+                        f"Node '{node_id}' pins harness version '{version_id}' with no harness target",
+                        node_id,
+                    )
+                if version.model_class is None:
+                    result.error(
+                        AGENT_VERSION_MODEL_CLASS_MISSING,
+                        f"Node '{node_id}' pins harness version '{version_id}' with no model class",
+                        node_id,
+                    )
+
     # ------------------------------------------------------------------
     # Environment capabilities
     # ------------------------------------------------------------------
@@ -3358,6 +3556,7 @@ class GraphValidator:
         result: ValidationResult,
         *,
         environment_profile_pins_json: dict[str, Any] | None = None,
+        agent_pins_json: dict[str, Any] | None = None,
         pipeline_id: uuid.UUID | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
         org_id: uuid.UUID | None = None,
@@ -3377,6 +3576,7 @@ class GraphValidator:
                 graph_json,
                 session,
                 result,
+                agent_pins_json=agent_pins_json,
                 pipeline_id=pipeline_id,
                 pipeline_owner_team_id=pipeline_owner_team_id,
                 org_id=org_id,
@@ -3388,6 +3588,7 @@ class GraphValidator:
             pins=pins,
             session=session,
             result=result,
+            agent_pins_json=agent_pins_json,
             pipeline_id=pipeline_id,
             pipeline_owner_team_id=pipeline_owner_team_id,
             org_id=org_id,
@@ -3423,6 +3624,7 @@ class GraphValidator:
         pins: dict[str, Any] | None,
         session: AsyncSession,
         result: ValidationResult,
+        agent_pins_json: dict[str, Any] | None = None,
         pipeline_id: uuid.UUID | None,
         pipeline_owner_team_id: uuid.UUID | None,
         org_id: uuid.UUID | None = None,
@@ -3524,11 +3726,18 @@ class GraphValidator:
 
         owner_team_id = pipeline_owner_team_id
         owner_team_lookup_done = owner_team_id is not None or pipeline_id is None
+        parsed_agent_pins = parse_agent_pins(agent_pins_json)
         capability_agent_ids: set[uuid.UUID] = set()
+        version_ids: set[uuid.UUID] = set()
         for target in targets:
             if profiles.get(target["profile_id"]) is None:
                 continue
             for node in target["capability_nodes"]:
+                if node.get("agent_version_id") is not None:
+                    parsed_version = try_parse_uuid(node.get("agent_version_id"))
+                    if parsed_version is not None:
+                        version_ids.add(parsed_version)
+                    continue
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is not None:
                     capability_agent_ids.add(parsed_agent)
@@ -3536,6 +3745,9 @@ class GraphValidator:
         if capability_agent_ids:
             agent_rows = list((await session.execute(select(Agent).where(Agent.id.in_(capability_agent_ids)))).scalars().all())
         agents_by_id: dict[uuid.UUID, Agent] = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
+        versions_by_id: dict[uuid.UUID, AgentVersion] = {}
+        if version_ids and parsed_agent_pins is None:
+            versions_by_id = await _load_agent_versions_for_validation(session, org_id, version_ids)
 
         transport_cap = settings.get_settings().saq_run_timeout
         for target in targets:
@@ -3585,13 +3797,24 @@ class GraphValidator:
             profile_caps: set[str] = set(getattr(profile, "capabilities_json", None) or [])
             seen_agent_ids: set[uuid.UUID] = set()
             for node in target["capability_nodes"]:
+                node_key = str(node.get("id")) if node.get("id") is not None else None
+                raw_version = node.get("agent_version_id")
+                if raw_version is not None:
+                    parsed_version = try_parse_uuid(raw_version)
+                    pin_entry = agent_pin_for_node(parsed_agent_pins, node_key) if parsed_agent_pins is not None and node_key is not None else None
+                    version = versions_by_id.get(parsed_version) if parsed_version is not None and pin_entry is None else None
+                    if pin_entry is None and version is None:
+                        continue
+                    subject_label, required = _version_required_capabilities(version, pin_entry)
+                    _check_required_capabilities(subject_label, required, profile, profile_caps, result, node_id=node_key)
+                    continue
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is None or parsed_agent in seen_agent_ids:
                     continue
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_key)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
@@ -3600,12 +3823,38 @@ class GraphValidator:
         session: AsyncSession,
         result: ValidationResult,
         *,
+        agent_pins_json: dict[str, Any] | None = None,
         pipeline_id: uuid.UUID | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
         org_id: uuid.UUID | None = None,
     ) -> None:
         """Legacy single pipeline-profile check (pre-P0 snapshots and save path without node bindings)."""
         from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
+
+        parsed_agent_pins = parse_agent_pins(agent_pins_json)
+        version_ids: set[uuid.UUID] = set()
+        for node in graph_json.get("nodes", []):
+            if node.get("agent_version_id") is not None:
+                parsed_version = try_parse_uuid(node.get("agent_version_id"))
+                if parsed_version is not None:
+                    version_ids.add(parsed_version)
+        versions_by_id: dict[uuid.UUID, AgentVersion] = {}
+        if version_ids and parsed_agent_pins is None:
+            versions_by_id = await _load_agent_versions_for_validation(session, org_id, version_ids)
+
+        def _check_node_version_capabilities(node: dict[str, Any], profile: Any, profile_caps: set[str]) -> bool:
+            raw_version = node.get("agent_version_id")
+            if raw_version is None:
+                return False
+            node_key = str(node.get("id")) if node.get("id") is not None else None
+            parsed_version = try_parse_uuid(raw_version)
+            pin_entry = agent_pin_for_node(parsed_agent_pins, node_key) if parsed_agent_pins is not None and node_key is not None else None
+            version = versions_by_id.get(parsed_version) if parsed_version is not None and pin_entry is None else None
+            if pin_entry is None and version is None:
+                return True
+            subject_label, required = _version_required_capabilities(version, pin_entry)
+            _check_required_capabilities(subject_label, required, profile, profile_caps, result, node_id=node_key)
+            return True
 
         active_snapshots = get_run_binding_snapshot()
         if active_snapshots is not None:
@@ -3634,6 +3883,8 @@ class GraphValidator:
                     if isinstance(entry, dict) and entry.get("agent_id") is not None:
                         agent_entries[str(entry.get("agent_id"))] = entry
             for node in graph_json.get("nodes", []):
+                if _check_node_version_capabilities(node, frozen_profile, frozen_profile_caps):
+                    continue
                 parsed = try_parse_uuid(node.get("agent_id"))
                 if parsed is None:
                     continue
@@ -3674,6 +3925,8 @@ class GraphValidator:
 
         agent_ids: set[uuid.UUID] = set()
         for node in graph_json.get("nodes", []):
+            if node.get("agent_version_id") is not None:
+                continue
             raw = node.get("agent_id")
             if raw is not None:
                 parsed = try_parse_uuid(raw)
@@ -3681,6 +3934,7 @@ class GraphValidator:
                     agent_ids.add(parsed)
 
         rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all() if agent_ids else []
+        agents_by_id = {row.id: row for row in rows if getattr(row, "id", None) is not None}
 
         profile_caps: set[str] = set(profile.capabilities_json or [])
 
@@ -3693,8 +3947,17 @@ class GraphValidator:
             )
         self._check_profile_wall_clock_capability(profile, graph_json, result, transport_cap=transport_cap)
 
-        for agent in rows:
-            _check_agent_capabilities(agent, profile, profile_caps, result)
+        seen_agent_ids: set[uuid.UUID] = set()
+        for node in graph_json.get("nodes", []):
+            if _check_node_version_capabilities(node, profile, profile_caps):
+                continue
+            parsed_agent = try_parse_uuid(node.get("agent_id"))
+            if parsed_agent is None or parsed_agent in seen_agent_ids:
+                continue
+            seen_agent_ids.add(parsed_agent)
+            agent = agents_by_id.get(parsed_agent)
+            if agent is not None:
+                _check_agent_capabilities(agent, profile, profile_caps, result)
 
     @staticmethod
     def _check_profile_wall_clock_capability(

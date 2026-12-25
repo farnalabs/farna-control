@@ -150,6 +150,20 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
     "token_families": "refresh-token rotation and credential-change revocation, pinned to (family_id, account_id)",
 }
 
+# The tenant-table census is deliberate: if a table drops out of RLS (or a new
+# tenant table appears without one), the count changes and this gate must be
+# updated as a reviewed act rather than silently drifting. Currently 105 public
+# tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
+# last two application-owned tables in; 0382 adds ``onboarding_dismissal``; the
+# three runtime-managed LangGraph checkpoint tables still carry
+# ``organisation_id`` without RLS and are outside ADR 070's invariant by
+# definition).
+# Migration 0386's R1 expand-only Eval->Check migration adds six org-scoped
+# Check tables alongside the retained legacy tables (111 = 105 + 6).
+# Migration 0390 adds the ten Farna Agents tables (snippets/versions/tags and
+# agent versions/children), all org-scoped with RLS (121 = 111 + 10).
+# Migration 0393 adds ``snapshot_agent_pins`` (org-scoped with RLS) and migration
+# 0394 adds ``agent_bundle_grants`` (org-scoped with RLS) (123 = 121 + 2).
 _EXPECTED_TENANT_TABLE_COUNT = 123
 
 # The exception list is now only the two deliberate global-asset catalogues.

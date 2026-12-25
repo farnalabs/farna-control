@@ -206,6 +206,7 @@ class _FakeProvider:
         self.destroyed = []
         self.closed = False
         self.exec_calls: list[list[str]] = []
+        self.stream_commands: list[list[str]] = []
         self.stream_environments: list[dict[str, str]] = []
         self._workspaces = {"ws-1": "container-1"}
 
@@ -218,6 +219,7 @@ class _FakeProvider:
         return self._exec_result
 
     async def exec_command_stream(self, ref, cmd, *, environment=None):
+        self.stream_commands.append(list(cmd))
         self.stream_environments.append(dict(environment or {}))
         return _FakeExecProcess(self._stream_chunks, exit_code=self._stream_exit, error=self._stream_error)
 
@@ -350,6 +352,65 @@ async def test_run_script_mode_happy_path(patch_node_runner) -> None:
     out = await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
     assert out["envelope"] is True
     assert provider.created  # workspace was provisioned
+
+
+async def test_bundled_runner_isolates_bundle_token_from_harness(patch_node_runner, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from farna.core.agent_bundle_grants import (
+        AGENT_BUNDLE_PATH_ENV,
+        AGENT_BUNDLE_TOKEN_ENV,
+        CONTROL_URL_ENV,
+        AgentBundleBootstrap,
+        IssuedAgentBundleGrant,
+    )
+
+    token = "abg_bundled_runner_secret_token"
+    grant = IssuedAgentBundleGrant(
+        grant_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        node_id=uuid.uuid4(),
+        attempt_id="run:r:node:n:1",
+        agent_version_id=uuid.uuid4(),
+        bundle_digest="b" * 64,
+        audience="agent-bundle-fetch",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        secret=token,
+    )
+    bootstrap = AgentBundleBootstrap(
+        grant=grant,
+        fetch_env={
+            CONTROL_URL_ENV: "https://control.example.test",
+            AGENT_BUNDLE_TOKEN_ENV: token,
+            AGENT_BUNDLE_PATH_ENV: "/home/user/.farna/agent-bundle.json",
+        },
+    )
+    prepare = AsyncMock(return_value=bootstrap)
+    fetch = AsyncMock()
+    monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", prepare)
+    monkeypatch.setattr("farna.core.agent_bundle_grants.run_agent_bundle_bootstrap_fetch", fetch)
+    provider = _FakeProvider()
+    config = _config(
+        node_def={
+            "capability_scope": {},
+            "_resolved_agent_version_id": str(grant.agent_version_id),
+        }
+    )
+    state = _state()
+    await runner_dispatch.run_bundled_runner_node(state, config, _route(provider))
+    prepare.assert_awaited_once()
+    assert fetch.await_args.args[2] is bootstrap
+    assert "_agent_bundle_bootstrap" not in state
+    assert token not in repr(state)
+    assert len(provider.stream_environments) == 1
+    harness_env = provider.stream_environments[0]
+    harness_command = " ".join(provider.stream_commands[0])
+    assert harness_env[AGENT_BUNDLE_PATH_ENV] == bootstrap.bundle_path
+    assert AGENT_BUNDLE_TOKEN_ENV not in harness_env
+    assert CONTROL_URL_ENV not in harness_env
+    assert token not in harness_env.values()
+    assert token not in harness_command
 
 
 async def test_resolve_sandbox_envs_fail_open_when_credential_issuance_returns_none(patch_node_runner, monkeypatch) -> None:

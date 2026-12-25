@@ -1356,17 +1356,63 @@ async def _exec_issue_run_credential_for_sandbox(
 
 
 async def _exec_clear_dispatch_marker(ctx: _SandboxExecContext) -> None:
-    """Fenced marker clear — only when the claim token still matches.
+    """Fenced marker clear and independent grant revocation.
 
     A superseded original (token rotated by a successor) must not clear
-    the successor's dispatch marker / sandbox id.
-
-    Hoisted from ``_sandbox_agent_impl``; the former closure locals arrive
-    as ``ctx``.
+    the successor's dispatch marker / sandbox id; grant revocation is a
+    separate failure-isolated teardown step that runs even if marker clearing
+    fails.
     """
-    await _sandbox_clear_dispatch_marker(
+    clear_error: BaseException | None = None
+    try:
+        await _sandbox_clear_dispatch_marker(
+            session_factory=ctx.session_factory,
+            claim_lease=ctx.claim_lease,
+            org_id=ctx.org_id,
+            run_id=ctx.run_id,
+        )
+    except asyncio.CancelledError as exc:
+        clear_error = exc
+    except Exception as exc:
+        clear_error = exc
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await revoke_agent_bundle_grants_for_attempt_with_factory(
+            ctx.session_factory,
+            org_id=ctx.org_id,
+            run_id=ctx.run_id,
+            attempt_id=ctx.attempt_key,
+            reason="node_completed",
+        )
+    except asyncio.CancelledError as exc:
+        if clear_error is None:
+            clear_error = exc
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_bundle_grant_revoke_failed",
+            extra={"node_id": ctx.node_id, "run_id": ctx.run_id},
+            exc_info=True,
+        )
+    if clear_error is not None:
+        raise clear_error
+
+
+async def _exec_issue_agent_bundle_bootstrap(
+    ctx: _SandboxExecContext,
+    *,
+    agent_version_id: str | None,
+) -> Any:
+    """Mint a bundle grant and return its isolated fetch channel, if pinned."""
+    from farna.core.agent_bundle_grants import prepare_agent_bundle_bootstrap
+
+    return await prepare_agent_bundle_bootstrap(
         session_factory=ctx.session_factory,
-        claim_lease=ctx.claim_lease,
         org_id=ctx.org_id,
         run_id=ctx.run_id,
+        node_id=ctx.node_id,
+        attempt_id=ctx.attempt_key,
+        agent_version_id=agent_version_id,
+        sandbox_timeout=ctx.sandbox_timeout,
+        provider_type=ctx.provider,
     )

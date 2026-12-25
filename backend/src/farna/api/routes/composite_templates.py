@@ -25,12 +25,17 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolv
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_coverage import audited
 from farna.core.composite_engine.expander import (
     _PARAM_PLACEHOLDER_RE,
     _PROMPT_FIELDS,
 )
-from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
+from farna.core.environment_profile_pinning import (
+    AgentVersionBindingError,
+    EnvironmentProfileBindingError,
+    validate_node_environment_profile_bindings,
+)
 from farna.core.secret_use import (
     SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
     actor_from_principal,
@@ -239,6 +244,42 @@ async def list_composite_templates_endpoint(
     )
 
 
+async def _validate_sub_graph_agent_versions(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    graph: dict[str, Any],
+) -> None:
+    raw_nodes = graph.get("nodes")
+    if not isinstance(raw_nodes, list):
+        return
+    for raw in raw_nodes:
+        if not isinstance(raw, dict):
+            continue
+        node_id = str(raw.get("id") or "")
+        if "_resolved_agent_version_id" in raw:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"_resolved_agent_version_id is server-reserved and cannot be supplied by clients (node '{node_id}')",
+            )
+        raw_version = raw.get("agent_version_id")
+        if raw_version is None:
+            continue
+        node_type = str(raw.get("node_type") or "")
+        if node_type not in ("sandbox_agent", "agent"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"agent_version_id is only allowed on sandbox_agent and agent nodes (node '{node_id}' is {node_type or 'unknown'})",
+            )
+    try:
+        await validate_node_agent_version_bindings(session, raw_nodes, org_id, require_uuid_node_ids=False)
+    except AgentVersionBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
 async def _validate_sub_graph_environment_profiles(
     session: AsyncSession,
     *,
@@ -305,6 +346,7 @@ async def create_composite_template_endpoint(
                 is_new_resource=True,
             )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=graph)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
@@ -453,6 +495,7 @@ async def _persist_composite_update(
                 resource_type="composite_template",
             )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=incoming_graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=incoming_graph)
         template = await update_composite_template(session, template_id, updates)
         if template is not None and isinstance(incoming_graph, dict):
             await record_graph_secret_ref_stamps(
@@ -710,6 +753,7 @@ async def save_composite_editor_endpoint(
                 resource_type="composite_template",
             )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=graph)
             template = await update_composite_template(
                 session,
                 template_id,

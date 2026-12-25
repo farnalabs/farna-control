@@ -79,6 +79,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_bundles import router as agent_bundles_router
 from farna.api.routes.agent_catalogue import router as agent_catalogue_router
 from farna.api.routes.agent_versions import router as agent_versions_router
 from farna.api.routes.agents import router as agents_router
@@ -1607,6 +1608,7 @@ app.include_router(agent_versions_router)
 app.include_router(snippet_folders_router)
 app.include_router(snippets_router)
 app.include_router(tags_router)
+app.include_router(agent_bundles_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
 app.include_router(schemas_router)
