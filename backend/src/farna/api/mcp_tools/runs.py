@@ -310,6 +310,13 @@ async def _trigger_pipeline_impl(
     }
 
 
+def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
+    _log.exception("trigger_pipeline failed — organisation deleted or missing")
+    if exc.deleted:
+        return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
+    return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
@@ -357,10 +364,7 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
         return {"error": "deployment_drain", "detail": str(exc)}
     except OrgDeletedError as exc:
-        _log.exception("trigger_pipeline failed — organisation deleted or missing")
-        if exc.deleted:
-            return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
-        return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+        return _org_deleted_error_response(exc)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,
