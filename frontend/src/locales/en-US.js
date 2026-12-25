@@ -797,13 +797,13 @@ export default {
         "model_judge": "\\{ \"field\": \"output\", \"answer_contract\": \"typed_questions\", \"backing\": \\{ \"kind\": \"model_backend\" \\}, \"questions\": [\\{ \"id\": \"verdict\", \"type\": \"noul\", \"instructions\": \"...\" \\}], \"pass_rule\": \\{ \"kind\": \"weighted_score_at_least\", \"threshold\": 0.5 \\}, \"verdict_kind\": \"assessment\" \\}",
         "regex": "\\{ \"pattern\": \"(error|failed)\", \"field\": \"output\" \\}",
         "json_schema": "\\{ \"schema\": \\{ \"type\": \"object\", \"properties\": \\{ \"valid\": \\{ \"type\": \"boolean\" \\} \\} \\} \\}",
-        "custom_function": "\\{ \"function\": \"def evaluate(output):\\n    return output.get('score', 0) >= 0.8\" \\}"
+        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}"
       },
       "publish_confirm": "Publish",
       "model_judge": "Model judge",
       "regex": "Regex",
       "json_schema": "JSON Schema",
-      "custom_function": "Custom Function",
+      "custom_function": "Custom function / operator",
       "status_pending": "Pending",
       "status_routing": "Routing",
       "status_correcting": "Correcting",
@@ -2942,7 +2942,7 @@ export default {
         "model_judge": "\\{ \"field\": \"output\", \"answer_contract\": \"typed_questions\", \"backing\": \\{ \"kind\": \"model_backend\" \\}, \"questions\": [\\{ \"id\": \"verdict\", \"type\": \"noul\", \"instructions\": \"...\" \\}], \"pass_rule\": \\{ \"kind\": \"weighted_score_at_least\", \"threshold\": 0.5 \\}, \"verdict_kind\": \"assessment\" \\}",
         "regex": "\\{ \"pattern\": \"(error|failed)\", \"field\": \"output\" \\}",
         "json_schema": "\\{ \"schema\": \\{ \"type\": \"object\", \"properties\": \\{ \"valid\": \\{ \"type\": \"boolean\" \\} \\} \\} \\}",
-        "custom_function": "\\{ \"function\": \"def evaluate(output):\\n    return output.get('score', 0) >= 0.8\" \\}"
+        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}"
       },
       "pass_threshold": "Pass Threshold",
       "new_check": "New Check",
@@ -2963,7 +2963,7 @@ export default {
       "model_judge": "Model judge",
       "regex": "Regex",
       "json_schema": "JSON Schema",
-      "custom_function": "Custom Function",
+      "custom_function": "Custom function / operator",
       "pipeline_aria": "Pipeline",
       "node_aria": "Node",
       "check_type_aria": "Check type",

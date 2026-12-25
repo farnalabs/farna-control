@@ -27,6 +27,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.check_engine.builtin_operators import (
+    BuiltinOperatorConfigError,
+    get_builtin_operator,
+)
 from farna.core.check_engine.policy_gate import (
     validate_binding,
 )
@@ -153,6 +157,45 @@ def validate_guardrail_request(
     _reject_invalid_detection_type(config_json)
     _reject_invalid_detection_envelope(config_json)
     _reject_destroy_without_pepper(config_json)
+
+
+# ---------------------------------------------------------------------------
+# Built-in deterministic operator config validator (set_relation)
+# ---------------------------------------------------------------------------
+
+
+def validate_builtin_operator_request(
+    *,
+    check_type: str,
+    config_json: dict[str, Any] | None,
+) -> None:
+    """Reject a malformed built-in deterministic operator config at authoring.
+
+    ``custom_function`` checks may name a shipped built-in operator (currently
+    ``set_relation``). Resolving the operator means a typo or malformed config
+    would otherwise only fail at run time, so validate the operator's
+    ``function_config`` here, once, for every write path (REST, MCP, feedback
+    publish, config-as-code). Unknown function names are left untouched so the
+    existing in-memory registry contract does not change.
+
+    Raises :class:`fastapi.HTTPException` (422) on violation.
+    """
+    if check_type != "custom_function":
+        return
+    config = config_json if isinstance(config_json, dict) else {}
+    function_name = config.get("function")
+    if not isinstance(function_name, str):
+        return
+    operator = get_builtin_operator(function_name)
+    if operator is None:
+        return
+    try:
+        operator.validate(config.get("function_config", {}))
+    except BuiltinOperatorConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +500,9 @@ async def create_or_update_check(
         config_json=config_json,
         existing_check_id=existing_check_id,
     )
+
+    # --- Built-in deterministic operator config gate (set_relation) ---
+    validate_builtin_operator_request(check_type=check_type, config_json=config_json)
 
     # --- Branch on check type BEFORE calling validate_binding ---
     pg_action = _resolve_pg_action(

@@ -12,7 +12,7 @@ correctness path.
 |------|-----------|---------|------------------------------|
 | `regex` | Pattern match on an output field | **Shape** (text matches a pattern) | No – shape only |
 | `json_schema` | JSON Schema validation | **Shape / structure** of an object | No – shape only |
-| `custom_function` | User-supplied callable | Whatever the function checks | Depends on the function |
+| `custom_function` | User-supplied callable or built-in deterministic operator (e.g. `set_relation`) | Whatever the function or operator checks | Depends on the function/operator |
 | `model_judge` | An LLM grades the output | **Soft** quality/similarity signal | No – circular + injection-prone |
 | `guardrail` | Deterministic data-safety check on input | **Input safety** (regex/json_schema on input payload) | N/A – not routed through CheckEngine |
 | `human_set` | A registered, versioned, **human-authored** assertion set | **Correctness** (semantic invariants + business rules) | **Yes** |
@@ -102,6 +102,54 @@ Assertions 1–4 are things `json_schema` *could* express; assertion 5 (the
 consistency rule) and the overall composition are what make the set a
 **correctness** check rather than a shape check, and what no `model_judge` can be
 trusted to enforce.
+
+## Built-in deterministic operators
+
+A `custom_function` check resolves its `function` name from
+`config["functions"]` (in-memory callables) first, then from the shipped
+built-in deterministic operator registry in
+`backend/src/farna/core/check_engine/builtin_operators.py`. Built-in operators
+are deterministic, need no model backend, and can be stored in a persisted check
+definition because the operator lives in code and the config is plain JSON.
+
+### `set_relation`
+
+`set_relation` asserts a relation between two runtime-derived lists resolved by
+dotted output path. It compares lists as sets of canonical JSON values: element
+order and duplicates are ignored, and `1`, `1.0` and `true` remain distinct
+values.
+
+```json
+{
+  "check_type": "custom_function",
+  "config_json": {
+    "function": "set_relation",
+    "function_config": {
+      "left_field": "expected_ids",
+      "right_field": "actual_ids",
+      "relation": "subset"
+    }
+  }
+}
+```
+
+* `left_field` - required non-empty dotted path to the left list (list A).
+* `right_field` - required non-empty dotted path to the right list (list B).
+* `relation` - required, one of `subset`, `equal`, `disjoint`:
+  * `subset` - every element of A is in B (non-strict subset, A ⊆ B);
+  * `equal` - A and B contain exactly the same distinct elements;
+  * `disjoint` - A and B share no element.
+* Unknown config keys are rejected. A malformed `set_relation` config is
+  rejected at the write chokepoint (`check_definition_write.py`) with HTTP 422,
+  before the definition is persisted.
+
+The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
+`right_field`, a value that is not a list, an empty list on either side, or a
+non-JSON element produces an `error` outcome (no verdict, `passed=false`). A
+well-defined relation that does not hold produces a normal `fail` verdict
+(`score=0.0`). When the check's `failure_behaviour` (equivalently, its policy
+gate action) is `block`, either outcome raises `CheckBlockedError` and blocks
+the run.
 
 ## Authoring a new human check set
 

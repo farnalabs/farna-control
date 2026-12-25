@@ -4,7 +4,8 @@ Supports five check types:
   - model_judge      : LLM-as-judge via ModelBackendHub (soft signal, injection-prone)
   - regex          : pattern match against output field (shape-only)
   - json_schema    : validate output against JSON Schema (shape-only)
-  - custom_function: call a user-defined function
+  - custom_function: call a user-defined function or a built-in deterministic
+                     operator resolved by name (e.g. ``set_relation``)
   - human_set      : run a registered, versioned, human-authored check set
                      (deterministic correctness checks; the trustworthy path)
 
@@ -24,6 +25,7 @@ from uuid import UUID, uuid4
 import jsonschema
 from pydantic import BaseModel, Field, model_validator
 
+from farna.core.check_engine.builtin_operators import get_builtin_operator, resolve_output_field
 from farna.core.check_engine.typed_judge import (
     JudgeErrorCode,
     JudgeExecutionError,
@@ -496,15 +498,11 @@ class CheckEngine:
         so an author can write ``field: "config.credentials.api_key"`` for a
         credential guardrail and have it actually fire (FAR-208 review MAJOR-2)
         instead of silently never resolving to a value.
+
+        The implementation lives in :mod:`farna.core.check_engine.builtin_operators`
+        so deterministic operators resolve output paths with the same rules.
         """
-        if not field:
-            return False, None
-        current: Any = output
-        for segment in field.split("."):
-            if not segment or not isinstance(current, dict) or segment not in current:
-                return False, None
-            current = current[segment]
-        return True, current
+        return resolve_output_field(output, field)
 
     def _regex_pattern_failure(
         self,
@@ -831,12 +829,15 @@ class CheckEngine:
         check_def: CheckDefinition,
         run_id: UUID,
     ) -> CheckResult:
-        """Evaluate using a user-defined function.
+        """Evaluate using a user-defined function or a built-in deterministic operator.
 
         The function is looked up from the ``functions`` registry passed in
-        ``check_def.config["functions"]`` — a dict of name -> callable.
-        The callable receives ``(output: dict, config: dict)`` and must return
-        a dict with keys ``passed`` (bool), ``score`` (float|None), ``detail`` (str).
+        ``check_def.config["functions"]`` — a dict of name -> callable — and,
+        when absent there, from the shipped built-in operator registry (for
+        example ``function: "set_relation"`` with ``function_config``). The
+        callable receives ``(output: dict, config: dict)`` and must return a
+        dict with keys ``passed`` (bool), ``score`` (float|None), ``detail`` (str),
+        or a typed ``outcome``/``error_code`` verdict.
         """
         fn_name: str | None = check_def.config.get("function")
         if not fn_name:
@@ -851,6 +852,16 @@ class CheckEngine:
         fn_registry = fn_registry_raw if isinstance(fn_registry_raw, dict) else {}
         fn = fn_registry.get(fn_name)
         if fn is None:
+            builtin = get_builtin_operator(fn_name)
+            if builtin is not None:
+                return self._run_callable_and_parse(
+                    builtin.evaluate,
+                    (output, check_def.config.get("function_config", {})),
+                    check_def=check_def,
+                    run_id=run_id,
+                    log_prefix="Built-in operator",
+                    callable_name=f"built-in operator {fn_name!r}",
+                )
             _log.warning("Custom check %s function %r not found in registry", check_def.id, fn_name)
             return _fail_result(
                 run_id=run_id,

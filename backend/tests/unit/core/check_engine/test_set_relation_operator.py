@@ -1,0 +1,313 @@
+"""Deterministic ``set_relation`` built-in operator for ``custom_function`` checks.
+
+Covers the deterministic set-relationship operator over two runtime lists
+(subset / equal / disjoint), its fail-closed behaviour on malformed config or
+values, CheckEngine dispatch, block-gate semantics, and the authoring-time
+config validator at the shared write chokepoint.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from farna.core.check_engine import CheckBlockedError, CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.builtin_operators import (
+    SET_RELATION_FUNCTION,
+    BuiltinOperatorConfigError,
+    evaluate_set_relation,
+    resolve_output_field,
+    validate_set_relation_config,
+)
+from farna.core.check_engine.check_definition_write import (
+    create_or_update_check,
+    validate_builtin_operator_request,
+)
+from farna.core.check_engine.typed_judge import JudgeOutcome
+from farna.db.models import Base
+from farna.db.models.check import Check
+
+_SUBSET_CONFIG = {"left_field": "expected", "right_field": "actual", "relation": "subset"}
+
+
+def _make_check_def(
+    function_config: Any,
+    *,
+    failure_behaviour: str = "warn",
+) -> CheckDefinition:
+    return CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        name="set-relation-check",
+        check_type=CheckType.CUSTOM_FUNCTION,
+        config={
+            "function": SET_RELATION_FUNCTION,
+            "function_config": function_config,
+        },
+        failure_behaviour=failure_behaviour,
+    )
+
+
+class TestSetRelationCheckEngine:
+    def test_set_relation_subset_passes_through_custom_function_check(self) -> None:
+        result = CheckEngine().evaluate(
+            {"expected": ["a", "b"], "actual": ["b", "a", "c"]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
+
+        assert result.passed is True
+        assert result.outcome is JudgeOutcome.PASS
+        assert result.score == 1.0
+        assert "subset" in result.detail
+        assert "satisfied" in result.detail
+
+    def test_set_relation_subset_fails_when_an_element_is_missing(self) -> None:
+        result = CheckEngine().evaluate(
+            {"expected": ["a", "b"], "actual": ["a"]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
+
+        assert result.passed is False
+        assert result.outcome is JudgeOutcome.FAIL
+        assert result.score == 0.0
+        assert "1 missing" in result.detail
+
+    def test_set_relation_equal_passes_and_rejects_a_difference(self) -> None:
+        engine = CheckEngine()
+        config = {"left_field": "expected", "right_field": "actual", "relation": "equal"}
+
+        passed = engine.evaluate({"expected": ["a", "b"], "actual": ["b", "a"]}, _make_check_def(config))
+        failed = engine.evaluate({"expected": ["a"], "actual": ["a", "b"]}, _make_check_def(config))
+
+        assert passed.passed is True
+        assert "satisfied" in passed.detail
+        assert failed.passed is False
+        assert "left_only=0" in failed.detail
+        assert "right_only=1" in failed.detail
+
+    def test_set_relation_disjoint_passes_and_rejects_an_overlap(self) -> None:
+        engine = CheckEngine()
+        config = {"left_field": "expected", "right_field": "actual", "relation": "disjoint"}
+
+        passed = engine.evaluate({"expected": ["a"], "actual": ["b"]}, _make_check_def(config))
+        failed = engine.evaluate({"expected": ["a"], "actual": ["a", "b"]}, _make_check_def(config))
+
+        assert passed.passed is True
+        assert "satisfied" in passed.detail
+        assert failed.passed is False
+        assert "shared=1" in failed.detail
+
+    def test_set_relation_resolves_nested_dotted_paths(self) -> None:
+        config = {"left_field": "nested.expected.items", "right_field": "actual.items", "relation": "subset"}
+        result = CheckEngine().evaluate(
+            {"nested": {"expected": {"items": [1, 2]}}, "actual": {"items": [1, 2, 3]}},
+            _make_check_def(config),
+        )
+
+        assert result.passed is True
+
+    def test_set_relation_ignores_order_and_duplicates(self) -> None:
+        result = CheckEngine().evaluate(
+            {"expected": ["b", "a", "a"], "actual": ["a", "b", "b"]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
+
+        assert result.passed is True
+        assert "2 distinct" in result.detail
+
+    def test_set_relation_compares_canonical_json_values(self) -> None:
+        engine = CheckEngine()
+        unsupported = engine.evaluate({"expected": [True], "actual": [1]}, _make_check_def(_SUBSET_CONFIG))
+        reordered_object = engine.evaluate(
+            {"expected": [{"a": 1, "b": 2}], "actual": [{"b": 2, "a": 1}]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
+
+        assert unsupported.passed is False
+        assert reordered_object.passed is True
+
+    def test_set_relation_block_gate_blocks_a_failing_relation(self) -> None:
+        with pytest.raises(CheckBlockedError) as exc_info:
+            CheckEngine().evaluate(
+                {"expected": ["a", "b"], "actual": ["a"]},
+                _make_check_def(_SUBSET_CONFIG, failure_behaviour="block"),
+            )
+
+        assert "not satisfied" in exc_info.value.detail
+
+    def test_set_relation_block_gate_blocks_a_missing_field_error(self) -> None:
+        with pytest.raises(CheckBlockedError) as exc_info:
+            CheckEngine().evaluate(
+                {"expected": ["a"]},
+                _make_check_def(_SUBSET_CONFIG, failure_behaviour="block"),
+            )
+
+        assert "was not found" in exc_info.value.detail
+
+    def test_explicit_registry_callable_named_set_relation_wins(self) -> None:
+        def override(output: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+            return {"passed": True, "score": 1.0, "detail": "registry override"}
+
+        check_def = CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            name="override",
+            check_type=CheckType.CUSTOM_FUNCTION,
+            config={
+                "function": SET_RELATION_FUNCTION,
+                "function_config": _SUBSET_CONFIG,
+                "functions": {SET_RELATION_FUNCTION: override},
+            },
+        )
+        result = CheckEngine().evaluate({"expected": ["a"], "actual": ["a"]}, check_def)
+
+        assert result.detail == "registry override"
+
+
+class TestSetRelationFailClosed:
+    @pytest.mark.parametrize(
+        ("function_config", "expected_fragment"),
+        [
+            (None, "configuration must be an object"),
+            ({"left_field": "a", "relation": "subset"}, "right_field"),
+            ({"left_field": " ", "right_field": "b", "relation": "subset"}, "left_field"),
+            ({"left_field": "a", "right_field": "b", "relation": "superset"}, "relation"),
+            ({"left_field": "a", "right_field": "b", "relation": 1}, "relation"),
+            ({"left_field": "a", "right_field": "b", "relation": "subset", "extra": True}, "unknown key"),
+        ],
+    )
+    def test_malformed_config_fails_closed(self, function_config: Any, expected_fragment: str) -> None:
+        result = CheckEngine().evaluate(
+            {"a": ["x"], "b": ["x"]},
+            _make_check_def(function_config),
+        )
+
+        assert result.passed is False
+        assert result.outcome is JudgeOutcome.ERROR
+        assert result.score is None
+        assert expected_fragment in result.detail
+
+    @pytest.mark.parametrize(
+        ("output", "expected_fragment"),
+        [
+            ({}, "left_field 'expected' was not found"),
+            ({"expected": ["a"]}, "right_field 'actual' was not found"),
+            ({"expected": "a", "actual": ["a"]}, "must resolve to a list (got str)"),
+            ({"expected": ["a"], "actual": {"a": True}}, "must resolve to a list (got dict)"),
+            ({"expected": [], "actual": ["a"]}, "empty list; empty lists fail closed"),
+            ({"expected": ["a"], "actual": []}, "empty list; empty lists fail closed"),
+            ({"expected": [object()], "actual": ["a"]}, "non-JSON element"),
+        ],
+    )
+    def test_bad_runtime_values_fail_closed(self, output: dict[str, Any], expected_fragment: str) -> None:
+        result = CheckEngine().evaluate(output, _make_check_def(_SUBSET_CONFIG))
+
+        assert result.passed is False
+        assert result.outcome is JudgeOutcome.ERROR
+        assert result.score is None
+        assert expected_fragment in result.detail
+
+
+class TestBuiltinOperatorHelpers:
+    def test_resolve_output_field_edges(self) -> None:
+        assert resolve_output_field({"a": 1}, "") == (False, None)
+        assert resolve_output_field({"a": 1}, "missing") == (False, None)
+        assert resolve_output_field({"a": {"b": 2}}, "a.b") == (True, 2)
+        assert resolve_output_field({"a": {"b": 2}}, "a..b") == (False, None)
+        assert resolve_output_field({"a": "scalar"}, "a.b") == (False, None)
+
+    def test_validate_set_relation_config_accepts_a_valid_config(self) -> None:
+        assert validate_set_relation_config(_SUBSET_CONFIG) is None
+
+    def test_validate_set_relation_config_raises_on_invalid_config(self) -> None:
+        with pytest.raises(BuiltinOperatorConfigError, match="relation"):
+            validate_set_relation_config({"left_field": "a", "right_field": "b", "relation": "nope"})
+
+    def test_evaluate_set_relation_directly_reports_a_verdict(self) -> None:
+        payload = evaluate_set_relation({"expected": ["a"], "actual": ["a"]}, _SUBSET_CONFIG)
+
+        assert payload["passed"] is True
+        assert payload["score"] == 1.0
+
+
+class TestBuiltinOperatorWriteValidation:
+    def test_non_custom_function_check_is_untouched(self) -> None:
+        assert validate_builtin_operator_request(check_type="regex", config_json={"function": "set_relation"}) is None
+
+    def test_missing_config_and_non_string_function_are_untouched(self) -> None:
+        assert validate_builtin_operator_request(check_type="custom_function", config_json=None) is None
+        assert validate_builtin_operator_request(check_type="custom_function", config_json={"function": 1}) is None
+
+    def test_unknown_function_name_is_untouched(self) -> None:
+        assert validate_builtin_operator_request(check_type="custom_function", config_json={"function": "my_fn"}) is None
+
+    def test_valid_set_relation_config_passes(self) -> None:
+        assert (
+            validate_builtin_operator_request(
+                check_type="custom_function",
+                config_json={"function": SET_RELATION_FUNCTION, "function_config": _SUBSET_CONFIG},
+            )
+            is None
+        )
+
+    def test_invalid_set_relation_config_raises_422(self) -> None:
+        with pytest.raises(HTTPException) as exc_info:
+            validate_builtin_operator_request(
+                check_type="custom_function",
+                config_json={"function": SET_RELATION_FUNCTION, "function_config": {"left_field": "a"}},
+            )
+
+        assert exc_info.value.status_code == 422
+        assert "right_field" in str(exc_info.value.detail)
+
+
+class TestBuiltinOperatorChokepoint:
+    @pytest.fixture
+    async def session(self):
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__])
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as s:
+            yield s
+        await engine.dispose()
+
+    async def test_create_with_invalid_set_relation_config_is_rejected(self, session) -> None:
+        with pytest.raises(HTTPException) as exc_info:
+            await create_or_update_check(
+                session,
+                org_id=uuid.uuid4(),
+                account_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                node_id=None,
+                name="bad set relation",
+                check_type="custom_function",
+                config_json={"function": SET_RELATION_FUNCTION, "function_config": {"relation": "subset"}},
+                failure_behaviour="warn",
+                pass_threshold=None,
+                suite_id=None,
+            )
+
+        assert exc_info.value.status_code == 422
+
+    async def test_create_with_valid_set_relation_config_persists(self, session) -> None:
+        row = await create_or_update_check(
+            session,
+            org_id=uuid.uuid4(),
+            account_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            node_id=None,
+            name="valid set relation",
+            check_type="custom_function",
+            config_json={"function": SET_RELATION_FUNCTION, "function_config": _SUBSET_CONFIG},
+            failure_behaviour="warn",
+            pass_threshold=None,
+            suite_id=None,
+        )
+
+        assert row.check_type == CheckType.CUSTOM_FUNCTION.value
+        assert row.config_json["function_config"] == _SUBSET_CONFIG

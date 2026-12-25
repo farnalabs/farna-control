@@ -72,9 +72,10 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 - [x] Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate
-      output against JSON Schema), `custom_function` (user-defined function),
-      and `human_set` (registered, versioned, human-authored check sets – the
-      deterministic trustworthy path)
+      output against JSON Schema), `custom_function` (user-defined function or
+      a shipped built-in deterministic operator resolved by name, such as
+      `set_relation`), and `human_set` (registered, versioned, human-authored
+      check sets – the deterministic trustworthy path)
       <!-- behaviour: evals-01 | tests: none -->
 - [x] Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
       CONTENT---` framing with a data-not-instructions guard instruction, a
@@ -233,6 +234,16 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       type selector, JSON config editor, and pass threshold, save / edit /
       delete
       <!-- behaviour: evals-18 | tests: none -->
+- [x] A persisted `custom_function` check can assert a deterministic set
+      relation between two runtime lists through the built-in `set_relation`
+      operator (`function: "set_relation"` with `function_config`
+      `left_field` / `right_field` / `relation` of `subset` / `equal` /
+      `disjoint`): evaluated in `core/check_engine/builtin_operators.py` with
+      canonical-JSON set semantics, failing closed with an `error` outcome on
+      malformed config, unresolvable fields, non-list values, empty lists or
+      non-JSON elements, and blocking through a `block` gate; malformed
+      operator configs are rejected with 422 at the write chokepoint
+      <!-- behaviour: evals-19 | tests: backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_subset_passes_through_custom_function_check -->
 
 ## Known Gaps
 

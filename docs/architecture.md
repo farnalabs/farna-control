@@ -170,7 +170,7 @@ Post-node automated quality checks. Runs before any HITL gate check on the same 
 | `model_judge` | LLM-as-judge – passes agent output to a model for scoring (soft signal only, never a correctness gate) |
 | `regex` | Pattern match against output (shape only) |
 | `json_schema` | Validate output against a JSON Schema (shape only) |
-| `custom_function` | User-defined Python function |
+| `custom_function` | User-defined Python function or a built-in deterministic operator resolved by name (e.g. `set_relation`) |
 | `guardrail` | Deterministic data-safety check on the input payload (not routed through `CheckEngine`) |
 | `human_set` | Registered, versioned, human-authored assertion set (the trustworthy correctness path) |
 
