@@ -6779,80 +6779,133 @@ export default {
   },
   "errorCodeDescriptions": {
     "agent": {
-      "failed": "The agent process exited with an error before completing its task.",
-      "no_op": "The agent completed but produced no output.",
-      "stall": "The worker claimed the run but never dispatched a node; it was recovered by re-dispatch."
+      "failed": "The agent reported that its task failed before completing. Check the run's error detail and agent output to diagnose the failure, then re-run.",
+      "no_op": "The agent completed but produced no verifiable work or output. Check the agent prompt and task scope, then re-run.",
+      "stall": "The worker claimed the run but never dispatched a node (a wedged worker); it was recovered by re-dispatch. No action is needed unless it keeps happening."
     },
     "contract": {
-      "schema": "The agent output was rejected because it did not match the expected schema.",
-      "no_output": "The agent produced no output when a response was required."
+      "schema": "The agent output was rejected because it did not match the expected schema. Fix the agent's output format or the output schema, then re-run.",
+      "no_output": "The agent produced no output when a response was required. Check the agent's output format and prompt, then re-run."
     },
     "script": {
-      "failed": "The user-provided script exited with a non-zero status.",
-      "invalid_output": "The script returned output that could not be parsed.",
-      "side_effect_unknown": "The script executed but its side effects could not be determined.",
-      "session_lost": "The script's runtime session was lost before it completed."
+      "failed": "The user-provided script exited with a non-zero status. Read the script output, fix the failing command, then re-run.",
+      "invalid_output": "The script returned output that could not be parsed. Fix the script to emit valid output, then re-run.",
+      "side_effect_unknown": "The script executed but its side effects could not be determined. Check the affected external system before re-running; a manual retry may repeat the side effects.",
+      "session_lost": "The script's runtime session was lost before it completed. Re-run the script; if it repeats, check the sandbox runtime.",
+      "budget_killed": "The script exceeded its resource limits (time or memory) and was stopped by the sandbox runtime. Retrying will hit the same limit; reduce the script's workload or raise the node's resource budget before re-running."
     },
     "harness": {
-      "unknown": "An unexpected error occurred in the orchestration harness.",
-      "db": { "connection_lost": "The database connection was lost during execution." },
-      "state_serialization": "Internal state could not be serialized for persistence.",
-      "sdk_task_cancelled": "The agent SDK task was cancelled externally.",
-      "executor_failed": "The run executor encountered an internal error.",
-      "executor_heartbeat_lost": "The executor stopped sending heartbeats and is presumed dead.",
-      "dispatch_failed": "The harness failed to dispatch the next node.",
-      "worker_failed": "The sandbox worker process failed.",
-      "node_cancelled": "A node was cancelled before it could complete.",
-      "gate_creation_failed": "The system failed to create a HITL gate for this run.",
-      "late_write": "A state write arrived after the run had already moved on.",
-      "idempotency_gate": "A retry was blocked because the pipeline is idempotent."
+      "unknown": "An unexpected error occurred in the orchestration harness. Check the run's error detail for the cause, then re-run; if it repeats, report it with the run ID.",
+      "db": { "connection_lost": "The database connection was lost during execution. Re-run the pipeline; if it persists, check database availability." },
+      "state_serialization": "Internal run state could not be saved between steps. Re-run the pipeline; if it repeats, report it with the run ID.",
+      "sdk_task_cancelled": "The agent task was cancelled before completion. Re-run the pipeline if the cancellation was not intentional.",
+      "executor_failed": "The run executor encountered an internal error while dispatching work. Re-run the pipeline; if it repeats, check worker logs.",
+      "executor_heartbeat_lost": "The executor stopped sending heartbeats and is presumed dead. Re-run the pipeline; if it repeats, check worker health.",
+      "heartbeat_stale": "The worker executing the run stopped sending heartbeats past the allowed threshold, so its concurrency slot was released. The run is re-dispatched when its retry budget allows; otherwise it is marked failed and must be re-run. If this keeps happening, check worker and sandbox health.",
+      "dispatch_failed": "The run was never dispatched to a worker. Re-run the pipeline; if it keeps happening, check worker availability.",
+      "worker_lost": "The worker executing the run was shut down (for example during a deploy or restart), so its claim was released. The run is handed back for re-dispatch when a safe re-run is allowed; otherwise it is marked failed and must be re-run.",
+      "retry_budget_exhausted": "The run could not be re-dispatched because its retry budget was already used up, so it ended as failed. If more attempts are expected, raise the pipeline's retry limit before re-running.",
+      "worker_failed": "The sandbox worker process failed during execution. Check the worker logs and re-run the pipeline.",
+      "node_cancelled": "A node was cancelled before it could complete. Re-run the pipeline if the cancellation was not intentional.",
+      "gate_creation_failed": "The system failed to create a human review gate for this run. Re-trigger the run; if it keeps happening, check the pipeline's review configuration.",
+      "late_write": "A node wrote output after the run had already ended, so the output was ignored. Re-run the run if its result is incomplete.",
+      "idempotency_gate": "A retry was suppressed because the delivery already succeeded, avoiding a duplicate send. No action is needed."
     },
     "sandbox": {
-      "no_output_json": "The sandbox produced no structured JSON output.",
-      "spawn": "The sandbox environment failed to start.",
-      "network": "A network error occurred inside the sandbox."
+      "no_output_json": "The sandbox produced no structured JSON output. Check the agent's output format and logs, then re-run.",
+      "spawn": "The sandbox could not be provisioned, or a runtime-provider operation (workspace, ref, artifact, SDK or stream) failed. Check the environment profile and provider credentials, then re-run.",
+      "network": "A network error occurred inside the sandbox. Re-run the pipeline; if it repeats, check network access and egress settings.",
+      "rate_limited": "The sandbox provider rate-limited new sandbox creation and the retries were exhausted, so the run failed. Wait for the provider quota to recover, then re-run.",
+      "queue_timeout": "The sandbox did not finish provisioning: repeated rate limits exhausted the retry budget, or starting the sandbox took longer than the allowed time. Re-run once capacity is available, or reduce concurrent sandbox load.",
+      "agent_failed": "The agent running in the sandbox failed, so the run was marked failed instead of complete. Check the run's error detail and agent output to diagnose the failure, then re-run.",
+      "binding_resolution": "The agent's runner configuration could not be resolved when the sandbox was provisioned. Re-check the agent's runner binding, then re-run.",
+      "tier_refused": "The local runner tier refused runner bindings because they are not enabled for this environment profile. Enable runner bindings on the profile or use a different tier, then re-run.",
+      "input_credential_failed": "A managed workspace input's credential could not be resolved or was rejected. Verify the input's credential and connector configuration, then re-run.",
+      "input_checkout_failed": "A managed workspace input failed while cloning or checking out its repository. Confirm the repository URL, ref and access permissions, then re-run.",
+      "input_host_mismatch": "A managed workspace input URL points to a host that is not allowed by the connector's allowed hosts list. Update the input URL or the connector's allowed hosts, then re-run.",
+      "input_resolution_failed": "A managed workspace input's branch, tag or commit could not be resolved. Check that the ref exists in the repository, then re-run.",
+      "workspace_inputs_disabled": "Managed workspace inputs are disabled for this organisation or pipeline, so the input could not be prepared. Enable the workspace inputs feature, or remove the input from the node and re-run.",
+      "dispatch_unbound": "The environment profile cannot dispatch work because its provider is inert or a dispatch binding is missing. Bind the pipeline to a dispatch-capable environment profile, then re-run.",
+      "probe_refused": "Air-gap mode blocked a sandbox inspection (reading logs or files) because it would contact the external sandbox provider outside the network perimeter. Destroy the retained sandbox, or turn air-gap mode off, to inspect it."
+    },
+    "environment_profile_pin_mismatch": "The environment profile's configuration changed after this run started, so dispatch refused the stale pin. Start a new run to use the current configuration, or restore the original profile setup.",
+    "egress": {
+      "provider_credential_in_container": "A provider credential was visible to the job container, so the run was refused. Remove the credential from the node's environment, files or configuration and use the per-run broker token instead.",
+      "broker_unavailable": "The credential broker's signing key is unavailable, so a per-run token could not be issued. Configure the instance signing key, then re-run.",
+      "broker_token_denied": "The credential broker token was denied because it was invalid, expired, scoped to another run, or the run's key was revoked. Start a fresh run so a new token is issued.",
+      "broker_binding_unsupported": "A runner credential binding cannot be routed through the credential broker (for example in script mode or for an unsupported provider endpoint). Bind a supported provider credential or remove the binding, then re-run."
     },
     "node": {
-      "timeout": "The node exceeded its maximum allowed execution time.",
-      "runaway": "The node exceeded its maximum allowed steps without finishing.",
-      "cancelled": "The node was cancelled before completion."
+      "timeout": "The node exceeded its maximum allowed execution time. Reduce the node's work or raise its timeout, then re-run.",
+      "deadline_exceeded": "The node did not finish within its configured timeout, so the node-deadline watchdog ended it. If the agent was still producing output, raise that node's timeout or shrink the task; if it produced no output, investigate the agent or provider failure.",
+      "runaway": "The node exceeded its allowed time, step or token budget without finishing. Reduce the node's scope or raise its configured limits, then re-run.",
+      "cancelled": "The node was cancelled before completion. Re-run the pipeline if the cancellation was not intentional."
     },
-    "run": { "superseded": "This run was superseded by a newer run." },
-    "queue": { "expired": "The run waited in the capacity queue past this pipeline's queue timeout and was dropped before it started. It was superseded, not failed." },
+    "dispatch": {
+      "wait_timeout": "The external job dispatched by this node did not finish within its wait timeout, so the run ended. It is not retried automatically because a retry would start a second external job; check the external system, then trigger a new run if needed."
+    },
+    "router": {
+      "no_match": "No router rule or conditional edge matched, and the node has no default target, so the run could not continue. Add an unconditional outgoing edge or an explicit default target to the graph, then re-run."
+    },
+    "run": {
+      "superseded": "This run was superseded by a newer run. No action is needed; check the newer run's status.",
+      "no_progress": "The run made no node progress for long enough to be considered stuck (about 135 minutes), so it was ended as failed. Check the worker and sandbox status for the stall, then re-run."
+    },
+    "queue": { "expired": "The run waited in the capacity queue past this pipeline's queue timeout and was dropped before it started. It was superseded, not failed, so no action is needed." },
     "connector": {
-      "failed": "The connector reported that its operation failed.",
-      "invalid_key": "The connector key is invalid or missing.",
-      "permission": "The connector does not have permission to access the resource.",
-      "rate_limit": "The connector hit an API rate limit.",
-      "network": "A network error occurred while calling the connector.",
-      "side_effect_unknown": "The connector write was cancelled mid-send or raised an error; upstream side-effect state is unknown."
+      "failed": "The connector reported that its operation failed. Check the connector's error detail and credentials, then re-run.",
+      "invalid_key": "The connector key is invalid or missing. Update the connector's credentials, then re-run.",
+      "permission": "The connector does not have permission to access the resource. Check the connector's credentials and scopes, then re-run.",
+      "rate_limit": "The connector hit an API rate limit. Wait for the limit to reset and re-run; automatic retries may succeed.",
+      "network": "A network error occurred while calling the connector. Check connectivity to the endpoint, then re-run.",
+      "side_effect_unknown": "The connector write was cancelled mid-send or raised an error; upstream side-effect state is unknown. Check the external system before retrying; re-run with the same idempotency key or confirm the outcome manually.",
+      "air_gap_refused": "Air-gap mode refused this connector because its connector type is not permitted inside the network perimeter. Re-create it with an in-perimeter connector type, or turn air-gap mode off."
+    },
+    "scope": {
+      "violation": "The node used a connector, tool or context entry that its capability scope excludes. Add the capability to the node's scope or remove its use, then re-run."
     },
     "capacity": {
-      "org": "The organization has reached its maximum concurrent run limit.",
-      "pipeline": "This pipeline has reached its maximum concurrent run limit.",
-      "claim": "All available capacity slots were claimed and none remain.",
-      "timeout": "The run timed out waiting for an available capacity slot."
+      "org": "The organization has reached its maximum concurrent run limit, so the run is queued or failed after retries ran out. Wait for running runs to finish, or raise the organization's concurrency limit.",
+      "pipeline": "This pipeline has reached its maximum concurrent run limit, so the run is queued. Wait for running runs to finish, or raise the pipeline's concurrency limit.",
+      "claim": "All available capacity slots were claimed and none remain. Wait for capacity to free up, then re-run.",
+      "timeout": "The run timed out waiting for an available capacity slot. Re-run when capacity is available."
     },
     "provider": {
-      "unavailable": "The LLM provider is currently unavailable.",
-      "authentication": "Authentication with the LLM provider failed.",
-      "billing": "The LLM provider refused the request for billing reasons (402 — insufficient funds, quota exhausted, or payment required). This failure is not retried.",
-      "rate_limited": "The LLM provider returned a rate-limit error.",
-      "connection": "A network error occurred while calling the LLM provider."
+      "unavailable": "The LLM provider is currently unavailable (for example a gateway outage or server error). Re-run shortly; retries may succeed.",
+      "authentication": "The model provider rejected the API key because it is invalid, expired or revoked. Update the key in the model backend configuration, then re-run.",
+      "billing": "The LLM provider refused the request for billing reasons (402 — insufficient funds, quota exhausted, or payment required). Top up or adjust the provider account, then re-run; this failure is not retried.",
+      "rate_limited": "The LLM provider rate-limited the request. Wait and re-run; automatic retries may succeed.",
+      "connection": "A network error occurred while calling the LLM provider. Check connectivity, then re-run."
     },
     "model": {
-      "provider_timeout": "The model provider did not respond before the request timed out.",
-      "connection": "A network error occurred while calling the model provider.",
-      "rate_limited": "The model provider rate-limited the request.",
-      "insufficient_funds": "The model provider account balance is exhausted, so it refused the request. Top up the provider account, then re-run; retrying cannot succeed."
+      "provider_timeout": "The model provider did not respond before the request timed out. Re-run the node, or raise the model timeout if this repeats.",
+      "connection": "A network error occurred while calling the model provider. Check connectivity, then re-run.",
+      "rate_limited": "The model provider rate-limited the request. Wait and re-run; automatic retries may succeed.",
+      "insufficient_funds": "The model provider account balance is exhausted, so it refused the request. Top up the provider account, then re-run; retrying cannot succeed.",
+      "air_gap_refused": "Air-gap mode refused this model backend because its provider is not permitted inside the network perimeter. Bind the agent to an in-perimeter provider, or turn air-gap mode off."
     },
-    "check": { "blocked": "A guardrail check blocked the run from continuing.", "failed": "A guardrail check failed during execution." },
-    "config": { "error": "A configuration error prevented the run from starting.", "invalid": "The configuration is invalid and must be corrected." },
+    "model_disabled": "The model backend is disabled for the configured API key. Enable the model for the key or switch to an enabled model, then re-run.",
+    "check": {
+      "blocked": "A guardrail check blocked the run from continuing. Review the blocking check result and address it before re-running.",
+      "failed": "A guardrail check failed during execution. Review the check failure and re-run once it is fixed."
+    },
+    "judge": {
+      "timeout": "The model judge did not respond before its time limit, so no verdict was produced. Re-run the evaluation, or increase the judge timeout if this repeats.",
+      "malformed_response": "The model judge returned a response that could not be parsed as a valid verdict, so no verdict was produced. Check the judge prompt and response format, then re-run the evaluation.",
+      "unavailable": "No model judge was available to evaluate the item, so no verdict was produced. Check that the judge's model backend is configured and reachable, then re-run.",
+      "configuration": "The judge is misconfigured (a required field or model backend is missing or cannot be resolved), so no verdict was produced. Fix the judge configuration, then re-run."
+    },
+    "config": {
+      "error": "A configuration error prevented the run from starting. Check the pipeline configuration and correct the invalid setting, then re-run.",
+      "invalid": "The pipeline configuration is invalid and must be corrected. Check the validation details and fix the configuration before re-running.",
+      "missing_model_backend": "An agent node uses an agent that has no model backend configured. Assign a model backend to the agent, then re-run."
+    },
     "hitl": {
-      "review_expired": "The run sat unanswered at a human review gate past the review window and was cancelled.",
-      "review_missing": "The run was waiting for a human review, but its review gate was never created, so the run was cancelled automatically.",
-      "rejected": "A reviewer rejected the run at a human review gate that has no reject route, so the run ended.",
-      "superseded": "A newer version of the work item replaced this run's waiting review, so the run ended. No reviewer rejected it."
+      "review_expired": "The run sat unanswered at a human review gate past the review window and was cancelled. Re-run the pipeline if the work still needs review.",
+      "review_missing": "The run was waiting for a human review, but its review gate was never created, so the run was cancelled automatically. Re-run the pipeline; if the gate still fails to appear, check the pipeline's review configuration.",
+      "rejected": "A reviewer rejected the run at a human review gate that has no reject route, so the run ended. Address the reviewer's feedback before re-running the work.",
+      "superseded": "A newer version of the work item replaced this run's waiting review, so the run ended. No reviewer rejected it, so no action is needed on this run; check the newer review.",
+      "approval_stale": "The approval was given for an earlier revision of the run, which has since changed, so it was not applied. Re-trigger the run to request approval against the current revision."
     }
   },
   "statusDescriptions": {
