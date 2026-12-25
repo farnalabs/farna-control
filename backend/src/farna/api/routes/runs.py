@@ -2333,9 +2333,6 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
-    # Kept inline: tests patch the module attribute
-    # farna.core.run_teardown.revoke_run_credentials_in_session, which an inline
-    # import resolves per call (a top-level from-import would freeze the binding).
     from farna.core.run_teardown import revoke_run_credentials_in_session  # nosemgrep: inline-import-route-files
 
     await revoke_run_credentials_in_session(
