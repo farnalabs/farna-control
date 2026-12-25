@@ -632,8 +632,66 @@
     ],
     "run_id": 51795110091
   },
+  "repair_retries": {
+    "51795110091::job:Validation: backend unit (shard 5/6)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "tree for `job:Validation: backend unit (shard 5/6)`.\\n\\n- The logged failure was a module-level circular import `agent_resolution -> environment_profile_pinning -> team_visibility -> graph_validator -> agent_resolution` during `test_scim_rate_limiter_app.py` collection. Earlier group repairs already broke the cycle; I verified the previously failing test file now passes (4 passed).\\n- Moved `try_parse_uuid`/`try_parse_uuids` back to a module-level import from the dependency-free `farna.util.uuid` leaf in `backend/src/farna/core/team_visibility.py:82`.\\n- Added a fresh-interpreter import-cycle regression test in `backend/tests/unit/test_dependencies.py:270`.\\n\\nQuick gates: `git diff --check` and `py_compile` pass; ruff is unavailable in the sandbox.\",\"time\":{\"start\":1798209389858,\"end\":1798209390743}}}\n{\"type\":\"step_finish\",\"timestamp\":1798209390889,\"sessionID\":\"ses_d52671dbbffex19YdoOuEq4auQ\",\"part\":{\"id\":\"prt_2ada1c89b001OPjHwI8X4Je4ed\",\"reason\":\"stop\",\"messageID\":\"msg_2ada1babd001wPTGnRLnhPeRIY\",\"sessionID\":\"ses_d52671dbbffex19YdoOuEq4auQ\",\"type\":\"step-finish\",\"tokens\":{\"total\":226260,\"input\":274,\"output\":193,\"reasoning\":1,\"cache\":{\"write\":0,\"read\":225792}},\"cost\":0.000834876}}\n",
+        "quick_gate_failure": "- ruff_check: S603 `subprocess` call: check for execution of untrusted input\n   --> backend/tests/unit/test_dependencies.py:283:17\n    |\n281 |         \"assert callable(load_agent_versions)\\n\"\n282 |     )\n283 |     completed = subprocess.run(\n    |                 ^^^^^^^^^^^^^^\n284 |         [sys.executable, \"-c\", script],\n285 |         capture_output=True,\n    |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.\n- ruff_format: Would reformat: backend/tests/unit/test_dependencies.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 5/6)",
+      "last_failure_at": "2026-12-25T14:36:31Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/core/team_visibility.py",
+          "backend/tests/unit/test_dependencies.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "S603 `subprocess` call: check for execution of untrusted input\n   --> backend/tests/unit/test_dependencies.py:283:17\n    |\n281 |         \"assert callable(load_agent_versions)\\n\"\n282 |     )\n283 |     completed = subprocess.run(\n    |                 ^^^^^^^^^^^^^^\n284 |         [sys.executable, \"-c\", script],\n285 |         capture_output=True,\n    |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "detail": "Would reformat: backend/tests/unit/test_dependencies.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "S603 `subprocess` call: check for execution of untrusted input\n   --> backend/tests/unit/test_dependencies.py:283:17\n    |\n281 |         \"assert callable(load_agent_versions)\\n\"\n282 |     )\n283 |     completed = subprocess.run(\n    |                 ^^^^^^^^^^^^^^\n284 |         [sys.executable, \"-c\", script],\n285 |         capture_output=True,\n    |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          },
+          {
+            "detail": "Would reformat: backend/tests/unit/test_dependencies.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 51795110091,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 51795110091,
-  "updated_at": "2026-12-25T14:26:37Z",
+  "updated_at": "2026-12-25T14:36:31Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
