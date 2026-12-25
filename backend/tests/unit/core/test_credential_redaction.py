@@ -408,3 +408,43 @@ def test_mask_values_false_skips_value_pattern_masking() -> None:
 
     assert changed is False
     assert scrubbed == text
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "fernet_key",
+        "license_key",
+        "hmac_key",
+        "webhook_key",
+        "master_key",
+        "service_key",
+        "api_tokens",
+        "refresh_tokens",
+        "access_tokens",
+        "client_secrets",
+        "passwords",
+        "secrets",
+    ],
+    ids=[
+        "fernet_key",
+        "license_key",
+        "hmac_key",
+        "webhook_key",
+        "master_key",
+        "service_key",
+        "api_tokens",
+        "refresh_tokens",
+        "access_tokens",
+        "client_secrets",
+        "passwords",
+        "secrets",
+    ],
+)
+def test_credential_named_keys_outside_the_base_set_are_scrubbed(key: str) -> None:
+    payload = {key: "opaque-value-without-a-secret-format"}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed[key] == REDACTED_VALUE

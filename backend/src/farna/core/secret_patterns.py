@@ -125,11 +125,12 @@ def is_corrupted_mask_echo(value: object) -> bool:
 # (FAR-1732): the write-path helper
 # (``api.routes.triggers._encrypt_trigger_config_secrets``), the Fernet
 # rotation service (``core.fernet_rotation._rotate_triggers``) and the
-# migration-0305 parity test all pin THIS set. It lives in this leaf module
-# (no ``farna.*`` imports) so the core rotation service can share the exact
-# write-path vocabulary without breaching the ``core-does-not-import-api``
-# contract — a second copy in either layer is exactly how a future third
-# secret key would silently escape rotation or encryption.
+# migration-0305 parity test all pin THIS set. It lives in this module (whose
+# only ``farna.*`` import is the dependency-free ``farna.credential_redaction``
+# leaf) so the core rotation service can share the exact write-path vocabulary
+# without breaching the ``core-does-not-import-api`` contract — a second copy in
+# either layer is exactly how a future third secret key would silently escape
+# rotation or encryption.
 TRIGGER_CONFIG_SECRET_KEYS: frozenset[str] = frozenset({"hmac_secret", "signing_secret"})
 
 __all__ = [
