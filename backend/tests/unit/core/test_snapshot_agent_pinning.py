@@ -1812,11 +1812,12 @@ async def test_load_agent_versions_strict_query_shapes() -> None:
     assert "WHERE agent_versions.organisation_id" not in no_org.queries[0][0]
 
     empty = _StrictVersionSession()
-    assert await _load_agent_versions_for_validation(empty, ORG, set()) == {}
+    loaded_empty = await _load_agent_versions_for_validation(empty, ORG, set())
+    assert not loaded_empty
     assert not empty.queries
 
 
-async def test_version_required_capabilities_harness_matrix() -> None:
+def test_version_required_capabilities_harness_matrix() -> None:
     from farna.core.graph_validator import _version_required_capabilities
 
     harness_pin = {"agent_version_id": str(VERSION_ID), "kind": "harness", "harness": "opencodev1", "capabilities": ["gpu"]}
@@ -1847,7 +1848,7 @@ async def test_version_required_capabilities_harness_matrix() -> None:
     assert inline_caps == ["gpu"]
 
 
-async def test_capability_helpers_report_node_id_and_message() -> None:
+def test_capability_helpers_report_node_id_and_message() -> None:
     from farna.core.graph_validator import _check_agent_capabilities, _check_required_capabilities
 
     profile = _profile(name="prof")
@@ -2210,14 +2211,15 @@ async def test_load_agent_versions_selects_agent_version_columns_and_skips_idles
         async def execute(self, statement: Any) -> _Rows:
             return _Rows([SimpleNamespace()])
 
-    assert await _load_agent_versions_for_validation(_IdlessSession(), ORG, {VERSION_ID}) == {}
+    loaded_idless = await _load_agent_versions_for_validation(_IdlessSession(), ORG, {VERSION_ID})
+    assert not loaded_idless
 
 
 async def test_agent_version_pins_skips_non_dict_and_unpinned_nodes_without_stopping() -> None:
     validator = GraphValidator()
     non_dict_result = ValidationResult()
     await validator._check_agent_version_pins([], _StrictVersionSession(), non_dict_result)  # type: ignore[arg-type]
-    assert non_dict_result.issues == []
+    assert not non_dict_result.issues
 
     graph = {
         "nodes": [
@@ -2256,7 +2258,7 @@ async def test_agent_version_pins_snapshot_missing_message_and_matching_agent_id
     live_result = ValidationResult()
     live_graph = {"nodes": [_node(agent_version_id=str(version.id), agent_id=str(version.agent_id))]}
     await validator._check_agent_version_pins(live_graph, _StrictVersionSession(versions=[version]), live_result)
-    assert live_result.issues == []
+    assert not live_result.issues
 
 
 async def test_agent_version_pins_threads_org_to_version_loader(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2326,7 +2328,7 @@ async def test_effective_profile_agent_pin_node_key_and_pin_lookup() -> None:
     session = _StrictVersionSession(profile=profile)
     result = ValidationResult()
     await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result, agent_pins_json=pins)
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_effective_profile_capabilities_continue_across_default_nodes() -> None:
@@ -2430,7 +2432,7 @@ async def test_legacy_profile_missing_node_id_does_not_lookup_none_pin() -> None
     session = _StrictVersionSession(profile=profile)
     result = ValidationResult()
     await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result, agent_pins_json=pins)
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_legacy_profile_agent_query_skips_versioned_node_agents() -> None:
@@ -2484,7 +2486,7 @@ async def test_legacy_profile_skips_agent_rows_without_id() -> None:
     graph = {"nodes": [{"id": NODE_ID, "node_type": "sandbox_agent", "agent_id": str(agent_id)}]}
     result = ValidationResult()
     await GraphValidator()._check_environment_capabilities(profile.id, graph, _IdlessAgentSession(), result)  # type: ignore[arg-type]
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_legacy_profile_dedupes_agent_capabilities_and_continues_after_invalid() -> None:
@@ -2525,13 +2527,13 @@ async def test_legacy_profile_unresolved_version_skips_agent_capability_check() 
     session = _StrictVersionSession(profile=profile, agents=[agent])
     result = ValidationResult()
     await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
-    assert result.issues == []
+    assert not result.issues
 
 
 def test_unknown_graph_fields_allow_agent_version_id_on_node() -> None:
     result = ValidationResult()
     GraphValidator._check_unknown_graph_fields({"nodes": [{"id": NODE_ID, "agent_version_id": str(VERSION_ID)}]}, result)
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_legacy_frozen_profile_unresolved_version_skips_conformance_agent_error() -> None:
@@ -2567,7 +2569,7 @@ async def test_legacy_frozen_profile_unresolved_version_skips_conformance_agent_
         await GraphValidator()._check_environment_capabilities(profile.id, graph, _StrictVersionSession(), result)
     finally:
         clear_run_binding_snapshot()
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_legacy_frozen_profile_version_error_skips_conformance_agent_error() -> None:

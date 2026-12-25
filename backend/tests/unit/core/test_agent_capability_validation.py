@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import replace
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -387,9 +387,18 @@ async def test_graph_validator_snapshot_pin_requires_harness_model_and_resolved_
         result,
         agent_pins_json=pins,
     )
-    codes = {issue.code for issue in result.issues}
-    assert AGENT_VERSION_MODEL_CLASS_MISSING in codes
-    assert AGENT_VERSION_MODEL_CLASS_UNRESOLVED in codes
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            AGENT_VERSION_MODEL_CLASS_MISSING,
+            f"Node '{NODE_A}' snapshot agent pin for harness version '{VERSION_ID}' has no model class",
+            NODE_A,
+        ),
+        (
+            AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
+            f"Node '{NODE_A}' snapshot agent pin for harness version '{VERSION_ID}' has no resolved model id",
+            NODE_A,
+        ),
+    ]
 
     unsupported = build_agent_pins_summary(
         {
@@ -412,7 +421,13 @@ async def test_graph_validator_snapshot_pin_requires_harness_model_and_resolved_
         unsupported_result,
         agent_pins_json=unsupported,
     )
-    assert AGENT_VERSION_HARNESS_UNSUPPORTED in {issue.code for issue in unsupported_result.issues}
+    assert [(i.code, i.message, i.node_id) for i in unsupported_result.issues] == [
+        (
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"Node '{NODE_A}' snapshot agent pin harness target 'other' is not supported (supported: claudecode, opencode, opencodev1)",
+            NODE_A,
+        )
+    ]
 
     bad_caps = build_agent_pins_summary(
         {
@@ -435,7 +450,59 @@ async def test_graph_validator_snapshot_pin_requires_harness_model_and_resolved_
         bad_caps_result,
         agent_pins_json=bad_caps,
     )
-    assert AGENT_VERSION_CAPABILITY_INVALID in {issue.code for issue in bad_caps_result.issues}
+    assert [(i.code, i.message, i.node_id) for i in bad_caps_result.issues] == [
+        (
+            AGENT_VERSION_CAPABILITY_INVALID,
+            f"Node '{NODE_A}' snapshot agent pin required capability 'bad capability' is not a bounded capability token",
+            NODE_A,
+        )
+    ]
+
+
+async def test_graph_validator_live_harness_validation_uses_version_fields(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    resolved_bad_caps = _version(
+        required_environment_capabilities=["harness:opencodev1"],
+        resolved_json={"requiredEnvironmentCapabilities": ["bad capability"]},
+    )
+    result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node()], "edges": []},
+        _VersionSession([resolved_bad_caps]),
+        result,
+    )
+    assert [(issue.code, issue.node_id) for issue in result.issues] == [(AGENT_VERSION_CAPABILITY_INVALID, NODE_A)]
+
+    column_bad_caps = _version(
+        required_environment_capabilities=["bad capability"],
+        resolved_json=None,
+    )
+    column_result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node()], "edges": []},
+        _VersionSession([column_bad_caps]),
+        column_result,
+    )
+    assert [(issue.code, issue.node_id) for issue in column_result.issues] == [(AGENT_VERSION_CAPABILITY_INVALID, NODE_A)]
+
+    non_dict_mapping = _version(
+        resolved_json=MappingProxyType(
+            {
+                "harness": "other",
+                "model": {"modelClass": "reviewer"},
+                "requiredEnvironmentCapabilities": ["harness:opencodev1"],
+            }
+        ),
+    )
+    mapping_result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node()], "edges": []},
+        _VersionSession([non_dict_mapping]),
+        mapping_result,
+    )
+    assert mapping_result.is_valid
 
 
 async def test_mint_validates_per_node_effective_profile_capability_compatibility(monkeypatch: pytest.MonkeyPatch) -> None:

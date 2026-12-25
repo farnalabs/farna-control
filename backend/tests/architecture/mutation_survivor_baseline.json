@@ -77,90 +77,35 @@
       "owner": "FAR-3519",
       "reviewed": "2026-12-24"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_155": {
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_212": {
       "justification": "Mutant rewrites 'versions_by_id.get(version_id) if version_id is not None else None' to '... if (version_id is not None) or True else None'. Every entry appended to declared has already passed the earlier 'if version_id is None: continue' guard, so version_id is always a uuid.UUID in this loop and the condition is always true in both the original and the mutant. The else arm is unreachable, so the mutant is behaviour-equivalent.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_184": {
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_241": {
       "justification": "Mutant changes the fallback in str(node.get('node_type') or '') from '' to 'XXXX' inside the live-version kind comparison. AGENT_VERSION_KIND_NODE_TYPES values are only 'sandbox_agent' and 'agent' (or None for an unknown kind), never '' or 'XXXX', so a missing/empty node_type mismatches under both fallbacks and the error message reads node.get('node_type')!r not the fallback. Every input yields the same ValidationResult.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_222": {
-      "justification": "Mutant changes owner_team_resolved = False to owner_team_resolved = None. The variable is only read by 'if not owner_team_resolved:' and then assigned True. Both False and None are falsy, so the branch is taken identically, and the variable is never returned, compared with is/==, or otherwise exposed. No input can distinguish the two values.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_291": {
+      "justification": "Mutant replaces the explicit registry_path=settings.get_settings().model_class_registry_path argument with None. resolve_model_class_model_id resolves None by reading get_settings().model_class_registry_path itself, so within the same synchronous call both paths use the identical setting value; no production input distinguishes them.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_254": {
-      "justification": "Mutant changes the initial empty dict agents_by_id to None. The later loop reads agents_by_id.get(parsed_agent) only for a target node whose profile is not None and whose agent_id parses to a UUID. The earlier collection loop visits those same targets and capability_nodes under the same profile-not-None guard and adds every such parsed agent id to capability_agent_ids; when capability_agent_ids is non-empty the mutant overwrites agents_by_id with the loaded dict, and when it is empty the later get is unreachable because parsed_agent is always None. So the None value is never observed.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_298": {
+      "justification": "Mutant omits the registry_path keyword argument, letting validate_agent_version_definition default it to None. resolve_model_class_model_id resolves None by reading get_settings().model_class_registry_path itself, so within the same synchronous call both paths use the identical setting value; no production input distinguishes them.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_370": {
-      "justification": "Mutant changes 'int(raw_max) if raw_max is not None else None' to 'int(raw_max) if (raw_max is not None) or True else None'. When raw_max is not None both call int(raw_max). When raw_max is None the mutant evaluates int(None), which raises TypeError and is caught by the surrounding 'except (TypeError, ValueError)' which assigns max_node_seconds = None, exactly the original value. The result is identical for every profile.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_447": {
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_446": {
       "justification": "Mutant rewrites the value lookup guard to '(parsed_version is not None and pin_entry is None) or True'. When the original guard is true the mutant performs the same dict.get. When parsed_version is None it calls versions_by_id.get(None), which returns None because the loader keys only non-None UUID row ids; when pin_entry is not None the pin path is active, which forces parsed_agent_pins not None, so versions_by_id was left as the empty dict and get() returns None. The original returns None in each false case, so the result is identical.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_449": {
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_448": {
       "justification": "Mutant changes the value lookup guard to 'parsed_version is not None or pin_entry is None'. The only cases where the original guard is false are (a) parsed_version None with pin_entry None, where the mutant calls versions_by_id.get(None) which returns None because keys are non-None UUIDs, and (b) parsed_version not None with pin_entry non-None, which implies parsed_agent_pins is not None so versions_by_id remained the empty dict and get() returns None. The original returns None in both, so no input distinguishes the mutant.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_7": {
-      "justification": "Mutant changes the graph_json.get('nodes', []) default from [] to None. The assignment is followed by 'if not isinstance(nodes, list): nodes = []', so a missing 'nodes' value becomes [] in both the original and the mutant, a present value is returned unchanged, and a non-dict graph_json takes the else branch. The normalized nodes list is identical for every input.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_9": {
-      "justification": "Mutant omits the default argument in graph_json.get('nodes', []), yielding None for a dict without 'nodes' instead of []. The immediately following 'if not isinstance(nodes, list): nodes = []' normalizes both None and [] to [], a present 'nodes' value is returned unchanged, and non-dict graph_json uses the else branch. Every input produces the same nodes list and ValidationResult.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_15": {
-      "justification": "Mutant changes the node_bindings dict-comprehension key from str(n.get('id')) to str(None). node_bindings is used only by 'not node_bindings' truthiness tests in this method; it is never passed to _check_effective_environment_profiles (which recomputes bindings from the graph). The comprehension still emits one entry for every dict node with a non-None environment_profile_id, so its truthiness is identical for every input even if keys collide.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_16": {
-      "justification": "Mutant changes the node_bindings key from str(n.get('id')) to str(n.get(None)), which is str(None) for every node. node_bindings is consumed only as a boolean by the two early-return guards; _check_effective_environment_profiles recomputes its own bindings from graph_json. The number of entries equals the number of dict nodes with a non-None environment_profile_id, so non-emptiness is unchanged for every input.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_17": {
-      "justification": "Mutant changes the node_bindings key lookup key from 'id' to 'XXidXX'. The mapping is used only in 'not node_bindings' truthiness checks; effective-profile validation rebuilds bindings from the graph. The comprehension still includes an entry for every dict node with a non-None environment_profile_id (keys may differ or collide, but any such node yields at least one entry), so its truthiness is identical for every input.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_18": {
-      "justification": "Mutant changes the node_bindings key lookup key from 'id' to 'ID'. node_bindings is only tested for truthiness; the effective-profile path recomputes bindings from the graph. The comprehension emits an entry for every dict node with a non-None environment_profile_id under both variants (even with key collisions a non-empty population stays non-empty), so every input takes the same branch.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_19": {
-      "justification": "Mutant changes the node_bindings value from n.get('environment_profile_id') to n.get(None)=None. The comprehension filter still keeps every dict node whose environment_profile_id is not None, so the dict's emptiness is unchanged; node_bindings is only read for truthiness and the effective-profile path recomputes its own bindings from the graph. Every input takes the same branch.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_20": {
-      "justification": "Mutant changes the node_bindings value lookup key from 'environment_profile_id' to 'XXenvironment_profile_idXX', yielding None values. The comprehension still includes every dict node whose environment_profile_id is not None, and node_bindings is only used in truthiness guards while the effective path recomputes bindings. The emptiness of the mapping is therefore unchanged for every input.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_21": {
-      "justification": "Mutant changes the node_bindings value lookup key from 'environment_profile_id' to 'ENVIRONMENT_PROFILE_ID', yielding None values. The filter uses the original key, so the mapping is non-empty exactly when some dict node has a non-None environment_profile_id - identical to the original. node_bindings is only tested for truthiness, so no input changes behaviour.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
-    },
-    "farna.core.graph_validator.xǁGraphValidatorǁ_check_environment_capabilities__mutmut_54": {
-      "justification": "Mutant passes graph_json=None to _check_effective_environment_profiles instead of graph_json. That method never reads its graph_json parameter: it derives nodes_by_id and node_bindings from the separately passed nodes list, and all other work uses nodes/pins/profile lookups. The argument is unused, so every input produces the same ValidationResult.",
-      "owner": "FAR-3519",
-      "reviewed": "2026-12-24"
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
     },
     "farna.core.graph_validator.xǁGraphValidatorǁ_check_legacy_single_environment_profile__mutmut_62": {
       "justification": "Mutant keeps the version lookup guard '(parsed_version is not None and pin_entry is None) or True'. When the original guard is true the same dict.get runs. When parsed_version is None the mutant calls versions_by_id.get(None), which returns None because loaded keys are non-None UUID ids; when pin_entry is non-None parsed_agent_pins is not None, so versions_by_id was never populated and remains the empty dict, whose get() also returns None. Both paths match the original's None result.",
