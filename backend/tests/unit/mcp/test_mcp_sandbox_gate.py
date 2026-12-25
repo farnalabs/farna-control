@@ -145,6 +145,10 @@ class _GraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):
@@ -256,6 +260,10 @@ class _TransactionalGraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):
