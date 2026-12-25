@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -240,8 +241,33 @@ async def test_azure_review_reads() -> None:
         return_value=httpx.Response(200, json={"value": [{"id": 2}]}),
     )
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3/iterations/2/changes", params={"api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"changeEntries": [{"item": {"path": "/src/a.py"}, "changeType": "edit"}]}),
+        return_value=httpx.Response(
+            200,
+            json={
+                "changeEntries": [
+                    {"item": {"path": "/src/a.py"}, "changeType": "edit"},
+                    {"item": None, "changeType": "edit"},
+                    {"item": {"path": "/src/new.py"}, "changeType": "add"},
+                ]
+            },
+        ),
     )
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"path": "src/a.py", "versionDescriptor.version": "main", "api-version": "7.0"},
+    ).mock(return_value=httpx.Response(200, text="old\n"))
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"path": "src/a.py", "versionDescriptor.version": "feature", "api-version": "7.0"},
+    ).mock(return_value=httpx.Response(200, text="new\n"))
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"path": "src/new.py", "versionDescriptor.version": "main", "api-version": "7.0"},
+    ).mock(return_value=httpx.Response(404, text="not found"))
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"path": "src/new.py", "versionDescriptor.version": "feature", "api-version": "7.0"},
+    ).mock(return_value=httpx.Response(200, text="added\n"))
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3/threads", params={"api-version": "7.0"}).mock(
         return_value=httpx.Response(200, json={"value": [{"id": 1, "comments": [{"content": "thread"}]}]}),
     )
@@ -251,14 +277,45 @@ async def test_azure_review_reads() -> None:
 
     pr = await adapter.get_pull_request("3")
     assert pr["head_sha"] == "az-sha"
-    assert "diff --git a/src/a.py b/src/a.py" in await adapter.get_pull_request_diff("3")
+    diff = await adapter.get_pull_request_diff("3")
+    assert "-old" in diff
+    assert "+new" in diff
+    assert "+added" in diff
     files = await adapter.list_pull_request_files("3")
     assert files.items[0] == {"path": "src/a.py", "status": "edit", "patch": None}
+    assert files.items[1] == {"path": None, "status": "edit", "patch": None}
     reviews = await adapter.list_pull_request_reviews("3")
     assert reviews.items[0]["id"] == 1
     assert not reviews.items[0]["body"]
     checks = await adapter.list_checks("3", "az-sha")
     assert checks.items[0]["name"] == "az-check"
+
+
+@respx.mock
+async def test_bitbucket_review_decision_posts_body_and_marker_comment() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/request-changes").mock(return_value=httpx.Response(200, json={"state": "changes_requested"}))
+    comment_route = respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/comments").mock(
+        side_effect=[httpx.Response(201, json={"id": 44}), httpx.Response(201, json={"body": "no id"})],
+    )
+    result = await adapter.post_pull_request_review("9", "request_changes", body="summary\n<!-- marker -->")
+    assert result["id"] == 44
+    assert result["state"] == "changes_requested"
+    assert comment_route.called
+    posted = json.loads(comment_route.calls[0].request.content)
+    assert posted["content"]["raw"] == "summary\n<!-- marker -->"
+    second = await adapter.post_pull_request_review("9", "request_changes", body="second")
+    assert "id" not in second
+
+
+@respx.mock
+async def test_bitbucket_approve_without_body_skips_comment() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/approve").mock(return_value=httpx.Response(200, json={"approved": True}))
+    result = await adapter.post_pull_request_review("9", "approve")
+    assert result == {"approved": True}
 
 
 async def test_azure_helper_edge_cases() -> None:

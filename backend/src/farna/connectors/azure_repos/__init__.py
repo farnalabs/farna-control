@@ -75,7 +75,6 @@ class AzureReposConnector(ConnectorBase):
       "commits"  — list commits; filters: {"project": "...", "repo": "...",
                    "branch": "main"}
       "pr_files" — list changed files of a pull request
-      "pr_diff"  — list changed paths of a pull request
       "pull_reviews" — list pull request threads
       "checks"   — list commit statuses for a commit SHA
 
@@ -303,10 +302,6 @@ class AzureReposConnector(ConnectorBase):
                     entries = await _azure_pr_change_entries(client, q)
                     records = [{"path": _entry_path(entry), "status": entry.get("changeType")} for entry in entries]
                     return ConnectorResult(records=records[: q.limit], total=len(records))
-                case "pr_diff":
-                    entries = await _azure_pr_change_entries(client, q)
-                    lines = [f"diff --git a/{_entry_path(entry)} b/{_entry_path(entry)}" for entry in entries]
-                    return ConnectorResult(records=[{"diff": "\n".join(lines)}], total=1)
                 case "pull_reviews":
                     threads = await _azure_pr_threads(client, q)
                     return ConnectorResult(records=threads, total=len(threads))

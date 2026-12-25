@@ -309,8 +309,13 @@ def _extract_review_id(result: Any) -> str | None:
     if not isinstance(result, Mapping):
         return None
     review_id = result.get("id")
-    if review_id is None and isinstance(result.get("note"), Mapping):
-        review_id = result["note"].get("id")
+    if review_id is None:
+        for nested_key in ("note", "comment"):
+            nested = result.get(nested_key)
+            if isinstance(nested, Mapping):
+                review_id = nested.get("id")
+                if review_id is not None:
+                    break
     return str(review_id) if review_id is not None else None
 
 

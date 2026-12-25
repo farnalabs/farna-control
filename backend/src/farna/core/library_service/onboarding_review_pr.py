@@ -164,7 +164,6 @@ REVIEW_COLLECTION: dict[str, Any] = {
     "version": "1.0.0",
     "author": AUTHOR,
     "tags": ["library_collection", "review", "pull-request", "onboarding", "quick-start"],
-    "trust_header": {"source": "modulo", "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},

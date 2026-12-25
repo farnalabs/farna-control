@@ -371,16 +371,30 @@ class BitbucketConnector(ConnectorBase):
                     if decision in {"approve", "request_changes"}:
                         action = "approve" if decision == "approve" else "request-changes"
                         r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
-                    elif decision == "comment":
+                        r.raise_for_status()
+                        action_body = r.json()
+                        review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
+                        review_body = str(payload.data.get("body") or "")
+                        if review_body.strip():
+                            comment_r = await client.post(
+                                f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                                json={"content": {"raw": review_body}},
+                            )
+                            comment_r.raise_for_status()
+                            comment = comment_r.json()
+                            review_result["comment"] = comment
+                            if comment.get("id") is not None:
+                                review_result["id"] = comment["id"]
+                        return review_result
+                    if decision == "comment":
                         r = await client.post(
                             f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
                             json={"content": {"raw": payload.data.get("body", "")}},
                         )
-                    else:
-                        raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
-                    r.raise_for_status()
-                    review_result: dict[str, Any] = r.json()
-                    return review_result
+                        r.raise_for_status()
+                        comment_body = r.json()
+                        return comment_body if isinstance(comment_body, dict) else {"result": comment_body}
+                    raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
                 case "file":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]

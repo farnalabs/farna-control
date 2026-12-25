@@ -38,6 +38,14 @@ from farna.core.onboarding_jobs.policy import (
     OnboardingJobPolicyError,
     parse_onboarding_job_policy,
 )
+from farna.core.onboarding_jobs.review_pr import (
+    GeneratedReview,
+    ReviewJobError,
+    ReviewJobOutcome,
+    collect_review_context,
+    execute_review_job,
+    validate_generated_review,
+)
 from farna.core.onboarding_jobs.untrusted import (
     DATA_END,
     DATA_START,
@@ -60,10 +68,13 @@ __all__ = [
     "BranchSafetyError",
     "CredentialScopeError",
     "DuplicateOperationError",
+    "GeneratedReview",
     "JobKind",
     "OnboardingJobPolicy",
     "OnboardingJobPolicyError",
     "OperationRecord",
+    "ReviewJobError",
+    "ReviewJobOutcome",
     "allowed_scopes_for",
     "assert_changed_paths_in_scope",
     "assert_clean_start",
@@ -72,7 +83,9 @@ __all__ = [
     "assert_preserve_on_failure",
     "assert_valid_ref_name",
     "build_audit_event",
+    "collect_review_context",
     "data_boundary",
+    "execute_review_job",
     "generate_branch_name",
     "hash_input",
     "operation_key",
@@ -80,4 +93,5 @@ __all__ = [
     "redact_secrets",
     "reject_duplicate",
     "validate_credential_scopes",
+    "validate_generated_review",
 ]

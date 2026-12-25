@@ -438,6 +438,36 @@ async def test_execute_review_job_extracts_note_review_id_and_handles_missing_id
         generate_review=_generator(VALID_REVIEW),
     )
     assert note_outcome.review_id == "44"
+    adapter.post_result = {"comment": {"id": 55}}
+    adapter.reviews = []
+    adapter.calls.clear()
+    comment_outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-3",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert comment_outcome.review_id == "55"
+    for post_result, expected_id in (
+        ({"note": {"id": None}, "comment": {"id": 56}}, "56"),
+        ({"note": None, "comment": None}, None),
+    ):
+        adapter.post_result = post_result
+        adapter.reviews = []
+        adapter.calls.clear()
+        outcome = await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-4",
+            repository="repo",
+            owner="owner",
+            generate_review=_generator(VALID_REVIEW),
+        )
+        assert outcome.review_id == expected_id
     adapter.post_result = None
     adapter.reviews = []
     adapter.calls.clear()

@@ -6,6 +6,7 @@ authentication; this module enforces the declared provider matrix and maps
 upstream failures to typed, provider-neutral errors.
 """
 
+import difflib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -620,12 +621,36 @@ class CodeSourceAdapter:
 
     async def get_pull_request_diff(self, number: str, *, repository: str | None = None, owner: str | None = None) -> str:
         _, filters = self._pull_request_filters(number, repository, owner)
+        if self.provider is CodeSourceProvider.AZURE_REPOS:
+            return await self._azure_pull_request_diff(number, repository=repository, owner=owner)
         result = await self._query("get_pull_request_diff", "pr_diff", filters, 1)
         record = _single_record(self.provider, result.records, "pull request diff")
         diff = record.get("diff")
         if not isinstance(diff, str):
             raise CodeSourceValidationError(f"{self.provider.value} pull request diff response is not text")
         return diff
+
+    async def _azure_pull_request_diff(self, number: str, *, repository: str | None, owner: str | None) -> str:
+        pull_request = await self.get_pull_request(number, repository=repository, owner=owner)
+        source_ref = str(pull_request.get("source_branch") or "")
+        target_ref = str(pull_request.get("target_branch") or "main")
+        files = await self.list_pull_request_files(number, repository=repository, owner=owner)
+        chunks: list[str] = []
+        for item in files.items:
+            path = str(item.get("path") or "")
+            if not path:
+                continue
+            before = await self._pull_request_file_text(path, target_ref, repository=repository, owner=owner)
+            after = await self._pull_request_file_text(path, source_ref, repository=repository, owner=owner)
+            chunks.extend(difflib.unified_diff(before.splitlines(), after.splitlines(), fromfile=f"a/{path}", tofile=f"b/{path}", lineterm=""))
+        return "\n".join(chunks)
+
+    async def _pull_request_file_text(self, path: str, ref: str, *, repository: str | None, owner: str | None) -> str:
+        try:
+            record = await self.read_file(path, ref=ref, repository=repository, owner=owner)
+        except CodeSourceNotFoundError:
+            return ""
+        return str(record.get("content") or "")
 
     async def list_pull_request_files(
         self,

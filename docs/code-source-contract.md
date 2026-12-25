@@ -51,11 +51,14 @@ Pull-request review reads use the declared `get_pull_request` capability:
 `get_pull_request_diff`, `list_pull_request_files`, `list_checks` and
 `list_pull_request_reviews` accept pull number, repository/owner and bounded
 listing parameters and normalise each provider's response through the existing
-`pr_diff`, `pr_files`, `checks` and `pull_reviews` query resources. Review
-posting uses `post_pull_request_review`; GitHub, GitLab, Gitea and Bitbucket
-accept `approve`, `request_changes` and `comment` (GitLab posts a comment as a
-merge-request note), while Azure Repos has no review-posting capability and
-fails closed.
+`pr_diff`, `pr_files`, `checks` and `pull_reviews` query resources. Azure Repos
+does not expose a raw pull-request diff endpoint, so its diff is built from the
+changed files read at the target and source refs. Review posting uses
+`post_pull_request_review`; GitHub, GitLab, Gitea and Bitbucket accept
+`approve`, `request_changes` and `comment` (GitLab posts a comment as a
+merge-request note and Bitbucket also posts the review body as a comment so
+the findings and retry marker are visible), while Azure Repos has no
+review-posting capability and fails closed.
 
 ## Native terminology
 
