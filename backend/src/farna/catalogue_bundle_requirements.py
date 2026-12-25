@@ -191,6 +191,63 @@ def current_run_stack_tuple() -> str:
     return load_manifest().reference_stack.stack_tuple
 
 
+def _catalogue_source_identifier(entry: Any) -> str | None:
+    if not isinstance(entry, Mapping):
+        return None
+    source = entry.get("catalogue_source")
+    if source is None:
+        return None
+    if not isinstance(source, Mapping):
+        raise CatalogueBundleUnknownError(bundle_identifier="")
+    raw_identifier = source.get("identifier")
+    identifier = raw_identifier.strip() if isinstance(raw_identifier, str) else ""
+    if not identifier:
+        raise CatalogueBundleUnknownError(bundle_identifier="")
+    return identifier
+
+
+def _validate_slot_capabilities(
+    *,
+    bundle_identifier: str,
+    requirements: CatalogueBundleRequirements,
+    slot_by_name: Mapping[str, SlotCapabilityFacts],
+) -> None:
+    for requirement in requirements.required_capabilities:
+        slot = slot_by_name.get(requirement.port)
+        capabilities = slot.resolved_capabilities if slot is not None else ()
+        if requirement.capability in capabilities:
+            continue
+        adapter = slot.adapter_identifier if slot is not None else f"unbound:{requirement.port}"
+        raise CatalogueBundleCapabilityMissingError(
+            bundle_identifier=bundle_identifier,
+            port=requirement.port,
+            capability=requirement.capability,
+            adapter_identifier=adapter,
+        )
+
+
+def _validate_catalogue_entry(
+    *,
+    bundle_identifier: str,
+    resolved_stack: str,
+    slot_by_name: Mapping[str, SlotCapabilityFacts],
+) -> None:
+    requirements = get_catalogue_bundle_requirements(bundle_identifier)
+    if requirements is None:
+        raise CatalogueBundleUnknownError(bundle_identifier=bundle_identifier)
+    if requirements.target_stack_tuple != resolved_stack:
+        raise CatalogueBundleStackMismatchError(
+            bundle_identifier=bundle_identifier,
+            required_stack_tuple=requirements.target_stack_tuple,
+            run_stack_tuple=resolved_stack,
+        )
+    _validate_slot_capabilities(
+        bundle_identifier=bundle_identifier,
+        requirements=requirements,
+        slot_by_name=slot_by_name,
+    )
+
+
 def validate_catalogue_bundle_requirements(
     snapshots: Iterable[SlotCapabilityFacts],
     conformance_agents: Iterable[Mapping[str, Any]],
@@ -201,37 +258,14 @@ def validate_catalogue_bundle_requirements(
     slot_by_name = {snapshot.slot: snapshot for snapshot in snapshots}
     resolved_stack = current_run_stack_tuple() if run_stack_tuple is None else run_stack_tuple
     for entry in conformance_agents:
-        if not isinstance(entry, Mapping):
+        identifier = _catalogue_source_identifier(entry)
+        if identifier is None:
             continue
-        if "catalogue_source" not in entry or entry.get("catalogue_source") is None:
-            continue
-        source = entry["catalogue_source"]
-        if not isinstance(source, Mapping):
-            raise CatalogueBundleUnknownError(bundle_identifier="")
-        raw_identifier = source.get("identifier")
-        identifier = raw_identifier.strip() if isinstance(raw_identifier, str) else ""
-        if not identifier:
-            raise CatalogueBundleUnknownError(bundle_identifier="")
-        requirements = get_catalogue_bundle_requirements(identifier)
-        if requirements is None:
-            raise CatalogueBundleUnknownError(bundle_identifier=identifier)
-        if requirements.target_stack_tuple != resolved_stack:
-            raise CatalogueBundleStackMismatchError(
-                bundle_identifier=identifier,
-                required_stack_tuple=requirements.target_stack_tuple,
-                run_stack_tuple=resolved_stack,
-            )
-        for requirement in requirements.required_capabilities:
-            slot = slot_by_name.get(requirement.port)
-            capabilities = slot.resolved_capabilities if slot is not None else ()
-            if requirement.capability not in capabilities:
-                adapter = slot.adapter_identifier if slot is not None else f"unbound:{requirement.port}"
-                raise CatalogueBundleCapabilityMissingError(
-                    bundle_identifier=identifier,
-                    port=requirement.port,
-                    capability=requirement.capability,
-                    adapter_identifier=adapter,
-                )
+        _validate_catalogue_entry(
+            bundle_identifier=identifier,
+            resolved_stack=resolved_stack,
+            slot_by_name=slot_by_name,
+        )
 
 
 __all__ = [

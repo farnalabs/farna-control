@@ -202,6 +202,14 @@ def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, d
     return _parse_uuid_param(pipeline_id, "pipeline_id")
 
 
+def _binding_refused_detail(exc: BindingRefusedError) -> str:
+    from farna.composition_root.execution_environment import execution_environment_refusal_message
+
+    if exc.detail:
+        return exc.detail
+    return execution_environment_refusal_message(exc.decision)
+
+
 class _EmptyPipelineGraphError(RuntimeError):
     """Internal refusal: the live graph froze to an empty node set.
 
@@ -392,11 +400,8 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
         return {"error": "binding_unbound", "detail": str(exc)}
     except BindingRefusedError as exc:
-        from farna.composition_root.execution_environment import execution_environment_refusal_message
-
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        detail = exc.detail or execution_environment_refusal_message(exc.decision)
-        return {"error": "binding_refused", "detail": detail}
+        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
