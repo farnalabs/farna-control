@@ -251,8 +251,8 @@
       "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T18:42:56Z",
+  "updated_at": "2026-12-25T18:42:59Z",
   "version": 1
 }
