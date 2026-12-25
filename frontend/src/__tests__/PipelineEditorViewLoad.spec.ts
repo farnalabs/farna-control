@@ -1,6 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { FolderItem } from '../lib/api/folders'
+import type { CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import {
+  isPlainRecord,
+  type AgentRecord,
+  type CanvasNodeClickEvent,
+  type EditorEdge,
+  type EditorNode,
+  type PipelineRecord,
+  type SnapshotRecord,
+} from '../views/pipelineEditorTypes'
+import type { ApiCall, ApiResponse } from './helpers/pipelineEditorViewApi'
 
 // NOTE: this spec mounts PipelineEditorView with the REAL useDataFetch —
 // unlike PipelineEditorView.spec.ts, which mocks it — so the mount-time
@@ -9,7 +21,7 @@ import { nextTick } from 'vue'
 // fetcher previously threw a pageErrorRef TDZ on every mount, which this
 // suite now pins as fixed).
 
-const apiGetMock = vi.hoisted(() => vi.fn())
+const apiGetMock = vi.hoisted(() => vi.fn<ApiCall>())
 
 vi.mock('../composables/useApi', async () =>
   (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
@@ -22,20 +34,82 @@ vi.mock('../lib/api/client', async () =>
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor, pipelineEditorRouter as router, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
-function graphPayload() {
+function pipelineFixture(): Partial<PipelineRecord> {
+  return { id: 'test-pipeline-id', name: 'Test Pipeline' }
+}
+
+function agentFixture(): Partial<AgentRecord> {
+  return { id: 'agent-1', name: 'Agent One' }
+}
+
+function snapshotFixture(id: string, snapshotVersion: number): Partial<SnapshotRecord> {
+  return { id, snapshot_version: snapshotVersion }
+}
+
+function folderFixtures(): FolderItem[] {
+  return [{ id: 'f-1', name: 'Prod', parent_id: null }]
+}
+
+function graphNode(overrides: Partial<EditorNode> = {}): EditorNode {
   return {
-    nodes: [
-      {
-        id: 'node-1',
-        node_type: 'agent',
-        agent_id: 'agent-1',
-        label: 'Agent Node',
-        description: '',
-        position: { x: 0, y: 0 },
-      },
-    ],
+    id: 'node-1',
+    node_type: 'agent',
+    agent_id: 'agent-1',
+    label: 'Agent Node',
+    description: '',
+    position: { x: 0, y: 0 },
+    ...overrides,
+  }
+}
+
+interface GraphPayload {
+  nodes: EditorNode[]
+  edges: EditorEdge[]
+}
+
+function graphPayload(): GraphPayload {
+  return {
+    nodes: [graphNode()],
     edges: [],
   }
+}
+
+interface PipelineEditorLoadVm {
+  pageError: string | null
+  pipeline: PipelineRecord | null | undefined
+  rawNodes: EditorNode[]
+  flowNodes: CanvasNodeProjection[]
+  agents: AgentRecord[]
+  snapshots: SnapshotRecord[]
+  folders: FolderItem[]
+  loading: boolean
+  agentCatalogLoaded: boolean
+  linkedLifecycleMaps?: unknown
+  onNodeClick: (event: CanvasNodeClickEvent) => void
+}
+
+function isPipelineEditorLoadVm(value: unknown): value is PipelineEditorLoadVm {
+  if (!isPlainRecord(value)) return false
+  return (
+    'pageError' in value &&
+    'pipeline' in value &&
+    Array.isArray(value.rawNodes) &&
+    Array.isArray(value.flowNodes) &&
+    Array.isArray(value.agents) &&
+    Array.isArray(value.snapshots) &&
+    Array.isArray(value.folders) &&
+    typeof value.loading === 'boolean' &&
+    typeof value.agentCatalogLoaded === 'boolean' &&
+    typeof value.onNodeClick === 'function'
+  )
+}
+
+function editorVm(wrapper: { vm: unknown }): PipelineEditorLoadVm {
+  const vm = wrapper.vm
+  if (!isPipelineEditorLoadVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView load bindings')
+  }
+  return vm
 }
 
 function seedApiSuccess() {
@@ -45,18 +119,18 @@ function seedApiSuccess() {
     }
     if (url.includes('/snapshots')) {
       return Promise.resolve({
-        data: { items: [{ id: 's0', snapshot_version: 0 }, { id: 's2', snapshot_version: 2 }] },
+        data: { items: [snapshotFixture('s0', 0), snapshotFixture('s2', 2)] },
         error: undefined,
       })
     }
     if (url.includes('/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      return Promise.resolve({ data: pipelineFixture(), error: undefined })
     }
     return Promise.resolve({ data: { items: [] }, error: undefined })
   })
   useApiFns.get.mockImplementation((url: string) => {
     if (url.includes('/pipeline-folders')) {
-      return Promise.resolve([{ id: 'f-1', name: 'Prod', parent_id: null }])
+      return Promise.resolve(folderFixtures())
     }
     if (url.endsWith('/lifecycle-maps')) {
       return Promise.resolve([{ id: 'lm-1' }])
@@ -92,15 +166,15 @@ describe('PipelineEditorView — page load', () => {
       }
       if (url.includes('/snapshots')) {
         return Promise.resolve({
-          data: { items: [{ id: 's0', snapshot_version: 0 }, { id: 's2', snapshot_version: 2 }] },
+          data: { items: [snapshotFixture('s0', 0), snapshotFixture('s2', 2)] },
           error: undefined,
         })
       }
       if (url.includes('/api/v1/agents')) {
-        return Promise.resolve({ data: { items: [{ id: 'agent-1', name: 'Agent One' }] }, error: undefined })
+        return Promise.resolve({ data: { items: [agentFixture()] }, error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -111,21 +185,21 @@ describe('PipelineEditorView — page load', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // the editor UI renders (toolbar + canvas), no error box
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Test Pipeline')
     expect(vm.pageError).toBeNull()
     // loadPipeline
-    expect(vm.pipeline).toEqual({ id: 'test-pipeline-id', name: 'Test Pipeline' })
+    expect(vm.pipeline).toEqual(pipelineFixture())
     // loadGraph
     expect(vm.rawNodes).toEqual(graphPayload().nodes)
     expect(vm.flowNodes[0].data.label).toBe('Agent Node')
     // loadCatalog (snapshot_version 0 is filtered out)
-    expect(vm.agents).toEqual([{ id: 'agent-1', name: 'Agent One' }])
-    expect(vm.snapshots).toEqual([{ id: 's2', snapshot_version: 2 }])
+    expect(vm.agents).toEqual([agentFixture()])
+    expect(vm.snapshots).toEqual([snapshotFixture('s2', 2)])
     // loadFolders
-    expect(vm.folders).toEqual([{ id: 'f-1', name: 'Prod', parent_id: null }])
+    expect(vm.folders).toEqual(folderFixtures())
     expect(vm.linkedLifecycleMaps).toBeUndefined()
     wrapper.unmount()
   })
@@ -137,7 +211,7 @@ describe('PipelineEditorView — page load', () => {
         return Promise.resolve({ data: null, error: { detail: 'graph rejected' } })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -198,7 +272,7 @@ describe('PipelineEditorView — page load', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     expect(vm.pageError).toBeNull()
     expect(vm.folders).toEqual([])
@@ -213,7 +287,7 @@ describe('PipelineEditorView — page load', () => {
         return Promise.resolve({ data: graphPayload(), error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -224,7 +298,7 @@ describe('PipelineEditorView — page load', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     expect(vm.pageError).toBeNull()
     expect(useApiFns.get).not.toHaveBeenCalledWith(expect.stringContaining('/lifecycle-maps'))
@@ -240,7 +314,7 @@ describe('PipelineEditorView — page load', () => {
         return Promise.resolve({ data: graphPayload(), error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       // agents/connectors/model-backends/schemas/snapshots/parameter-schemas
       return Promise.reject(new Error('catalog down'))
@@ -252,7 +326,7 @@ describe('PipelineEditorView — page load', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     expect(vm.pageError).toBeNull()
     expect(vm.agents).toEqual([])
@@ -270,16 +344,19 @@ describe('PipelineEditorView — page load', () => {
     // Under the old `await versionRequest` inside loadCatalog this test FAILS:
     // loadCatalog never resolves, so the useDataFetch Promise.all never
     // resolves, `loading` stays true and the full-page spinner stays up.
-    let releaseVersionRequest: (value: unknown) => void = () => {}
+    let releaseVersionRequest: (value: ApiResponse) => void = () => {}
     let versionRequestObserved = false
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url: string, init?: unknown) => {
       if (url.includes('/snapshots')) {
-        if (Array.isArray(init?.params?.query?.exclude_created_kind)) {
+        const params = isPlainRecord(init) ? init.params : undefined
+        const query = isPlainRecord(params) ? params.query : undefined
+        const excludedKinds = isPlainRecord(query) ? query.exclude_created_kind : undefined
+        if (Array.isArray(excludedKinds)) {
           versionRequestObserved = true
-          return new Promise((resolve) => { releaseVersionRequest = resolve })
+          return new Promise<ApiResponse>((resolve) => { releaseVersionRequest = resolve })
         }
         return Promise.resolve({
-          data: { items: [{ id: 's0', snapshot_version: 0 }, { id: 's2', snapshot_version: 2 }] },
+          data: { items: [snapshotFixture('s0', 0), snapshotFixture('s2', 2)] },
           error: undefined,
         })
       }
@@ -287,7 +364,7 @@ describe('PipelineEditorView — page load', () => {
         return Promise.resolve({ data: graphPayload(), error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -300,7 +377,7 @@ describe('PipelineEditorView — page load', () => {
 
     // The load completed while the version request is still in flight.
     expect(versionRequestObserved).toBe(true)
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.loading).toBe(false)
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Test Pipeline')
@@ -327,10 +404,10 @@ describe('PipelineEditorView — page failure and retry', () => {
           : Promise.resolve({ data: graphPayload(), error: undefined })
       }
       if (url.includes('/snapshots')) {
-        return Promise.resolve({ data: { items: [{ id: 's2', snapshot_version: 2 }] }, error: undefined })
+        return Promise.resolve({ data: { items: [snapshotFixture('s2', 2)] }, error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -355,7 +432,7 @@ describe('PipelineEditorView — page failure and retry', () => {
 
     // Recovery: reloadPage re-ran pipeline + graph + catalog loaders, so the
     // editor is back and the page error cleared.
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.pageError).toBeNull()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
@@ -377,7 +454,7 @@ describe('PipelineEditorView — page failure and retry', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return pipelineFails
           ? Promise.resolve({ data: null, error: { detail: 'pipeline rejected' } })
-          : Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+          : Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -410,17 +487,8 @@ describe('PipelineEditorView — page failure and retry', () => {
 // org that has no agents. Both collapse to `[]`, so the empty-state "create
 // one" link is gated on the catalog request having actually SUCCEEDED.
 describe('PipelineEditorView — empty agent catalog gate', () => {
-  const unboundGraph = () => ({
-    nodes: [
-      {
-        id: 'node-unbound',
-        node_type: 'agent',
-        agent_id: null,
-        label: 'Unbound Agent',
-        description: '',
-        position: { x: 0, y: 0 },
-      },
-    ],
+  const unboundGraph = (): GraphPayload => ({
+    nodes: [graphNode({ id: 'node-unbound', agent_id: null, label: 'Unbound Agent' })],
     edges: [],
   })
 
@@ -434,7 +502,7 @@ describe('PipelineEditorView — empty agent catalog gate', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
@@ -446,7 +514,7 @@ describe('PipelineEditorView — empty agent catalog gate', () => {
     const wrapper = mountEditor()
     await flushPromises()
     await nextTick()
-    ;(wrapper.vm as any).onNodeClick({ node: { id: 'node-unbound' } })
+    editorVm(wrapper).onNodeClick({ node: { id: 'node-unbound' } })
     await nextTick()
     return wrapper
   }
@@ -459,7 +527,7 @@ describe('PipelineEditorView — empty agent catalog gate', () => {
     seedGraph()
     const wrapper = await mountAndSelectUnbound()
 
-    expect((wrapper.vm as any).agentCatalogLoaded).toBe(true)
+    expect(editorVm(wrapper).agentCatalogLoaded).toBe(true)
     expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -477,13 +545,13 @@ describe('PipelineEditorView — empty agent catalog gate', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
     const wrapper = await mountAndSelectUnbound()
 
-    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(editorVm(wrapper).agentCatalogLoaded).toBe(false)
     expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -501,13 +569,13 @@ describe('PipelineEditorView — empty agent catalog gate', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       if (url.includes('/pipelines/{pipeline_id}')) {
-        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+        return Promise.resolve({ data: pipelineFixture(), error: undefined })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
     const wrapper = await mountAndSelectUnbound()
 
-    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(editorVm(wrapper).agentCatalogLoaded).toBe(false)
     expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
     wrapper.unmount()
   })
