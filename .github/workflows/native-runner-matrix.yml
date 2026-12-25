@@ -239,6 +239,7 @@ jobs:
           for id in ${ids}; do
             case $'\n'"${baseline}"$'\n' in
               *$'\n'"${id}"$'\n'*) continue ;;
+              *) ;;
             esac
             leftovers="${leftovers}${leftovers:+ }${id}"
           done
