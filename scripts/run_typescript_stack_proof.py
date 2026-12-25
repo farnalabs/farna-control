@@ -207,7 +207,7 @@ def _normalised_output(text: str) -> str:
     return _ANSI_ESCAPE.sub("", text).replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def _summary_lines(output: str, patterns: Sequence[str]) -> list[str]:
+def _summary_lines(output: str, patterns: Sequence[re.Pattern[str]]) -> list[str]:
     lines: list[str] = []
     for raw_line in _normalised_output(output).splitlines():
         collapsed = re.sub(r"[ \t]+", " ", raw_line).strip()
@@ -221,14 +221,23 @@ def _is_windows_shim(path: str) -> bool:
     return Path(path).suffix.lower() in _WINDOWS_SHIM_SUFFIXES
 
 
+def _quote_cmd_token(token: str) -> str:
+    """Quote one token for a raw ``cmd.exe /d /s /c`` command line."""
+    if '"' in token:
+        raise StackProofError(f"argument {token!r} contains a double quote that cannot be passed safely through cmd.exe")
+    if token and not any(character in token for character in " \t\n\v&|<>^()"):
+        return token
+    return f'"{token}"'
+
+
 def resolve_tool_command(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> list[str]:
-    """Return an argv that ``subprocess`` can launch on every platform.
+    """Return argv tokens that launch the command on every platform.
 
     Windows ``CreateProcess`` cannot execute a ``.cmd``/``.bat`` shim such as
     ``pnpm.CMD`` directly (``WinError 193``). Resolve the executable against the
-    provided ``PATH`` and route a ``.cmd``/``.bat`` shim through the command
-    interpreter, mirroring ``scripts/run_check_pnpm_lock.py``. POSIX commands
-    pass through unchanged.
+    provided ``PATH`` and route a ``.cmd``/``.bat`` shim through
+    ``cmd.exe /d /s /c`` with a single quoted script token. POSIX commands pass
+    through unchanged.
     """
     parts = list(argv)
     if not parts:
@@ -240,12 +249,38 @@ def resolve_tool_command(argv: Sequence[str], *, env: Mapping[str, str] | None =
         resolved = shutil.which(executable, path=search_path) or executable
     if _is_windows_shim(resolved):
         comspec = (env.get("COMSPEC") if env is not None else None) or os.environ.get("COMSPEC") or _CMD_EXE
-        return [comspec, "/c", resolved, *parts[1:]]
+        script = " ".join(_quote_cmd_token(part) for part in [resolved, *parts[1:]])
+        return [comspec, "/d", "/s", "/c", script]
     return [resolved, *parts[1:]]
 
 
+def _is_cmd_wrapper(command: Sequence[str]) -> bool:
+    """Return whether *command* is a ``cmd.exe /d /s /c <script>`` wrapper."""
+    if len(command) != 5:
+        return False
+    interpreter = command[0].replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip('"').lower()
+    return interpreter in {"cmd", "cmd.exe"} and [token.lower() for token in command[1:4]] == ["/d", "/s", "/c"]
+
+
+def _process_command(command: Sequence[str]) -> str | list[str]:
+    """Return the ``subprocess`` args object for a resolved command.
+
+    A ``cmd.exe /d /s /c <script>`` wrapper is handed to ``CreateProcess`` as
+    one raw command line: ``subprocess`` re-quotes an argv list with
+    ``list2cmdline`` (backslash-escaping the script's inner quotes), which
+    ``cmd.exe`` does not parse as an argument vector and which strips the wrong
+    quote pair when a path or argument contains spaces or parentheses. The
+    script is wrapped in one outer quote pair per ``/s /c``'s documented
+    stripping rule. Every other command stays an argv list.
+    """
+    if _is_cmd_wrapper(command):
+        interpreter = subprocess.list2cmdline([command[0]])
+        return f'{interpreter} /d /s /c "{command[4]}"'
+    return list(command)
+
+
 def _run_command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
-    command = resolve_tool_command(argv, env=env)
+    command = _process_command(resolve_tool_command(argv, env=env))
     try:
         return subprocess.run(
             command,
@@ -691,7 +726,7 @@ def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixtur
 
 def _probe_tool_version(argv: Sequence[str], *, timeout_seconds: int = 10) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
     """Execute a resolved tool version probe; return ``(completed, None)`` or ``(None, failure)``."""
-    command = resolve_tool_command(argv)
+    command = _process_command(resolve_tool_command(argv))
     try:
         completed = subprocess.run(
             command,
@@ -711,10 +746,12 @@ def live_toolchain_unavailable_reason() -> str | None:
     """Return why the pinned live toolchain is unavailable on this host, or None when it is.
 
     Availability is established by actually launching each resolved tool through
-    the platform-safe wrapper (``resolve_tool_command``), not merely by
-    ``shutil.which``: on Windows a PATH resolve to ``pnpm.CMD`` is unlaunchable
-    without the command interpreter, and the guard must report that instead of
-    letting the live proof fail.
+    the platform-safe wrapper (``resolve_tool_command``/``_process_command``),
+    not merely by ``shutil.which``: on Windows a PATH resolve to ``pnpm.CMD`` is
+    unlaunchable without the command interpreter, and the guard must report that
+    instead of letting the live proof fail. The pinned pnpm version (or an npm
+    fallback able to install it) must also be reachable, mirroring
+    ``_resolve_pnpm``.
     """
     node = shutil.which("node")
     if node is None:
@@ -729,6 +766,9 @@ def live_toolchain_unavailable_reason() -> str | None:
     stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == TYPESCRIPT_PNPM_VITEST_STACK_ID), None)
     if stack is None or not stack.support_window:
         return "typescript-pnpm-vitest tuple is not declared"
+    pinned_pnpm = stack.versions.get("toolchain")
+    if not isinstance(pinned_pnpm, str) or not pinned_pnpm:
+        return "typescript-pnpm-vitest tuple does not pin a pnpm toolchain version"
     try:
         expected_major = support_window_node_major(stack.support_window)
     except StackProofError as exc:
@@ -739,17 +779,26 @@ def live_toolchain_unavailable_reason() -> str | None:
         return str(exc)
     if actual_major != expected_major:
         return f"the live proof requires Node {expected_major}; this host has Node {actual_major}"
+    pnpm = shutil.which("pnpm")
+    npm = shutil.which("npm")
+    if pnpm is None and npm is None:
+        return "neither pnpm nor npm is on PATH"
     failures: list[str] = []
-    for tool_name in ("pnpm", "npm"):
-        resolved = shutil.which(tool_name)
-        if resolved is None:
-            continue
-        probed, failure = _probe_tool_version([resolved, "--version"])
+    if pnpm is not None:
+        probed, failure = _probe_tool_version([pnpm, "--version"])
+        if probed is None:
+            failures.append(f"pnpm --version {failure}")
+        else:
+            reported_lines = _normalised_output(probed.stdout).splitlines()
+            reported = reported_lines[-1] if reported_lines else ""
+            if reported == pinned_pnpm:
+                return None
+            failures.append(f"pnpm --version reported {reported!r}, expected pinned {pinned_pnpm!r}")
+    if npm is not None:
+        probed, failure = _probe_tool_version([npm, "--version"])
         if probed is not None:
             return None
-        failures.append(f"{tool_name} --version {failure}")
-    if not failures:
-        return "neither pnpm nor npm is on PATH"
+        failures.append(f"npm --version {failure}")
     return "; ".join(failures)
 
 
