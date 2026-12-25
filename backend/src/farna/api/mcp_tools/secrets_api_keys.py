@@ -34,8 +34,10 @@ from farna.api.mcp_server import (
     _MSG_CREATE_API_KEY_FAILED,
     _MSG_DB_MIGRATION_REQUIRED_HEADS,
     _MSG_DB_TEMPORARILY_UNAVAILABLE,
+    _MSG_GET_ORPHANED_API_KEYS_FAILED,
     _MSG_LIST_API_KEYS_FAILED,
     _MSG_REVOKE_API_KEY_FAILED,
+    _MSG_SET_API_KEY_ROTATION_POLICY_FAILED,
     _MSG_TOKEN_REVOKED,
     _RETRY_DB,
     McpAuthContextError,
@@ -421,6 +423,18 @@ class _CreateApiKeyParsed(NamedTuple):
     rotation_interval_days: int | None = None
 
 
+def _rotation_interval_validation_error(rotation_interval_days: int | None) -> dict[str, Any] | None:
+    if rotation_interval_days is None:
+        return None
+    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1:
+        return {
+            "error": "validation_failed",
+            "field": "rotation_interval_days",
+            "detail": "rotation_interval_days must be a positive integer number of days",
+        }
+    return None
+
+
 async def _validate_api_key_args(
     *,
     name: str,
@@ -446,12 +460,9 @@ async def _validate_api_key_args(
     validation_error = _validate_api_key_role_and_name(name, role)
     if validation_error is not None:
         return validation_error
-    if rotation_interval_days is not None and (isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1):
-        return {
-            "error": "validation_failed",
-            "field": "rotation_interval_days",
-            "detail": "rotation_interval_days must be a positive integer number of days",
-        }
+    rotation_error = _rotation_interval_validation_error(rotation_interval_days)
+    if rotation_error is not None:
+        return rotation_error
 
     name = name.strip()
 
@@ -730,15 +741,15 @@ async def get_orphaned_api_keys() -> dict[str, Any]:
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except ProgrammingError:
-        _log.exception("get_orphaned_api_keys failed")
+        _log.exception(_MSG_GET_ORPHANED_API_KEYS_FAILED)
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED_HEADS}
     except SQLAlchemyError as exc:
         if (contract_error := _tool_session_contract_error(exc, "mcp.get_orphaned_api_keys")) is not None:
             return contract_error
-        _log.exception("get_orphaned_api_keys failed")
+        _log.exception(_MSG_GET_ORPHANED_API_KEYS_FAILED)
         return _tool_error(_MSG_DB_TEMPORARILY_UNAVAILABLE, code="database_unavailable")
     except Exception as exc:
-        _log.exception("get_orphaned_api_keys failed")
+        _log.exception(_MSG_GET_ORPHANED_API_KEYS_FAILED)
         return _tool_exception_error("Failed to report orphaned API keys", exc, "mcp.get_orphaned_api_keys")
 
 
@@ -765,12 +776,9 @@ async def set_api_key_rotation_policy(key_id: str, rotation_interval_days: int |
             kid = uuid.UUID(key_id)
         except ValueError:
             return {"error": "invalid_id", "field": "key_id", "detail": f"Invalid UUID format: {key_id}"}
-        if rotation_interval_days is not None and (isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1):
-            return {
-                "error": "validation_failed",
-                "field": "rotation_interval_days",
-                "detail": "rotation_interval_days must be a positive integer number of days",
-            }
+        rotation_error = _rotation_interval_validation_error(rotation_interval_days)
+        if rotation_error is not None:
+            return rotation_error
         async with _session(org_id) as s:
             await _deny_break_glass_mint(s, account_id)
             key = await auth_update_api_key(
@@ -795,15 +803,15 @@ async def set_api_key_rotation_policy(key_id: str, rotation_interval_days: int |
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except ProgrammingError:
-        _log.exception("set_api_key_rotation_policy failed")
+        _log.exception(_MSG_SET_API_KEY_ROTATION_POLICY_FAILED)
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED_HEADS}
     except SQLAlchemyError as exc:
         if (contract_error := _tool_session_contract_error(exc, "mcp.set_api_key_rotation_policy")) is not None:
             return contract_error
-        _log.exception("set_api_key_rotation_policy failed")
+        _log.exception(_MSG_SET_API_KEY_ROTATION_POLICY_FAILED)
         return _tool_error(_MSG_DB_TEMPORARILY_UNAVAILABLE, code="database_unavailable")
     except Exception as exc:
-        _log.exception("set_api_key_rotation_policy failed")
+        _log.exception(_MSG_SET_API_KEY_ROTATION_POLICY_FAILED)
         return _tool_exception_error("Failed to set API key rotation policy", exc, "mcp.set_api_key_rotation_policy")
 
 

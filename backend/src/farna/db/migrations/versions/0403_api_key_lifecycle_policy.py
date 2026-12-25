@@ -62,7 +62,9 @@ def upgrade() -> None:
         "ck_org_api_keys_rotation_interval",
         "org_api_keys",
         "rotation_interval_days IS NULL OR rotation_interval_days > 0",
+        postgresql_not_valid=True,
     )
+    op.execute("ALTER TABLE org_api_keys VALIDATE CONSTRAINT ck_org_api_keys_rotation_interval")  # migration-gate: additive-sql
 
 
 def downgrade() -> None:

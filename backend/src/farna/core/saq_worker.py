@@ -2487,6 +2487,34 @@ async def health_readiness_alert(_ctx: dict[str, Any]) -> dict[str, Any]:
     return await run_health_alert_check()
 
 
+async def _record_key_lifecycle_audit(
+    factory: Any,
+    org_id: Any,
+    summary: dict[str, Any],
+    totals: dict[str, int],
+) -> None:
+    from farna.core.system_audit_logger import append_system_audit_event
+
+    try:
+        async with factory() as audit_session, audit_session.begin():
+            await append_system_audit_event(
+                audit_session,
+                event_type="api_key_lifecycle_run",
+                org_id=org_id,
+                resource_type="organisation",
+                resource_id=org_id,
+                payload_json=summary,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        totals["errors"] += 1
+        _log.exception(
+            "saq.key_lifecycle_automation_audit_failed",
+            extra={"org_id": str(org_id), "event_type": "api_key_lifecycle_run"},
+        )
+
+
 async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — API-key lifecycle automation and offboarding reconciliation.
 
@@ -2515,7 +2543,6 @@ async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
 
     from farna.auth.key_lifecycle import run_key_lifecycle_sweep as _sweep_for_org
     from farna.core.cron_helpers import _bound_org
-    from farna.core.system_audit_logger import append_system_audit_event
     from farna.db.models.organisation import Organisation
 
     factory = _make_system_session_factory()
@@ -2540,27 +2567,7 @@ async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
                 totals["orphaned_keys_revoked"] += summary["orphaned_keys_revoked"]
                 totals["errors"] += len(summary.get("failed_stages") or [])
                 if result.has_actions:
-                    try:
-                        async with factory() as audit_session, audit_session.begin():
-                            await append_system_audit_event(
-                                audit_session,
-                                event_type="api_key_lifecycle_run",
-                                org_id=org_id,
-                                resource_type="organisation",
-                                resource_id=org_id,
-                                payload_json=summary,
-                            )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        # The lifecycle actions already committed (and any
-                        # rotation email was already sent): an audit failure is
-                        # surfaced loudly but never rolls them back.
-                        totals["errors"] += 1
-                        _log.exception(
-                            "saq.key_lifecycle_automation_audit_failed",
-                            extra={"org_id": str(org_id), "event_type": "api_key_lifecycle_run"},
-                        )
+                    await _record_key_lifecycle_audit(factory, org_id, summary, totals)
             except asyncio.CancelledError:
                 raise
             except Exception:
