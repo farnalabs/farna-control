@@ -1,5 +1,258 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-25T22:34:35Z",
+  "attempt": 0,
+  "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
+  "batch_head_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
+  "batch_id": "1798238736-e2253b91",
+  "branch": "batch/1798238736-e2253b91",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-25T22:45:36Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ad81dfb38146591cc9ce3b8082662316f9ac5f74",
+      "number": 4624,
+      "reason": "not green",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "d8a015b953192f3ae634f04beb5002914eddb6cf",
+      "number": 4650,
+      "reason": "merge conflict",
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 15,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3515-node-runner-ui",
+      "head_sha": "025983461424bbe699f242a30af28c645316771a",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4604,
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_ref": "dist/far-3526-snippet-library",
+      "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4676,
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_ref": "dist/far-3527-agent-ui",
+      "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4677,
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_ref": "dist/far-3528-agent-ui-b",
+      "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4717,
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_ref": "dist/far-3531-library-integration",
+      "head_sha": "e90599e5d053cdc833b1c59b735a1ef9dac0ff12",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4690,
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_ref": "dist/far-3530-run-provenance",
+      "head_sha": "b2c1d63bd0c3114313b70f448d044ca83bec0da9",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4725,
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_ref": "deliver/far-3578-system-orgs",
+      "head_sha": "8c7c1c1b51ce5e92f1482961c62c90f1d6c859c8",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4739,
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
+    },
+    {
+      "head_ref": "dist/far-3421-redaction-tombstone-recovery",
+      "head_sha": "62e41433bd680b395e5a0f2e08591c4e8ef7e0a5",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4760,
+      "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
+    },
+    {
+      "head_ref": "slop/FAR-3175-mcp-view-spec",
+      "head_sha": "71c36247c7d18863e82fff77ceaf8ce04f91ace1",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4766,
+      "title": "test(FAR-3175) [partial]: type SettingsMcpView.spec.ts"
+    },
+    {
+      "head_ref": "deliver/far-3592-control-docs",
+      "head_sha": "2ddad98cbc6a90c280898682c70e5f3f697d7366",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4768,
+      "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
+    },
+    {
+      "head_ref": "dist/far-3380-catalogue-lifecycle",
+      "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4769,
+      "title": "feat(FAR-3380): add catalogue bundle lifecycle and compatibility declarations"
+    },
+    {
+      "head_ref": "slop/FAR-3293-next-decomp",
+      "head_sha": "9b1f01f512dfdf7913044d8aef9f1209e0087fd2",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4770,
+      "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
+    },
+    {
+      "head_ref": "dist/far-3422-key-lifecycle-automation",
+      "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4771,
+      "title": "feat(FAR-3422): add key lifecycle automation and offboarding reconciliation"
+    },
+    {
+      "head_ref": "fix/deploy-1798227273",
+      "head_sha": "c12d8b58b63db2c821995ef98fcf0726d3968c59",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend"
+      ],
+      "number": 4773,
+      "title": "fix(deploy): resolve main pre-deploy lint, unit and import-contract failures"
+    },
+    {
+      "head_ref": "dist/far-3373-typescript-stack",
+      "head_sha": "c6fd02d50a91106297a06aa26b5a0e4aa9a44bf1",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4774,
+      "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-25T22:45:36Z",
   "version": 1
 }
