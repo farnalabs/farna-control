@@ -450,7 +450,7 @@ class TestPerCheckTimeouts:
         settings = _make_settings().model_copy(update={"health_timeout_seconds": 0.2})
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_database()
         assert result.status == "unavailable"
@@ -482,7 +482,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_checkpointer()
         assert result.status == "degraded"
@@ -515,10 +515,10 @@ class TestPerCheckTimeouts:
             conn.__aexit__ = AsyncMock(return_value=None)
             conn.execute = AsyncMock(return_value=result_mock)
             engine.connect = lambda: conn
-            with patch("farna.core.health.get_or_create_engine", return_value=engine) as engine_factory:
+            with patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory:
                 result = await _check_checkpointer()
 
-        engine_factory.assert_called_once_with(settings)
+        engine_factory.assert_called_once_with()
         assert result.status == "ok"
         assert result.detail == f"checkpointer schema accessible (migration version {expected} matches image version {expected})"
 
@@ -537,7 +537,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
             caplog.at_level(logging.WARNING, logger="farna.core.health"),
         ):
             result = await _check_checkpointer()
@@ -564,7 +564,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -587,7 +587,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -614,7 +614,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_checkpointer()
 
@@ -638,7 +638,7 @@ class TestPerCheckTimeouts:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_checkpointer()
 
@@ -682,7 +682,7 @@ class TestPerCheckTimeouts:
             async def _run():
                 with (
                     patch("farna.core.health.get_settings", return_value=settings),
-                    patch("farna.core.health.get_or_create_engine", return_value=engine),
+                    patch("farna.db.session.get_shared_engine", return_value=engine),
                     patch("farna.core.health._check_database", AsyncMock(return_value=ok)),
                     patch("farna.core.health._check_redis", AsyncMock(return_value=ok)),
                     patch("farna.core.health._check_migrations", AsyncMock(return_value=ok)),
@@ -724,7 +724,7 @@ class TestPerCheckTimeouts:
             # (lingering) migration-tree parse in a worker thread — this
             # test is about the DB-hang timeout, not the parse (FAR-1439).
             patch("farna.core.health.ScriptDirectory") as script_cls,
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             script_cls.from_config.return_value.get_heads.return_value = {"0001"}
             result = await _check_migrations()
@@ -737,7 +737,7 @@ class TestPerCheckTimeouts:
         settings = _make_settings().model_copy(update={"health_timeout_seconds": 1.0})
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine") as engine_factory,
+            patch("farna.db.session.get_shared_engine") as engine_factory,
         ):
             engine = AsyncMock()
             conn = AsyncMock()
@@ -802,7 +802,7 @@ class TestCheckMigrationsDivergence:
         )
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=_FakeMigrationEngine(["0001"])),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeMigrationEngine(["0001"])),
             patch("farna.core.health.ScriptDirectory") as script_cls,
             patch("farna.core.health.check_migration_divergence", return_value=clean),
         ):
@@ -823,7 +823,7 @@ class TestCheckMigrationsDivergence:
         with (
             patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
             patch("farna.core.health.ScriptDirectory") as script_cls,
@@ -841,7 +841,7 @@ class TestCheckMigrationsDivergence:
         settings = _make_settings()
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=_FakeMigrationEngine(["0001"])),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeMigrationEngine(["0001"])),
             patch("farna.core.health.ScriptDirectory") as script_cls,
             patch(
                 "farna.core.health.check_migration_divergence",
@@ -1021,7 +1021,7 @@ class TestFetchLatestDeployRunUrl:
         with (
             patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
             patch("farna.core.health.ScriptDirectory") as script_cls,
@@ -1049,7 +1049,7 @@ class TestFetchLatestDeployRunUrl:
         with (
             patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeMigrationEngine(["0001", "0099"]),
             ),
             patch("farna.core.health.ScriptDirectory") as script_cls,
@@ -2052,7 +2052,7 @@ class TestMigrationsDivergence:
         with (
             patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001", "0000"]),
             ),
             patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
@@ -2070,7 +2070,7 @@ class TestMigrationsDivergence:
         with (
             patch("farna.core.health.get_settings", return_value=settings),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
             patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
@@ -2114,7 +2114,7 @@ class TestEventLoopStallGuard:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
             patch(
@@ -2148,7 +2148,7 @@ class TestEventLoopStallGuard:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health.ScriptDirectory.from_config", return_value=script),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_fake_migrations_engine(["0001"]),
             ),
             patch("farna.core.health.check_migration_divergence", return_value=clean),
@@ -2439,7 +2439,7 @@ class TestDbProbesOffEventLoop:
             await asyncio.sleep(0)
             loop_ticked.set()
 
-        def _slow_engine_factory(_settings: Settings) -> _FakeMigrationEngine:
+        def _slow_engine_factory() -> _FakeMigrationEngine:
             recorded.append(threading.get_ident())
             # Blocks until the loop ticks; if the factory ran on the loop
             # thread this would time out because the ticker could not run.
@@ -2450,7 +2450,7 @@ class TestDbProbesOffEventLoop:
         ticker = asyncio.create_task(_ticker())
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", side_effect=_slow_engine_factory),
+            patch("farna.db.session.get_shared_engine", side_effect=_slow_engine_factory),
         ):
             result = await _check_database()
         await ticker
@@ -2474,7 +2474,7 @@ class TestDbProbesOffEventLoop:
         ]
 
         def _record_and_return(engine_obj: object) -> Any:
-            def _factory(_settings: Settings) -> object:
+            def _factory() -> object:
                 recorded.append(threading.get_ident())
                 return engine_obj
 
@@ -2520,7 +2520,7 @@ class TestDbProbesOffEventLoop:
                 )
             )
             check = _check_schema_alignment
-        patches.append(patch("farna.core.health.get_or_create_engine", side_effect=_record_and_return(engine)))
+        patches.append(patch("farna.db.session.get_shared_engine", side_effect=_record_and_return(engine)))
 
         with ExitStack() as stack:
             for active_patch in patches:
@@ -2836,7 +2836,7 @@ class TestDbHygieneCheck:
         engine = _FakeHygieneEngine(row)
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=engine),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             return await _check_db_hygiene(), engine
 
@@ -2877,10 +2877,10 @@ class TestDbHygieneCheck:
         engine = _FakeHygieneEngine(_HYGIENE_HEALTHY_ROW)
         with (
             patch("farna.core.health.get_settings", return_value=settings),
-            patch("farna.core.health.get_or_create_engine", return_value=engine) as engine_factory,
+            patch("farna.db.session.get_shared_engine", return_value=engine) as engine_factory,
         ):
             result = await _check_db_hygiene()
-        engine_factory.assert_called_once_with(settings)
+        engine_factory.assert_called_once_with()
         assert result.status == "ok"
 
     async def test_timeout_reports_degraded_never_unavailable(self) -> None:
@@ -2890,7 +2890,7 @@ class TestDbHygieneCheck:
                 "farna.core.health.get_settings",
                 return_value=_make_settings().model_copy(update=settings_updates),
             ),
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await _check_db_hygiene()
         assert result.status == "degraded"
@@ -2908,7 +2908,7 @@ class TestDbHygieneCheck:
     async def test_probe_failure_reports_degraded_never_unavailable(self) -> None:
         with (
             patch("farna.core.health.get_settings", return_value=_make_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=_ExplodingHygieneEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_ExplodingHygieneEngine()),
         ):
             result = await _check_db_hygiene()
         assert result.status == "degraded"
@@ -3102,7 +3102,7 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
             ),
             # The REAL _check_db_hygiene runs here, against an engine whose
             # connect() never returns — the production event-loop-stall shape.
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             resp = client.get("/healthz/ready")
         # The gate that fired the false emails: aggregate must stay ok, and
@@ -3135,7 +3135,7 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
             patch(
-                "farna.core.health.get_or_create_engine",
+                "farna.db.session.get_shared_engine",
                 return_value=_FakeHygieneEngine(_HYGIENE_INCIDENT_ROW),
             ),
         ):
@@ -3165,7 +3165,7 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
                 "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.core.health.get_or_create_engine", return_value=_HangingEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_HangingEngine()),
         ):
             result = await evaluate_readiness()
         assert result.status == "ok"
@@ -3199,7 +3199,7 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
                 "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.core.health.get_or_create_engine", return_value=_ExplodingHygieneEngine()),
+            patch("farna.db.session.get_shared_engine", return_value=_ExplodingHygieneEngine()),
         ):
             raised = await evaluate_readiness()
         assert raised.status == "ok"
@@ -3221,7 +3221,7 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
                 "farna.core.health._check_dispatcher_reconcile",
                 AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
             ),
-            patch("farna.core.health.get_or_create_engine", return_value=_FakeHygieneEngine(None)),
+            patch("farna.db.session.get_shared_engine", return_value=_FakeHygieneEngine(None)),
         ):
             empty = await evaluate_readiness()
         assert empty.status == "ok"

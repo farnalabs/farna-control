@@ -91,7 +91,7 @@ async def _run_check(
     with (
         patch("farna.core.health.get_settings", return_value=settings),
         patch("farna.core.health.get_version", return_value=image_release),
-        patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
         patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch("farna.core.health._read_runtime_release_identity", identity_reader),
     ):
@@ -209,7 +209,7 @@ def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
             _patch_other_checks(),
             patch("farna.core.health.get_settings", return_value=settings),
             patch("farna.core.health.get_version", return_value="0.4.9"),
-            patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
             patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
             patch("farna.core.health._read_runtime_release_identity", AsyncMock(return_value=("0.4.10", "schema_release"))),
         ):
@@ -233,7 +233,7 @@ def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() 
             _patch_other_checks(),
             patch("farna.core.health.get_settings", return_value=settings),
             patch("farna.core.health.get_version", return_value="0.4.10"),
-            patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
             patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
             patch("farna.core.health._read_runtime_release_identity", AsyncMock(side_effect=SchemaReadError("connection refused"))),
         ):
@@ -258,7 +258,7 @@ async def test_evaluate_readiness_exposes_schema_alignment_check() -> None:
         _patch_other_checks(),
         patch("farna.core.health.get_settings", return_value=_settings()),
         patch("farna.core.health.get_version", return_value="0.4.10"),
-        patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
         patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch(
             "farna.core.health._read_runtime_release_identity",
@@ -279,7 +279,7 @@ def test_rollback_previous_image_stays_ready_with_the_distance_in_detail() -> No
             _patch_other_checks(),
             patch("farna.core.health.get_settings", return_value=settings),
             patch("farna.core.health.get_version", return_value="0.4.9"),
-            patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
             patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
             patch(
                 "farna.core.health._read_runtime_release_identity",
@@ -304,7 +304,7 @@ async def test_timeout_is_degraded_and_counts_as_unreadable() -> None:
     with (
         patch("farna.core.health.get_settings", return_value=settings),
         patch("farna.core.health.get_version", return_value="0.4.10"),
-        patch("farna.core.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.db.session.get_shared_engine", MagicMock(return_value=MagicMock())),
         patch("farna.core.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch(
             "farna.core.health._read_runtime_release_identity",
@@ -389,7 +389,7 @@ async def test_unmapped_head_revision_resolves_to_the_image_release_not_unavaila
             patch("farna.core.health.get_settings", return_value=settings),
             patch("farna.core.health.get_version", return_value="0.4.10"),
             patch("farna.core.health._image_head_revision", MagicMock(return_value="0999_untagged_revision")),
-            patch("farna.core.health.get_or_create_engine", MagicMock(return_value=async_engine)),
+            patch("farna.db.session.get_shared_engine", MagicMock(return_value=async_engine)),
         ):
             for _ in range(5):
                 result = await _check_schema_alignment()

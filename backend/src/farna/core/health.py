@@ -96,6 +96,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
+from farna.core.db_error_reporting import log_service_unavailable
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.core.takeover_redispatch import system_queue_name
@@ -303,7 +304,7 @@ async def _fetch_latest_deploy_run_url(settings: Settings | None = None) -> str 
 
     The repo, workflow file and API base are operator-configurable
     (``FARNA_CONTROL_DEPLOY_RUN_*``) so a self-hosted deployment resolves to its own
-    fork rather than Modulo's dogfood repo; an empty repo disables the lookup.
+    fork rather than the operator's dogfood repo; an empty repo disables the lookup.
     Successes are cached for 5 minutes, failures for 1 minute.
     """
     global _DEPLOY_RUN_URL_CACHE
@@ -366,30 +367,6 @@ def set_checkpointer_boot_state(status: str, detail: str) -> None:
     """Record the boot-time checkpointer initialisation outcome (lifespan)."""
     _checkpointer_boot_state["status"] = status
     _checkpointer_boot_state["detail"] = detail
-
-
-def _log_service_unavailable(reason: str, *, route: str, detail: str | None = None) -> None:
-    """Emit the structured service_unavailable record for readiness.
-
-    Mirrors the shared API helper (``farna.api.db_error_reporting``) without
-    importing the API layer: the same record shape (route, machine-readable
-    reason, exception class, detail), message and WARNING level, emitted from
-    this module's logger.
-    """
-    record = {
-        "reason": reason,
-        "route": route,
-        "exception_class": None,
-        "detail": detail,
-    }
-    _log.warning(
-        "service_unavailable route=%s reason=%s exception=%s detail=%s",
-        record["route"],
-        record["reason"],
-        record["exception_class"],
-        record["detail"],
-        extra={"service_unavailable": record},
-    )
 
 
 class CheckResult(BaseModel):
@@ -457,25 +434,16 @@ def _timeout_result(
     )
 
 
-def get_or_create_engine(_settings: Settings) -> Any:
-    """Return the process-global shared async engine, creating it if necessary.
-
-    The core seam for readiness: delegates to the ONE engine factory per process
-    (``farna.db.session.get_shared_engine``) — the same engine
-    ``farna.api.dependencies.get_or_create_engine`` returns — without importing
-    the API layer. ``settings`` is retained for signature
-    compatibility; the shared factory reads the process settings via
-    ``get_settings()``.
-    """
-    from farna.db.session import get_shared_engine
-
-    return get_shared_engine(pool_size=20, max_overflow=10)
-
-
 async def _get_engine(settings: Settings) -> Any:
     """Acquire the shared async engine in a worker thread.
 
-    ``get_or_create_engine`` is synchronous, and its first call in a process
+    Calls the ONE process-wide shared engine factory
+    (``farna.db.session.get_shared_engine``, default 20/10 pool sizing) — the
+    same engine ``farna.api.dependencies.get_or_create_engine`` delegates to —
+    without importing the API layer. The lazy import also keeps the first
+    DB-driver import off the event loop.
+
+    The engine factory is synchronous, and its first call in a process
     does real blocking work: it lazily imports ``farna.db.session`` (which
     builds a module-level engine of its own at import) and runs
     ``create_async_engine`` — importing the DBAPI driver, building the
@@ -487,7 +455,9 @@ async def _get_engine(settings: Settings) -> Any:
     so the construction never runs on the loop thread; the process-wide
     engine cache makes the call cheap after the first one.
     """
-    return await asyncio.to_thread(get_or_create_engine, settings)
+    from farna.db.session import get_shared_engine
+
+    return await asyncio.to_thread(get_shared_engine)
 
 
 class _ReadinessRedisHolder:
@@ -622,7 +592,7 @@ async def _check_database() -> CheckResult:
 #
 # COST CONTRACT — /healthz/ready must not get slower (the endpoint 504'd on a
 # 5s budget): ONE statement, ONE round trip through the ALREADY-POOLED engine
-# (get_or_create_engine — no new connection per probe), reading only the
+# (get_shared_engine — no new connection per probe), reading only the
 # in-memory statistics views (pg_stat_user_tables is one row per table, not a
 # scan of table contents) plus the database's own freeze age. Budget: a 1s
 # per-check timeout (health_db_hygiene_timeout_seconds), the smallest
@@ -2446,7 +2416,7 @@ async def evaluate_readiness() -> ReadinessResponse:
         overall: Literal["ok", "degraded", "unavailable"] = "unavailable"
         unavailable_checks = sorted(name for name, check in checks.items() if check.status == "unavailable")
         degraded_checks = sorted(name for name, check in checks.items() if check.status == "degraded")
-        _log_service_unavailable(
+        log_service_unavailable(
             "readiness_check_unavailable",
             route="health.readiness",
             detail=f"unavailable={unavailable_checks} degraded={degraded_checks}",

@@ -1003,7 +1003,7 @@ class TestCheckMigrationsDivergence:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
             patch("farna.core.health.ScriptDirectory") as mock_sd,
-            patch("farna.core.health.get_or_create_engine") as mock_eng,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
             patch("farna.core.health.check_migration_divergence", return_value=fake_divergence),
             patch.object(Path, "exists", return_value=True),
         ):
@@ -1047,7 +1047,7 @@ class TestCheckMigrationsDivergence:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
             patch("farna.core.health.ScriptDirectory") as mock_sd,
-            patch("farna.core.health.get_or_create_engine") as mock_eng,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
             patch("farna.core.health.check_migration_divergence", return_value=fake_divergence),
             patch.object(Path, "exists", return_value=True),
         ):
@@ -1085,7 +1085,7 @@ class TestCheckMigrationsDivergence:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
             patch("farna.core.health.ScriptDirectory") as mock_sd,
-            patch("farna.core.health.get_or_create_engine") as mock_eng,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
             patch(
                 "farna.core.health.check_migration_divergence",
                 side_effect=RuntimeError("guard crashed"),
@@ -1144,7 +1144,7 @@ class TestCheckMigrationsAtHeadOrPending:
             patch("farna.core.health.get_settings", return_value=_make_settings()),
             patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
             patch("farna.core.health.ScriptDirectory") as mock_sd,
-            patch("farna.core.health.get_or_create_engine") as mock_eng,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
             patch("farna.core.health.check_migration_divergence", return_value=clean_divergence),
             patch.object(Path, "exists", return_value=True),
         ):

@@ -357,7 +357,7 @@ class TestHealthCheckNoExceptionLeak:
     async def test_database_check_detail_hides_exception(self) -> None:
         with (
             patch("farna.core.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.core.health.get_or_create_engine") as mock_engine,
+            patch("farna.db.session.get_shared_engine") as mock_engine,
         ):
             # ``engine.connect`` must return the ASYNC context manager itself
             # (a sync lambda), not an AsyncMock child: awaiting the coroutine
@@ -412,7 +412,7 @@ class TestHealthCheckNoExceptionLeak:
 
         with (
             patch("farna.core.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.core.health.get_or_create_engine", return_value=engine),
+            patch("farna.db.session.get_shared_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -440,7 +440,7 @@ class TestHealthCheckNoExceptionLeak:
         """Database failures must stay 'unavailable' (gates bluegreen)."""
         with (
             patch("farna.core.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.core.health.get_or_create_engine") as mock_engine,
+            patch("farna.db.session.get_shared_engine") as mock_engine,
         ):
             conn_cm = AsyncMock()
             conn_cm.__aenter__ = AsyncMock(return_value=conn_cm)

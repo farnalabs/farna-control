@@ -16,6 +16,7 @@ unit-tests:
   - backend/tests/unit/api/test_health.py
   - backend/tests/unit/api/routes/test_health.py
   - backend/tests/unit/core/test_health_alerts.py
+  - backend/tests/unit/core/test_health_branches.py
   - backend/tests/unit/core/test_alert_context.py
   - backend/tests/unit/core/watchdog/test_worker_liveness.py
   - backend/tests/unit/test_watchdog_config.py
