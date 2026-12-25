@@ -1,5 +1,5 @@
 {
-  "attempt": 8,
+  "attempt": 9,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
   "batch_head_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
   "batch_id": "1798189772-dd15bdd1",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "e1f2c737-b032-4012-a682-4fd986fb4b96",
   "created_at": "2026-12-25T09:09:32Z",
-  "dispatched_at": "2026-12-25T17:39:19Z",
+  "dispatched_at": "2026-12-25T18:16:37Z",
   "excluded": [
     {
       "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
@@ -104,37 +103,6 @@
       "title": "feat(FAR-3520): harness, model and runner capability validation"
     }
   ],
-  "failed_at": "2026-12-25T18:07:34Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160225401538,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160225537741,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 8,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160225401538,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160225537741,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51823280070
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -245,7 +213,7 @@
     "batch_size": 10,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     51786495483,
     51795110091,
@@ -253,7 +221,8 @@
     51808312169,
     51812869004,
     51815719637,
-    51818502807
+    51818502807,
+    51823280070
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -628,23 +597,7 @@
     }
   ],
   "repair_commit": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51823280070
-  },
-  "run_id": 51823280070,
+  "run_id": 51827820791,
   "sonar_exceptions": [
     {
       "action": "nosonar",
@@ -1267,8 +1220,7 @@
       "timestamp": "2026-12-25T18:16:31Z"
     }
   ],
-  "updated_at": "2026-12-25T18:16:34Z",
-  "validation_conclusion": "failure",
+  "updated_at": "2026-12-25T18:17:08Z",
   "validation_pr_number": 4767,
   "version": 1
 }
