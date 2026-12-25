@@ -9,35 +9,19 @@
       {{ $t('views.WorkspaceRulesView.intro') }}
     </p>
 
-    <output
-      v-if="loading"
-      aria-live="polite"
-      class="mt-6 flex text-sm text-muted-foreground"
-      data-testid="workspace-rules-loading"
-    >
-      {{ $t('views.WorkspaceRulesView.loading') }}
-    </output>
+    <div v-if="loading" class="mt-6 space-y-6" data-testid="workspace-rules-loading">
+      <output class="sr-only" aria-live="polite">{{ $t('views.WorkspaceRulesView.loading') }}</output>
+      <CardSkeleton v-for="n in 4" :key="n" class="p-6" :lines="3" />
+    </div>
 
-    <BaseCard
+    <ErrorAlert
       v-else-if="unavailable"
-      as="section"
-      padding="md"
-      role="alert"
-      aria-live="assertive"
-      class="mt-6 border-destructive/40 bg-destructive/10"
+      :message="$t('views.WorkspaceRulesView.unavailable')"
+      :on-retry="load"
+      retry-test-id="workspace-rules-retry"
+      class="mt-6"
       data-testid="workspace-rules-unavailable"
-    >
-      <p class="text-sm font-medium">{{ $t('views.WorkspaceRulesView.unavailable') }}</p>
-      <Button
-        variant="secondary"
-        size="sm"
-        class="mt-3 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent"
-        data-testid="workspace-rules-retry"
-        @click="load"
-      >
-        {{ $t('views.WorkspaceRulesView.retry') }}
-      </Button>
-    </BaseCard>
+    />
 
     <div v-else-if="state" class="mt-6 space-y-6" data-testid="workspace-rules-content">
       <section
@@ -104,13 +88,13 @@
         >
           {{ state.repository_source.url }}
         </a>
-        <p
+        <EmptyState
           v-else
-          class="mt-2 text-sm text-muted-foreground"
+          variant="bare"
+          :title="$t('views.WorkspaceRulesView.source_missing')"
+          class="mt-2"
           data-testid="workspace-rules-source-missing"
-        >
-          {{ $t('views.WorkspaceRulesView.source_missing') }}
-        </p>
+        />
         <p v-if="state.repository_source?.ref" class="mt-1 text-xs text-muted-foreground">
           {{ $t('views.WorkspaceRulesView.source_ref', { ref: state.repository_source.ref }) }}
         </p>
@@ -169,9 +153,13 @@
             >{{ document.content }}</pre>
           </BaseCard>
         </template>
-        <p v-else class="mt-3 text-sm text-muted-foreground" data-testid="workspace-rules-artefact-missing">
-          {{ $t('views.WorkspaceRulesView.artefact_missing') }}
-        </p>
+        <EmptyState
+          v-else
+          variant="bare"
+          :title="$t('views.WorkspaceRulesView.artefact_missing')"
+          class="mt-3"
+          data-testid="workspace-rules-artefact-missing"
+        />
       </BaseCard>
 
       <BaseCard as="section" padding="lg" data-testid="workspace-rules-projected-files">
@@ -180,13 +168,13 @@
           :title="$t('views.WorkspaceRulesView.projected_title')"
           :description="$t('views.WorkspaceRulesView.projected_help')"
         />
-        <p
+        <EmptyState
           v-if="!state.projected_files?.length"
-          class="mt-2 text-sm text-muted-foreground"
+          variant="bare"
+          :title="$t('views.WorkspaceRulesView.projected_empty')"
+          class="mt-2"
           data-testid="workspace-rules-projected-empty"
-        >
-          {{ $t('views.WorkspaceRulesView.projected_empty') }}
-        </p>
+        />
         <ul v-else class="mt-2 space-y-2">
           <li
             v-for="file in state.projected_files"
@@ -216,13 +204,13 @@
           :title="$t('views.WorkspaceRulesView.detection_only_outputs_title')"
           :description="$t('views.WorkspaceRulesView.detection_only_outputs_help')"
         />
-        <p
+        <EmptyState
           v-if="!state.detection_only_outputs?.length"
-          class="mt-2 text-sm text-muted-foreground"
+          variant="bare"
+          :title="$t('views.WorkspaceRulesView.detection_only_outputs_empty')"
+          class="mt-2"
           data-testid="workspace-rules-detection-only-outputs-empty"
-        >
-          {{ $t('views.WorkspaceRulesView.detection_only_outputs_empty') }}
-        </p>
+        />
         <ul v-else class="mt-2 space-y-2">
           <li
             v-for="(output, index) in state.detection_only_outputs"
@@ -260,10 +248,12 @@ import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'
 import type { components } from '@/lib/api/client'
 import PageHeader from '@/components/shared/PageHeader.vue'
+import EmptyState from '@/components/shared/EmptyState.vue'
+import ErrorAlert from '@/components/shared/ErrorAlert.vue'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import Badge from '@/components/ui/Badge.vue'
 import CardHeader from '@/components/ui/CardHeader.vue'
-import Button from '@/components/ui/Button.vue'
+import CardSkeleton from '@/components/ui/CardSkeleton.vue'
 
 type WorkspaceRulesResponse = components['schemas']['WorkspaceRulesResponse']
 

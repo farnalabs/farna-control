@@ -200,8 +200,9 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     await flushPromises()
 
     const loading = wrapper.get('[data-testid="workspace-rules-loading"]')
-    expect(loading.attributes('aria-live')).toBe('polite')
+    expect(loading.get('output').attributes('aria-live')).toBe('polite')
     expect(loading.text()).toBe('Loading workspace rules...')
+    expect(loading.findAll('.animate-pulse').length).toBeGreaterThan(0)
 
     resolveRequest(ok(workspaceRules()))
     await flushPromises()
