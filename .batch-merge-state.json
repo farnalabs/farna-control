@@ -609,8 +609,144 @@
     }
   ],
   "repair_commit": "2959be44196645fe493bc78855b7e04fb556c559",
+  "repair_retries": {
+    "51818502807::job:Validation: sonarcloud": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": " repo precedent):\\n\\n- `node_sandbox_commands.py:1374,1388` \u2014 `python:S7497` deliberate deferred `CancelledError` re-raise after grant-revocation cleanup.\\n- `runner_wrapper.py:129,535` \u2014 `pythonsecurity:S8707` operator-owned CLI manifest/command paths.\\n- `runner_wrapper.py:547` \u2014 `pythonsecurity:S6350` wrapper contract executes the engine-written harness command file.\\n- `scripts/smoke_runner_fixture_server.py:45,47,49` \u2014 `pythonsecurity:S8707` operator CLI paths and `python:S5332` loopback-only smoke fixture server.\\n\\nQuick gates: `git diff --check` and `py_compile` passed; ruff format check passed. Ruff lint reports only a pre-existing `RUF100` on an unchanged line in `scripts/smoke_runner_fixture_server.py:20`. Working tree left uncommitted.\",\"time\":{\"start\":1798219962760,\"end\":1798219963728}}}\n{\"type\":\"step_finish\",\"timestamp\":1798219963825,\"sessionID\":\"ses_d51bed35affedb1FVxz2G6rlc3\",\"part\":{\"id\":\"prt_2ae431d53001q6H5J8SGYx3TrZ\",\"reason\":\"stop\",\"messageID\":\"msg_2ae4307bb001Td6s9JPKYOsX5v\",\"sessionID\":\"ses_d51bed35affedb1FVxz2G6rlc3\",\"type\":\"step-finish\",\"tokens\":{\"total\":113747,\"input\":904,\"output\":239,\"reasoning\":476,\"cache\":{\"write\":0,\"read\":112128}},\"cost\":0.000900984}}\n",
+        "quick_gate_failure": "- ruff_check: RUF100 [*] Unused `noqa` directive (unused: `N802`)\n  --> scripts/smoke_runner_fixture_server.py:20:32\n   |\n18 |     token = \"\"\n19 |\n20 |     def do_GET(self) -> None:  # noqa: N802 - stdlib handler name\n   |                                ^^^^^^^^^^^^\n21 |         if not self.path.startswith(\"/api/v1/agent-versions/\") or not self.path.endswith(\"/bundle\"):\n22 |             self.send_response(404)\n   |\nhelp: Remove unused `noqa` directive\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: sonarcloud",
+      "last_failure_at": "2026-12-25T17:32:44Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+          "backend/src/farna/core/pipeline_engine/node_sandbox_commands.py",
+          "scripts/smoke_runner_fixture_server.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "RUF100 [*] Unused `noqa` directive (unused: `N802`)\n  --> scripts/smoke_runner_fixture_server.py:20:32\n   |\n18 |     token = \"\"\n19 |\n20 |     def do_GET(self) -> None:  # noqa: N802 - stdlib handler name\n   |                                ^^^^^^^^^^^^\n21 |         if not self.path.startswith(\"/api/v1/agent-versions/\") or not self.path.endswith(\"/bundle\"):\n22 |             self.send_response(404)\n   |\nhelp: Remove unused `noqa` directive\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "RUF100 [*] Unused `noqa` directive (unused: `N802`)\n  --> scripts/smoke_runner_fixture_server.py:20:32\n   |\n18 |     token = \"\"\n19 |\n20 |     def do_GET(self) -> None:  # noqa: N802 - stdlib handler name\n   |                                ^^^^^^^^^^^^\n21 |         if not self.path.startswith(\"/api/v1/agent-versions/\") or not self.path.endswith(\"/bundle\"):\n22 |             self.send_response(404)\n   |\nhelp: Remove unused `noqa` directive\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 51818502807,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 51818502807,
-  "updated_at": "2026-12-25T17:27:34Z",
+  "sonar_exceptions": [
+    {
+      "action": "nosonar",
+      "code": "payload = json.loads(path.read_text(encoding=\"utf-8\"))  # NOSONAR pythonsecurity:S8707: manifest path is the runner/operator-owned --manifest CLI argument, not untrusted input",
+      "file": "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+      "line": 129,
+      "pr_number": 4767,
+      "reason": "pythonsecurity:S8707: manifest path is the runner/operator-owned --manifest CLI argument, not untrusted input",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "command = command_path.read_text(encoding=\"utf-8\")  # NOSONAR pythonsecurity:S8707: command path is the runner/operator-owned --command-file CLI argument, not untrusted input",
+      "file": "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+      "line": 535,
+      "pr_number": 4767,
+      "reason": "pythonsecurity:S8707: command path is the runner/operator-owned --command-file CLI argument, not untrusted input",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "result = subprocess.run([\"bash\", \"-lc\", command], env=harness_env, check=False)  # noqa: S603, S607  # NOSONAR pythonsecurity:S6350: the wrapper's contract is to execute the engine-written harness command file",
+      "file": "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+      "line": 547,
+      "pr_number": 4767,
+      "reason": "pythonsecurity:S6350: the wrapper's contract is to execute the engine-written harness command file",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "except asyncio.CancelledError as exc:  # NOSONAR S7497 - deliberate deferred re-raise after grant-revocation cleanup",
+      "file": "backend/src/farna/core/pipeline_engine/node_sandbox_commands.py",
+      "line": 1374,
+      "pr_number": 4767,
+      "reason": "S7497 - deliberate deferred re-raise after grant-revocation cleanup",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "except asyncio.CancelledError as exc:  # NOSONAR S7497 - deliberate deferred re-raise after grant-revocation cleanup",
+      "file": "backend/src/farna/core/pipeline_engine/node_sandbox_commands.py",
+      "line": 1388,
+      "pr_number": 4767,
+      "reason": "S7497 - deliberate deferred re-raise after grant-revocation cleanup",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "handler = type(\"_FixtureHandler\", (_Handler,), {\"bundle\": pathlib.Path(args.bundle).read_bytes(), \"token\": args.token})  # NOSONAR pythonsecurity:S8707: operator-supplied smoke fixture CLI path, not untrusted input",
+      "file": "scripts/smoke_runner_fixture_server.py",
+      "line": 45,
+      "pr_number": 4767,
+      "reason": "pythonsecurity:S8707: operator-supplied smoke fixture CLI path, not untrusted input",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "pathlib.Path(args.port_file).write_text(str(server.server_port), encoding=\"utf-8\")  # NOSONAR pythonsecurity:S8707: operator-supplied smoke fixture CLI path, not untrusted input",
+      "file": "scripts/smoke_runner_fixture_server.py",
+      "line": 47,
+      "pr_number": 4767,
+      "reason": "pythonsecurity:S8707: operator-supplied smoke fixture CLI path, not untrusted input",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "server.serve_forever()  # NOSONAR python:S5332: loopback-only (127.0.0.1) smoke fixture server for the bundled-runner image test",
+      "file": "scripts/smoke_runner_fixture_server.py",
+      "line": 49,
+      "pr_number": 4767,
+      "reason": "python:S5332: loopback-only (127.0.0.1) smoke fixture server for the bundled-runner image test",
+      "rule": "",
+      "timestamp": "2026-12-25T17:32:43Z"
+    }
+  ],
+  "updated_at": "2026-12-25T17:32:44Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
