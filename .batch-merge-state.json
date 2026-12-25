@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
+  "batch_head_sha": "f446743828bb976aa25d0a50116193ca3deb4c62",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
-  "checkpointed_at": "2026-12-25T09:09:44Z",
+  "checkpointed_at": "2026-12-25T09:09:49Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-25T09:09:49Z",
+      "head_sha": "f446743828bb976aa25d0a50116193ca3deb4c62",
+      "included_count": 1,
+      "pending_count": 9,
+      "pr_number": 4604
+    }
+  ],
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
   "excluded": [
@@ -59,12 +67,7 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 10,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
       "head_sha": "106f9956f26a149eabddc98ae7c24ad9ff60f1ab",
@@ -79,7 +82,13 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 10,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3518-agent-apis",
       "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
@@ -221,6 +230,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-25T09:09:44Z",
+  "updated_at": "2026-12-25T09:09:49Z",
   "version": 1
 }
