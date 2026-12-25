@@ -385,3 +385,7 @@ def test_non_string_catalogue_digest_fails_closed_with_a_named_error() -> None:
         )
     error = exc_info.value
     assert error.bundle_version == "1.0.0"
+
+
+def test_get_requirements_returns_none_for_an_unknown_identifier() -> None:
+    assert get_catalogue_bundle_requirements("not-a-bundle") is None

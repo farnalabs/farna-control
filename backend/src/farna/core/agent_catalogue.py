@@ -6,6 +6,7 @@ from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import farna.catalogue_bundle_content as catalogue_bundle_content
 from farna.catalogue_bundle_content import (
     BUNDLE_KIND_PERSONA,
     BUNDLE_KIND_RUNTIME,
@@ -18,9 +19,7 @@ from farna.catalogue_bundle_content import (
 )
 from farna.catalogue_bundle_requirements import (
     CATALOGUE_BUNDLE_VERSION,
-    CatalogueBundlePinMismatchError,
     CatalogueBundleRequirements,
-    CatalogueBundleUnknownError,
     CatalogueCapabilityRequirement,
     catalogue_bundle_compatible_stack_names,
     current_catalogue_bundle_version,
@@ -127,12 +126,8 @@ def get_agent_catalogue_bundle(identifier: str, version: str | None = None) -> A
 def resolve_pinned_agent_catalogue_bundle(identifier: str, version: str, digest: str) -> AgentCatalogueBundle:
     """Resolve a pinned bundle version after deprecation, verifying its declared digest."""
     requirements = resolve_catalogue_bundle_pin(identifier, version, digest)
-    bundle = get_agent_catalogue_bundle(identifier, version)
-    if bundle is None:
-        raise CatalogueBundleUnknownError(bundle_identifier=identifier, bundle_version=version)
-    if bundle_digest(bundle) != requirements.content_digest:
-        raise CatalogueBundlePinMismatchError(bundle_identifier=identifier, bundle_version=version)
-    return bundle
+    content = catalogue_bundle_content.CATALOGUE_BUNDLE_CONTENT_VERSIONS[(identifier, version)]
+    return _bundle_from_records(content, requirements)
 
 
 def bundle_content(bundle: AgentCatalogueBundle) -> dict[str, Any]:

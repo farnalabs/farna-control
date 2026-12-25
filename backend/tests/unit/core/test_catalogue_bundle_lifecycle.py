@@ -14,6 +14,7 @@ from farna.catalogue_bundle_requirements import (
     CatalogueBundlePinMismatchError,
     CatalogueBundleRequirements,
     CatalogueBundleStackMismatchError,
+    CatalogueBundleUnknownError,
     SlotCapabilityFacts,
     catalogue_bundle_compatible_stack_names,
     get_catalogue_bundle_requirements,
@@ -269,7 +270,7 @@ def test_resolve_pinned_bundle_fails_closed_when_content_is_missing(monkeypatch:
     updated_requirements = dict(CATALOGUE_BUNDLE_REQUIREMENTS)
     updated_requirements[(_IDENTIFIER, "2.0.0")] = orphan
     monkeypatch.setattr(requirements_module, "CATALOGUE_BUNDLE_REQUIREMENTS", updated_requirements)
-    with pytest.raises(agent_catalogue.CatalogueBundleUnknownError) as exc_info:
+    with pytest.raises(CatalogueBundleUnknownError) as exc_info:
         resolve_pinned_agent_catalogue_bundle(_IDENTIFIER, "2.0.0", orphan.content_digest)
     assert exc_info.value.bundle_version == "2.0.0"
 
@@ -277,6 +278,6 @@ def test_resolve_pinned_bundle_fails_closed_when_content_is_missing(monkeypatch:
 def test_compatibility_validation_fails_closed_for_an_unknown_bundle_version() -> None:
     from farna.catalogue_bundle_requirements import validate_catalogue_bundle_compatibility
 
-    with pytest.raises(agent_catalogue.CatalogueBundleUnknownError) as exc_info:
+    with pytest.raises(CatalogueBundleUnknownError) as exc_info:
         validate_catalogue_bundle_compatibility(_IDENTIFIER, "9.9.9", "python-uv-pytest")
     assert exc_info.value.bundle_version == "9.9.9"
