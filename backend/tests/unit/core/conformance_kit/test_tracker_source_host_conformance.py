@@ -42,18 +42,29 @@ from farna.ports.tracker import (
     TRACKER_REQUIRED_CAPABILITIES,
 )
 from farna.reference_bindings import (
+    GITLAB_SOURCE_HOST_BINDING,
+    JIRA_TRACKER_BINDING,
+    named_binding_adapter_digest,
+    named_binding_capability_declarations,
+    named_binding_payload,
     reference_adapter_digest,
     reference_binding_payload,
     reference_capability_declarations,
 )
 from farna.version_manifest import load_manifest
 from tests.unit.core.conformance_kit._tracker_source_host_conformance import (
+    GITLAB_FIXTURE_FILE,
+    JIRA_FIXTURE_FILE,
     SOURCE_HOST_FIXTURE_PACKAGE,
     TRACKER_FIXTURE_PACKAGE,
+    build_gitlab_source_host_adapter_under_test,
+    build_jira_tracker_adapter_under_test,
     build_source_host_adapter_under_test,
     build_tracker_adapter_under_test,
     drift_wire_replays,
     load_reference_wire_fixtures,
+    replay_gitlab_source_host_record,
+    replay_jira_tracker_record,
     replay_source_host_record,
     replay_tracker_record,
 )
@@ -267,15 +278,29 @@ def test_source_host_adapter_manifest_and_probe_defect_fails_the_same_kit() -> N
     assert KitComponent.CAPABILITY_PROBE in result.failed_components
 
 
-@pytest.mark.parametrize("builder", [build_tracker_adapter_under_test, build_source_host_adapter_under_test])
+@pytest.mark.parametrize(
+    "builder",
+    [
+        build_tracker_adapter_under_test,
+        build_jira_tracker_adapter_under_test,
+        build_source_host_adapter_under_test,
+        build_gitlab_source_host_adapter_under_test,
+    ],
+)
 def test_adapter_fault_and_edge_outcomes_are_named_and_fail_closed(builder) -> None:
     adapter_under_test, manifest, _adapter, _connector = builder()
     assert set(adapter_under_test.fault_outcomes) == set(FaultScenario)
+    port = manifest.port.value
+    expected_fault_codes = {
+        FaultScenario.MISSING_REQUIRED_CAPABILITY: MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+        FaultScenario.ADAPTER_EXCEPTION: f"{port}.adapter_exception",
+        FaultScenario.TIMEOUT: f"{port}.operation_timeout",
+        FaultScenario.UNAVAILABLE_MEDIATOR: f"{port}.unavailable_mediator",
+        FaultScenario.POLICY_COMPONENT_ABSENCE: f"{port}.adapter_exception",
+    }
     for scenario, outcome in adapter_under_test.fault_outcomes.items():
         assert outcome.failed_closed is True
-        assert outcome.error_code
-        if scenario is FaultScenario.MISSING_REQUIRED_CAPABILITY:
-            assert outcome.error_code == MISSING_REQUIRED_CAPABILITY_ERROR_CODE
+        assert outcome.error_code == expected_fault_codes[scenario]
     assert set(adapter_under_test.edge_outcomes) == set(EdgeScenario)
     for scenario, outcome in adapter_under_test.edge_outcomes.items():
         if scenario is EdgeScenario.EMPTY_INPUT:
@@ -289,15 +314,17 @@ def test_adapter_fault_and_edge_outcomes_are_named_and_fail_closed(builder) -> N
         assert outcome.external_writes <= 1
     assert manifest.adapter.digest in {
         reference_adapter_digest(Port.TRACKER),
+        named_binding_adapter_digest(Port.TRACKER, JIRA_TRACKER_BINDING),
         reference_adapter_digest(Port.SOURCE_HOST),
+        named_binding_adapter_digest(Port.SOURCE_HOST, GITLAB_SOURCE_HOST_BINDING),
     }
 
 
 def test_version_manifest_names_beta_bindings_and_records_their_conformance_proof() -> None:
     manifest = load_manifest()
-    bindings = {binding.port: binding for binding in manifest.bindings}
-    capabilities = {entry.port: entry for entry in manifest.capabilities}
-    deltas = [delta for delta in manifest.capability_deltas if delta.port == Port.TRACKER.value]
+    bindings = {binding.port: binding for binding in manifest.bindings if binding.role == "beta_proof"}
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    deltas = [delta for delta in manifest.capability_deltas if delta.port == Port.TRACKER.value and delta.adapter == BETA_TRACKER_BINDING_NAME]
     assert set(bindings) == {Port.TRACKER.value, Port.SOURCE_HOST.value, Port.RULES_PROJECTION.value}
     assert bindings[Port.TRACKER.value].adapter == BETA_TRACKER_BINDING_NAME
     assert bindings[Port.SOURCE_HOST.value].adapter == BETA_SOURCE_HOST_BINDING_NAME
@@ -307,7 +334,7 @@ def test_version_manifest_names_beta_bindings_and_records_their_conformance_proo
     assert bindings[Port.RULES_PROJECTION.value].role == "beta_proof"
     for port in (Port.TRACKER, Port.SOURCE_HOST):
         required, optional = reference_capability_declarations(port)
-        entry = capabilities[port.value]
+        entry = capabilities[(port.value, bindings[port.value].adapter)]
         assert entry.status == "supported"
         assert entry.contract_version == "1.0"
         assert entry.required == required
@@ -328,3 +355,138 @@ def test_real_bindings_record_reference_wire_fixtures_with_response_shapes_and_p
         assert all(isinstance(fixture.request, dict) for fixture in adapter.wire_fixtures)
         assert all(isinstance(fixture.response, dict) for fixture in adapter.wire_fixtures)
         assert all(isinstance(_exchanges({"request": fixture.request})[0].get("method"), str) for fixture in adapter.wire_fixtures)
+
+
+def test_jira_tracker_binding_passes_full_conformance_kit_and_registers() -> None:
+    adapter_under_test, manifest, _adapter, connector = build_jira_tracker_adapter_under_test()
+    result = run_conformance_kit(adapter_under_test)
+    assert result.passed is True
+    assert tuple(component.component for component in result.components) == KIT_COMPONENTS
+    assert manifest.port is Port.TRACKER
+    assert manifest.adapter.identifier == JIRA_TRACKER_BINDING
+    assert manifest.adapter.digest == named_binding_adapter_digest(Port.TRACKER, JIRA_TRACKER_BINDING)
+    assert manifest.supported_capabilities == TRACKER_REQUIRED_CAPABILITIES
+    assert CAPABILITY_WORK_ITEM_LIST not in manifest.supported_capabilities
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, result)
+    registration = register_tracker_adapter(connector, registry, adapter_identifier=JIRA_TRACKER_BINDING)
+    assert registration.port is Port.TRACKER
+    assert registration.adapter_identifier == JIRA_TRACKER_BINDING
+    assert registration.kit_passed is True
+    assert registration.kit_components == KIT_COMPONENTS
+    assert registration.kit_result_digest == result.kit_result_digest
+
+
+def test_gitlab_source_host_binding_passes_full_conformance_kit_and_registers() -> None:
+    adapter_under_test, manifest, _adapter, connector = build_gitlab_source_host_adapter_under_test()
+    result = run_conformance_kit(adapter_under_test)
+    assert result.passed is True
+    assert tuple(component.component for component in result.components) == KIT_COMPONENTS
+    assert manifest.port is Port.SOURCE_HOST
+    assert manifest.adapter.identifier == GITLAB_SOURCE_HOST_BINDING
+    assert manifest.adapter.digest == named_binding_adapter_digest(Port.SOURCE_HOST, GITLAB_SOURCE_HOST_BINDING)
+    assert manifest.supported_capabilities == frozenset(
+        {
+            CAPABILITY_BRANCH_CREATE,
+            CAPABILITY_COMMIT_CREATE,
+            CAPABILITY_PULL_REQUEST_CREATE,
+            CAPABILITY_PULL_REQUEST_READ,
+            CAPABILITY_REPO_READ,
+            CAPABILITY_REPO_WRITE,
+        },
+    )
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, result)
+    registration = register_source_host_adapter(connector, registry, adapter_identifier=GITLAB_SOURCE_HOST_BINDING)
+    assert registration.port is Port.SOURCE_HOST
+    assert registration.adapter_identifier == GITLAB_SOURCE_HOST_BINDING
+    assert registration.kit_passed is True
+    assert registration.kit_components == KIT_COMPONENTS
+    assert registration.kit_result_digest == result.kit_result_digest
+
+
+def test_added_named_binding_reference_wire_fixtures_replay_through_real_connectors() -> None:
+    jira_provenance, jira_records = load_reference_wire_fixtures(TRACKER_FIXTURE_PACKAGE, JIRA_FIXTURE_FILE)
+    gitlab_provenance, gitlab_records = load_reference_wire_fixtures(SOURCE_HOST_FIXTURE_PACKAGE, GITLAB_FIXTURE_FILE)
+    for provenance in (jira_provenance, gitlab_provenance):
+        assert provenance["kind"] == "synthetic_reference_wire_fixture"
+        assert provenance["recorded_from_live_provider"] is False
+        assert provenance["live_parity_claimed"] is False
+        assert provenance["description"]
+        assert provenance["source"]
+    assert {record["operation"] for record in jira_records} == {
+        "read_ticket",
+        "write_ticket_status",
+        "write_ticket_comment",
+        "link_ticket",
+        "find_ticket_link",
+    }
+    assert {record["operation"] for record in gitlab_records} == {
+        "read_repository",
+        "read_repository_file",
+        "read_pull_request",
+        "find_pull_request",
+        "create_pull_request",
+        "create_branch",
+        "read_branch",
+        "create_commit",
+        "write_repository_file",
+    }
+    for record in jira_records:
+        replay = replay_jira_tracker_record(record)
+        assert replay.request == record["request"]
+        assert replay.response == record["response"]
+    for record in gitlab_records:
+        replay = replay_gitlab_source_host_record(record)
+        assert replay.request == record["request"]
+        assert replay.response == record["response"]
+    jira_adapter, _jira_manifest, _jira_underlying, _jira_connector = build_jira_tracker_adapter_under_test()
+    gitlab_adapter, _gitlab_manifest, _gitlab_underlying, _gitlab_connector = build_gitlab_source_host_adapter_under_test()
+    assert tuple(fixture.name for fixture in jira_adapter.wire_fixtures) == tuple(record["name"] for record in jira_records)
+    assert tuple(fixture.name for fixture in gitlab_adapter.wire_fixtures) == tuple(record["name"] for record in gitlab_records)
+
+
+@pytest.mark.parametrize(
+    ("builder", "drift"),
+    [
+        (build_jira_tracker_adapter_under_test, "request"),
+        (build_jira_tracker_adapter_under_test, "response"),
+        (build_gitlab_source_host_adapter_under_test, "request"),
+        (build_gitlab_source_host_adapter_under_test, "response"),
+    ],
+)
+def test_added_binding_reference_wire_fixture_drift_fails_the_conformance_kit(builder, drift: str) -> None:
+    adapter_under_test, _manifest, _adapter, _connector = builder()
+    drifted = replace(adapter_under_test, wire_replays=drift_wire_replays(adapter_under_test, drift=drift))
+    result = run_conformance_kit(drifted)
+    assert result.passed is False
+    assert KitComponent.CAPTURED_WIRE_FIXTURES in result.failed_components
+    diagnostics = {component.component: component.diagnostics for component in result.components}
+    assert diagnostics[KitComponent.CAPTURED_WIRE_FIXTURES]
+
+
+def test_version_manifest_names_additional_named_bindings_with_consistent_conformance_proofs() -> None:
+    manifest = load_manifest()
+    bindings = {(binding.port, binding.adapter): binding for binding in manifest.bindings}
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    deltas = {(delta.port, delta.adapter, delta.capability): delta for delta in manifest.capability_deltas}
+    for port, identifier in (
+        (Port.TRACKER, JIRA_TRACKER_BINDING),
+        (Port.SOURCE_HOST, GITLAB_SOURCE_HOST_BINDING),
+    ):
+        binding = bindings[(port.value, identifier)]
+        assert binding.role == "additional_named"
+        assert binding.contract_version == "1.0"
+        required, optional = named_binding_capability_declarations(port, identifier)
+        entry = capabilities[(port.value, identifier)]
+        assert entry.status == "supported"
+        assert entry.required == required
+        assert entry.optional == optional
+        assert entry.proof == f"conformance-kit:{port.value}:{named_binding_adapter_digest(port, identifier)}:1.0"
+        payload = named_binding_payload(port, identifier)
+        assert payload["adapter"]["identifier"] == identifier
+        assert payload["adapter"]["digest"] == named_binding_adapter_digest(port, identifier)
+    jira_delta = deltas[(Port.TRACKER.value, JIRA_TRACKER_BINDING, CAPABILITY_WORK_ITEM_LIST)]
+    assert jira_delta.requirement == "optional"
+    assert jira_delta.reason
+    assert jira_delta.effect

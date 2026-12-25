@@ -7,7 +7,6 @@ from typing import Any
 
 from farna.core.controller import decide_binding
 from farna.ports import BindingDecision, BindingRefusedError
-from farna.reference_bindings import STRUCTURAL_PROBE_CREDENTIAL
 from farna.tracker_source_host_bindings import probe_satisfies_required_capabilities
 
 
@@ -16,7 +15,7 @@ def build_adapter_for_connector_type(
     connector_surface: Mapping[str, Any] | None,
     *,
     binding_identity: str,
-    connector_class: Callable[..., Any],
+    connector_factory: Callable[[], Any],
     build_adapter: Callable[..., Any],
     required_capabilities: Iterable[str],
 ) -> Any | None:
@@ -27,7 +26,7 @@ def build_adapter_for_connector_type(
     if visibility not in {"org", "team"}:
         visibility = "team"
     adapter = build_adapter(
-        connector_class(token=STRUCTURAL_PROBE_CREDENTIAL),
+        connector_factory(),
         allowed_operations=surface.get("allowed_operations"),
         visibility=visibility,
         connector_type_id=binding_identity,

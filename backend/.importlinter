@@ -267,6 +267,12 @@ ignore_imports =
     # helper (no core business logic flows into db), the same narrow
     # cross-boundary category as the pure-decision-function exemptions above.
     farna.db.seed_demo -> farna.core.demo
+    # FAR-3577 — the shared demo-account predicate (configured demo email or
+    # demo-org membership) lives in db.crud.account so the CLI recovery path and
+    # the admin system-admin grant/revoke route reuse ONE definition. It only
+    # READS the same neutral core.demo gate constants/config helper (same narrow
+    # category as the FAR-535 seed_demo exemption above).
+    farna.db.crud.account -> farna.core.demo
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,
     # templates, onboarding, library install, workflow import, clone)

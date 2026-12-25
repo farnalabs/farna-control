@@ -182,7 +182,7 @@ unrelated writer or is held across non-lock work.
 | B9 | `api/routes/api_keys.py:307` | `_enforce_user_key_quota` | FOR UPDATE (`session.get`) | caller txn | Locks the **Account** row to serialize the per-user API-key mint quota (read-count-mint). | **watch** – shares the Account row with the preferences lock C8, so unrelated account writes serialize against key minting. |
 | B10 | `api/routes/product_analytics_identity.py:359` | `_lock_rotation_anchor` | FOR UPDATE | caller txn | Locks the per-instance identity row as the rotation critical-section anchor; **fails closed** if the anchor row is missing (a no-row `FOR UPDATE` takes no lock). Rotatable identity/sequence state, not a secret – grouped here as the closest rotation bucket. | no. |
 
-### C – entity CRUD (20)
+### C – entity CRUD (22)
 
 > **FAR-1832 removed C1, C2 and C3** (analytics-consent read, sandbox-concurrency
 > writer, HITL-window writer): each is now a single-statement atomic settings patch
@@ -219,6 +219,8 @@ unrelated writer or is held across non-lock work.
 | C21 | `core/workflow_import_export/__init__.py:160` | `_get_existing_names` | FOR UPDATE (opt-in) | caller txn, **deliberately unbounded** | Locks existing entity names during import for deterministic name reconciliation. The lock is behind `for_update=True`, and **no production caller passes it** (both public wrappers default to `False`; verified by the FAR-1825 guard), so no lock is taken today. Enabling it means sweeping it. | watch – scanning a name set under lock; hold grows with import size. |
 | C22 | `core/assistant/context_source_service.py:138` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the branch) | Org-scoped assistant-context-source upsert. | no. |
 | C23 | `core/assistant/context_source_service.py:148` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (same FAR-1825 bound as C22 – one statement precedes both branches) | User-scoped assistant-context-source upsert (per-user variant of C22). | no. |
+| C24 | `db/crud/account.py:66` | `get_account_by_id` | FOR UPDATE (opt-in `for_update=True`) | caller txn, **bounded** by `set_mutation_row_lock_timeout` at the top of `api/routes/admin.py::admin_update_system_admin` (FAR-3577) | Locks the target Account row for the locked re-read in the system-admin grant/revoke mutation. | **watch** – Account row shared with B9/C8; only the system-admin mutation passes `for_update=True`. |
+| C25 | `db/crud/last_admin_guard.py:159` | `assert_not_last_system_admin` | FOR UPDATE (ordered by `Account.id`) | caller txn, **bounded** by the same `admin_update_system_admin` transaction bound (FAR-3577) | Locks every active, non-break-glass human system-admin row so two concurrent revokes cannot both observe a surviving admin. | watch – locks all system-admin rows, not only the target; deliberate to serialize instance-level revokes. |
 
 ### D – operational / other (14 lock sites; D4 retained as a none-row)
 
@@ -711,3 +713,20 @@ pinned tests fail otherwise.
    C8) all take caller-transaction locks with no `set_mutation_row_lock_timeout` in front
    of them. Category B was out of scope for FAR-1825; a B-series sweep (with the same
    surface-mapping work) is a separate delivery.
+
+### Composed-batch repair note (FAR-3577)
+
+Two Account-row locks landed with the system-admin grant/revoke endpoint and are now
+part of the category-C inventory (caller-bounded by
+`api/routes/admin.py::admin_update_system_admin` via `set_mutation_row_lock_timeout`
+at the top of its mutation transaction):
+
+- **C24** `db/crud/account.py::get_account_by_id` (`for_update=True` opt-in) – locks
+  the target Account row for the locked re-read before writing `is_system_admin`.
+- **C25** `db/crud/last_admin_guard.py::assert_not_last_system_admin` – locks every
+  active, non-break-glass human system-admin Account row in id order so two concurrent
+  revokes cannot both observe a surviving admin.
+
+With those two sites, the §3 category-C total is **22** SQLAlchemy row-lock sites.
+`db/crud/last_admin_guard.py` was also added to `_ROW_LOCK_FILES` in
+`backend/tests/unit/api/test_far1825_lock_timeout_sweep.py`.

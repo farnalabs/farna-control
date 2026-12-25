@@ -564,6 +564,60 @@ class TestVerifyChain:
         assert "bad-hash" in data["detail"]
         assert "abc123" in data["detail"]
 
+    def test_verify_includes_the_additive_continuity_block(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", raising=False)
+        with (
+            patch(
+                "farna.api.routes.audit.verify_chain",
+                return_value={
+                    "valid": True,
+                    "total_events": 5,
+                    "checked_events": 5,
+                    "truncated": False,
+                    "first_gap_index": None,
+                    "first_tampered_id": None,
+                    "chain_head_match": True,
+                    "chain_count_mismatch": False,
+                    "detail": None,
+                },
+            ),
+            patch("farna.api.routes.audit.set_rls_org"),
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["valid"] is True
+        assert data["total_events"] == 5
+        continuity = data["continuity"]
+        assert continuity["status"] == "verified"
+        assert continuity["last_verified_at"] is not None
+        assert continuity["gap"] is None
+        assert continuity["expected_activity"]["gap_threshold_minutes"] == 60
+
+    def test_verify_surfaces_a_continuity_gap_for_a_broken_chain(self, client: TestClient) -> None:
+        with (
+            patch(
+                "farna.api.routes.audit.verify_chain",
+                return_value={
+                    "valid": False,
+                    "total_events": 2,
+                    "checked_events": 1,
+                    "truncated": False,
+                    "first_gap_index": 1,
+                    "first_tampered_id": "evt-2",
+                    "chain_head_match": None,
+                    "chain_count_mismatch": None,
+                    "detail": "Audit chain break at event 1 (id evt-2): stored previous_hash (bad-hash)",
+                },
+            ),
+            patch("farna.api.routes.audit.set_rls_org"),
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["continuity"]["status"] == "broken_chain"
+        assert "bad-hash" in data["continuity"]["gap"]["reason"]
+
     def test_verify_unauthorized(self, unauth_client: TestClient) -> None:
         resp = unauth_client.get(self.URL)
         assert resp.status_code in (401, 403)
