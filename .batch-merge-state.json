@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "64b6bb74cf4e5e1587de353bf44f05fe02bef345",
   "batch_head_sha": "ae91471a50d9531308aef71afcd80fa475c2ee51",
   "batch_id": "1798164866-f55f46c8",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-25T02:14:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "2a108a15-c9d0-4d6a-8b7e-34e6faf2cdc1",
   "created_at": "2026-12-25T02:14:26Z",
-  "dispatched_at": "2026-12-25T02:50:55Z",
+  "dispatched_at": "2026-12-25T03:21:12Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -138,37 +137,6 @@
       "title": "fix(FAR-3494): align the native runner matrix with the two-worker default and portable timeout"
     }
   ],
-  "failed_at": "2026-12-25T03:13:32Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159868265237,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159868320111,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159868265237,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159868320111,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51712383005
-  },
   "included": [
     {
       "head_ref": "dist/far-3387-workspace-rules-surface",
@@ -220,9 +188,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    51708535247
+    51708535247,
+    51712383005
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -264,25 +233,8 @@
     }
   ],
   "repair_commit": "ae91471a50d9531308aef71afcd80fa475c2ee51",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51712383005
-  },
-  "run_id": 51712383005,
-  "updated_at": "2026-12-25T03:21:08Z",
-  "validation_conclusion": "failure",
+  "run_id": 51716236602,
+  "updated_at": "2026-12-25T03:21:42Z",
   "validation_pr_number": 4757,
   "version": 1
 }
