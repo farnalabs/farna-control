@@ -147,8 +147,8 @@
       "title": "feat(FAR-3375): enforce catalogue bundle target stack and capability requirements at mint"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T04:45:38Z",
+  "updated_at": "2026-12-25T04:45:43Z",
   "version": 1
 }
