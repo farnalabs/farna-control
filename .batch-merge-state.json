@@ -15,6 +15,25 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798224158-980c31ab::4650": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798224158-980c31ab",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "nted the incoming Bundled Runner capability backfill migration into the existing linear chain before `0395_secret_use_grandfather`, updating its test expectation to preserve the single head.\\n- Kept the batch-branch tenant-table census (126) and baseline coverage, including both branches' table entries.\\n- Unioned the mutation survivor baseline entries (23 equivalent survivors).\\n- Kept the newer batch-branch node-id assertion expectations matching the merged validator.\\n\\nQuick gates passed: `git diff --check` (staged), Python `py_compile` on changed files, JSON parse, and a manual migration-graph linearity check (single head `0395_secret_use_grandfather`, no branches/missing parents). Ruff was unavailable in the sandbox. No conflict markers remain.\",\"time\":{\"start\":1798226029804,\"end\":1798226030909}}}\n{\"type\":\"step_finish\",\"timestamp\":1798226031007,\"sessionID\":\"ses_d51656980ffeK4B4rog4Mwf3D7\",\"part\":{\"id\":\"prt_2ae9fb140001sXHG2L5Gngihna\",\"reason\":\"stop\",\"messageID\":\"msg_2ae9fa3a1001eCnbYj4a3CSZJN\",\"sessionID\":\"ses_d51656980ffeK4B4rog4Mwf3D7\",\"type\":\"step-finish\",\"tokens\":{\"total\":169596,\"input\":395,\"output\":241,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":168960}},\"cost\":0.00071073}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/mutation_survivor_baseline.json"
+      ],
+      "last_failure_at": "2026-12-25T19:13:51Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4650,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "35c11000-1992-4caa-ac90-842492bf4f46",
   "created_at": "2026-12-25T18:42:38Z",
   "dispatched_at": null,
@@ -254,6 +273,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T19:05:24Z",
+  "updated_at": "2026-12-25T19:13:51Z",
   "version": 1
 }
