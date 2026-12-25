@@ -458,11 +458,40 @@ def test_sanitize_redacts_filler_adjacent_secrets():
         assert secret not in sanitized, secret
 
 
-def test_sanitize_redacts_filler_adjacent_github_pat_past_default_cap():
+def test_sanitize_redacts_filler_adjacent_github_pat_on_uncapped_error_detail_path():
+    """The durable error-detail write path passes ``limit=None`` so a token
+    starting after 4990 filler chars is still seen and redacted in full."""
     secret = "github_pat_" + ("A" * 60)
     sanitized = sanitize_error_text(("x" * 4990) + secret, limit=None)
     assert "<redacted>" in sanitized
     assert secret not in sanitized
+
+
+def test_sanitize_default_cap_truncates_before_matching_filler_adjacent_token():
+    """The default cap runs BEFORE the regexes (ReDoS bound), so a token that
+    begins at offset 4990 is clipped by truncation — the full secret never
+    survives."""
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret)
+    assert len(sanitized) <= 5000
+    assert secret not in sanitized
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "risk_live_assessment failed",
+        "desk_live_configuration missing",
+        "risk_live_dashboardsettings",
+        "AttributeError: monkeyJson.value.items missing",
+        "failed while reading apiKeyJson.field.name",
+        "surveyJson.data.items unavailable",
+    ],
+)
+def test_sanitize_does_not_over_redact_clean_identifiers(text: str):
+    """Unbounded masking for non-``sk-`` prefixes must still leave ordinary
+    snake_case and camelCase dotted identifiers intact."""
+    assert sanitize_error_text(text) == text
 
 
 def test_sanitize_redacts_slack_rotateable_token_shape():

@@ -129,6 +129,28 @@ class TestFlatPatternFamilies:
         assert secret not in masked
         assert MASK in masked
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "risk_live_assessment failed",
+            "desk_live_configuration missing",
+            "risk_live_dashboardsettings",
+            "AttributeError: monkeyJson.value.items missing",
+            "failed while reading apiKeyJson.field.name",
+            "surveyJson.data.items unavailable",
+        ],
+        ids=[
+            "risk-live-snake",
+            "desk-live-snake",
+            "risk-live-long-snake",
+            "monkey-json-dotted",
+            "api-key-json-dotted",
+            "survey-json-dotted",
+        ],
+    )
+    def test_does_not_mask_clean_snake_case_and_camel_case_identifiers(self, text: str) -> None:
+        assert mask_secret_values_in_text(text) == text
+
     def test_masks_slack_tokens(self) -> None:
         for prefix in ("xoxb", "xoxa", "xoxp", "xoxr", "xoxs"):
             secret = f"{prefix}-1234567890-abcdefghij"

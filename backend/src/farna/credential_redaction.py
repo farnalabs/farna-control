@@ -66,10 +66,10 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (AWS_ACCESS_KEY_PATTERN, SENSITIVE_VALUE_MASK),
     (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
     # GitHub tokens (classic ``gh*_`` and fine-grained ``github_pat_``) stay
-    # unbounded: error-detail truncation tests append a secret directly after
-    # filler text (``"x" * 4990 + secret``) and require it to be masked across
-    # the cut. The underscore-delimited prefix does not collide with ordinary
-    # hyphenated prose.
+    # unbounded: the durable error-detail write path scrubs before its
+    # 5000-char cut (``"x" * 4990 + secret``), so an alphanumeric-adjacent
+    # token must still be masked. The underscore-delimited prefix does not
+    # collide with ordinary hyphenated prose.
     (re.compile(r"gh[pousr]_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
     (GITHUB_PAT_PATTERN, SENSITIVE_VALUE_MASK),
     (re.compile(r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
@@ -78,7 +78,10 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (re.compile(r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
+    # Stripe live/restricted keys carry a long body; the 20-char minimum keeps
+    # snake_case identifiers such as ``risk_live_assessment``,
+    # ``desk_live_configuration`` and ``risk_live_dashboardsettings`` intact.
+    (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
     # The body class includes ``-`` so hyphenated vendor prefixes (sk-proj-…,
     # sk-or-v1-…, sk-svcacct-…) are matched; the 20-char minimum still leaves
     # short non-secret strings untouched, and the token-start boundary keeps
@@ -92,6 +95,10 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
+    # Requiring the second segment to start with ``eyJ`` (the base64url prefix
+    # of a JSON object payload) keeps camelCase dotted paths such as
+    # ``monkeyJson.value.items`` from matching while still catching real JWTs
+    # adjacent to filler text.
     (
         re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
         SENSITIVE_VALUE_MASK,

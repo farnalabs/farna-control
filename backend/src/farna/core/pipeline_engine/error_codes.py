@@ -1697,7 +1697,11 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # unaffected: the 8-char minimum still applies to the whole body.
     re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{8,}"),
     re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{8,}"),
+    # 20-char minimum (matching the canonical shared list) keeps snake_case
+    # identifiers such as ``risk_live_assessment`` and
+    # ``risk_live_dashboardsettings`` out of the match while still catching
+    # Stripe live/restricted keys adjacent to filler text.
+    re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{20,}"),
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
@@ -1708,7 +1712,10 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # :mod:`farna.core.secret_patterns`) (``xox[baprs]-``) — the two sites had
     # drifted apart and a ``xoxr-`` token escaped this sanitizer.
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    # Requiring the second segment to start with ``eyJ`` keeps camelCase dotted
+    # paths (``monkeyJson.value.items``, ``apiKeyJson.field.name``) intact while
+    # still catching real JWTs adjacent to filler text.
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     # Canonical full PEM block first; any remaining header (truncated fragment,
     # or a block cut by the input cap) is masked by mask_private_key_fragments
     # after the pattern loop, preserving text after a malformed END label.

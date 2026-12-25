@@ -531,3 +531,30 @@ def test_scrub_credentials_masks_filler_adjacent_github_pat() -> None:
 
     assert changed is True
     assert secret not in str(scrubbed)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "risk_live_assessment failed",
+        "desk_live_configuration missing",
+        "risk_live_dashboardsettings",
+        "AttributeError: monkeyJson.value.items missing",
+        "failed while reading apiKeyJson.field.name",
+        "surveyJson.data.items unavailable",
+    ],
+    ids=[
+        "risk-live-snake",
+        "desk-live-snake",
+        "risk-live-long-snake",
+        "monkey-json-dotted",
+        "api-key-json-dotted",
+        "survey-json-dotted",
+    ],
+)
+def test_clean_snake_case_and_camel_case_identifiers_are_not_redacted(text: str) -> None:
+    """FAR-3421 review: unbounded non-``sk-`` masking must not over-redact
+    ordinary identifiers (Stripe ``_live_`` tails, ``eyJ`` in camelCase)."""
+    assert mask_secret_values_in_text(text) == text
+    scrubbed = scrub_text_credentials(text)
+    assert scrubbed == text
