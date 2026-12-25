@@ -1493,11 +1493,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
     {
-        "path": "/api/v1/agents",
-        "method": "get",
-        "operation_id": "list_agents_endpoint_api_v1_agents_get",
-    },
-    {
         "path": "/api/v1/agents/{agent_id}/versions",
         "method": "get",
         "operation_id": "list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get",
