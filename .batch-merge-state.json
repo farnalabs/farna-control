@@ -104,6 +104,37 @@
       "title": "feat(FAR-3520): harness, model and runner capability validation"
     }
   ],
+  "failed_at": "2026-12-25T18:07:34Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160225401538,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160225537741,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 8,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160225401538,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160225537741,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51823280070
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -214,7 +245,7 @@
     "batch_size": 10,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51786495483,
     51795110091,
@@ -671,7 +702,8 @@
       "timestamp": "2026-12-25T17:32:43Z"
     }
   ],
-  "updated_at": "2026-12-25T17:39:52Z",
+  "updated_at": "2026-12-25T18:07:34Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
 }
