@@ -79,6 +79,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
+from farna.util.uuid import try_parse_uuid, try_parse_uuids
 
 _MismatchT = TypeVar("_MismatchT")
 
@@ -354,8 +355,6 @@ async def _find_team_scope_mismatches(  # noqa: UP047 - Python 3.11 preflight AS
     CRITICAL 1 - with team-blind visibility an absent row is definitive), the
     model-backend half keeps ignoring it (parity note: its rule is unchanged).
     """
-    from farna.util.uuid import try_parse_uuid, try_parse_uuids
-
     if not entries:
         return [], []
 
