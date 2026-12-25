@@ -75,17 +75,6 @@ def _isolated_audit_session(request: pytest.FixtureRequest, monkeypatch: pytest.
     See ``tests.helpers.audit_session`` for why the double exists and why
     integration tests are deliberately left to exercise the genuine append.
 
-    Installs the double on the test's SHARED ``monkeypatch`` (the same fixture
-    and undo stack per-module ``_stub_audit_session`` overrides use) and
-    uninstalls it in a ``finally`` when this generator resumes, so the double
-    cannot outlive the test however the fixture exits (normal teardown or a
-    forced ``close()``). A nested ``monkeypatch.context()`` was wrong here: it
-    unwound BEFORE the shared monkeypatch, and a module fixture's patch on top
-    then restored the stale double at the shared undo, leaking it into every
-    later test in the process (FAR-1844). Sharing one stack makes the restore
-    LIFO-correct, and the explicit ``finally`` restores the exact original
-    factory captured at install even when teardown is forced.
-
     GATED (same shape as ``_patch_verify_identity``'s auth-stack gate):
     ``install_audit_session_double`` lazily imports
     ``farna.core.audit_coverage`` (fastapi + sqlalchemy + db.models; ~1.8-3.8

@@ -358,38 +358,12 @@ def _guard_real_verify_identity() -> None:
     _assert_real_verify_identity()
 
 
-#: The module whose process-global ``_shared_session_factory`` the unit/BDD
-#: audit-session double replaces. A leaked double outlives its test module and
-#: silently routes every later ``audited(...)`` fresh-session write to the
-#: in-memory stand-in (FAR-1844).
 _AUDIT_COVERAGE_MODULE = "farna.core.audit_coverage"
-
-#: Marker attribute stamped on the double factory by
-#: ``tests.helpers.audit_session.install_audit_session_double``. Kept literal
-#: here so the root conftest does not import the helpers package (which pulls
-#: heavier dependencies) just to detect the leak.
 _AUDIT_SESSION_DOUBLE_MARKER_ATTR = "_farna_audit_session_double"
-
-#: Snapshot of the real factory captured at the first guard observation, when
-#: no fixture has run yet. ``None`` until ``farna.core.audit_coverage`` is
-#: loaded; pure-logic sessions that never import it pay nothing.
 _REAL_AUDIT_SESSION_FACTORY: object | None = None
 
 
 def _assert_real_audit_session_factory() -> None:
-    """Fail fast when an audit-session double leaked past its test or module.
-
-    The unit/BDD autouse fixtures install an in-memory double over
-    ``farna.core.audit_coverage._shared_session_factory`` for the duration of a
-    test. If a teardown bug leaves it installed, every later ``audited(...)``
-    write in the process routes to the double instead of the real engine - a
-    silent behavioural change. This root-level autouse guard runs before any
-    fixture setup, so it observes the state left by the previous test's
-    teardown. A double is rejected by its marker even on the first observation;
-    any other replacement of the factory is rejected by identity against the
-    snapshot captured before any fixture ran. A session where the audit module
-    was never imported skips at zero cost.
-    """
     global _REAL_AUDIT_SESSION_FACTORY
     module = sys.modules.get(_AUDIT_COVERAGE_MODULE)
     if module is None:
@@ -399,8 +373,6 @@ def _assert_real_audit_session_factory() -> None:
         raise AssertionError("farna.core.audit_coverage._shared_session_factory is still the audit-session double: an installing fixture leaked it instead of restoring the real factory. Restore it unconditionally in a finally so the double cannot outlive its test or module.")
     captured = _REAL_AUDIT_SESSION_FACTORY
     if captured is None:
-        # First observation, before any fixture has run: capture the pristine
-        # real factory so later replacements are rejected by identity.
         _REAL_AUDIT_SESSION_FACTORY = current
         return
     if current is not captured:
@@ -409,7 +381,6 @@ def _assert_real_audit_session_factory() -> None:
 
 @pytest.fixture(autouse=True)
 def _guard_real_audit_session_factory() -> None:
-    """Run :func:`_assert_real_audit_session_factory` at every test SETUP."""
     _assert_real_audit_session_factory()
 
 

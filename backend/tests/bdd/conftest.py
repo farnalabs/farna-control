@@ -51,13 +51,6 @@ def _isolated_audit_session(monkeypatch: pytest.MonkeyPatch) -> Generator[None, 
 
     See ``tests.helpers.audit_session`` for the double and why integration
     tests are deliberately left to exercise the genuine append.
-
-    Installs the double on the test's shared ``monkeypatch`` and uninstalls it
-    in a ``finally`` when this generator resumes, so the double cannot outlive
-    the test however the fixture exits. Sharing the monkeypatch stack keeps
-    any layered fixture patch on ``_shared_session_factory`` LIFO-correct; a
-    separate ``monkeypatch.context()`` unwound first and let a layered patch
-    restore the stale double (FAR-1844).
     """
     uninstall = install_audit_session_double(monkeypatch)
     try:

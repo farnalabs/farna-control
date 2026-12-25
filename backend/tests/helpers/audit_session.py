@@ -21,10 +21,6 @@ from typing import Self
 
 import pytest
 
-#: Attribute stamped on the installed double so the process-global leak guard
-#: can recognise it without importing ``farna`` or snapshotting the real
-#: factory. Mirrored as a literal in ``tests/conftest.py`` so the root conftest
-#: need not import the helpers package.
 AUDIT_SESSION_DOUBLE_MARKER_ATTR = "_farna_audit_session_double"
 
 #: Bind object whose dialect is NOT postgresql, so ``set_rls_org`` /
@@ -101,7 +97,6 @@ class _AuditTestSession:
 
 
 def _audit_session_double_factory() -> type[_AuditTestSession]:
-    """Return the session class the ``audited(...)`` append consumes."""
     return _AuditTestSession
 
 
@@ -109,13 +104,6 @@ setattr(_audit_session_double_factory, AUDIT_SESSION_DOUBLE_MARKER_ATTR, True)
 
 
 def _resolve_audit_coverage_module() -> ModuleType:
-    """Resolve ``farna.core.audit_coverage`` the way the old string target did.
-
-    The gate tests delete the module from ``sys.modules`` to simulate an
-    unloaded surface while the parent package still carries the module
-    attribute; walking the attribute chain keeps that same module object
-    instead of re-importing a fresh module that no test holds a reference to.
-    """
     found: object = importlib.import_module("farna")
     used = "farna"
     for part in ("core", "audit_coverage"):
@@ -136,14 +124,6 @@ def install_audit_session_double(monkeypatch: pytest.MonkeyPatch) -> Callable[[]
     patching that factory covers every annotated route in the suite - including
     tests that ``dependency_overrides.clear()`` mid-test, which would defeat a
     dependency override on ``audit_session`` itself.
-
-    The patch is recorded on the caller's ``monkeypatch`` (its shared undo
-    stack) so it composes LIFO-correctly with any other fixture patching the
-    SAME factory through that monkeypatch; a separate ``monkeypatch.context()``
-    unwound first and left a layered patch restoring the stale double. Returns
-    an unconditional ``uninstall`` callable so the fixture can restore the
-    exact factory captured here in a ``finally`` block, even when teardown is
-    forced (generator ``close()``) rather than reached normally.
     """
     audit_coverage = _resolve_audit_coverage_module()
     original = audit_coverage._shared_session_factory
