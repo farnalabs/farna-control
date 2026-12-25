@@ -369,6 +369,22 @@ def _connection_credential_bounds(text: str, scheme_end: int) -> tuple[int, int]
     return token_start, token_end
 
 
+def _bounded_span_bounds(text: str, pattern: re.Pattern[str], anchor: str, close: str, off: int) -> tuple[int, int] | None:
+    if pattern is CONNECTION_STRING_PATTERN:
+        bounds = _connection_credential_bounds(text, off)
+        if bounds is None:
+            return None
+        token_start, token_end = bounds
+        close_off = text.rfind(close, off + len(anchor), token_end)
+        if close_off == -1:
+            return None
+        return token_start, close_off
+    close_off = text.find(close, off + len(anchor))
+    if close_off == -1:
+        return None
+    return off, close_off
+
+
 def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any) -> str:
     if len(text) <= SECRET_VALUE_REDACT_CHAR_CAP:
         return pattern.sub(replacement, text)
@@ -380,20 +396,11 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     while (off := text.find(anchor, pos)) != -1:
         pos = off + 1
         window_start = max(0, off - prefix)
-        span_start = window_start
-        if pattern is CONNECTION_STRING_PATTERN:
-            bounds = _connection_credential_bounds(text, off)
-            if bounds is None:
-                continue
-            token_start, token_end = bounds
-            close_off = text.rfind(close, off + len(anchor), token_end)
-            if close_off == -1:
-                continue
-            span_start = token_start
-        else:
-            close_off = text.find(close, off + len(anchor))
-            if close_off == -1:
-                continue
+        bounds = _bounded_span_bounds(text, pattern, anchor, close, off)
+        if bounds is None:
+            continue
+        fallback_start, close_off = bounds
+        span_start = fallback_start if pattern is CONNECTION_STRING_PATTERN else window_start
         close_end = _close_marker_end(text, pattern, close_off, close)
         if close_end - span_start > SECRET_VALUE_REDACT_CHAR_CAP:
             matches.append((span_start, close_end, span_mask))

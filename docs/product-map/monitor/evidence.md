@@ -16,7 +16,7 @@ code:
   - backend/src/farna/db/models/observation_capture.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0383_observation_captures.py
-  - backend/src/farna/db/migrations/versions/0401_observation_capture_redaction.py
+  - backend/src/farna/db/migrations/versions/0403_observation_capture_redaction.py
   - frontend/src/views/EvidenceView.vue
   - frontend/src/views/ComplianceEvidenceIndexView.vue
   - frontend/src/views/AdminEvidenceRedactionView.vue

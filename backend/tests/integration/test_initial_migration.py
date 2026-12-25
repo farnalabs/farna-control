@@ -242,7 +242,7 @@ _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_checks"}),
 }
 
-# 0401 OBS-03 adds observation_captures.capture_degraded NULLABLE (expand-only
+# 0403 OBS-03 adds observation_captures.capture_degraded NULLABLE (expand-only
 # forbids SET NOT NULL) while the ORM declares the final NOT NULL contract; a
 # later contraction adds NOT NULL once every writer supplies the value.
 _EXPAND_ONLY_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
@@ -342,7 +342,7 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
     if kind == "modify_nullable":
         # 0386 R1 adds the new Check columns nullable on existing tables; the
         # ORM declares their final NOT NULL contract (R2 contraction later).
-        # 0401 OBS-03 does the same for observation_captures.capture_degraded.
+        # 0403 OBS-03 does the same for observation_captures.capture_degraded.
         nullable_columns = _R1_NULLABLE_COLUMNS.get(inner[2], frozenset()) | _EXPAND_ONLY_NULLABLE_COLUMNS.get(inner[2], frozenset())
         return inner[3] in nullable_columns
     if kind == "remove_fk":
