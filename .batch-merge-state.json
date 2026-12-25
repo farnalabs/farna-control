@@ -160,8 +160,8 @@
       "title": "fix(FAR-3494): align the native runner matrix with the two-worker default and portable timeout"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T03:44:40Z",
+  "updated_at": "2026-12-25T03:44:45Z",
   "version": 1
 }
