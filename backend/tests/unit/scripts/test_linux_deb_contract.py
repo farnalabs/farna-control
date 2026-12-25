@@ -75,6 +75,24 @@ def _run_sh(script: Path, *args: str, env: dict[str, str]) -> subprocess.Complet
     )
 
 
+def _bash() -> str:
+    found = shutil.which("bash")
+    if found is None:
+        pytest.skip("bash is required to execute validate-deb.sh")
+    return found
+
+
+def _run_bash(script: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed shell and a repository-owned script
+        [_bash(), str(script), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
 # --- layout -----------------------------------------------------------------
 
 
@@ -332,3 +350,30 @@ def test_validation_boots_as_non_root_and_keeps_data_through_purge() -> None:
         assert marker in text
     purge = text.index("apt-get purge -y farna-control")
     assert '[[ -d "${DATA_DIR}" ]] || fail "user data dir ${DATA_DIR} was deleted by purge"' in text[purge:]
+
+
+@pytest.mark.skipif(not Path("/etc/os-release").is_file(), reason="validate-deb.sh sources /etc/os-release")
+@pytest.mark.parametrize("mode", ["deb", "installed"])
+def test_validation_installs_binutils_and_names_a_missing_readelf(tmp_path: Path, mode: str) -> None:
+    """Both validation modes install binutils and report a missing readelf as a tool failure."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    apt_log = tmp_path / "apt.log"
+    id_stub = fake_bin / "id"
+    id_stub.write_text("#!/bin/sh\nprintf '0\\n'\n", encoding="utf-8", newline="\n")
+    id_stub.chmod(0o755)
+    apt_stub = fake_bin / "apt-get"
+    apt_stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$APT_LOG"\n', encoding="utf-8", newline="\n")
+    apt_stub.chmod(0o755)
+    if mode == "deb":
+        deb = tmp_path / "farna-control_0.0.1_amd64.deb"
+        deb.write_bytes(b"deb")
+        args: tuple[str, ...] = (str(deb),)
+    else:
+        args = ("--installed",)
+    result = _run_bash(VALIDATE_DEB, *args, env={"PATH": str(fake_bin), "APT_LOG": str(apt_log)})
+    assert result.returncode == 1
+    assert "required validation tool readelf (binutils) is missing" in result.stderr
+    assert "not an ELF binary" not in result.stderr
+    apt_calls = apt_log.read_text(encoding="utf-8")
+    assert "binutils" in apt_calls
