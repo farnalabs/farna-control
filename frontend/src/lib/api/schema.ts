@@ -20910,6 +20910,8 @@ export interface components {
             role: string;
             /** Is Active */
             is_active: boolean;
+            /** Deactivated At */
+            deactivated_at?: string | null;
         };
         /** OrgMemberListResponse */
         OrgMemberListResponse: {

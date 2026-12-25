@@ -64,6 +64,7 @@ const MEMBERS_RESPONSE = {
       display_name: 'Ada Admin',
       role: 'admin',
       is_active: true,
+      deactivated_at: null,
     },
     {
       account_id: 'acct-2',
@@ -71,13 +72,15 @@ const MEMBERS_RESPONSE = {
       display_name: 'Bob Runner',
       role: 'runner',
       is_active: true,
+      deactivated_at: null,
     },
     {
       account_id: 'acct-3',
       email: 'dee@acme.test',
-      display_name: 'Dee Inactive',
+      display_name: 'Dee Removed',
       role: 'viewer',
       is_active: false,
+      deactivated_at: '2026-02-01T00:00:00Z',
     },
     {
       account_id: 'acct-4',
@@ -85,6 +88,7 @@ const MEMBERS_RESPONSE = {
       display_name: 'No Mail User',
       role: 'viewer',
       is_active: true,
+      deactivated_at: null,
     },
   ],
   total: 4,
@@ -780,6 +784,51 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(false)
   })
 
+  it('gates member actions on the membership tombstone not is_active', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              account_id: 'acct-off',
+              email: 'off@acme.test',
+              display_name: 'Off Account',
+              role: 'viewer',
+              is_active: false,
+              deactivated_at: null,
+            },
+            {
+              account_id: 'acct-tomb',
+              email: 'tomb@acme.test',
+              display_name: 'Tombstoned Member',
+              role: 'runner',
+              is_active: false,
+              deactivated_at: '2026-02-01T00:00:00Z',
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 20,
+        },
+      })
+    })
+
+    const wrapper = await openMembersPanel()
+
+    // A globally inactive account whose membership is still live is not locked out.
+    const liveSelect = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-off"]')
+    expect((liveSelect.element as HTMLSelectElement).disabled).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-off"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-off"]').exists()).toBe(false)
+
+    // A tombstoned membership cannot change role or be removed until restored.
+    const tombSelect = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-tomb"]')
+    expect((tombSelect.element as HTMLSelectElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-tomb"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-tomb"]').exists()).toBe(true)
+  })
+
   it('shows the members empty state and members load error retry', async () => {
     mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
       if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
@@ -821,6 +870,7 @@ describe('AdminSystemOrgsView members panel', () => {
         display_name: 'Bob Runner',
         role: 'operator',
         is_active: true,
+        deactivated_at: null,
       },
     })
 
@@ -1315,9 +1365,9 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)
   })
 
-  it('restores an inactive member', async () => {
+  it('restores a removed member', async () => {
     mockPost.mockResolvedValueOnce({
-      data: { ...MEMBERS_RESPONSE.items[2], is_active: true },
+      data: { ...MEMBERS_RESPONSE.items[2], is_active: true, deactivated_at: null },
     })
 
     const wrapper = await openMembersPanel()
@@ -1335,7 +1385,7 @@ describe('AdminSystemOrgsView members panel', () => {
 
   it('reports that membership is restored when the account itself is still inactive', async () => {
     mockPost.mockResolvedValueOnce({
-      data: { ...MEMBERS_RESPONSE.items[2], is_active: false },
+      data: { ...MEMBERS_RESPONSE.items[2], is_active: false, deactivated_at: null },
     })
 
     const wrapper = await openMembersPanel()
@@ -1345,7 +1395,9 @@ describe('AdminSystemOrgsView members panel', () => {
     const status = wrapper.find('[data-testid="admin-system-orgs-members-action-status"]')
     expect(status.text()).toContain('Membership restored')
     expect(status.text()).toContain('still inactive')
-    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').exists()).toBe(true)
+    // The membership is live again, so the row offers removal, not restore.
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-3"]').exists()).toBe(true)
   })
 
   it('shows the restore error when the restore request fails', async () => {
@@ -1373,7 +1425,7 @@ describe('AdminSystemOrgsView members panel', () => {
     await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
     await settle()
 
-    resolvePost({ data: { ...MEMBERS_RESPONSE.items[2], is_active: true } })
+    resolvePost({ data: { ...MEMBERS_RESPONSE.items[2], is_active: true, deactivated_at: null } })
     await settle()
 
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)

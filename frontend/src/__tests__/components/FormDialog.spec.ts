@@ -110,6 +110,79 @@ describe('FormDialog accessible name (real PrimeVue Dialog)', () => {
   })
 })
 
+describe('FormDialog loading close-guard', () => {
+  function mountReal(props: Record<string, unknown> = {}) {
+    return mount(FormDialog, {
+      attachTo: document.body,
+      props: { open: true, title: 'Create Org', ...props },
+      global: { mocks: { $t: (key: string) => key } },
+    })
+  }
+
+  function cleanup(wrapper: ReturnType<typeof mountReal>): void {
+    wrapper.unmount()
+    document.querySelectorAll('.p-dialog-mask').forEach((el) => el.remove())
+  }
+
+  it('disables every dismiss affordance while a submit is in flight', async () => {
+    const wrapper = mountReal({ loading: true })
+    await flushPromises()
+
+    const dialog = wrapper.findComponent(Dialog)
+    expect(dialog.props('closable')).toBe(false)
+    expect(dialog.props('closeOnEscape')).toBe(false)
+    expect(dialog.props('dismissableMask')).toBe(false)
+
+    cleanup(wrapper)
+  })
+
+  it('ignores a dismiss request while loading and honours one afterwards', async () => {
+    const wrapper = mountReal({ loading: true })
+    await flushPromises()
+
+    const dialog = wrapper.findComponent(Dialog)
+    dialog.vm.$emit('update:visible', false)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+
+    await wrapper.setProps({ loading: false })
+    await flushPromises()
+    expect(dialog.props('closable')).toBe(true)
+    expect(dialog.props('closeOnEscape')).toBe(true)
+    expect(dialog.props('dismissableMask')).toBe(true)
+
+    dialog.vm.$emit('update:visible', false)
+    await flushPromises()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+
+    cleanup(wrapper)
+  })
+
+  it('cannot be dismissed by the mask or the close control while loading, and can afterwards', async () => {
+    const loadingWrapper = mountReal({ loading: true })
+    await flushPromises()
+
+    const loadingMask = document.body.querySelector<HTMLElement>('.p-dialog-mask')
+    expect(loadingMask).not.toBeNull()
+    loadingMask!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    loadingMask!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await flushPromises()
+    expect(loadingWrapper.emitted('update:open')).toBeUndefined()
+    cleanup(loadingWrapper)
+
+    const idleWrapper = mountReal({ loading: false })
+    await flushPromises()
+
+    const idleMask = document.body.querySelector<HTMLElement>('.p-dialog-mask')
+    expect(idleMask).not.toBeNull()
+    idleMask!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    idleMask!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await flushPromises()
+    expect(idleWrapper.emitted('update:open')).toEqual([[false]])
+    cleanup(idleWrapper)
+  })
+})
+
 describe('FormDialog drag disabled (FAR-3333)', () => {
   // PrimeVue Dialog defaults to draggable and its header mousedown handler
   // dereferences the container template ref. Vue clears that ref when the

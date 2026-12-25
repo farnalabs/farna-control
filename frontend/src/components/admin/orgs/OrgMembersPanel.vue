@@ -85,7 +85,7 @@
                   option-label="label"
                   option-value="value"
                   append-to="body"
-                  :disabled="isBusy(member.account_id) || !member.is_active"
+                  :disabled="isBusy(member.account_id) || Boolean(member.deactivated_at)"
                   class="min-w-[8rem]"
                   :data-testid="`admin-system-orgs-member-role-${member.account_id}`"
                   @update:model-value="onRoleChange(member, $event)"
@@ -107,7 +107,7 @@
               </td>
               <td class="table-cell-numeric">
                 <Button
-                  v-if="member.is_active"
+                  v-if="!member.deactivated_at"
                   variant="danger-text"
                   size="sm"
                   :disabled="isBusy(member.account_id)"

@@ -3112,6 +3112,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "display_name": "Contract Member",
                 "role": "runner",
                 "is_active": True,
+                "deactivated_at": None,
             }
         ],
         "total": 1,
@@ -3124,6 +3125,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "display_name": "Contract Member",
         "role": "operator",
         "is_active": True,
+        "deactivated_at": None,
     },
     "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
         "account_id": "00000000-0000-0000-0000-000000000002",
@@ -3131,6 +3133,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "display_name": "Contract Member",
         "role": "runner",
         "is_active": True,
+        "deactivated_at": None,
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields

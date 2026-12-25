@@ -64,6 +64,7 @@ from farna.db.crud.organisation import (
     list_organisations,
     update_organisation,
 )
+from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -178,6 +179,7 @@ def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
         display_name=account.display_name,
         role=membership.role,
         is_active=bool(account.active) and membership.deactivated_at is None,
+        deactivated_at=membership.deactivated_at.isoformat() if membership.deactivated_at is not None else None,
     )
 
 
@@ -708,6 +710,7 @@ class OrgMemberItem(BaseModel):
     display_name: str
     role: str
     is_active: bool
+    deactivated_at: str | None = None
 
 
 class OrgMemberListResponse(BaseModel):
@@ -868,6 +871,12 @@ async def admin_delete_org_member(
                 now=datetime.now(UTC),
                 revocation_reason=REVOCATION_REASON_OPERATOR,
             )
+            # Parity with the admin user-deactivation path (_deactivate_target_membership):
+            # drop the removed member's team memberships so they do not linger in
+            # team rosters or counts.
+            team_memberships = await list_team_memberships_for_account(session, account_id)
+            for team_membership in team_memberships:
+                await remove_team_member(session, team_membership.id)
             await session.flush()
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)

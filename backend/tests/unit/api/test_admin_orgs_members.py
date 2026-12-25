@@ -24,6 +24,7 @@ from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
 
 ORG_A = UUID("11111111-1111-1111-1111-111111111111")
@@ -52,6 +53,7 @@ async def sqlite_session() -> AsyncGenerator[AsyncSession, None]:
         Organisation.__table__,
         Account.__table__,
         OrgMembership.__table__,
+        TeamMembership.__table__,
         TokenFamily.__table__,
         OrgApiKey.__table__,
     ]
@@ -643,11 +645,13 @@ async def test_restore_member_reactivates_membership(sqlite_session: AsyncSessio
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["is_active"] is True
+    assert body["deactivated_at"] is None
     assert body["role"] == "runner"
     async with _client(sqlite_session, SYS_ADMIN) as client:
         listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
     by_email = {item["email"]: item for item in listed.json()["items"]}
     assert by_email["gone@example.com"]["is_active"] is True
+    assert by_email["gone@example.com"]["deactivated_at"] is None
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
     assert orgs.json()["items"][0]["member_count"] == 2
@@ -668,11 +672,13 @@ async def test_restore_member_reports_inactive_account_after_restore(sqlite_sess
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["is_active"] is False
+    assert body["deactivated_at"] is None
     assert body["role"] == "runner"
     async with _client(sqlite_session, SYS_ADMIN) as client:
         listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
     by_email = {item["email"]: item for item in listed.json()["items"]}
     assert by_email["disabled@example.com"]["is_active"] is False
+    assert by_email["disabled@example.com"]["deactivated_at"] is None
 
 
 @pytest.mark.anyio
@@ -743,8 +749,14 @@ async def test_list_members_returns_account_fields_and_liveness(sqlite_session: 
     assert by_email["active@example.com"]["display_name"] == "Active User"
     assert by_email["active@example.com"]["role"] == "admin"
     assert by_email["active@example.com"]["is_active"] is True
+    assert by_email["active@example.com"]["deactivated_at"] is None
     assert by_email["departed@example.com"]["is_active"] is False
+    assert by_email["departed@example.com"]["deactivated_at"].startswith("2026-02-01T00:00:00")
+    # A globally inactive account with a live membership is revoked (is_active
+    # False) but its membership is NOT tombstoned: the admin routes gate role
+    # changes and removal on the tombstone, so the fact must be distinguishable.
     assert by_email["disabled@example.com"]["is_active"] is False
+    assert by_email["disabled@example.com"]["deactivated_at"] is None
 
 
 @pytest.mark.anyio
@@ -952,7 +964,9 @@ async def test_delete_member_deactivates_and_revokes_access(sqlite_session: Asyn
     assert listed.json()["total"] == 2
     by_email = {item["email"]: item for item in listed.json()["items"]}
     assert by_email["member@example.com"]["is_active"] is False
+    assert by_email["member@example.com"]["deactivated_at"] is not None
     assert by_email["admin@example.com"]["is_active"] is True
+    assert by_email["admin@example.com"]["deactivated_at"] is None
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
     assert orgs.json()["items"][0]["member_count"] == 1
@@ -963,6 +977,33 @@ async def test_delete_member_deactivates_and_revokes_access(sqlite_session: Asyn
     assert blacklisted is True
     assert revoked[0] is not None
     assert revoked[1] == "operator"
+
+
+@pytest.mark.anyio
+async def test_delete_member_removes_team_memberships(sqlite_session: AsyncSession) -> None:
+    team_id = uuid4()
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        member = await _seed_account(sqlite_session, email="member@example.com", offset_seconds=1)
+        teammate = await _seed_account(sqlite_session, email="teammate@example.com", offset_seconds=2)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=member, role="runner")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=teammate, role="runner")
+        sqlite_session.add_all(
+            [
+                TeamMembership(organisation_id=ORG_A, team_id=team_id, account_id=member.id, role="viewer"),
+                TeamMembership(organisation_id=ORG_A, team_id=team_id, account_id=teammate.id, role="viewer"),
+            ]
+        )
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{member.id}")
+
+    assert resp.status_code == 204, resp.text
+    async with sqlite_session.begin():
+        remaining = (await sqlite_session.execute(select(TeamMembership.account_id).where(TeamMembership.team_id == team_id))).scalars().all()
+    assert remaining == [teammate.id]
 
 
 @pytest.mark.anyio
