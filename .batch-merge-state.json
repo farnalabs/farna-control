@@ -15,23 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798238736-e2253b91::4676": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798238736-e2253b91",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Fri, 25 Dec 2026 22:53:18 GMT\",\"fly-request-id\":\"01MAQPH5R39Z3X82H94NKE042T-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"21518492-7873-44ed-aaca-ef5eab426480\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/32dc271a-b90e-4e0a-92b7-dd7c2762c6d0/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T22:53:18Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4676,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "fefd22cb-8f23-4ba1-b160-f48a29f863b8",
   "created_at": "2026-12-25T22:45:36Z",
   "dispatched_at": null,
@@ -59,6 +42,16 @@
       "number": 4724,
       "reason": "base is not main",
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "agent_returncode": -9,
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
+      "number": 4676,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
     }
   ],
   "included": [
@@ -83,20 +76,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3526-snippet-library",
-      "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "cant-autofix",
-        "changelog: feature",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4676,
-      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
-    },
     {
       "head_ref": "dist/far-3527-agent-ui",
       "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
@@ -281,6 +260,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T22:54:26Z",
+  "updated_at": "2026-12-25T23:06:22Z",
   "version": 1
 }
