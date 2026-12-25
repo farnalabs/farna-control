@@ -17,18 +17,18 @@
   ],
   "conflict_retries": {
     "1798224158-980c31ab::4690": {
-      "agent_returncode": 124,
-      "attempts": 1,
+      "agent_returncode": 1,
+      "attempts": 2,
       "batch_id": "1798224158-980c31ab",
       "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Fri, 25 Dec 2026 21:30:09 GMT\",\"fly-request-id\":\"01MAQHRYDS8H8QD6K25YMVZ8JG-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"9395ef6f-239e-4af7-8fdc-e059e89583ee\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/aab1ab02-47a8-4f55-ac19-459000c82580/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T21:26:46Z",
-      "last_reason": "conflict_agent_timeout",
+      "last_failure_at": "2026-12-25T21:30:10Z",
+      "last_reason": "conflict_agent_exit",
       "pr_number": 4690,
-      "timed_out": true,
+      "timed_out": false,
       "timeout_seconds": 900.0
     }
   },
@@ -262,6 +262,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T21:27:21Z",
+  "updated_at": "2026-12-25T21:30:10Z",
   "version": 1
 }
