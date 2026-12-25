@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
+  "batch_head_sha": "b23d6146ded1ed291c04e1005a10f7a2454f561e",
   "batch_id": "1798238736-e2253b91",
   "branch": "batch/1798238736-e2253b91",
-  "checkpointed_at": "2026-12-25T22:45:47Z",
+  "checkpointed_at": "2026-12-25T22:45:52Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-25T22:45:52Z",
+      "head_sha": "b23d6146ded1ed291c04e1005a10f7a2454f561e",
+      "included_count": 1,
+      "pending_count": 14,
+      "pr_number": 4604
+    }
+  ],
   "created_at": "2026-12-25T22:45:36Z",
   "dispatched_at": null,
   "excluded": [
@@ -35,12 +43,7 @@
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 15,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
       "head_sha": "025983461424bbe699f242a30af28c645316771a",
@@ -55,7 +58,13 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 15,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3526-snippet-library",
       "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
@@ -254,6 +263,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-25T22:45:47Z",
+  "updated_at": "2026-12-25T22:45:52Z",
   "version": 1
 }
