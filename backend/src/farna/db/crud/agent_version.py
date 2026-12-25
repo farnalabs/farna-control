@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +59,22 @@ class InlineVersionArtifacts:
     resolved_digest: str
     bundle_text: str
     bundle_digest: str
+
+
+class InlineVersionContent(NamedTuple):
+    """The frozen inline content fields copied onto a published version."""
+
+    prompt_template: str
+    model_backend_id: uuid.UUID | str | None = None
+    agent_commands: list[str] | None = None
+    token_budget: int | None = None
+    parameter_schema_id: uuid.UUID | str | None = None
+    input_schema_id: uuid.UUID | str | None = None
+    input_schema_version: str | None = None
+    output_schema_id: uuid.UUID | str | None = None
+    output_schema_version: str | None = None
+    schema_profile: str | None = None
+    required_environment_capabilities: list[str] | None = None
 
 
 def slugify_agent_name(name: str) -> str:
@@ -115,23 +131,13 @@ def build_inline_version_artifacts(
     organisation_id: uuid.UUID | str,
     version_no: int,
     source: str,
-    prompt_template: str,
-    model_backend_id: uuid.UUID | str | None = None,
-    agent_commands: list[str] | None = None,
-    token_budget: int | None = None,
-    parameter_schema_id: uuid.UUID | str | None = None,
-    input_schema_id: uuid.UUID | str | None = None,
-    input_schema_version: str | None = None,
-    output_schema_id: uuid.UUID | str | None = None,
-    output_schema_version: str | None = None,
-    schema_profile: str | None = None,
-    required_environment_capabilities: list[str] | None = None,
+    content: InlineVersionContent,
 ) -> InlineVersionArtifacts:
     """Build the frozen canonical resolved model and runner bundle for an inline version."""
-    capabilities = list(required_environment_capabilities or [])
-    commands = list(agent_commands) if agent_commands is not None else None
-    input_schema_id, input_schema_version = _normalised_schema_pair(input_schema_id, input_schema_version)
-    output_schema_id, output_schema_version = _normalised_schema_pair(output_schema_id, output_schema_version)
+    capabilities = list(content.required_environment_capabilities or [])
+    commands = list(content.agent_commands) if content.agent_commands is not None else None
+    input_schema_id, input_schema_version = _normalised_schema_pair(content.input_schema_id, content.input_schema_version)
+    output_schema_id, output_schema_version = _normalised_schema_pair(content.output_schema_id, content.output_schema_version)
     resolved = {
         "schema_version": RESOLVED_MODEL_SCHEMA_VERSION,
         "kind": INLINE_AGENT_KIND,
@@ -140,16 +146,16 @@ def build_inline_version_artifacts(
         "parent_version_id": None,
         "harness": None,
         "model_class": None,
-        "model_backend_id": _uuid_str(model_backend_id),
-        "prompt_template": prompt_template,
+        "model_backend_id": _uuid_str(content.model_backend_id),
+        "prompt_template": content.prompt_template,
         "agent_commands": commands,
-        "token_budget": token_budget,
-        "parameter_schema_id": _uuid_str(parameter_schema_id),
+        "token_budget": content.token_budget,
+        "parameter_schema_id": _uuid_str(content.parameter_schema_id),
         "input_schema_id": _uuid_str(input_schema_id),
         "input_schema_version": input_schema_version,
         "output_schema_id": _uuid_str(output_schema_id),
         "output_schema_version": output_schema_version,
-        "schema_profile": schema_profile,
+        "schema_profile": content.schema_profile,
         "required_environment_capabilities": capabilities,
         "permissions": {},
         "role_snippets": [],
@@ -171,16 +177,16 @@ def build_inline_version_artifacts(
         "kind": INLINE_AGENT_KIND,
         "harness": None,
         "modelClass": None,
-        "modelBackendId": _uuid_str(model_backend_id),
-        "promptTemplate": prompt_template,
+        "modelBackendId": _uuid_str(content.model_backend_id),
+        "promptTemplate": content.prompt_template,
         "agentCommands": commands,
-        "tokenBudget": token_budget,
-        "parameterSchemaId": _uuid_str(parameter_schema_id),
+        "tokenBudget": content.token_budget,
+        "parameterSchemaId": _uuid_str(content.parameter_schema_id),
         "inputSchemaId": _uuid_str(input_schema_id),
         "inputSchemaVersion": input_schema_version,
         "outputSchemaId": _uuid_str(output_schema_id),
         "outputSchemaVersion": output_schema_version,
-        "schemaProfile": schema_profile,
+        "schemaProfile": content.schema_profile,
         "requiredEnvironmentCapabilities": capabilities,
         "permissions": {},
         "files": [],
@@ -204,12 +210,7 @@ def build_inline_version_artifacts_for_agent(
     source: str,
 ) -> InlineVersionArtifacts:
     """Build the frozen artifacts for ``agent``'s current inline field values."""
-    return build_inline_version_artifacts(
-        agent_id=agent.id,
-        version_id=version_id,
-        organisation_id=agent.organisation_id,
-        version_no=version_no,
-        source=source,
+    content = InlineVersionContent(
         prompt_template=agent.prompt_template,
         model_backend_id=agent.model_backend_id,
         agent_commands=agent.agent_commands,
@@ -221,6 +222,14 @@ def build_inline_version_artifacts_for_agent(
         output_schema_version=agent.output_schema_version,
         schema_profile=agent.schema_profile,
         required_environment_capabilities=agent.required_environment_capabilities,
+    )
+    return build_inline_version_artifacts(
+        agent_id=agent.id,
+        version_id=version_id,
+        organisation_id=agent.organisation_id,
+        version_no=version_no,
+        source=source,
+        content=content,
     )
 
 

@@ -16,6 +16,7 @@ from farna.db.crud.agent_version import (
     FROZEN_CONTENT_FIELDS,
     INLINE_AGENT_KIND,
     InlineVersionArtifacts,
+    InlineVersionContent,
     append_published_version,
     build_inline_version_artifacts,
     build_inline_version_artifacts_for_agent,
@@ -113,17 +114,19 @@ def test_build_inline_version_artifacts_freezes_every_field() -> None:
         organisation_id=_ORG_ID,
         version_no=1,
         source="migration",
-        prompt_template="Review \u2713",
-        model_backend_id=_MODEL_BACKEND_ID,
-        agent_commands=["pytest", "ruff"],
-        token_budget=4096,
-        parameter_schema_id=_PARAMETER_SCHEMA_ID,
-        input_schema_id=_INPUT_SCHEMA_ID,
-        input_schema_version="1.0",
-        output_schema_id=_OUTPUT_SCHEMA_ID,
-        output_schema_version="2.0",
-        schema_profile="provider-strict",
-        required_environment_capabilities=["docker", "gpu"],
+        content=InlineVersionContent(
+            prompt_template="Review \u2713",
+            model_backend_id=_MODEL_BACKEND_ID,
+            agent_commands=["pytest", "ruff"],
+            token_budget=4096,
+            parameter_schema_id=_PARAMETER_SCHEMA_ID,
+            input_schema_id=_INPUT_SCHEMA_ID,
+            input_schema_version="1.0",
+            output_schema_id=_OUTPUT_SCHEMA_ID,
+            output_schema_version="2.0",
+            schema_profile="provider-strict",
+            required_environment_capabilities=["docker", "gpu"],
+        ),
     )
     assert isinstance(artifacts, InlineVersionArtifacts)
     resolved = artifacts.resolved_json
@@ -161,11 +164,13 @@ def test_build_inline_version_artifacts_normalises_half_specified_schema_pairs()
         organisation_id=_ORG_ID,
         version_no=1,
         source="authored",
-        prompt_template="plain",
-        input_schema_id=None,
-        input_schema_version="latest",
-        output_schema_id=_OUTPUT_SCHEMA_ID,
-        output_schema_version=None,
+        content=InlineVersionContent(
+            prompt_template="plain",
+            input_schema_id=None,
+            input_schema_version="latest",
+            output_schema_id=_OUTPUT_SCHEMA_ID,
+            output_schema_version=None,
+        ),
     )
     resolved = artifacts.resolved_json
     assert resolved["input_schema_id"] is None
@@ -183,7 +188,7 @@ def test_build_inline_version_artifacts_defaults_and_source_affect_digest() -> N
         organisation_id=_ORG_ID,
         version_no=1,
         source="authored",
-        prompt_template="plain",
+        content=InlineVersionContent(prompt_template="plain"),
     )
     authored_again = build_inline_version_artifacts(
         agent_id=_AGENT_ID,
@@ -191,7 +196,7 @@ def test_build_inline_version_artifacts_defaults_and_source_affect_digest() -> N
         organisation_id=_ORG_ID,
         version_no=1,
         source="authored",
-        prompt_template="plain",
+        content=InlineVersionContent(prompt_template="plain"),
     )
     imported = build_inline_version_artifacts(
         agent_id=_AGENT_ID,
@@ -199,7 +204,7 @@ def test_build_inline_version_artifacts_defaults_and_source_affect_digest() -> N
         organisation_id=_ORG_ID,
         version_no=1,
         source="import",
-        prompt_template="plain",
+        content=InlineVersionContent(prompt_template="plain"),
     )
     assert minimal.resolved_json["model_backend_id"] is None
     assert minimal.resolved_json["agent_commands"] is None
@@ -230,17 +235,19 @@ async def test_build_inline_version_artifacts_for_agent_matches_explicit_builder
         organisation_id=agent.organisation_id,
         version_no=1,
         source="migration",
-        prompt_template="agent prompt",
-        model_backend_id=_MODEL_BACKEND_ID,
-        agent_commands=["run"],
-        token_budget=100,
-        parameter_schema_id=_PARAMETER_SCHEMA_ID,
-        input_schema_id=_INPUT_SCHEMA_ID,
-        input_schema_version="1.0",
-        output_schema_id=_OUTPUT_SCHEMA_ID,
-        output_schema_version="1.0",
-        schema_profile="verbatim",
-        required_environment_capabilities=["cpu"],
+        content=InlineVersionContent(
+            prompt_template="agent prompt",
+            model_backend_id=_MODEL_BACKEND_ID,
+            agent_commands=["run"],
+            token_budget=100,
+            parameter_schema_id=_PARAMETER_SCHEMA_ID,
+            input_schema_id=_INPUT_SCHEMA_ID,
+            input_schema_version="1.0",
+            output_schema_id=_OUTPUT_SCHEMA_ID,
+            output_schema_version="1.0",
+            schema_profile="verbatim",
+            required_environment_capabilities=["cpu"],
+        ),
     )
     assert from_agent == explicit
     assert FROZEN_CONTENT_FIELDS[0] == "prompt_template"

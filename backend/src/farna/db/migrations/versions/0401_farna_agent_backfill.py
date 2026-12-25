@@ -45,7 +45,7 @@ import json
 import re
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 from alembic import op
@@ -150,6 +150,22 @@ def _schema_pair(schema_id: Any, schema_version: Any) -> tuple[Any, Any]:
     return schema_id, schema_version
 
 
+class _InlineContent(NamedTuple):
+    """Frozen inline content fields for one backfilled agent version."""
+
+    prompt_template: Any
+    model_backend_id: Any = None
+    agent_commands: list[Any] | None = None
+    token_budget: int | None = None
+    parameter_schema_id: Any = None
+    input_schema_id: Any = None
+    input_schema_version: str | None = None
+    output_schema_id: Any = None
+    output_schema_version: str | None = None
+    schema_profile: str | None = None
+    required_environment_capabilities: list[Any] | None = None
+
+
 def _build_inline_artifacts(
     *,
     agent_id: Any,
@@ -157,22 +173,12 @@ def _build_inline_artifacts(
     organisation_id: Any,
     version_no: int,
     source: str,
-    prompt_template: str,
-    model_backend_id: Any = None,
-    agent_commands: list[Any] | None = None,
-    token_budget: int | None = None,
-    parameter_schema_id: Any = None,
-    input_schema_id: Any = None,
-    input_schema_version: str | None = None,
-    output_schema_id: Any = None,
-    output_schema_version: str | None = None,
-    schema_profile: str | None = None,
-    required_environment_capabilities: list[Any] | None = None,
+    content: _InlineContent,
 ) -> dict[str, Any]:
-    capabilities = list(required_environment_capabilities or [])
-    commands = list(agent_commands) if agent_commands is not None else None
-    input_schema_id, input_schema_version = _schema_pair(input_schema_id, input_schema_version)
-    output_schema_id, output_schema_version = _schema_pair(output_schema_id, output_schema_version)
+    capabilities = list(content.required_environment_capabilities or [])
+    commands = list(content.agent_commands) if content.agent_commands is not None else None
+    input_schema_id, input_schema_version = _schema_pair(content.input_schema_id, content.input_schema_version)
+    output_schema_id, output_schema_version = _schema_pair(content.output_schema_id, content.output_schema_version)
     resolved = {
         "schema_version": _RESOLVED_MODEL_SCHEMA_VERSION,
         "kind": _INLINE_KIND,
@@ -181,16 +187,16 @@ def _build_inline_artifacts(
         "parent_version_id": None,
         "harness": None,
         "model_class": None,
-        "model_backend_id": _uuid_str(model_backend_id),
-        "prompt_template": prompt_template,
+        "model_backend_id": _uuid_str(content.model_backend_id),
+        "prompt_template": content.prompt_template,
         "agent_commands": commands,
-        "token_budget": token_budget,
-        "parameter_schema_id": _uuid_str(parameter_schema_id),
+        "token_budget": content.token_budget,
+        "parameter_schema_id": _uuid_str(content.parameter_schema_id),
         "input_schema_id": _uuid_str(input_schema_id),
         "input_schema_version": input_schema_version,
         "output_schema_id": _uuid_str(output_schema_id),
         "output_schema_version": output_schema_version,
-        "schema_profile": schema_profile,
+        "schema_profile": content.schema_profile,
         "required_environment_capabilities": capabilities,
         "permissions": {},
         "role_snippets": [],
@@ -212,16 +218,16 @@ def _build_inline_artifacts(
         "kind": _INLINE_KIND,
         "harness": None,
         "modelClass": None,
-        "modelBackendId": _uuid_str(model_backend_id),
-        "promptTemplate": prompt_template,
+        "modelBackendId": _uuid_str(content.model_backend_id),
+        "promptTemplate": content.prompt_template,
         "agentCommands": commands,
-        "tokenBudget": token_budget,
-        "parameterSchemaId": _uuid_str(parameter_schema_id),
+        "tokenBudget": content.token_budget,
+        "parameterSchemaId": _uuid_str(content.parameter_schema_id),
         "inputSchemaId": _uuid_str(input_schema_id),
         "inputSchemaVersion": input_schema_version,
         "outputSchemaId": _uuid_str(output_schema_id),
         "outputSchemaVersion": output_schema_version,
-        "schemaProfile": schema_profile,
+        "schemaProfile": content.schema_profile,
         "requiredEnvironmentCapabilities": capabilities,
         "permissions": {},
         "files": [],
@@ -273,17 +279,19 @@ def _insert_backfilled_version(connection: Any, record: Any, org_key: str, agent
         organisation_id=org_id,
         version_no=1,
         source="migration",
-        prompt_template=record["prompt_template"],
-        model_backend_id=record["model_backend_id"],
-        agent_commands=commands,
-        token_budget=record["token_budget"],
-        parameter_schema_id=record["parameter_schema_id"],
-        input_schema_id=input_schema_id,
-        input_schema_version=input_schema_version,
-        output_schema_id=output_schema_id,
-        output_schema_version=output_schema_version,
-        schema_profile=record["schema_profile"],
-        required_environment_capabilities=capabilities,
+        content=_InlineContent(
+            prompt_template=record["prompt_template"],
+            model_backend_id=record["model_backend_id"],
+            agent_commands=commands,
+            token_budget=record["token_budget"],
+            parameter_schema_id=record["parameter_schema_id"],
+            input_schema_id=input_schema_id,
+            input_schema_version=input_schema_version,
+            output_schema_id=output_schema_id,
+            output_schema_version=output_schema_version,
+            schema_profile=record["schema_profile"],
+            required_environment_capabilities=capabilities,
+        ),
     )
     connection.execute(
         _INSERT_VERSION_SQL,

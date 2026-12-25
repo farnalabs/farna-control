@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import uuid
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -22,6 +23,7 @@ def _load_migration() -> ModuleType:
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -58,12 +60,14 @@ def test_frozen_slug_and_canonicalisation_match_runtime_module() -> None:
     model_backend_id = uuid.uuid4()
     parameter_schema_id = uuid.uuid4()
     schema_id = uuid.uuid4()
-    kwargs: dict[str, Any] = {
+    identity: dict[str, Any] = {
         "agent_id": agent_id,
         "version_id": version_id,
         "organisation_id": org_id,
         "version_no": 1,
         "source": "migration",
+    }
+    content: dict[str, Any] = {
         "prompt_template": 'Review \u2713 "quoted"',
         "model_backend_id": model_backend_id,
         "agent_commands": ["pytest", "ruff"],
@@ -76,15 +80,15 @@ def test_frozen_slug_and_canonicalisation_match_runtime_module() -> None:
         "schema_profile": "provider-strict",
         "required_environment_capabilities": ["docker", "gpu"],
     }
-    migration_artifacts = module._build_inline_artifacts(**kwargs)
-    runtime_artifacts = runtime_agent_version.build_inline_version_artifacts(**kwargs)
+    migration_artifacts = module._build_inline_artifacts(**identity, content=module._InlineContent(**content))
+    runtime_artifacts = runtime_agent_version.build_inline_version_artifacts(**identity, content=runtime_agent_version.InlineVersionContent(**content))
     assert migration_artifacts["resolved_json"] == runtime_artifacts.resolved_json
     assert migration_artifacts["resolved_text"] == runtime_agent_version.canonical_json_text(runtime_artifacts.resolved_json)
     assert migration_artifacts["resolved_digest"] == runtime_artifacts.resolved_digest
     assert migration_artifacts["bundle_text"] == runtime_artifacts.bundle_text
     assert migration_artifacts["bundle_digest"] == runtime_artifacts.bundle_digest
-    minimal_kwargs = {
-        **kwargs,
+    minimal_content = {
+        **content,
         "model_backend_id": None,
         "agent_commands": None,
         "token_budget": None,
@@ -96,8 +100,8 @@ def test_frozen_slug_and_canonicalisation_match_runtime_module() -> None:
         "schema_profile": None,
         "required_environment_capabilities": None,
     }
-    minimal_migration = module._build_inline_artifacts(**minimal_kwargs)
-    minimal_runtime = runtime_agent_version.build_inline_version_artifacts(**minimal_kwargs)
+    minimal_migration = module._build_inline_artifacts(**identity, content=module._InlineContent(**minimal_content))
+    minimal_runtime = runtime_agent_version.build_inline_version_artifacts(**identity, content=runtime_agent_version.InlineVersionContent(**minimal_content))
     assert minimal_migration["resolved_digest"] == minimal_runtime.resolved_digest
     assert minimal_migration["bundle_digest"] == minimal_runtime.bundle_digest
 
@@ -107,20 +111,22 @@ def test_frozen_schema_pair_normalisation_matches_runtime_module() -> None:
     agent_id = uuid.uuid4()
     version_id = uuid.uuid4()
     org_id = uuid.uuid4()
-    kwargs: dict[str, Any] = {
+    identity: dict[str, Any] = {
         "agent_id": agent_id,
         "version_id": version_id,
         "organisation_id": org_id,
         "version_no": 1,
         "source": "migration",
+    }
+    content: dict[str, Any] = {
         "prompt_template": "prompt",
         "input_schema_id": None,
         "input_schema_version": "latest",
         "output_schema_id": uuid.uuid4(),
         "output_schema_version": None,
     }
-    migration_artifacts = module._build_inline_artifacts(**kwargs)
-    runtime_artifacts = runtime_agent_version.build_inline_version_artifacts(**kwargs)
+    migration_artifacts = module._build_inline_artifacts(**identity, content=module._InlineContent(**content))
+    runtime_artifacts = runtime_agent_version.build_inline_version_artifacts(**identity, content=runtime_agent_version.InlineVersionContent(**content))
     assert migration_artifacts["resolved_json"] == runtime_artifacts.resolved_json
     assert migration_artifacts["resolved_digest"] == runtime_artifacts.resolved_digest
     assert migration_artifacts["bundle_text"] == runtime_artifacts.bundle_text
