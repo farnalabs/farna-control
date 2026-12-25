@@ -209,11 +209,6 @@ expected failures keyed per ticket in `KNOWN_FAILURE_MARKERS` in
 `scripts/scim_conformance/gate_core.py`; a failure is expected only when its
 check title, resource type, attribute and reason match a narrow marker. Any
 other `ERROR` or `DEVIATION` fails the gate. Do not add a blanket tag skip.
-The tester's own reference equality tolerates a server-filled read-only
-`displayName`; for an add/replace whose send value carries a nested manager
-reference, the gate applies the same RFC 7643 section 2.4 tolerance and
-accepts only a mismatch confined to that read-only `displayName` (any other
-difference still fails).
 
 | Ticket | Gap the marker covers |
 |---|---|

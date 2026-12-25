@@ -6,14 +6,16 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import JSONB_COL, JSONB_COL_NONE_AS_NULL, OrgScoped
+from farna.db.models.base import JSONB_COL, JSONB_COL_NONE_AS_NULL, OrgScoped, SoftDeleteMixin
 
 # Repeated FK ondelete behaviour (S1192).
 _ONDELETE_SET_NULL = "SET NULL"
@@ -23,8 +25,10 @@ _ONDELETE_SET_NULL = "SET NULL"
 # must not import core (import-linter contract).  A test asserts consistency.
 _VALID_SCHEMA_PROFILES = ("verbatim", "provider-strict", "runtime-sdk")
 
+AGENT_KINDS: tuple[str, ...] = ("inline_llm", "harness")
 
-class Agent(OrgScoped):
+
+class Agent(SoftDeleteMixin, OrgScoped):
     __tablename__ = "agents"
     __table_args__ = (
         ForeignKeyConstraint(
@@ -53,6 +57,19 @@ class Agent(OrgScoped):
         CheckConstraint(
             "schema_profile IS NULL OR schema_profile IN ('verbatim', 'provider-strict', 'runtime-sdk')",
             name="ck_agents_schema_profile",
+        ),
+        CheckConstraint(
+            "kind IS NOT NULL AND kind IN (" + ", ".join(repr(value) for value in AGENT_KINDS) + ")",
+            name="ck_agents_kind",
+        ),
+        Index("uq_agents_id_organisation_id", "id", "organisation_id", unique=True),
+        Index(
+            "uq_agents_org_slug_live",
+            "organisation_id",
+            "slug",
+            unique=True,
+            postgresql_where=text("slug IS NOT NULL AND deleted_at IS NULL"),
+            sqlite_where=text("slug IS NOT NULL AND deleted_at IS NULL"),
         ),
     )
 
@@ -83,3 +100,6 @@ class Agent(OrgScoped):
     # FAR-900: Agent-level default schema_profile.  NULL = verbatim (identity).
     # Node-level schema_profile overrides this; absent on both = verbatim.
     schema_profile: Mapped[str | None] = mapped_column(String(30), nullable=True, default=None)
+    slug: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
+    kind: Mapped[str | None] = mapped_column(String(20), nullable=True, server_default="inline_llm", default="inline_llm")
+    current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None, index=True)
