@@ -425,6 +425,12 @@ def test_mask_values_false_skips_value_pattern_masking() -> None:
         "client_secrets",
         "passwords",
         "secrets",
+        "tokens",
+        "user_tokens",
+        "api_secrets",
+        "db_passwords",
+        "ssh_private_keys",
+        "decryption_key",
     ],
     ids=[
         "fernet_key",
@@ -439,6 +445,12 @@ def test_mask_values_false_skips_value_pattern_masking() -> None:
         "client_secrets",
         "passwords",
         "secrets",
+        "tokens",
+        "user_tokens",
+        "api_secrets",
+        "db_passwords",
+        "ssh_private_keys",
+        "decryption_key",
     ],
 )
 def test_credential_named_keys_outside_the_base_set_are_scrubbed(key: str) -> None:
@@ -448,3 +460,16 @@ def test_credential_named_keys_outside_the_base_set_are_scrubbed(key: str) -> No
 
     assert changed is True
     assert scrubbed[key] == REDACTED_VALUE
+
+
+def test_plural_credential_containers_are_scrubbed_at_every_leaf() -> None:
+    payload = {
+        "tokens": ["opaque-access-token", "opaque-refresh-token"],
+        "ssh_private_keys": {"cert": "opaque-private-key"},
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["tokens"] == [REDACTED_VALUE, REDACTED_VALUE]
+    assert scrubbed["ssh_private_keys"]["cert"] == REDACTED_VALUE
