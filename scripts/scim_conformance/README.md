@@ -183,13 +183,40 @@ uv run --no-build --no-sync \
   --base-url https://control.example.test --token-env FARNA_CONTROL_SCIM_TOKEN
 ```
 
-It runs `scim2-tester` discovery (must pass) then the CRUD/PATCH/misc tags and
-a hard-pass `scim2-client` synthetic IdP full cycle. `ServiceProviderConfig`
-declares `bulk`, `sort`, `etag` and `changePassword` unsupported and the gate
-never counts them as failures. Known gaps are per-ticket expected-failure
-markers in `KNOWN_FAILURE_MARKERS` in `gate_core.py` (currently FAR-3549,
-FAR-3550 and FAR-3552); delete each ticket's marker when the fix
-lands so the check must pass. Any failure not matching a marker fails the gate.
+### Strict gate
+
+The gate is strict: **every** `ERROR`, `DEVIATION` or `CRITICAL` result is an
+unexpected failure and fails the gate. There is no expected-failure registry,
+ticket-keyed marker or other tolerance path.
+
+The only exclusions are intentionally unsupported protocol capabilities:
+`ServiceProviderConfig` must declare `bulk`, `sort`, `etag` and
+`changePassword` unsupported, and the gate asserts those declarations and
+excludes any matching tester tag. A server that declares one of them supported
+fails the gate.
+
+The gate verifies the **supported SCIM subset** through the published front
+door:
+
+- discovery (`ServiceProviderConfig`, `Schemas`, `ResourceTypes`, required
+  endpoint and methods)
+- User and Group CRUD, filtering and PATCH
+- lifecycle (deactivate/reactivate, delete, deleted-resource 404 and exclusion
+  from lists)
+- SCIM error envelopes and media types, including unauthenticated 401
+- a synthetic IdP full cycle via `scim2-client`
+
+It is **not** full RFC 7643/7644 coverage. Explicit non-goals remain
+unsupported and are not claimed as covered:
+
+- in-process/extension protocol capabilities: bulk, sort, ETag/versioning,
+  `changePassword`
+- `/Me` and other non-goal endpoints
+- POST `/.search` (search is supported only through `GET` with `filter`)
+- per-tenant tokens
+- attributes / excludedAttributes projection and other features listed as
+  non-goals in `docs/scim/conformance-matrix.md`
+
 The hermetic classifier self-test lives at
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py`.
 
