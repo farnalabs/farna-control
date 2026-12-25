@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ from sqlalchemy.pool import NullPool
 
 from farna.core.feature_flags import get_registry, resolve_farna_agents
 from farna.db.crud.agent import add_prompt_version, create_agent, delete_agent, get_agent, list_agents, rollback_prompt_version, update_agent
-from farna.db.crud.agent_version import build_inline_version_artifacts, canonical_json_text, sha256_hex
+from farna.db.crud.agent_version import InlineVersionContent, build_inline_version_artifacts, canonical_json_text, sha256_hex
 from farna.db.migrations import env as migration_env
 from farna.db.models.agent_version import AgentVersion
 
@@ -39,6 +40,7 @@ def _load_migration() -> ModuleType:
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -336,17 +338,19 @@ async def test_migration_backfills_published_v1_with_legacy_identity_fields_and_
                 organisation_id=seeded_backfill_db.org_a,
                 version_no=1,
                 source="migration",
-                prompt_template="Review carefully \u2713",
-                model_backend_id=seeded_backfill_db.backend_a,
-                agent_commands=["gh", "pr"],
-                token_budget=4096,
-                parameter_schema_id=seeded_backfill_db.parameter_schema_a,
-                input_schema_id=seeded_backfill_db.schema_a,
-                input_schema_version="1.0",
-                output_schema_id=seeded_backfill_db.schema_a,
-                output_schema_version="1.0",
-                schema_profile="provider-strict",
-                required_environment_capabilities=["docker", "git"],
+                content=InlineVersionContent(
+                    prompt_template="Review carefully \u2713",
+                    model_backend_id=seeded_backfill_db.backend_a,
+                    agent_commands=["gh", "pr"],
+                    token_budget=4096,
+                    parameter_schema_id=seeded_backfill_db.parameter_schema_a,
+                    input_schema_id=seeded_backfill_db.schema_a,
+                    input_schema_version="1.0",
+                    output_schema_id=seeded_backfill_db.schema_a,
+                    output_schema_version="1.0",
+                    schema_profile="provider-strict",
+                    required_environment_capabilities=["docker", "git"],
+                ),
             )
             assert reviewer_version.resolved_json == artifacts.resolved_json
             assert reviewer_version.resolved_digest == artifacts.resolved_digest
