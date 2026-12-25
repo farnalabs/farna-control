@@ -15,6 +15,23 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798224158-980c31ab::4677": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "batch_id": "1798224158-980c31ab",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "t.post(f\\\"/api/v1/snippets/{snippet_id}/versions\\\", json={\\\"body\\\": \\\"Use {{ secrets.SNIPPET_KEY }} again.\\\"})\\n     assert denied_version.status_code == 403, denied_version.text\\n-=======\\n+\\n+\\n def _publish_version(client: TestClient, agent_id: str, **overrides: Any) -> dict[str, Any]:\\n     created = client.post(f\\\"/api/v1/agents/{agent_id}/versions\\\", json=_version_payload(**overrides))\\n     assert created.status_code == 201, created.text\\n     draft = created.json()\\n\",\"additions\":2,\"deletions\":1},\"truncated\":false},\"title\":\"tmp/batch-merge-conflict-1y0duovq/repo/backend/tests/unit/api/test_farna_agents_api.py\",\"time\":{\"start\":1798229027535,\"end\":1798229027576}},\"id\":\"prt_2aecd698c001hPPo5VWHrb70fA\",\"sessionID\":\"ses_d513d8df9ffefT7eqOiWFfeUCV\",\"messageID\":\"msg_2aecd614d001lm7z2Rqru3TX5b\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798229027610,\"sessionID\":\"ses_d513d8df9ffefT7eqOiWFfeUCV\",\"part\":{\"id\":\"prt_2aecd6afa001P3rtFAk9KqdX4a\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2aecd614d001lm7z2Rqru3TX5b\",\"sessionID\":\"ses_d513d8df9ffefT7eqOiWFfeUCV\",\"type\":\"step-finish\",\"tokens\":{\"total\":215809,\"input\":881,\"output\":141,\"reasoning\":3,\"cache\":{\"write\":0,\"read\":214784}},\"cost\":0.000862902}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-25T20:03:48Z",
+      "last_reason": "conflict_agent_timeout",
+      "pr_number": 4677,
+      "timed_out": true,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "cfa65aff-5b37-40f1-aa34-1ce15f722940",
   "created_at": "2026-12-25T18:42:38Z",
   "dispatched_at": null,
@@ -254,6 +271,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T19:48:25Z",
+  "updated_at": "2026-12-25T20:03:48Z",
   "version": 1
 }
