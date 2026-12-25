@@ -1,95 +1,64 @@
-"""Plumbing for the native-install runner matrix proof (FAR-3494).
-
-This module is NOT a test module (pytest does not collect it). It holds the
-pieces ``test_native_runner_matrix.py`` needs to drive a REAL native install
-(installed from the signed bundle, booted by the launcher) without reaching
-inside the product:
-
-* :class:`NativeMatrixConfig` - the install facts handed over by
-  ``scripts/linux/native-runner-matrix.sh`` (API base URL, data dir, install
-  root, admin credentials) plus the composed ``DATABASE_ADMIN_URL`` read from
-  the install's own ``config.env``;
-* :class:`NativeMatrixApi` - the installed app's public REST surface (login,
-  org sandbox concurrency, environment profiles, pipelines, graph, manual
-  runs, node output, runners status);
-* read-back helpers against the installed Postgres (the dispatch-marker
-  population and run/attempt state) using the SHIPPED marker predicates;
-* :class:`MxcProcessObserver` - real executor process evidence from ``/proc``:
-  the bundled ``<install_root>/mxc/lxc-exec`` processes actually running, the
-  workspace each was granted, and how many overlapped;
-* :class:`DockerEngineObserver` - real engine evidence from the Docker event
-  stream and container list: workspace containers created/started/exec'd and
-  torn down per run id, and how many overlapped.
-
-Every wait is bounded by an explicit deadline and polls an observable fact.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 from aiodocker.exceptions import DockerError
+from dotenv import dotenv_values
 
+from farna.core.bundled_runner.runner_reconciler import _DockerWorkspaceSource
 from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
 from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
 from farna.core.workspace_labels import RUN_ID as RUN_LABEL_KEY
+from farna.db.url_utils import fix_database_url
+from tests.docker._two_worker_harness import (
+    marker_bearing_run_ids,
+    run_diagnostics,
+)
 
-#: ``runs`` statuses that mean the run will make no further progress.
+_log = logging.getLogger(__name__)
+
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
 
 
 class NativeMatrixError(AssertionError):
-    """A bounded wait expired or an observed fact contradicted the contract."""
-
-
-# ---------------------------------------------------------------------------
-# Install facts
-# ---------------------------------------------------------------------------
+    pass
 
 
 def read_composed_env(data_dir: Path) -> dict[str, str]:
-    """Parse the launcher-written ``config.env`` (dotenv) from the data dir."""
     path = data_dir / "config.env"
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8") as stream:
+            parsed = dotenv_values(stream=stream, interpolate=False)
     except OSError as exc:
         raise NativeMatrixError(f"cannot read the install's composed config at {path}: {exc}") from exc
-    values: dict[str, str] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
+    return {key: value for key, value in parsed.items() if value is not None}
 
 
 def _asyncpg_sqlalchemy_url(url: str) -> str:
-    if url.startswith("postgresql+asyncpg://"):
-        return url
-    if url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + url[len("postgresql://") :]
-    return url
+    fixed = fix_database_url(url)
+    if fixed.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + fixed[len("postgresql://") :]
+    return fixed
 
 
 @dataclass(frozen=True)
 class NativeMatrixConfig:
-    """The installed native app this proof drives."""
-
     base_url: str
     data_dir: Path
     install_root: Path
     admin_email: str
     admin_password: str
+    cli: Path | None = None
 
     @classmethod
     def from_env(cls) -> NativeMatrixConfig | None:
@@ -100,6 +69,7 @@ class NativeMatrixConfig:
         install_root = os.environ.get("FARNA_NATIVE_MATRIX_INSTALL_ROOT", "").strip()
         email = os.environ.get("FARNA_NATIVE_MATRIX_ADMIN_EMAIL", "").strip()
         password = os.environ.get("FARNA_NATIVE_MATRIX_ADMIN_PASSWORD", "").strip()
+        cli = os.environ.get("FARNA_NATIVE_MATRIX_CLI", "").strip()
         missing = [
             name
             for name, value in (
@@ -118,11 +88,11 @@ class NativeMatrixConfig:
             install_root=Path(install_root),
             admin_email=email,
             admin_password=password,
+            cli=Path(cli) if cli else None,
         )
 
     @property
     def bundled_executor(self) -> Path:
-        """The Linux executor path the bundled layout must resolve from."""
         return self.install_root / "mxc" / "lxc-exec"
 
     @property
@@ -144,9 +114,67 @@ class NativeMatrixConfig:
             return ""
 
 
-# ---------------------------------------------------------------------------
-# API client (public REST surface of the installed app)
-# ---------------------------------------------------------------------------
+async def launcher_status(config: NativeMatrixConfig) -> dict[str, Any]:
+    cli = config.cli
+    if cli is None:
+        raise NativeMatrixError("FARNA_NATIVE_MATRIX_CLI is not configured; the worker-topology proof needs the installed CLI's status --json")
+    if not cli.is_file():
+        raise NativeMatrixError(f"the configured native matrix CLI does not exist: {cli}")
+    proc = await asyncio.create_subprocess_exec(
+        str(cli),
+        "status",
+        "--json",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    except TimeoutError as exc:
+        proc.kill()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        raise NativeMatrixError(f"'farna-control status --json' did not answer within 30s: {cli}") from exc
+    if proc.returncode != 0:
+        raise NativeMatrixError(f"'farna-control status --json' exited {proc.returncode}: {stderr.decode('utf-8', errors='replace')[:1000]}")
+    try:
+        parsed = json.loads(stdout.decode("utf-8"))
+    except ValueError as exc:
+        raise NativeMatrixError(f"'farna-control status --json' returned unparseable JSON: {stdout[:1000]!r}") from exc
+    if not isinstance(parsed, dict):
+        raise NativeMatrixError(f"'farna-control status --json' returned a non-object payload: {type(parsed).__name__}")
+    return parsed
+
+
+def read_proc_environ(pid: int) -> dict[str, str]:
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read /proc/{pid}/environ for worker {pid}: {exc}") from exc
+    env: dict[str, str] = {}
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        key, sep, value = entry.decode("utf-8", errors="replace").partition("=")
+        if sep:
+            env[key] = value
+    return env
+
+
+def read_proc_cmdline(pid: int) -> list[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read /proc/{pid}/cmdline for pid {pid}: {exc}") from exc
+    return [part for part in raw.decode("utf-8", errors="replace").split("\0") if part]
+
+
+def child_pids_of(pid: int) -> list[int]:
+    children_path = Path(f"/proc/{pid}/task/{pid}/children")
+    try:
+        raw = children_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read {children_path} for the child pids of pid {pid}: {exc}") from exc
+    return [int(token) for token in raw.split() if token.isdigit()]
 
 
 def _require_ok(response: httpx.Response, what: str) -> Any:
@@ -156,12 +184,6 @@ def _require_ok(response: httpx.Response, what: str) -> Any:
 
 
 class NativeMatrixApi:
-    """Minimal client for the installed app's public API."""
-
-    #: Re-authenticate well inside the access token's lifetime. The matrix runs
-    #: for many minutes (a capacity park waits the ~300s re-dispatch TTL), so a
-    #: single login can expire mid-test and turn a legitimate API call into
-    #: HTTP 401 (observed: the token expired at ~900s during the cap=1 test).
     _TOKEN_REFRESH_SECONDS = 300.0
 
     def __init__(self, config: NativeMatrixConfig) -> None:
@@ -171,10 +193,6 @@ class NativeMatrixApi:
             timeout=httpx.Timeout(120.0, connect=15.0),
             trust_env=False,
         )
-        #: ``None`` means no login has happened yet, so the first API call
-        #: always authenticates regardless of host uptime (``time.monotonic``
-        #: starts near 0 on a freshly booted host, which a 0.0 sentinel would
-        #: misread as a token issued inside the refresh window).
         self._token_issued_at: float | None = None
 
     async def close(self) -> None:
@@ -193,7 +211,6 @@ class NativeMatrixApi:
         self._token_issued_at = time.monotonic()
 
     async def _ensure_fresh_token(self) -> None:
-        """Log in on first use, then refresh before the access token expires mid-run."""
         if self._token_issued_at is None or time.monotonic() - self._token_issued_at >= self._TOKEN_REFRESH_SECONDS:
             await self.login()
 
@@ -275,7 +292,6 @@ class NativeMatrixApi:
 
 
 def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
-    """A sandbox_agent script-mode graph node (its token is read from input.json)."""
     command = f'TOKEN=$(sed -n \'s/.*"matrix_token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\' /home/user/input.json | head -n 1); printf \'{{"status":"completed","summary":"matrix-proof-%s"}}\' "$TOKEN" > /home/user/output.json; printf \'matrix-hold-%s\\n\' "$TOKEN"; sleep {hold_seconds}'
     return {
         "id": node_id,
@@ -289,30 +305,12 @@ def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Postgres read-back against the installed database
-# ---------------------------------------------------------------------------
-
-
-def _in_clause(run_ids: tuple[uuid.UUID, ...]) -> tuple[str, dict[str, str]]:
-    names = [f"r{index}" for index in range(len(run_ids))]
-    clause = ", ".join(f":{name}" for name in names)
-    params = {name: str(run_id) for name, run_id in zip(names, run_ids, strict=True)}
-    return clause, params
-
-
 async def live_marker_entries(
     engine: Any,
     run_ids: tuple[uuid.UUID, ...],
     *,
     conn: Any | None = None,
 ) -> dict[uuid.UUID, str]:
-    """``run_id -> marker provider`` for the gate's LIVE marker population.
-
-    Uses the shipped tombstone-exclusion predicate so the population matches
-    ``count_active_runner_dispatches_for_org`` exactly. Pass *conn* to reuse an
-    existing connection (the sampler holds one); omit it to open a connection.
-    """
     from sqlalchemy import select, text
 
     from farna.db.crud.run import RUNNER_TOMBSTONE_EXCLUSION_SQL
@@ -342,23 +340,6 @@ async def live_marker_entries(
     return entries
 
 
-async def marker_bearing_run_ids(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> frozenset[uuid.UUID]:
-    """Runs carrying ANY non-null dispatch marker, regardless of status."""
-    from sqlalchemy import select
-
-    from farna.db.models import Run
-
-    stmt = select(Run.id).where(Run.id.in_(run_ids), Run.sandbox_dispatch_state.isnot(None))
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return frozenset(row[0] for row in rows)
-
-
-async def run_statuses(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str]:
-    rows = await run_status_and_errors(engine, run_ids)
-    return {run_id: status for run_id, (status, _error_code) in rows.items()}
-
-
 async def run_status_and_errors(
     engine: Any,
     run_ids: tuple[uuid.UUID, ...],
@@ -378,118 +359,15 @@ async def run_status_and_errors(
     return {row[0]: (row[1], row[2]) for row in rows}
 
 
-async def claim_counts(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, int]:
+async def run_claimed_by(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str | None]:
     from sqlalchemy import select
 
     from farna.db.models import Run
 
-    stmt = select(Run.id, Run.claim_count).where(Run.id.in_(run_ids))
+    stmt = select(Run.id, Run.claimed_by).where(Run.id.in_(run_ids))
     async with engine.connect() as conn:
         rows = (await conn.execute(stmt)).all()
-    return {row[0]: int(row[1] or 0) for row in rows}
-
-
-async def run_diagnostics(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> str:
-    from sqlalchemy import select
-
-    from farna.db.models import Run
-
-    stmt = (
-        select(
-            Run.id,
-            Run.status,
-            Run.error_code,
-            Run.dispatch_phase,
-            Run.claim_count,
-            Run.sandbox_dispatch_state,
-            Run.error_detail,
-        )
-        .where(Run.id.in_(run_ids))
-        .order_by(Run.run_number)
-    )
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return "\n".join(f"  run={row[0]} status={row[1]} error={row[2]} phase={row[3]} claims={row[4]} marker={(row[5] or '')[:120]!r} detail={(row[6] or '')[:200]!r}" for row in rows)
-
-
-@dataclass(frozen=True)
-class AttemptRecord:
-    run_id: uuid.UUID
-    attempt_index: int
-    terminal_reason: str | None
-    error_code: str | None
-
-
-async def attempt_rows(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> tuple[AttemptRecord, ...]:
-    from sqlalchemy import select
-
-    from farna.db.models import RunAttempt
-
-    stmt = select(RunAttempt.run_id, RunAttempt.attempt_index, RunAttempt.terminal_reason, RunAttempt.error_code).where(RunAttempt.run_id.in_(run_ids)).order_by(RunAttempt.run_id, RunAttempt.attempt_index)
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return tuple(AttemptRecord(run_id=row[0], attempt_index=row[1], terminal_reason=row[2], error_code=row[3]) for row in rows)
-
-
-async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, provider: str) -> str:
-    """Stamp a deliberately stale non-fence marker on a terminal run.
-
-    Built with the shipped marker vocabulary so the sweep's classification is
-    exercised against a real candidate row.
-    """
-    from sqlalchemy import text
-
-    from farna.core.runner_capacity import build_dispatch_marker
-
-    written_at = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 3600))
-    marker = build_dispatch_marker("far-3494-stale-proof", provider)
-    # build_dispatch_marker stamps written_at=now; rewrite it to an hour ago.
-    parsed = json.loads(marker)
-    parsed["written_at"] = written_at
-    marker = json.dumps(parsed)
-    async with engine.connect() as conn, conn.begin():
-        result = await conn.execute(
-            text("UPDATE runs SET sandbox_dispatch_state = :marker WHERE id = :rid AND status <> 'running'"),
-            {"marker": marker, "rid": str(run_id)},
-        )
-        affected = result.rowcount
-    if affected != 1:
-        raise NativeMatrixError(f"could not seed a stale marker on terminal run {run_id}: {affected} rows updated")
-    return marker
-
-
-async def wait_for_all_terminal(
-    engine: Any,
-    run_ids: tuple[uuid.UUID, ...],
-    *,
-    deadline_seconds: float,
-    poll_seconds: float = 0.5,
-) -> dict[uuid.UUID, str]:
-    deadline = time.monotonic() + deadline_seconds
-    statuses: dict[uuid.UUID, str] = {}
-    while time.monotonic() < deadline:
-        statuses = await run_statuses(engine, run_ids)
-        if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
-            return statuses
-        await asyncio.sleep(poll_seconds)
-    raise NativeMatrixError(f"not all runs reached a terminal status within {deadline_seconds:.0f}s\n" + await run_diagnostics(engine, run_ids))
-
-
-async def wait_for_completed_attempts(
-    engine: Any,
-    run_ids: tuple[uuid.UUID, ...],
-    *,
-    deadline_seconds: float = 120.0,
-) -> tuple[AttemptRecord, ...]:
-    deadline = time.monotonic() + deadline_seconds
-    rows: tuple[AttemptRecord, ...] = ()
-    while time.monotonic() < deadline:
-        rows = await attempt_rows(engine, run_ids)
-        completed = {row.run_id for row in rows if row.terminal_reason == "completed"}
-        if completed == set(run_ids):
-            return rows
-        await asyncio.sleep(1.0)
-    raise NativeMatrixError(f"not every run recorded a completed attempt within {deadline_seconds:.0f}s\n" + await run_diagnostics(engine, run_ids) + f"\nattempts={rows}")
+    return {row[0]: row[1] for row in rows}
 
 
 async def wait_until_markers_cleared(
@@ -499,7 +377,6 @@ async def wait_until_markers_cleared(
     deadline_seconds: float,
     poll_seconds: float = 2.0,
 ) -> float:
-    """Wait for the shipped reconcile sweep to clear every marker; returns seconds."""
     started = time.monotonic()
     deadline = started + deadline_seconds
     while time.monotonic() < deadline:
@@ -528,13 +405,6 @@ async def wait_until_live_markers_reach(
     deadline_seconds: float,
     poll_seconds: float = 0.5,
 ) -> dict[uuid.UUID, str]:
-    """Wait until *expected* runs carry a LIVE dispatch marker at once.
-
-    Reads the shipped live-marker predicate from product records. This waits on
-    a SUSTAINED state (the marker stays live for the node's whole hold window),
-    not on a single poll sample: it returns as soon as the expected number of
-    the named runs hold a marker simultaneously.
-    """
     deadline = time.monotonic() + deadline_seconds
     entries: dict[uuid.UUID, str] = {}
     while time.monotonic() < deadline:
@@ -553,14 +423,6 @@ async def wait_until_runs_parked(
     deadline_seconds: float = 120.0,
     poll_seconds: float = 0.5,
 ) -> dict[uuid.UUID, str]:
-    """Wait until EVERY run is parked ``pending`` with *expected_error_code*.
-
-    Reads product records (``runs.status`` and ``runs.error_code``) directly. A
-    claim-time capacity park leaves the run ``pending`` carrying
-    ``org_capacity_limited`` for the re-dispatch TTL (``SAQ_RUN_TTL`` = 300s
-    plus the reconcile tick), so this is a SUSTAINED product-record state, not
-    a fleeting sample window: the wait cannot miss it by sampling too slowly.
-    """
     deadline = time.monotonic() + deadline_seconds
     parked: dict[uuid.UUID, str] = {}
     while time.monotonic() < deadline:
@@ -579,14 +441,6 @@ async def sample_markers_until_terminal(
     deadline_seconds: float,
     poll_seconds: float = 0.2,
 ) -> MarkerObservation:
-    """Sample the gate's LIVE marker population until every run is terminal.
-
-    One database connection is held for the whole wait (one short read
-    transaction per sample) instead of opening new connections on each poll.
-    Every field on the returned observation is a SAMPLE (peak marker count and
-    providers); parked/re-claimed facts are asserted deterministically from
-    product records by :func:`wait_until_runs_parked` and :func:`claim_counts`.
-    """
     deadline = time.monotonic() + deadline_seconds
     peak = 0
     peak_ids: frozenset[uuid.UUID] = frozenset()
@@ -615,17 +469,11 @@ async def sample_markers_until_terminal(
     raise NativeMatrixError(f"runs did not all finish within {deadline_seconds:.0f}s while sampling live dispatch markers\n" + await run_diagnostics(engine, run_ids))
 
 
-# ---------------------------------------------------------------------------
-# Real MXC executor process evidence (/proc)
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class MxcExecution:
-    """One real bundled-executor process observed via /proc."""
-
     container_id: str
     pid: int
+    parent_pid: int
     workspace_dir: str
     profile_id: str | None
     executor_path: str
@@ -645,16 +493,6 @@ def _profile_id_from_workspace(workspace_dir: str) -> str | None:
 
 
 class MxcProcessObserver:
-    """Samples ``/proc`` for executions of the bundled MXC executor.
-
-    Real process evidence, not a mock: a process counts only when its
-    ``/proc/<pid>/exe`` resolves to the bundled executor AND the request file it
-    was started with names a node workspace (the shared
-    :data:`farna.core.runtime_provider.local.WORKSPACE_DIR_PREFIX` layout) -
-    the adapter's own discovery probes are excluded. One execution is one
-    distinct ``containerId`` from that request.
-    """
-
     def __init__(self, expected_executor: Path, *, poll_seconds: float = 0.2) -> None:
         self._expected = expected_executor.resolve()
         self._poll_seconds = poll_seconds
@@ -664,6 +502,8 @@ class MxcProcessObserver:
         self.executor_paths_seen: set[str] = set()
         self.peak_concurrent = 0
         self.peak_container_ids: frozenset[str] = frozenset()
+        self.peak_parent_pids: frozenset[int] = frozenset()
+        self.per_parent_peak: dict[int, int] = {}
         self.samples = 0
 
     async def start(self) -> None:
@@ -687,7 +527,7 @@ class MxcProcessObserver:
     def _sample_once(self) -> None:
         self.samples += 1
         now = time.time()
-        live_now: dict[str, tuple[int, str, str | None, str]] = {}
+        live_now: dict[str, tuple[int, int, str, str | None, str]] = {}
         proc = Path("/proc")
         if not proc.is_dir():
             return
@@ -696,7 +536,7 @@ class MxcProcessObserver:
                 continue
             pid = int(entry.name)
             try:
-                exe = os.readlink(f"/proc/{pid}/exe")  # noqa: PTH115 - reading a /proc symlink, not a user path
+                exe = str(Path(f"/proc/{pid}/exe").readlink())
             except OSError:
                 continue
             try:
@@ -726,13 +566,17 @@ class MxcProcessObserver:
                 continue
             if not Path(workspace_dir).name.startswith(WORKSPACE_DIR_PREFIX):
                 continue
-            live_now[container_id] = (pid, workspace_dir, _profile_id_from_workspace(workspace_dir), str(resolved))
-        for container_id, (pid, workspace_dir, profile_id, executor_path) in live_now.items():
+            parent_pid = self._parent_pid(pid)
+            if parent_pid is None:
+                continue
+            live_now[container_id] = (pid, parent_pid, workspace_dir, _profile_id_from_workspace(workspace_dir), str(resolved))
+        for container_id, (pid, parent_pid, workspace_dir, profile_id, executor_path) in live_now.items():
             existing = self.executions.get(container_id)
             if existing is None:
                 self.executions[container_id] = MxcExecution(
                     container_id=container_id,
                     pid=pid,
+                    parent_pid=parent_pid,
                     workspace_dir=workspace_dir,
                     profile_id=profile_id,
                     executor_path=executor_path,
@@ -741,9 +585,29 @@ class MxcProcessObserver:
                 )
             else:
                 existing.last_seen = now
+        per_parent_now: dict[int, int] = {}
+        for _pid, parent_pid, _workspace_dir, _profile_id, _executor_path in live_now.values():
+            per_parent_now[parent_pid] = per_parent_now.get(parent_pid, 0) + 1
+        for parent_pid, count in per_parent_now.items():
+            if count > self.per_parent_peak.get(parent_pid, 0):
+                self.per_parent_peak[parent_pid] = count
         if len(live_now) > self.peak_concurrent:
             self.peak_concurrent = len(live_now)
             self.peak_container_ids = frozenset(live_now)
+            self.peak_parent_pids = frozenset(per_parent_now)
+
+    @staticmethod
+    def _parent_pid(pid: int) -> int | None:
+        try:
+            status_text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        for line in status_text.splitlines():
+            if line.startswith("PPid:"):
+                fields = line.split()
+                if len(fields) >= 2 and fields[1].isdigit():
+                    return int(fields[1])
+        return None
 
     @staticmethod
     def _config_argument(args: list[str]) -> str | None:
@@ -751,11 +615,6 @@ class MxcProcessObserver:
             if arg == "--config" and index + 1 < len(args):
                 return args[index + 1]
         return None
-
-
-# ---------------------------------------------------------------------------
-# Real Docker engine evidence (event stream + container list)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -766,19 +625,7 @@ class DockerEventRecord:
     ts: float
 
 
-def _container_labels(container: Any) -> dict[str, str]:
-    raw = getattr(container, "_container", None)
-    labels: dict[str, str] = {}
-    if isinstance(raw, dict):
-        labels = raw.get("Labels") or {}
-    if not labels:
-        labels = getattr(container, "Labels", None) or {}
-    return labels
-
-
 class DockerEngineObserver:
-    """Records workspace container events and live-container samples by run id."""
-
     def __init__(self, docker: Any, *, poll_seconds: float = 0.2) -> None:
         self._docker = docker
         self._poll_seconds = poll_seconds
@@ -806,8 +653,10 @@ class DockerEngineObserver:
             task.cancel()
         results = await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        with contextlib.suppress(Exception):
+        try:
             await self._docker.events.stop()
+        except Exception:
+            _log.warning("docker event stream stop failed", exc_info=True)
         for result in results:
             if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                 raise result
@@ -847,13 +696,11 @@ class DockerEngineObserver:
             )
 
     async def _sample_containers(self) -> None:
-        # A failed list is a real engine/transport error: let it propagate out
-        # of the sampler task so stop() re-raises it and a liveness assertion
-        # can never pass on an empty sample fabricated from an error.
         filters = json.dumps({"label": [RUN_LABEL_KEY]})
         while not self._stopped:
             containers = await self._docker.containers.list(filters=filters)
-            live = frozenset(run_id for container in containers for run_id in (_container_labels(container).get(RUN_LABEL_KEY),) if run_id)
+            now = time.time()
+            live = frozenset(entry.run_id for container in containers for entry in (_DockerWorkspaceSource._parse_container(container, now),) if entry is not None)
             self.samples.append(live)
             await asyncio.sleep(self._poll_seconds)
 
@@ -864,19 +711,11 @@ class DockerEngineObserver:
     def container_ids_for_run(self, run_id: uuid.UUID) -> frozenset[str]:
         return frozenset(event.container_id for event in self.events if event.run_id == str(run_id) and event.action == "create" and event.container_id)
 
-    def count_actions(self, run_id: uuid.UUID, prefix: str) -> int:
-        return sum(1 for event in self.events_for_run(run_id) if event.action.startswith(prefix))
-
     def peak_concurrent_for(self, run_ids: tuple[uuid.UUID, ...]) -> int:
         targets = frozenset(str(run_id) for run_id in run_ids)
         return max((len(sample & targets) for sample in self.samples), default=0)
 
     def activity_interval(self, run_id: uuid.UUID) -> tuple[float, float] | None:
-        """(first create/start ts, last die/destroy ts) for a run, if fully observed.
-
-        Returns ``None`` unless BOTH a start and a die/destroy event were
-        observed: an unobserved end is never fabricated from the current clock.
-        """
         events = self.events_for_run(run_id)
         starts = [event.ts for event in events if event.action in ("create", "start")]
         ends = [event.ts for event in events if event.action in ("die", "destroy")]
@@ -886,12 +725,6 @@ class DockerEngineObserver:
 
 
 async def container_absent(docker: Any, container_id: str, *, deadline_seconds: float = 30.0) -> bool:
-    """Wait until the container id is gone from the engine (bounded).
-
-    Only a Docker 404 ("no such container") counts as absent; every other
-    engine/client failure re-raises so a teardown check can never pass on an
-    engine error.
-    """
     deadline = time.monotonic() + deadline_seconds
     while time.monotonic() < deadline:
         try:
@@ -902,14 +735,3 @@ async def container_absent(docker: Any, container_id: str, *, deadline_seconds: 
             raise
         await asyncio.sleep(0.5)
     return False
-
-
-@dataclass
-class MatrixEvidence:
-    """A compact per-scenario evidence record emitted in the test log."""
-
-    scenario: str
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def line(self) -> str:
-        return f"FAR-3494 native matrix [{self.scenario}] " + " ".join(f"{key}={value}" for key, value in self.values.items())

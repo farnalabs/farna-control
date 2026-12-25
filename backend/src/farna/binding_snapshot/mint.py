@@ -16,6 +16,7 @@ from farna.binding_snapshot.schema import (
     SlotBindingSnapshot,
     validate_complete_slot_set,
 )
+from farna.catalogue_bundle_requirements import SlotCapabilityFacts, validate_catalogue_bundle_requirements
 from farna.db.background import background_session
 from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.models.agent import Agent
@@ -301,18 +302,22 @@ async def _load_conformance_agent_surfaces(  # NOSONAR S3776 - one conformance-a
         raw_backend_id = getattr(row, "model_backend_id", None)
         raw_refs = getattr(row, "connector_type_refs", None)
         collection_install_id = getattr(row, "collection_install_id", None)
-        surfaces.append(
-            {
-                "agent_id": str(agent_id),
-                "present": True,
-                "name": str(getattr(row, "name", "") or ""),
-                "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
-                "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
-                "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
-                "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
-                "runner_bindings": agent_bindings,
-            }
-        )
+        catalogue_source = getattr(row, "catalogue_source", None)
+        surface: dict[str, Any] = {
+            "agent_id": str(agent_id),
+            "present": True,
+            "name": str(getattr(row, "name", "") or ""),
+            "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
+            "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
+            "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
+            "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
+            "runner_bindings": agent_bindings,
+        }
+        if isinstance(catalogue_source, Mapping):
+            surface["catalogue_source"] = dict(catalogue_source)
+        elif catalogue_source is not None:
+            surface["catalogue_source"] = catalogue_source
+        surfaces.append(surface)
     return tuple(surfaces)
 
 
@@ -556,6 +561,15 @@ async def mint_run_binding_snapshot_in_session(
         compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
     )
     validate_complete_slot_set(snapshots)
+    slot_capabilities = tuple(
+        SlotCapabilityFacts(
+            slot=slot_snapshot.slot,
+            adapter_identifier=slot_snapshot.adapter_identifier,
+            resolved_capabilities=slot_snapshot.resolved_capabilities,
+        )
+        for slot_snapshot in snapshots
+    )
+    validate_catalogue_bundle_requirements(slot_capabilities, conformance_agents)
     for slot_snapshot in snapshots:
         session.add(RunBindingSnapshot(run_id=run_id, **slot_snapshot.to_record()))
     await session.flush()

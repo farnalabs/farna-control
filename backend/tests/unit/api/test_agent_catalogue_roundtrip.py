@@ -193,6 +193,8 @@ async def test_catalogue_lists_prebuilt_runtime_and_persona_bundles(asgi_client:
         assert item["version"] == "1.0.0"
         assert item["digest"].startswith("sha256:")
         assert item["provenance_class"] == "observed"
+        assert item["target_stack_tuple"] == "python-uv-pytest"
+        assert item["required_capabilities"]
         for forbidden in ("rating", "average_rating", "review_count", "download_count", "price"):
             assert forbidden not in item
 

@@ -691,12 +691,13 @@ hiccup must never become a dispatch outage.
   markers count as Docker-tier (fail-safe) and age out via the sweep.
 - **Tier-scoped default:** with the rollout flag
   (`RUNNER_CAPACITY_GATE_ENABLED`) ON and the org key ABSENT, the
-  Docker-tier default 4 gates Docker+Local dispatches only (e2b carries its
+  Docker-tier default 4 gates host-resource dispatches (Docker+Local+Kubernetes)
+  only (e2b carries its
   own platform-side quota and is neither counted into that bucket nor denied
   by it); an explicit value gates ALL runner dispatches; an explicit `null` is
   no gate; `0` is deny-all. Flag OFF keeps the pre-D8 behavior exactly: the
-  pre-D8 count population above (no advisory lock, no lock_timeout,
-  `enforced_cap` semantics; absent key = no gate), the legacy
+  pre-D8 count population above (no advisory lock; the bounded `lock_timeout`
+  applies in both flag states; `enforced_cap` semantics; absent key = no gate), the legacy
   `_uuid_to_lock_keys` keyspace on the resume path, and NO HITL tombstone.
   The flag is short-lived (removed at v1).
 - **HITL boundary (flag ON):** at interrupt handling, before the run enters
