@@ -189,8 +189,8 @@
       "title": "chore(deps): update python docker tag to v3.14"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T02:14:39Z",
+  "updated_at": "2026-12-25T02:14:43Z",
   "version": 1
 }
