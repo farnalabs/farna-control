@@ -652,7 +652,7 @@ def test_update_agent_accepts_apply_cli_metadata_payload(client: tuple[TestClien
     updated.description = "New description"
     updated.required_environment_capabilities = ["harness:opencodev1"]
 
-    async def _update_agent(_session: object, _agent_id: object, updates: dict[str, object]) -> MagicMock:
+    async def _update_agent(_session: object, _agent_id: object, updates: dict[str, object], **_kwargs: object) -> MagicMock:
         captured.update(updates)
         return updated
 
