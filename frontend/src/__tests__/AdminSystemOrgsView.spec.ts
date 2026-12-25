@@ -312,6 +312,70 @@ describe('AdminSystemOrgsView list', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
   })
+
+  it('ignores a stale organisations load that resolves after a newer request', async () => {
+    let resolveFirst: (value: OrgsPageResponse) => void = () => {}
+    let firstCall = true
+    mockGet.mockImplementation((url: string) => {
+      if (url !== '/api/v1/admin/orgs') return Promise.reject(new Error(`unexpected GET ${url}`))
+      if (firstCall) {
+        firstCall = false
+        return new Promise<OrgsPageResponse>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve(orgsPage(cloneOrgs()))
+    })
+    mockPost.mockResolvedValueOnce({ data: { id: 'org-3' } })
+
+    const wrapper = mountView()
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create-name"]').setValue('Gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-slug"]').setValue('gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-submit"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
+
+    resolveFirst(orgsPage([]))
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-system-orgs-empty"]').exists()).toBe(false)
+  })
+
+  it('ignores a stale organisations load error that arrives after a newer request', async () => {
+    let resolveFirst: (value: { error: { detail: string } }) => void = () => {}
+    let firstCall = true
+    mockGet.mockImplementation((url: string) => {
+      if (url !== '/api/v1/admin/orgs') return Promise.reject(new Error(`unexpected GET ${url}`))
+      if (firstCall) {
+        firstCall = false
+        return new Promise<{ error: { detail: string } }>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve(orgsPage(cloneOrgs()))
+    })
+    mockPost.mockResolvedValueOnce({ data: { id: 'org-3' } })
+
+    const wrapper = mountView()
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create-name"]').setValue('Gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-slug"]').setValue('gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-submit"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-table"]').exists()).toBe(true)
+
+    resolveFirst({ error: { detail: 'stale failure' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-table"]').exists()).toBe(true)
+  })
 })
 
 describe('AdminSystemOrgsView create', () => {
@@ -878,6 +942,41 @@ describe('AdminSystemOrgsView members panel', () => {
 
     resolvePut({ data: { ...MEMBERS_RESPONSE.items[0], role: 'viewer' } })
     await settle()
+  })
+
+  it('ignores a superseded role change when the same member is changed twice', async () => {
+    let resolveFirst: (value: { data: object }) => void = () => {}
+    let resolveSecond: (value: { data: object }) => void = () => {}
+    mockPut
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ data: object }>((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ data: object }>((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+
+    const wrapper = await openMembersPanel()
+    const selects = wrapper.findAllComponents(AppSelect)
+    selects[1].vm.$emit('update:modelValue', 'operator')
+    await nextTick()
+    selects[1].vm.$emit('update:modelValue', 'viewer')
+    await nextTick()
+
+    resolveFirst({ data: { ...MEMBERS_RESPONSE.items[1], role: 'operator' } })
+    await settle()
+    resolveSecond({ data: { ...MEMBERS_RESPONSE.items[1], role: 'viewer' } })
+    await settle()
+
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').element as HTMLSelectElement).value).toBe(
+      'viewer',
+    )
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member role updated')
   })
 
   it('asks for confirmation before removing a member', async () => {
