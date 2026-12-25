@@ -31,6 +31,12 @@ from farna.core.composite_engine.expander import (
     _PROMPT_FIELDS,
 )
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
+from farna.core.secret_use import (
+    SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.db.crud.composite_template import (
     create_composite_template,
     get_composite_template,
@@ -286,6 +292,18 @@ async def create_composite_template_endpoint(
             raw_nodes = graph.get("nodes")
             if isinstance(raw_nodes, list):
                 graph["nodes"] = resolve_and_reject_mask_sentinels(list(raw_nodes), [])
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=list(graph.get("nodes") or []),
+                stored_nodes=None,
+                operation="composite_template.create",
+                resource_type="composite_template",
+                is_new_resource=True,
+            )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
             template = await create_composite_template(
                 session,
@@ -299,6 +317,13 @@ async def create_composite_template_endpoint(
                 output_schema_id=req.output_schema_id,
                 parameter_schema_id=req.parameter_schema_id,
                 version=req.version,
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template.id,
+                nodes=list(graph.get("nodes") or []),
             )
         return _mask_template_response(template)
     except ProgrammingError:
@@ -410,11 +435,33 @@ async def _persist_composite_update(
     """Apply the PATCH inside the org-scoped transaction."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        current_template = await get_composite_template(session, template_id)
         await _resolve_incoming_graph_masks(session, template_id, updates)
         incoming_graph = updates.get("sub_pipeline_graph_json")
         if isinstance(incoming_graph, dict):
+            current_graph = getattr(current_template, "sub_pipeline_graph_json", None) if current_template is not None else None
+            current_nodes = list(current_graph.get("nodes") or []) if isinstance(current_graph, dict) else []
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                incoming_nodes=list(incoming_graph.get("nodes") or []),
+                stored_nodes=current_nodes,
+                operation="composite_template.update",
+                resource_type="composite_template",
+            )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=incoming_graph)
         template = await update_composite_template(session, template_id, updates)
+        if template is not None and isinstance(incoming_graph, dict):
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                nodes=list(incoming_graph.get("nodes") or []),
+            )
         # Refresh the ORM row inside the transaction so the DB-computed
         # ``updated_at`` (onupdate=func.current_timestamp()) is loaded while
         # the transaction is active. A real UPDATE's flush expires it, and
@@ -525,6 +572,22 @@ async def restore_composite_template_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            existing = await get_composite_template(session, template_id, include_deleted=True)
+            if existing is not None:
+                existing_graph = getattr(existing, "sub_pipeline_graph_json", None)
+                existing_nodes = list(existing_graph.get("nodes") or []) if isinstance(existing_graph, dict) else []
+                await enforce_graph_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                    resource_id=template_id,
+                    incoming_nodes=existing_nodes,
+                    stored_nodes=existing_nodes,
+                    operation="composite_template.restore",
+                    resource_type="composite_template",
+                    always_required_reason="restore_requires_secret_use",
+                )
             template = await restore_composite_template(session, template_id)
     except ProgrammingError:
         logger.exception(_CODE_RESTORE_COMPOSITE_TEMPLATE_ENDPOINT)
@@ -635,6 +698,17 @@ async def save_composite_editor_endpoint(
             resolved_nodes = resolve_and_reject_mask_sentinels(list(req.nodes), stored_nodes)
             graph["nodes"] = resolved_nodes
             graph["edges"] = req.edges
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                incoming_nodes=resolved_nodes,
+                stored_nodes=stored_nodes,
+                operation="composite_template.editor_save",
+                resource_type="composite_template",
+            )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
             template = await update_composite_template(
                 session,
@@ -642,6 +716,13 @@ async def save_composite_editor_endpoint(
                 {
                     "sub_pipeline_graph_json": graph,
                 },
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                nodes=resolved_nodes,
             )
     except ProgrammingError:
         logger.exception(_CODE_SAVE_COMPOSITE_EDITOR_ENDPOINT)
@@ -797,6 +878,21 @@ async def publish_composite_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            current = await get_composite_template(session, template_id)
+            current_graph = getattr(current, "sub_pipeline_graph_json", None) if current is not None else None
+            current_nodes = list(current_graph.get("nodes") or []) if isinstance(current_graph, dict) else []
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                incoming_nodes=current_nodes,
+                stored_nodes=current_nodes,
+                operation="composite_template.publish",
+                resource_type="composite_template",
+                always_required_reason="publish_requires_secret_use",
+            )
             template = await update_composite_template(session, template_id, {"version": version})
     except ProgrammingError:
         logger.exception(_CODE_PUBLISH_COMPOSITE_ENDPOINT)

@@ -31,6 +31,12 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
@@ -402,6 +408,20 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
                 None,
             )
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=resolved_nodes,
+                stored_nodes=None,
+                operation="templates.create_pipeline",
+                resource_type="pipeline",
+                is_new_resource=True,
+                copy_or_import=True,
+                audit_context={"template_id": str(template_id)},
+            )
 
             pipeline = await create_pipeline(
                 session,
@@ -412,6 +432,14 @@ async def create_pipeline_from_template_endpoint(
             )
 
             pipeline.graph_nodes_json = resolved_nodes
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline.id,
+                nodes=resolved_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            )
             # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
             # team-private connector from another team; the named 409 rolls the
             # whole create back.

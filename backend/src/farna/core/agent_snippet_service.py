@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.agent_composition import AgentCompositionError, normalise_snippet_version, validate_identifier
 from farna.core.audit_logger import append_audit_event
+from farna.core.secret_use import SecretUseActor, enforce_snippet_secret_use
 from farna.db.crud.agent_errors import AgentNotFoundError, AgentValidationError
 from farna.db.crud.snippet import (
     create_snippet,
@@ -95,10 +96,19 @@ async def create_snippet_service(
     body: Any | None,
     config_json: Mapping[str, Any] | None,
     tags: list[str] | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[Snippet, SnippetVersion | None, list[Tag]]:
     """Create a snippet identity and optionally its first immutable version."""
     validated_slug = _validated_slug(slug)
     await _validate_folder(session, folder_id, org_id=org_id)
+    if body is not None:
+        await enforce_snippet_secret_use(
+            session,
+            actor=secret_use_actor,
+            body=body,
+            operation="snippet.create",
+            resource_type="snippet",
+        )
     snippet = await create_snippet(
         session,
         org_id=org_id,
@@ -125,6 +135,7 @@ async def create_snippet_service(
             snippet=snippet,
             body=body,
             config_json=config_json,
+            secret_use_actor=secret_use_actor,
         )
     tags_result: list[Tag] = []
     if tags is not None:
@@ -146,6 +157,7 @@ async def create_snippet_version_service(
     snippet: Snippet,
     body: Any,
     config_json: Mapping[str, Any] | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> SnippetVersion:
     """Validate, normalise and persist the next immutable version of a snippet."""
     normalised_body, digest, normalised_config = _normalise_version_inputs(
@@ -153,6 +165,13 @@ async def create_snippet_version_service(
         slug=snippet.slug,
         body=body,
         config_json=config_json,
+    )
+    await enforce_snippet_secret_use(
+        session,
+        actor=secret_use_actor,
+        body=normalised_body,
+        operation="snippet.version.create",
+        resource_type="snippet_version",
     )
     version = await create_snippet_version(
         session,

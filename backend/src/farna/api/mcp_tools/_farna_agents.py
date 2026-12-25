@@ -18,14 +18,47 @@ from farna.core.agent_bundle import AgentBundleError
 from farna.core.agent_composition import AgentCompositionError
 from farna.core.audit_denials import append_permission_denied_fresh, permission_denied_payload
 from farna.core.mcp.scope_validator import TOOL_SCOPE_REQUIREMENTS, MCPAuthorizationError
+from farna.core.secret_use import SecretUseActor, SecretUseDenied
 from farna.db.crud.agent_errors import AgentConflictError, AgentNotFoundError, AgentValidationError
 
 _log = logging.getLogger(__name__)
 _P = ParamSpec("_P")
 
 
+def secret_use_actor_from_mcp() -> SecretUseActor | None:
+    """Build the secret-use actor from the live MCP request context."""
+    from farna.api.mcp_server import McpAuthContextError
+    from farna.api.mcp_tools._patch_surface import (
+        _ctx_key_grants_val,
+        _ctx_org_id_val,
+        _ctx_role_val,
+        _ctx_team_id_val,
+        _ctx_user_id_val,
+    )
+
+    try:
+        organisation_id = _ctx_org_id_val()
+    except McpAuthContextError:
+        return None
+    try:
+        account_id = _ctx_user_id_val()
+    except Exception:
+        account_id = None
+    return SecretUseActor(
+        organisation_id=organisation_id,
+        account_id=account_id,
+        org_role=_ctx_role_val(),
+        key_grants=_ctx_key_grants_val(),
+        surface="mcp",
+        credential="api_key",
+        team_id=_ctx_team_id_val(),
+    )
+
+
 def agent_mcp_error(exc: Exception) -> dict[str, Any] | None:
     """Map a Farna Agents domain failure to a specific MCP error payload."""
+    if isinstance(exc, SecretUseDenied):
+        return {"error": "secret_use_required", "detail": exc.detail}
     if isinstance(exc, AgentNotFoundError):
         return {"error": "not_found", "detail": str(exc)}
     if isinstance(exc, AgentConflictError):

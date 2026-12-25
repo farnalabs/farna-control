@@ -48,6 +48,15 @@ from farna.core.runtime_provider.process_sandbox import (
     local_unsupported_controls,
     require_local_sandbox_setting,
 )
+from farna.core.secret_use import (
+    SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+    actor_from_principal,
+    enforce_environment_profile_secret_use,
+    enforce_secret_use,
+    environment_profile_secret_bindings,
+    profile_delivery_digest,
+    record_secret_ref_stamps,
+)
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH,
     environment_profile_team_mismatch,
@@ -313,6 +322,27 @@ async def create_profile(
             if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
                 network_policy = "none"
             _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
+            incoming_profile = {
+                "provider_type": req.provider_type,
+                "image_ref": req.image_ref,
+                "config_json": req.config_json,
+                "network_policy": network_policy,
+                "initialisation_strategy": req.initialisation_strategy,
+                "capabilities_json": list(req.capabilities or []),
+            }
+            incoming_bindings = environment_profile_secret_bindings(req.secret_refs, delivery_digest=profile_delivery_digest({**incoming_profile, "id": ""}))
+            if incoming_bindings:
+                await enforce_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    operation="environment_profile.create",
+                    resource_type="environment_profile",
+                    resource_id=None,
+                    incoming=incoming_bindings,
+                    stored=set(),
+                    is_new_resource=True,
+                )
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -337,6 +367,14 @@ async def create_profile(
                 owner_team_id=req.owner_team_id,
                 visibility=req.visibility,
             )
+            if incoming_bindings:
+                await record_secret_ref_stamps(
+                    session,
+                    org_id=principal.organisation_id,
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    resource_id=profile.id,
+                    bindings=incoming_bindings,
+                )
     except IntegrityError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE)
         raise HTTPException(
@@ -658,6 +696,35 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
+            secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "persistence_policy", "workspace_inputs", "max_node_seconds", "secret_refs", "secret_refs_json"}
+            if any(field in updates for field in secret_use_fields):
+                current_profile = await get_environment_profile(session, profile_id)
+                if current_profile is not None:
+                    merged_profile = {
+                        field: updates.get(field, getattr(current_profile, field, None))
+                        for field in (
+                            "provider_type",
+                            "image_ref",
+                            "config_json",
+                            "network_policy",
+                            "initialisation_strategy",
+                            "capabilities_json",
+                            "secret_refs_json",
+                            "persistence_policy",
+                            "workspace_inputs",
+                            "max_node_seconds",
+                        )
+                    }
+                    merged_profile["id"] = profile_id
+                    await enforce_environment_profile_secret_use(
+                        session,
+                        actor=actor_from_principal(principal),
+                        org_id=principal.organisation_id,
+                        profile_id=profile_id,
+                        stored_profile=current_profile,
+                        incoming_profile=merged_profile,
+                        operation="environment_profile.update",
+                    )
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
@@ -792,6 +859,34 @@ async def restore_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            existing = await get_environment_profile(session, profile_id, include_deleted=True)
+            if existing is not None:
+                existing_payload = {
+                    field: getattr(existing, field, None)
+                    for field in (
+                        "provider_type",
+                        "image_ref",
+                        "config_json",
+                        "network_policy",
+                        "initialisation_strategy",
+                        "capabilities_json",
+                        "secret_refs_json",
+                        "persistence_policy",
+                        "workspace_inputs",
+                        "max_node_seconds",
+                    )
+                }
+                existing_payload["id"] = profile_id
+                await enforce_environment_profile_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    profile_id=profile_id,
+                    stored_profile=existing,
+                    incoming_profile=existing_payload,
+                    operation="environment_profile.restore",
+                    always_required_reason="restore_requires_secret_use",
+                )
             profile = await restore_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_RESTORE_PROFILE)

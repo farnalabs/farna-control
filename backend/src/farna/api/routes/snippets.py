@@ -25,6 +25,7 @@ from farna.core.agent_snippet_service import (
     update_snippet_service,
 )
 from farna.core.audit_coverage import audited
+from farna.core.secret_use import actor_from_principal
 from farna.db.crud.snippet import (
     get_snippet_version,
     get_snippet_version_by_id,
@@ -211,6 +212,7 @@ async def create_snippet_endpoint(
             body=req.body,
             config_json=req.config_json,
             tags=req.tags,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(snippet)
         if version is not None:
@@ -348,6 +350,7 @@ async def create_snippet_version_endpoint(
             snippet=snippet,
             body=req.body,
             config_json=req.config_json,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return SnippetVersionResponse.model_validate(version)

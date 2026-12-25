@@ -27,6 +27,7 @@ from farna.core.agent_version_service import (
     update_draft_version_service,
 )
 from farna.core.audit_coverage import audited
+from farna.core.secret_use import actor_from_principal
 from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
@@ -347,6 +348,7 @@ async def create_agent_version_endpoint(
             account_id=principal.account_id,
             agent_id=agent_id,
             payload=payload,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return _version_response(version, children)
@@ -397,6 +399,7 @@ async def update_agent_version_endpoint(
             agent_id=agent_id,
             version_id=version_id,
             payload=payload,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return _version_response(version, children)
@@ -423,6 +426,7 @@ async def publish_agent_version_endpoint(
             account_id=principal.account_id,
             agent_id=agent_id,
             version_id=version_id,
+            secret_use_actor=actor_from_principal(principal),
         )
         children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
         await session.refresh(version)

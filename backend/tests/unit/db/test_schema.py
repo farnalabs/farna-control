@@ -208,6 +208,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "schema_versions",
         "schemas",
         "secrets",
+        "secret_ref_grandfathers",
         "spend_anomalies",
         "sso_providers",
         "check_suite_runs",

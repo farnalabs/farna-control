@@ -84,6 +84,11 @@ from farna.auth.team_rbac import org_role_level
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUseDenied,
+    enforce_graph_secret_use,
+)
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
 from farna.db.crud.pipeline import CircuitBreakerThresholdChangeDenied, ManualNodeOutputSchemaError
 from farna.db.models.pipeline_edge import PipelineEdge
@@ -1157,6 +1162,26 @@ async def update_pipeline(
                     profile_id=parsed_profile,
                     pipeline_owner_team_id=owner_team_id,
                 )
+            from farna.db.crud.pipeline import get_pipeline as get_pipeline_row
+
+            existing_pipeline = await get_pipeline_row(s, pid, organisation_id=org_id)
+            if existing_pipeline is not None:
+                from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
+                await enforce_graph_secret_use(
+                    s,
+                    actor=secret_use_actor_from_mcp(),
+                    org_id=org_id,
+                    surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                    resource_id=pid,
+                    incoming_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+                    stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+                    pipeline_default_profile_id=parsed_profile,
+                    stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
+                    operation="mcp.update_pipeline.environment_profile",
+                    resource_type="pipeline",
+                    audit_context={"pipeline_id": pipeline_id},
+                )
             pipeline = await update_pipeline_row(
                 s,
                 pid,
@@ -1174,6 +1199,8 @@ async def update_pipeline(
             }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except SecretUseDenied as exc:
+        return {"error": "secret_use_required", "detail": exc.detail}
     except FastAPIHTTPException as exc:
         # FAR-1558: the shared predicate's 422 detail (including the typed
         # environment_profile_team_mismatch code clients branch on) must
@@ -1677,6 +1704,22 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
+        await enforce_graph_secret_use(
+            s,
+            actor=secret_use_actor_from_mcp(),
+            org_id=org_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pid,
+            incoming_nodes=nodes,
+            stored_nodes=list(pipeline.graph_nodes_json or []),
+            pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            operation="mcp.update_pipeline_graph",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": pipeline_id},
+        )
         # FAR-3512: the MCP full-graph write must run the same node
         # environment-profile validation (feature flag, node type, same-org
         # existence, team visibility) as the REST graph writer before persist.
@@ -1757,9 +1800,16 @@ async def _replace_pipeline_graph_txn(
         # The helper lives in ``core`` so every writer (REST, MCP, import,
         # rollback) shares ONE implementation; import it from its home rather
         # than through the API module's private alias.
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
         from farna.core.agent_command_sync import sync_agent_row_commands
 
-        await sync_agent_row_commands(s, org_id=org_id, nodes=nodes, pipeline_id=pid)
+        await sync_agent_row_commands(
+            s,
+            org_id=org_id,
+            nodes=nodes,
+            pipeline_id=pid,
+            secret_use_actor=secret_use_actor_from_mcp(),
+        )
         # FAR-3144: an MCP full-graph write must reject a graph whose first run
         # would fail SANDBOX_MISSING_COMMAND because the run snapshot overlays
         # the bound Agent's ``agent_commands`` onto the node (FAR-3053 parity).
@@ -1925,6 +1975,8 @@ async def _update_pipeline_graph_impl(  # NOSONAR S3776 - orchestration endpoint
             "field": exc.field,
             "detail": exc.detail,
         }
+    except SecretUseDenied as exc:
+        return {"error": "secret_use_required", "detail": exc.detail}
     except EnvironmentProfileBindingError as exc:
         _log.warning("update_pipeline_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}

@@ -251,6 +251,7 @@ class ApplyExecutor:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._auth_headers = {AUTH_HEADER: f"Bearer {api_key}"}
+        self._auth_headers["X-Farna-Control-Apply"] = "cli"
         if client is None:
             self._client = pinned_http_client_sync(
                 self._base_url,

@@ -593,13 +593,17 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
 
     from farna.db.models.agent import Agent
     from farna.db.models.agent_version import AgentVersion
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.parameter_schema import ParameterSchema
+    from farna.db.models.pipeline import Pipeline
 
     async def _setup() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Agent.__table__.create, checkfirst=True)
             await conn.run_sync(AgentVersion.__table__.create, checkfirst=True)
             await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
+            await conn.run_sync(Pipeline.__table__.create, checkfirst=True)
+            await conn.run_sync(CompositeTemplate.__table__.create, checkfirst=True)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session, session.begin():
             for row in rows:

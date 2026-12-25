@@ -10,7 +10,7 @@ from farna.api.mcp_server import (
     _RETRY_DB,
     mcp,
 )
-from farna.api.mcp_tools._farna_agents import agent_mcp_tool
+from farna.api.mcp_tools._farna_agents import agent_mcp_tool, secret_use_actor_from_mcp
 from farna.api.mcp_tools._patch_surface import (
     _ctx_org_id_val,
     _ctx_role_val,
@@ -180,6 +180,7 @@ async def create_agent_version(agent_id: str, definition: dict[str, Any]) -> dic
             account_id=account_id,
             agent_id=aid,
             payload=definition,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)
@@ -208,6 +209,7 @@ async def update_agent_version(agent_id: str, version_id: str, updates: dict[str
             agent_id=aid,
             version_id=vid,
             payload=updates,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)
@@ -233,6 +235,7 @@ async def publish_agent_version(agent_id: str, version_id: str) -> dict[str, Any
             account_id=account_id,
             agent_id=aid,
             version_id=vid,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         children = await children_for_version(s, org_id=org_id, version_id=version.id)
         await s.refresh(version)
