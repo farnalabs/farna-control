@@ -156,7 +156,7 @@ async def list_agent_catalogue_bundles_endpoint(
 async def copy_agent_catalogue_bundle_endpoint(
     identifier: str,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    version: str | None = Query(default=None, description="Bundle version to pin; defaults to the current version"),
+    version: Annotated[str | None, Query(description="Bundle version to pin; defaults to the current version")] = None,
     principal: TenantPrincipal = require_permission("agent.create"),
 ) -> AgentResponse:
     """Create an editable Agent copy pinned to the selected bundle version."""
@@ -207,7 +207,7 @@ async def add_catalogue_agent_to_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     identifier: str,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    version: str | None = Query(default=None, description="Bundle version to pin; defaults to the current version"),
+    version: Annotated[str | None, Query(description="Bundle version to pin; defaults to the current version")] = None,
     principal: TenantPrincipal = require_permission("pipeline.graph.update"),
     _agent_permission: TenantPrincipal = require_permission("agent.create"),
     _team_gate: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),
