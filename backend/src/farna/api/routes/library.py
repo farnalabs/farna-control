@@ -6,7 +6,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Self, TypeGuard, cast
+from typing import Any, Literal, NoReturn, Self, TypeGuard, cast
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -2556,6 +2556,127 @@ def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
     return None
 
 
+async def _declared_template_agent_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    declared_model_backend_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    declared = await get_model_backend(session, declared_model_backend_id)
+    if declared is None:
+        return None
+    refusal = _model_backend_eligibility_error(declared, org_id=org_id, caller_team_id=caller_team_id)
+    team_mismatch = enforce_pipeline_team and model_backend_team_mismatch(
+        declared.visibility,
+        declared.owner_team_id,
+        target_pipeline_owner_team_id,
+    )
+    if refusal is not None or team_mismatch:
+        return None
+    return declared.id
+
+
+def _template_agent_backend_suitable(
+    candidate: ModelBackend,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> bool:
+    if _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id) is not None:
+        return False
+    return not (
+        enforce_pipeline_team
+        and model_backend_team_mismatch(
+            candidate.visibility,
+            candidate.owner_team_id,
+            target_pipeline_owner_team_id,
+        )
+    )
+
+
+def _template_agent_backends_on_page(
+    items: list[ModelBackend],
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+    limit: int,
+) -> list[ModelBackend]:
+    suitable: list[ModelBackend] = []
+    for candidate in items:
+        if _template_agent_backend_suitable(
+            candidate,
+            org_id=org_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+        ):
+            suitable.append(candidate)
+            if len(suitable) >= limit:
+                break
+    return suitable
+
+
+async def _collect_suitable_template_agent_backends(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> tuple[list[ModelBackend], ModelBackend | None]:
+    suitable: list[ModelBackend] = []
+    first_candidate: ModelBackend | None = None
+    page = 1
+    while True:
+        backends = await list_model_backends(session, org_id=org_id, page=page, page_size=100, team_id=caller_team_id)
+        if first_candidate is None and backends.items:
+            first_candidate = backends.items[0]
+        suitable.extend(
+            _template_agent_backends_on_page(
+                backends.items,
+                org_id=org_id,
+                caller_team_id=caller_team_id,
+                enforce_pipeline_team=enforce_pipeline_team,
+                target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+                limit=2 - len(suitable),
+            )
+        )
+        if len(suitable) > 1 or not backends.has_more or not backends.items:
+            break
+        page += 1
+    return suitable, first_candidate
+
+
+def _raise_template_agent_backend_required(
+    first_candidate: ModelBackend | None,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> NoReturn:
+    if first_candidate is not None:
+        refusal = _model_backend_eligibility_error(first_candidate, org_id=org_id, caller_team_id=caller_team_id)
+        if refusal is not None:
+            raise refusal
+        if enforce_pipeline_team:
+            _enforce_selected_model_backend_team(first_candidate, target_pipeline_owner_team_id)
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={
+            "error": _CODE_MODEL_BACKEND_REQUIRED,
+            "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
+        },
+    )
+
+
 async def _select_template_agent_model_backend(
     session: AsyncSession,
     *,
@@ -2591,43 +2712,30 @@ async def _select_template_agent_model_backend(
         )
         return preferred.id
     if declared_model_backend_id is not None:
-        declared = await get_model_backend(session, declared_model_backend_id)
-        if declared is not None:
-            refusal = _model_backend_eligibility_error(declared, org_id=org_id, caller_team_id=caller_team_id)
-            team_mismatch = enforce_pipeline_team and model_backend_team_mismatch(declared.visibility, declared.owner_team_id, target_pipeline_owner_team_id)
-            if refusal is None and not team_mismatch:
-                return declared.id
-    suitable: list[ModelBackend] = []
-    first_candidate: ModelBackend | None = None
-    page = 1
-    while True:
-        backends = await list_model_backends(session, org_id=org_id, page=page, page_size=100, team_id=caller_team_id)
-        for candidate in backends.items:
-            if first_candidate is None:
-                first_candidate = candidate
-            if _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id) is not None:
-                continue
-            if enforce_pipeline_team and model_backend_team_mismatch(candidate.visibility, candidate.owner_team_id, target_pipeline_owner_team_id):
-                continue
-            suitable.append(candidate)
-            if len(suitable) > 1:
-                break
-        if len(suitable) > 1 or not backends.has_more or not backends.items:
-            break
-        page += 1
+        declared_id = await _declared_template_agent_model_backend(
+            session,
+            org_id=org_id,
+            declared_model_backend_id=declared_model_backend_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+        )
+        if declared_id is not None:
+            return declared_id
+    suitable, first_candidate = await _collect_suitable_template_agent_backends(
+        session,
+        org_id=org_id,
+        caller_team_id=caller_team_id,
+        enforce_pipeline_team=enforce_pipeline_team,
+        target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+    )
     if not suitable:
-        if first_candidate is not None:
-            refusal = _model_backend_eligibility_error(first_candidate, org_id=org_id, caller_team_id=caller_team_id)
-            if refusal is not None:
-                raise refusal
-            if enforce_pipeline_team:
-                _enforce_selected_model_backend_team(first_candidate, target_pipeline_owner_team_id)
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": _CODE_MODEL_BACKEND_REQUIRED,
-                "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
-            },
+        _raise_template_agent_backend_required(
+            first_candidate,
+            org_id=org_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
         )
     if len(suitable) > 1:
         raise HTTPException(
@@ -4146,6 +4254,50 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
+def _onboarding_prior_binding(manifest: dict[str, Any]) -> tuple[set[str], str | None]:
+    prior_binding = manifest.get("onboarding_model_backend")
+    prior = prior_binding if isinstance(prior_binding, dict) else {}
+    raw_bound = prior.get("bound_agent_ids")
+    prior_bound = {value for value in raw_bound if isinstance(value, str)} if isinstance(raw_bound, list) else set()
+    prior_backend_raw = prior.get("model_backend_id")
+    prior_backend_id = str(prior_backend_raw) if prior_backend_raw is not None else None
+    return prior_bound, prior_backend_id
+
+
+def _installed_agent_id(entity: dict[str, Any]) -> uuid.UUID | None:
+    if entity.get("entity_type") != "agent":
+        return None
+    try:
+        return uuid.UUID(str(entity.get("entity_id")))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _bind_installed_agent_model_backend(
+    session: AsyncSession,
+    entity: dict[str, Any],
+    *,
+    org_id: uuid.UUID,
+    prior_bound: set[str],
+    prior_backend_id: str | None,
+    model_backend_id: uuid.UUID,
+    target_backend_key: str,
+) -> str | None:
+    agent_id = _installed_agent_id(entity)
+    if agent_id is None:
+        return None
+    agent = await get_agent(session, agent_id)
+    if agent is None or agent.organisation_id != org_id:
+        return None
+    agent_key = str(agent_id)
+    current_backend_id = str(agent.model_backend_id) if agent.model_backend_id is not None else None
+    eligible = current_backend_id is None or (agent_key in prior_bound and current_backend_id == prior_backend_id)
+    if not eligible or current_backend_id == target_backend_key:
+        return None
+    agent.model_backend_id = model_backend_id
+    return agent_key
+
+
 async def _bind_installed_agents_model_backend(
     session: AsyncSession,
     *,
@@ -4155,29 +4307,20 @@ async def _bind_installed_agents_model_backend(
     model_backend_id: uuid.UUID,
 ) -> bool:
     manifest = dict(install.resolved_manifest or {})
-    prior_binding = manifest.get("onboarding_model_backend")
-    prior = prior_binding if isinstance(prior_binding, dict) else {}
-    raw_bound = prior.get("bound_agent_ids")
-    prior_bound = {value for value in raw_bound if isinstance(value, str)} if isinstance(raw_bound, list) else set()
-    prior_backend_raw = prior.get("model_backend_id")
-    prior_backend_id = str(prior_backend_raw) if prior_backend_raw is not None else None
+    prior_bound, prior_backend_id = _onboarding_prior_binding(manifest)
     target_backend_key = str(model_backend_id)
     bound_ids: set[str] = set()
     for entity in installed_entities:
-        if entity.get("entity_type") != "agent":
-            continue
-        try:
-            agent_id = uuid.UUID(str(entity.get("entity_id")))
-        except (TypeError, ValueError):
-            continue
-        agent = await get_agent(session, agent_id)
-        if agent is None or agent.organisation_id != org_id:
-            continue
-        agent_key = str(agent_id)
-        current_backend_id = str(agent.model_backend_id) if agent.model_backend_id is not None else None
-        eligible = current_backend_id is None or (agent_key in prior_bound and current_backend_id == prior_backend_id)
-        if eligible and current_backend_id != target_backend_key:
-            agent.model_backend_id = model_backend_id
+        agent_key = await _bind_installed_agent_model_backend(
+            session,
+            entity,
+            org_id=org_id,
+            prior_bound=prior_bound,
+            prior_backend_id=prior_backend_id,
+            model_backend_id=model_backend_id,
+            target_backend_key=target_backend_key,
+        )
+        if agent_key is not None:
             bound_ids.add(agent_key)
     if not bound_ids:
         return False

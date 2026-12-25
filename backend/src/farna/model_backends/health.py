@@ -58,6 +58,38 @@ _UNREACHABLE_MARKERS = (
 )
 
 
+def _classify_health_text(text: str) -> HealthReasonCode | None:
+    if any(marker in text for marker in _MODEL_MARKERS):
+        return "model_not_found"
+    if re.search(r"\bmodel\b", text) and "does not exist" in text:
+        return "model_not_found"
+    if _RATE_LIMIT_CODE_PATTERN.search(text) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
+        return "rate_limited"
+    if _CREDENTIAL_CODE_PATTERN.search(text) or any(marker in text for marker in _CREDENTIAL_MARKERS):
+        return "invalid_credentials"
+    return None
+
+
+def _classify_health_status(status_code: int) -> HealthReasonCode | None:
+    if status_code in (401, 403):
+        return "invalid_credentials"
+    if status_code == 404:
+        return "unreachable"
+    if status_code == 429:
+        return "rate_limited"
+    if status_code >= 500:
+        return "unreachable"
+    return None
+
+
+def _classify_health_transport_text(text: str) -> HealthReasonCode:
+    if any(marker in text for marker in _TIMEOUT_MARKERS):
+        return "timeout"
+    if any(marker in text for marker in _UNREACHABLE_MARKERS):
+        return "unreachable"
+    return "unknown"
+
+
 def classify_health_failure(
     detail: str | None,
     *,
@@ -69,25 +101,11 @@ def classify_health_failure(
     if error_kind == "connection":
         return "unreachable"
     text = (detail or "").lower()
-    if any(marker in text for marker in _MODEL_MARKERS):
-        return "model_not_found"
-    if re.search(r"\bmodel\b", text) and "does not exist" in text:
-        return "model_not_found"
-    if _RATE_LIMIT_CODE_PATTERN.search(text) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
-        return "rate_limited"
-    if _CREDENTIAL_CODE_PATTERN.search(text) or any(marker in text for marker in _CREDENTIAL_MARKERS):
-        return "invalid_credentials"
+    text_reason = _classify_health_text(text)
+    if text_reason is not None:
+        return text_reason
     if status_code is not None:
-        if status_code in (401, 403):
-            return "invalid_credentials"
-        if status_code == 404:
-            return "unreachable"
-        if status_code == 429:
-            return "rate_limited"
-        if status_code >= 500:
-            return "unreachable"
-    if any(marker in text for marker in _TIMEOUT_MARKERS):
-        return "timeout"
-    if any(marker in text for marker in _UNREACHABLE_MARKERS):
-        return "unreachable"
-    return "unknown"
+        status_reason = _classify_health_status(status_code)
+        if status_reason is not None:
+            return status_reason
+    return _classify_health_transport_text(text)
