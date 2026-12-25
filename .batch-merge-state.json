@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "3f8d128e0b166c0debb46b0527018bf7ba269fd3",
+  "batch_head_sha": "a6dfb28b3a858ce8121f4c799b130695a5c100ce",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -15,91 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798189772-dd15bdd1::4681": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "batch_id": "1798189772-dd15bdd1",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ffeFZ15mcPdkWBVGY\",\"part\":{\"id\":\"prt_2ad28708d001Qb606u4nV0OgF0\",\"messageID\":\"msg_2ad28652600125qe1eOlHiWg2e\",\"sessionID\":\"ses_d52d89126ffeFZ15mcPdkWBVGY\",\"type\":\"text\",\"text\":\"Resolved all three conflicted paths:\\n\\n- `error_codes.py`: merged runtime-provider and agent-bundle legacy aliases; preserved both `resolve_known_error_code`/canonicalization helpers and `map_bootstrap_error_code`.\\n- `run_execute.py`: preserved agent-bundle error mapping and canonical `exception_error_code` fallback.\\n- `test_runner_dispatch_node.py`: kept both policy-bundle tests and wrapper/preflight tests.\\n\\nNo conflict markers remain. Quick gates passed: `py_compile`, `git diff --check`, and `ruff check`/`format --check`. Working tree left unstaged for the orchestrator.\",\"time\":{\"start\":1798201438349,\"end\":1798201439201}}}\n{\"type\":\"step_finish\",\"timestamp\":1798201439259,\"sessionID\":\"ses_d52d89126ffeFZ15mcPdkWBVGY\",\"part\":{\"id\":\"prt_2ad2873e4001Sg0OYDaG9OsFBF\",\"reason\":\"stop\",\"messageID\":\"msg_2ad28652600125qe1eOlHiWg2e\",\"sessionID\":\"ses_d52d89126ffeFZ15mcPdkWBVGY\",\"type\":\"step-finish\",\"tokens\":{\"total\":59634,\"input\":775,\"output\":137,\"reasoning\":98,\"cache\":{\"write\":0,\"read\":58624}},\"cost\":0.000433122}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T12:23:59Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4681,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/core/agent_bundle_grants.py",
-          "backend/src/farna/core/bundled_runner/runner_dispatch.py",
-          "backend/src/farna/core/bundled_runner/runner_wrapper.py",
-          "backend/src/farna/core/pipeline_engine/error_codes.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/streaming.py",
-          "backend/src/farna/core/pipeline_engine/node_provider_seams.py",
-          "backend/src/farna/core/pipeline_engine/retry_policy.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/execution.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/interpretation.py",
-          "backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py",
-          "backend/tests/unit/core/bundled_runner/test_runner_wrapper.py",
-          "backend/tests/unit/core/bundled_runner/test_runner_wrapper_unit.py",
-          "backend/tests/unit/core/test_agent_bundle_grants.py",
-          "backend/tests/unit/core/test_agent_bundle_token_isolation.py",
-          "backend/tests/unit/core/test_node_runner_wave_branch_coverage.py",
-          "backend/tests/unit/pipeline_engine/test_bootstrap_error_codes.py",
-          "backend/tests/unit/pipeline_engine/test_executor.py",
-          "backend/tests/unit/pipeline_engine/test_far3211_retry_classification_total.py",
-          "backend/tests/unit/test_runner_dockerfile_contract.py",
-          "deploy/compose/runner.yml",
-          "deploy/docker/runner-opencode.Dockerfile",
-          "docs/architecture.md",
-          "docs/security/bundled-runner-operator-guide.md",
-          "scripts/smoke_runner_fixture_server.py",
-          "scripts/smoke_runner_wrapper_image.sh"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/tests/unit/core/bundled_runner/test_runner_wrapper.py\", line 73\n    failure = f\"    sys.stderr.write({json.dumps(fail_code + ' bad bundle\\\\n')})\\n    sys.exit(6)\\n\"\n                                                                                                    ^\nSyntaxError: f-string expression part cannot include a backslash",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "detail": "RUF100 [*] Unused `noqa` directive (unused: `N802`)\n  --> scripts/smoke_runner_fixture_server.py:20:32\n   |\n18 |     token = \"\"\n19 |\n20 |     def do_GET(self) -> None:  # noqa: N802 - stdlib handler name\n   |                                ^^^^^^^^^^^^\n21 |         if not self.path.startswith(\"/api/v1/agent-versions/\") or not self.path.endswith(\"/bundle\"):\n22 |             self.send_response(404)\n   |\nhelp: Remove unused `noqa` directive\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          },
-          {
-            "name": "yaml_parse",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/tests/unit/core/bundled_runner/test_runner_wrapper.py\", line 73\n    failure = f\"    sys.stderr.write({json.dumps(fail_code + ' bad bundle\\\\n')})\\n    sys.exit(6)\\n\"\n                                                                                                    ^\nSyntaxError: f-string expression part cannot include a backslash",
-            "name": "python_syntax"
-          },
-          {
-            "detail": "RUF100 [*] Unused `noqa` directive (unused: `N802`)\n  --> scripts/smoke_runner_fixture_server.py:20:32\n   |\n18 |     token = \"\"\n19 |\n20 |     def do_GET(self) -> None:  # noqa: N802 - stdlib handler name\n   |                                ^^^^^^^^^^^^\n21 |         if not self.path.startswith(\"/api/v1/agent-versions/\") or not self.path.endswith(\"/bundle\"):\n22 |             self.send_response(404)\n   |\nhelp: Remove unused `noqa` directive\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "1c076f0f-b34d-4301-a03c-9c8e310551ea",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
@@ -278,13 +193,7 @@
       ],
       "number": 4651,
       "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
-    }
-  ],
-  "options": {
-    "batch_size": 10,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3522-runner-wrapper",
       "head_sha": "ece1a3353bda0ca13abaa29510edcca0f2adfa17",
@@ -301,8 +210,13 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
+  "options": {
+    "batch_size": 10,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T12:25:20Z",
+  "updated_at": "2026-12-25T12:30:41Z",
   "version": 1
 }
