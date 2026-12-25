@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "13ef227933c3089194db4bce0aa2443054990bde",
   "batch_head_sha": "8f19a0eadcc546d69489c99399f37c3e86de3b3d",
   "batch_id": "1798179329-44aaa6ee",
@@ -23,7 +23,7 @@
     }
   ],
   "created_at": "2026-12-25T06:15:29Z",
-  "dispatched_at": "2026-12-25T06:16:09Z",
+  "dispatched_at": "2026-12-25T06:44:48Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -146,37 +146,6 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
-  "failed_at": "2026-12-25T06:40:35Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159942346417,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159952437938,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159942346417,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159952437938,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51738085381
-  },
   "included": [
     {
       "head_ref": "deliver/far-1491-readiness-core",
@@ -206,8 +175,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51738085381
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -221,25 +192,8 @@
     }
   ],
   "repair_commit": "8f19a0eadcc546d69489c99399f37c3e86de3b3d",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 51738085381
-  },
-  "run_id": 51738085381,
-  "updated_at": "2026-12-25T06:44:45Z",
-  "validation_conclusion": "failure",
+  "run_id": 51741829618,
+  "updated_at": "2026-12-25T06:45:18Z",
   "validation_pr_number": 4763,
   "version": 1
 }
