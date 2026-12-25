@@ -2887,10 +2887,7 @@ def _run_restore(opts: _RestoreOptions) -> None:
             _mark_restore_step(data_dir, "posture_rerun")
 
         _restore_data_dir(opts, manifest)
-        # Launcher adoption may install an archive config.env whose FERNET_KEY
-        # differs from the key the restored credentials were re-encrypted to;
-        # refuse completion loudly rather than boot on the wrong key.
-        _verify_adopted_key_matches_marker(data_dir)
+        _verify_adopted_key_matches_marker(data_dir, marker_id)
         _mark_restore_step(data_dir, "data_dir_adoption")
 
         click.echo("\nRestore complete.")
@@ -3280,21 +3277,21 @@ def _refuse_on_adopted_key_mismatch(data_dir: Path, marker: dict[str, Any]) -> N
     raise click.ClickException(_adopted_key_mismatch_message(data_dir, marker))
 
 
-def _verify_adopted_key_matches_marker(data_dir: Path | None) -> None:
+def _verify_adopted_key_matches_marker(data_dir: Path | None, marker_id: str | None) -> None:
     """Load the restore marker and verify the adopted config.env key against it.
 
-    Without a data dir no launcher artefact is adopted, so there is nothing to
-    compare. A missing marker is left for the following ``_mark_restore_step``
-    to refuse (it fails closed reading the marker).
+    ``marker_id`` is the id ``_begin_restore_protocol`` returned (``None`` when
+    no data dir was given and no marker was written); a marker that is absent
+    or corrupt when one WAS written fails closed.
     """
-    if data_dir is None:
+    if data_dir is None or marker_id is None:
         return
     try:
         marker = restore_protocol.load_restore_marker(data_dir)
     except restore_protocol.RestoreProtocolError as exc:
         raise click.ClickException(str(exc)) from exc
     if marker is None:
-        return
+        raise click.ClickException(f"Cannot verify the adopted launcher FERNET_KEY: the restore marker {restore_protocol.marker_path(data_dir)} is missing.")
     _refuse_on_adopted_key_mismatch(data_dir, marker)
 
 
@@ -3490,8 +3487,6 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
     # steps are always a suffix of POST_COMMIT_STEPS: an incomplete marker
     # therefore always still has it pending (a completed one returned above).
     _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
-    # Adoption may have installed an archive config.env carrying a different
-    # FERNET_KEY than the one the marker records: never complete on a mismatch.
     _refuse_on_adopted_key_mismatch(data_dir, marker)
     _mark_restore_step(data_dir, "data_dir_adoption")
     click.echo(f"Completed the pending restore from {backup_dir}.")

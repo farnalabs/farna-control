@@ -841,11 +841,13 @@ def test_resume_completes_when_the_adopted_config_env_key_matches_the_marker_tar
     assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_FERNET_KEY}\n"
 
 
-def test_verify_adopted_key_tolerates_no_marker_and_surfaces_a_corrupt_marker(tmp_path: Path) -> None:
+def test_verify_adopted_key_skips_without_a_marker_id_and_refuses_a_missing_or_corrupt_marker(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    backup_mod._verify_adopted_key_matches_marker(None)
-    backup_mod._verify_adopted_key_matches_marker(data_dir)
+    backup_mod._verify_adopted_key_matches_marker(None, _MARKER_ID)
+    backup_mod._verify_adopted_key_matches_marker(data_dir, None)
+    with pytest.raises(click.ClickException, match=r"restore marker .* is missing"):
+        backup_mod._verify_adopted_key_matches_marker(data_dir, _MARKER_ID)
     (data_dir / restore_protocol.RESTORE_MARKER_FILENAME).write_text("{not-json", encoding="utf-8")
     with pytest.raises(click.ClickException):
-        backup_mod._verify_adopted_key_matches_marker(data_dir)
+        backup_mod._verify_adopted_key_matches_marker(data_dir, _MARKER_ID)
