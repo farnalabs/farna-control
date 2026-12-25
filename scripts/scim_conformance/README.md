@@ -209,13 +209,15 @@ door:
 It is **not** full RFC 7643/7644 coverage. Explicit non-goals remain
 unsupported and are not claimed as covered:
 
-- in-process/extension protocol capabilities: bulk, sort, ETag/versioning,
-  `changePassword`
-- `/Me` and other non-goal endpoints
+- bulk (`/Bulk`) and sorting (`sortBy` / `sortOrder`)
+- ETag, `meta.version` and conditional request handling
+- `/Me` authenticated-subject alias
 - POST `/.search` (search is supported only through `GET` with `filter`)
-- per-tenant tokens
-- attributes / excludedAttributes projection and other features listed as
-  non-goals in `docs/scim/conformance-matrix.md`
+- `changePassword`
+- per-tenant tokens (one shared boot-configured bearer targets one
+  organisation)
+
+See `docs/scim/conformance-matrix.md` for the full non-goal list.
 
 The hermetic classifier self-test lives at
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py`.

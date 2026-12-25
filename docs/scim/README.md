@@ -212,10 +212,11 @@ fails the gate.
 The gate verifies the **supported SCIM subset** through the published front
 door — discovery, User/Group CRUD, filtering, PATCH, lifecycle and a synthetic
 IdP cycle — not full RFC 7643/7644 coverage. Explicit non-goals remain
-unsupported and are not claimed as covered: bulk, sort, ETag/versioning,
-`changePassword`, `/Me` and other non-goal endpoints, POST `/.search`
-(search is supported only through `GET` with `filter`), per-tenant tokens, and
-`attributes` / `excludedAttributes` response projection. The self-test
+unsupported and are not claimed as covered: bulk (`/Bulk`), sorting
+(`sortBy` / `sortOrder`), ETag / `meta.version` / conditional requests,
+`/Me`, POST `/.search` (search is supported only through `GET` with `filter`),
+`changePassword`, and per-tenant tokens (one shared boot-configured bearer
+targets one organisation). See `conformance-matrix.md` for the full list. The self-test
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that every
 `ERROR`, `DEVIATION` and `CRITICAL` outcome is classified unexpected and makes
 the report not ok.
