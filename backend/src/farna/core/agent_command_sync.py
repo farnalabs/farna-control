@@ -64,6 +64,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.pipeline_engine.git_content import validate_agent_git_content_values
+from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
 
 logger = logging.getLogger(__name__)
@@ -203,5 +204,6 @@ async def sync_agent_row_commands(
             },
         )
         agent.agent_commands = list(incoming)
+        await append_published_version(session, agent, source="authored")
         changed.append(agent.id)
     return changed

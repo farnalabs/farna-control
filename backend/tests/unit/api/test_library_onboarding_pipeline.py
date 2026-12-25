@@ -76,6 +76,11 @@ def _build_client(principal: AuthenticatedPrincipal) -> TestClient:
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _stub_agent_version_append(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("farna.api.routes.library.append_published_version", AsyncMock())
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     yield _build_client(_principal())
@@ -599,6 +604,7 @@ class TestOnboardingPipelineModelBackendSelection:
                 new_callable=AsyncMock,
                 return_value=bound_agent,
             ) as get_agent_mock,
+            patch("farna.api.routes.library.append_published_version", new_callable=AsyncMock) as append_version,
             install_patch as install_call,
             entities_patch,
             readiness_patch,
@@ -614,6 +620,9 @@ class TestOnboardingPipelineModelBackendSelection:
         assert get_backend.await_args.args[1] == backend_id
         get_agent_mock.assert_awaited_once()
         assert bound_agent.model_backend_id == backend_id
+        append_version.assert_awaited_once()
+        assert append_version.await_args.args[1] is bound_agent
+        assert append_version.await_args.kwargs["source"] == "authored"
         assert install_call.await_args.kwargs["primitive_id"] == primitive_id
 
     def test_missing_or_foreign_org_agents_are_skipped_when_binding(self, client: TestClient) -> None:
