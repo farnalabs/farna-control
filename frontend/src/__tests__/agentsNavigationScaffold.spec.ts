@@ -122,7 +122,7 @@ describe('Agents navigation and route scaffolding', () => {
       },
       '/agents/new': {
         name: 'agent-create',
-        parent: '/agents',
+        parent: '/pipelines',
         required_permissions: ['agent.create'],
         product_map: ['feat-agents'],
       },
@@ -136,7 +136,7 @@ describe('Agents navigation and route scaffolding', () => {
       },
       '/agents/:id/edit': {
         name: 'agent-edit',
-        parent: '/agents',
+        parent: '/pipelines',
         required_permissions: ['agent.update'],
         product_map: ['feat-agents'],
       },
@@ -233,15 +233,15 @@ describe('Agents navigation and route scaffolding', () => {
     expect(versionsMeta.meta.parent).toBe('agent-list')
   })
 
-  it('renders the Agents page with Agents and Snippets tabs and the agents tab active', async () => {
+  it('renders the Agent definitions page with Agent definitions and Snippets tabs and the agents tab active', async () => {
     const wrapper = await mountAt('/agents', AgentsListView)
     await flushPromises()
-    expect(wrapper.text()).toContain('Agents')
+    expect(wrapper.text()).toContain('Agent definitions')
     expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
     const agentsTab = wrapper.get('[data-testid="agents-tab-agents"]')
     expect(agentsTab.attributes('aria-current')).toBe('page')
     expect(agentsTab.attributes('aria-selected')).toBe('true')
-    expect(agentsTab.text()).toContain('Agents')
+    expect(agentsTab.text()).toContain('Agent definitions')
     const snippetsTab = wrapper.get('[data-testid="agents-tab-snippets"]')
     expect(snippetsTab.attributes('href')).toBe('/agents/snippets')
     expect(snippetsTab.attributes('aria-selected')).toBe('false')

@@ -37,7 +37,7 @@ test.describe('Real-stack journeys: Agents catalogue', { tag: '@regression' }, (
       let createdAgentId: string | null = null
       try {
         await loginAsAdmin(page, env)
-        await page.goto('/agents')
+        await page.goto('/agents/catalogue')
         await expect(page.getByTestId('agent-catalogue')).toBeVisible({ timeout: 30_000 })
 
         const bundleCard = page.getByTestId('agent-catalogue-bundle-persona-pull-request-reviewer')

@@ -1613,13 +1613,13 @@ export default {
       "this_action_cannot_be_undone": "This action cannot be undone."
     },
     "AgentsPageHeader": {
-      "title": "Agents",
+      "title": "Agent definitions",
       "subtitle": "Define reusable agents and the guidance snippets they compose.",
-      "tab_agents": "Agents",
+      "tab_agents": "Agent definitions",
       "tab_snippets": "Snippets"
     },
     "AgentsListView": {
-      "placeholder_title": "Agents",
+      "placeholder_title": "Agent definitions",
       "placeholder_description": "Agent management is not yet available on this page.",
       "search": "Search agents",
       "search_placeholder": "Search by name or description",
@@ -1790,7 +1790,6 @@ export default {
       "executable_help": "Uncheck to keep the agent as a template that cannot run on its own.",
       "create_agent": "Create agent",
       "save_changes": "Save changes",
-      "back_to_agents": "Back to agents",
       "back_to_pipelines": "Back to pipelines",
       "validation_failed": "Some fields need attention before this can be saved.",
       "catalogue_provenance_label": "Source provenance",
@@ -6295,6 +6294,7 @@ export default {
       "item_my_pipelines": "Pipelines",
       "item_library": "Library",
       "item_agents": "Agents",
+      "item_agents_catalogue": "Agent catalogue",
       "item_system_maps": "System Maps",
       "item_determination": "Determination",
       "item_copy_pipeline": "Copy Pipeline",
