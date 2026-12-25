@@ -816,13 +816,11 @@ describe('AdminSystemOrgsView members panel', () => {
 
     const wrapper = await openMembersPanel()
 
-    // A globally inactive account whose membership is still live is not locked out.
     const liveSelect = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-off"]')
     expect((liveSelect.element as HTMLSelectElement).disabled).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-off"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-off"]').exists()).toBe(false)
 
-    // A tombstoned membership cannot change role or be removed until restored.
     const tombSelect = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-tomb"]')
     expect((tombSelect.element as HTMLSelectElement).disabled).toBe(true)
     expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-tomb"]').exists()).toBe(false)
@@ -1395,7 +1393,6 @@ describe('AdminSystemOrgsView members panel', () => {
     const status = wrapper.find('[data-testid="admin-system-orgs-members-action-status"]')
     expect(status.text()).toContain('Membership restored')
     expect(status.text()).toContain('still inactive')
-    // The membership is live again, so the row offers removal, not restore.
     expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-3"]').exists()).toBe(true)
   })

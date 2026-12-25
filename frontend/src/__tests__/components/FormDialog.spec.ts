@@ -158,7 +158,7 @@ describe('FormDialog loading close-guard', () => {
     cleanup(wrapper)
   })
 
-  it('cannot be dismissed by the mask or the close control while loading, and can afterwards', async () => {
+  it('cannot be dismissed through the mask while loading and can afterwards', async () => {
     const loadingWrapper = mountReal({ loading: true })
     await flushPromises()
 

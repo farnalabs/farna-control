@@ -871,9 +871,6 @@ async def admin_delete_org_member(
                 now=datetime.now(UTC),
                 revocation_reason=REVOCATION_REASON_OPERATOR,
             )
-            # Parity with the admin user-deactivation path (_deactivate_target_membership):
-            # drop the removed member's team memberships so they do not linger in
-            # team rosters or counts.
             team_memberships = await list_team_memberships_for_account(session, account_id)
             for team_membership in team_memberships:
                 await remove_team_member(session, team_membership.id)

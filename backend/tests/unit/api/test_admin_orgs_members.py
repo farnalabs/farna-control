@@ -752,9 +752,6 @@ async def test_list_members_returns_account_fields_and_liveness(sqlite_session: 
     assert by_email["active@example.com"]["deactivated_at"] is None
     assert by_email["departed@example.com"]["is_active"] is False
     assert by_email["departed@example.com"]["deactivated_at"].startswith("2026-02-01T00:00:00")
-    # A globally inactive account with a live membership is revoked (is_active
-    # False) but its membership is NOT tombstoned: the admin routes gate role
-    # changes and removal on the tombstone, so the fact must be distinguishable.
     assert by_email["disabled@example.com"]["is_active"] is False
     assert by_email["disabled@example.com"]["deactivated_at"] is None
 
