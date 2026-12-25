@@ -39,7 +39,12 @@ from farna.core.agent_composition import (
 )
 from farna.core.agent_resolution import AgentResolution, preview_agent_version, resolve_agent_version
 from farna.core.audit_logger import append_audit_event
-from farna.core.model_class_registry import ModelClassResolutionError, _model_for_class, _read_registry
+from farna.core.model_class_registry import (
+    ModelClassResolutionError,
+    _read_registry,
+    _resolve_model_class_for_node,
+    gateway_declaration_from_registry,
+)
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.core.secret_use import (
     SURFACE_AGENT_VERSION_SECRET_REF,
@@ -1243,6 +1248,18 @@ def _effective_model_class(version: AgentVersion, ancestors: Mapping[str, AgentV
             return item.model_class
         cursor = item.parent_version_id
     raise _validation("agent_model_class_missing: harness agent version must resolve a model class")
+
+
+def _model_for_class(registry: dict[str, Any], class_name: str, node_id: Any) -> str:
+    gateway = gateway_declaration_from_registry(registry)
+    resolution = _resolve_model_class_for_node(
+        gateway,
+        registry,
+        class_name,
+        node_id,
+        endpoint=gateway.identifier,
+    )
+    return resolution.served_identity
 
 
 def _resolve_model_id(model_class: str, *, version_id: uuid.UUID) -> str:
