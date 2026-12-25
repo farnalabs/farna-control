@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "a5306fb287790f13143250c2660bdfbeb9cfb069",
+  "batch_head_sha": "92563e1413f073b5bd1bc368ca8f5c1c16d4435f",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -581,9 +581,18 @@
       "group_total": 7,
       "partial": false,
       "sha": "a5306fb287790f13143250c2660bdfbeb9cfb069"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: backend unit (shard 5/6)",
+      "group_total": 7,
+      "partial": false,
+      "sha": "92563e1413f073b5bd1bc368ca8f5c1c16d4435f"
     }
   ],
-  "repair_commit": "a5306fb287790f13143250c2660bdfbeb9cfb069",
+  "repair_commit": "92563e1413f073b5bd1bc368ca8f5c1c16d4435f",
   "repair_progress": {
     "groups": [
       {
@@ -647,64 +656,13 @@
       "job:Validation: backend unit (shard 1/6)",
       "job:Validation: backend unit (shard 2/6)",
       "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 4/6)"
+      "job:Validation: backend unit (shard 4/6)",
+      "job:Validation: backend unit (shard 5/6)"
     ],
     "run_id": 51803683279
   },
-  "repair_retries": {
-    "51803683279::job:Validation: backend unit (shard 5/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "Coo2GzBiW9mmZd\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798212632111,\"sessionID\":\"ses_d522d7302ffeCoo2GzBiW9mmZd\",\"part\":{\"id\":\"prt_2add33afd001Sln22kNpHCiAim\",\"messageID\":\"msg_2add32f3a001xLRsSxW9LGdlZ8\",\"sessionID\":\"ses_d522d7302ffeCoo2GzBiW9mmZd\",\"type\":\"text\",\"text\":\"Fixed the shard 5/6 failure: `test_agent_catalogue_roundtrip.py`'s minimal SQLite fixture omitted `composite_templates`, which `enforce_agent_row_secret_use` now queries on agent PATCH (FAR-3523). Added the table to the fixture's table set and imported the model.\\n\\nQuick gates: `python3 -m py_compile` passed, `git diff --check` passed. Targeted test run skipped (no backend virtualenv/dependencies installed in sandbox). No forbidden paths touched; changes left uncommitted.\",\"time\":{\"start\":1798212631293,\"end\":1798212632050}}}\n{\"type\":\"step_finish\",\"timestamp\":1798212632111,\"sessionID\":\"ses_d522d7302ffeCoo2GzBiW9mmZd\",\"part\":{\"id\":\"prt_2add33df70016GaPfyq51XfR0p\",\"reason\":\"stop\",\"messageID\":\"msg_2add32f3a001xLRsSxW9LGdlZ8\",\"sessionID\":\"ses_d522d7302ffeCoo2GzBiW9mmZd\",\"type\":\"step-finish\",\"tokens\":{\"total\":47328,\"input\":222,\"output\":124,\"reasoning\":134,\"cache\":{\"write\":0,\"read\":46848}},\"cost\":0.000328644}}\n",
-        "quick_gate_failure": "- ruff_check: F401 [*] `farna.db.models.composite_template.CompositeTemplate` imported but unused\n  --> backend/tests/unit/api/test_agent_catalogue_roundtrip.py:32:48\n   |\n30 | from farna.db.models.audit_event import AuditEvent\n31 | from farna.db.models.base import Base\n32 | from farna.db.models.composite_template import CompositeTemplate\n   |                                                ^^^^^^^^^^^^^^^^^\n33 | from farna.db.models.org_membership import OrgMembership\n34 | from farna.db.models.pipeline import Pipeline\n   |\nhelp: Remove unused import: `farna.db.models.composite_template.CompositeTemplate`\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 5/6)",
-      "last_failure_at": "2026-12-25T15:30:32Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/tests/unit/api/test_agent_catalogue_roundtrip.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "detail": "F401 [*] `farna.db.models.composite_template.CompositeTemplate` imported but unused\n  --> backend/tests/unit/api/test_agent_catalogue_roundtrip.py:32:48\n   |\n30 | from farna.db.models.audit_event import AuditEvent\n31 | from farna.db.models.base import Base\n32 | from farna.db.models.composite_template import CompositeTemplate\n   |                                                ^^^^^^^^^^^^^^^^^\n33 | from farna.db.models.org_membership import OrgMembership\n34 | from farna.db.models.pipeline import Pipeline\n   |\nhelp: Remove unused import: `farna.db.models.composite_template.CompositeTemplate`\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "F401 [*] `farna.db.models.composite_template.CompositeTemplate` imported but unused\n  --> backend/tests/unit/api/test_agent_catalogue_roundtrip.py:32:48\n   |\n30 | from farna.db.models.audit_event import AuditEvent\n31 | from farna.db.models.base import Base\n32 | from farna.db.models.composite_template import CompositeTemplate\n   |                                                ^^^^^^^^^^^^^^^^^\n33 | from farna.db.models.org_membership import OrgMembership\n34 | from farna.db.models.pipeline import Pipeline\n   |\nhelp: Remove unused import: `farna.db.models.composite_template.CompositeTemplate`\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 51803683279,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 51803683279,
-  "updated_at": "2026-12-25T15:30:34Z",
+  "updated_at": "2026-12-25T15:35:08Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
