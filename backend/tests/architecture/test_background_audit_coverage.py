@@ -273,6 +273,11 @@ INVENTORY: dict[str, PathRecord] = {
         _TERMINAL_ADVANCE,
     ),
     "maybe_alarm_approve_sweep": _audited(("src/farna/core/hitl_manager/sweep_alarm.py", "append_audit_event")),
+    # FAR-3521: compensating sweep revokes terminal-run/expired bundle grants
+    # from state recorded elsewhere (run status/expiry), idempotently gated by
+    # ``revoked_at IS NULL``. Grant mint/fetch/refusal are audited at their own
+    # seams and run teardown records terminal state.
+    "revoke_agent_bundle_grant_sweep": _exempt("derived_state"),
     # FAR-1593: materialises the org's applied guardrail config onto a newly
     # created/cloned pipeline, inside the creating request's transaction
     # (``db.crud.pipeline.create_pipeline`` / ``_clone_pipeline_config``). It is
