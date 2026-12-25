@@ -104,6 +104,67 @@
       "title": "feat(FAR-3520): harness, model and runner capability validation"
     }
   ],
+  "failed_at": "2026-12-25T15:58:28Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160167427418,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160167427435,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160167427491,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160167427538,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160175028936,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 4,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160167427418,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160167427435,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160167427491,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160167427538,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160175028936,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51808312169
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -214,7 +275,7 @@
     "batch_size": 10,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51786495483,
     51795110091,
@@ -522,7 +583,8 @@
   ],
   "repair_commit": "3aba2dcee2cba4bca15519a7617b85d59984b4fc",
   "run_id": 51808312169,
-  "updated_at": "2026-12-25T15:38:10Z",
+  "updated_at": "2026-12-25T15:58:28Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
 }
