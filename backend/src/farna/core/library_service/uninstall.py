@@ -174,6 +174,15 @@ async def _retire_check(session: AsyncSession, entity_id: uuid.UUID) -> None:
         entity.deleted_at = func.now()
 
 
+async def _delete_agent_entity(session: AsyncSession, entity_id: uuid.UUID) -> None:
+    entity = await session.scalar(select(Agent).where(Agent.id == entity_id))
+    if entity is None:
+        return
+    if isinstance(getattr(entity, "id", None), uuid.UUID) and isinstance(getattr(entity, "organisation_id", None), uuid.UUID):
+        await purge_agent_versions(session, org_id=entity.organisation_id, agent_ids=[entity.id])
+    await session.delete(entity)
+
+
 async def _delete_entity(
     session: AsyncSession,
     entity_type: str,
@@ -194,11 +203,7 @@ async def _delete_entity(
         if entity is not None:
             await session.delete(entity)
     elif entity_type == "agent":
-        entity = await session.scalar(select(Agent).where(Agent.id == entity_id))
-        if entity is not None:
-            if isinstance(getattr(entity, "id", None), uuid.UUID) and isinstance(getattr(entity, "organisation_id", None), uuid.UUID):
-                await purge_agent_versions(session, org_id=entity.organisation_id, agent_ids=[entity.id])
-            await session.delete(entity)
+        await _delete_agent_entity(session, entity_id)
     elif entity_type == "pipeline":
         entity = await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id)))
         if entity is not None:

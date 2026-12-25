@@ -238,99 +238,128 @@ def _build_inline_artifacts(
     }
 
 
+def _taken_slugs_by_org(rows: Sequence[Any]) -> dict[str, set[str]]:
+    taken_by_org: dict[str, set[str]] = {}
+    for row in rows:
+        record = row._mapping
+        org_key = str(record["organisation_id"])
+        taken = taken_by_org.setdefault(org_key, set())
+        if record["slug"] is not None:
+            taken.add(str(record["slug"]))
+    return taken_by_org
+
+
+def _assign_slug_if_missing(connection: Any, record: Any, taken: set[str]) -> int:
+    if record["slug"] is not None:
+        return 0
+    org_key = str(record["organisation_id"])
+    slug = _collision_safe_slug(_slugify_agent_name(str(record["name"])), taken)
+    taken.add(slug)
+    connection.execute(_UPDATE_SLUG_SQL, {"slug": slug, "id": str(record["id"]), "organisation_id": org_key})
+    return 1
+
+
+def _insert_backfilled_version(connection: Any, record: Any, org_key: str, agent_key: str) -> None:
+    org_id = record["organisation_id"]
+    agent_id = record["id"]
+    version_id = uuid.uuid4()
+    commands = _agent_commands(record["agent_commands"])
+    capabilities = _capabilities(record["required_environment_capabilities"])
+    input_schema_id, input_schema_version = _schema_pair(record["input_schema_id"], record["input_schema_version"])
+    output_schema_id, output_schema_version = _schema_pair(record["output_schema_id"], record["output_schema_version"])
+    artifacts = _build_inline_artifacts(
+        agent_id=agent_id,
+        version_id=version_id,
+        organisation_id=org_id,
+        version_no=1,
+        source="migration",
+        prompt_template=record["prompt_template"],
+        model_backend_id=record["model_backend_id"],
+        agent_commands=commands,
+        token_budget=record["token_budget"],
+        parameter_schema_id=record["parameter_schema_id"],
+        input_schema_id=input_schema_id,
+        input_schema_version=input_schema_version,
+        output_schema_id=output_schema_id,
+        output_schema_version=output_schema_version,
+        schema_profile=record["schema_profile"],
+        required_environment_capabilities=capabilities,
+    )
+    connection.execute(
+        _INSERT_VERSION_SQL,
+        {
+            "id": str(version_id),
+            "organisation_id": org_key,
+            "agent_id": agent_key,
+            "kind": _INLINE_KIND,
+            "model_backend_id": _uuid_str(record["model_backend_id"]),
+            "prompt_template": record["prompt_template"],
+            "agent_commands": json.dumps(commands) if commands is not None else None,
+            "token_budget": record["token_budget"],
+            "parameter_schema_id": _uuid_str(record["parameter_schema_id"]),
+            "input_schema_id": _uuid_str(input_schema_id),
+            "input_schema_version": input_schema_version,
+            "output_schema_id": _uuid_str(output_schema_id),
+            "output_schema_version": output_schema_version,
+            "schema_profile": record["schema_profile"],
+            "required_environment_capabilities": json.dumps(capabilities),
+            "resolved_json": artifacts["resolved_text"],
+            "resolved_digest": artifacts["resolved_digest"],
+            "bundle_text": artifacts["bundle_text"],
+            "bundle_digest": artifacts["bundle_digest"],
+            "source": "migration",
+            "created_by": _uuid_str(record["account_id"]),
+            "published_by": _uuid_str(record["account_id"]),
+        },
+    )
+    connection.execute(_UPDATE_CURRENT_VERSION_SQL, {"version_id": str(version_id), "id": agent_key, "organisation_id": org_key})
+
+
+def _backfill_agent_row(
+    connection: Any,
+    record: Any,
+    v1_versions: dict[tuple[str, str], tuple[Any, str]],
+    taken: set[str],
+) -> tuple[int, int, int]:
+    org_key = str(record["organisation_id"])
+    agent_key = str(record["id"])
+    kind = record["kind"]
+    if kind not in (None, _INLINE_KIND):
+        raise RuntimeError(f"agent {agent_key} has kind {kind!r}; only inline_llm agents can be backfilled")
+    slugs_assigned = _assign_slug_if_missing(connection, record, taken)
+    if record["current_version_id"] is not None:
+        return 0, 0, slugs_assigned
+    existing = v1_versions.get((org_key, agent_key))
+    if existing is not None:
+        if existing[1] != "published":
+            raise RuntimeError(f"agent {agent_key} already has a non-published v1 version {existing[0]}")
+        connection.execute(_UPDATE_CURRENT_VERSION_SQL, {"version_id": str(existing[0]), "id": agent_key, "organisation_id": org_key})
+        return 0, 1, slugs_assigned
+    _insert_backfilled_version(connection, record, org_key, agent_key)
+    return 1, 0, slugs_assigned
+
+
 def backfill_agent_rows(connection: Any, rows: Sequence[Any]) -> tuple[int, int, int]:
     """Apply the idempotent backfill to the fetched agent rows; returns created/linked/slug counts."""
     if not rows:
         return 0, 0, 0
     v1_rows = connection.execute(_SELECT_V1_SQL).all()  # migration-gate: data-only
     v1_versions: dict[tuple[str, str], tuple[Any, str]] = {(str(row[0]), str(row[1])): (row[2], str(row[3])) for row in v1_rows}
-    taken_by_org: dict[str, set[str]] = {}
-    for row in rows:
-        record = row._mapping
-        org_key = str(record["organisation_id"])
-        taken_by_org.setdefault(org_key, set())
-        if record["slug"] is not None:
-            taken_by_org[org_key].add(str(record["slug"]))
-
+    taken_by_org = _taken_slugs_by_org(rows)
     versions_created = 0
     versions_linked = 0
     slugs_assigned = 0
     for row in rows:
         record = row._mapping
-        org_id = record["organisation_id"]
-        org_key = str(org_id)
-        agent_id = record["id"]
-        agent_key = str(agent_id)
-        kind = record["kind"]
-        if kind not in (None, _INLINE_KIND):
-            raise RuntimeError(f"agent {agent_key} has kind {kind!r}; only inline_llm agents can be backfilled")
-        taken = taken_by_org[org_key]
-        if record["slug"] is None:
-            slug = _collision_safe_slug(_slugify_agent_name(str(record["name"])), taken)
-            taken.add(slug)
-            connection.execute(_UPDATE_SLUG_SQL, {"slug": slug, "id": agent_key, "organisation_id": org_key})
-            slugs_assigned += 1
-        if record["current_version_id"] is not None:
-            continue
-        existing = v1_versions.get((org_key, agent_key))
-        if existing is not None:
-            if existing[1] != "published":
-                raise RuntimeError(f"agent {agent_key} already has a non-published v1 version {existing[0]}")
-            connection.execute(_UPDATE_CURRENT_VERSION_SQL, {"version_id": str(existing[0]), "id": agent_key, "organisation_id": org_key})
-            versions_linked += 1
-            continue
-        version_id = uuid.uuid4()
-        commands = _agent_commands(record["agent_commands"])
-        capabilities = _capabilities(record["required_environment_capabilities"])
-        input_schema_id, input_schema_version = _schema_pair(record["input_schema_id"], record["input_schema_version"])
-        output_schema_id, output_schema_version = _schema_pair(record["output_schema_id"], record["output_schema_version"])
-        artifacts = _build_inline_artifacts(
-            agent_id=agent_id,
-            version_id=version_id,
-            organisation_id=org_id,
-            version_no=1,
-            source="migration",
-            prompt_template=record["prompt_template"],
-            model_backend_id=record["model_backend_id"],
-            agent_commands=commands,
-            token_budget=record["token_budget"],
-            parameter_schema_id=record["parameter_schema_id"],
-            input_schema_id=input_schema_id,
-            input_schema_version=input_schema_version,
-            output_schema_id=output_schema_id,
-            output_schema_version=output_schema_version,
-            schema_profile=record["schema_profile"],
-            required_environment_capabilities=capabilities,
+        created, linked, slugged = _backfill_agent_row(
+            connection,
+            record,
+            v1_versions,
+            taken_by_org[str(record["organisation_id"])],
         )
-        connection.execute(
-            _INSERT_VERSION_SQL,
-            {
-                "id": str(version_id),
-                "organisation_id": org_key,
-                "agent_id": agent_key,
-                "kind": _INLINE_KIND,
-                "model_backend_id": _uuid_str(record["model_backend_id"]),
-                "prompt_template": record["prompt_template"],
-                "agent_commands": json.dumps(commands) if commands is not None else None,
-                "token_budget": record["token_budget"],
-                "parameter_schema_id": _uuid_str(record["parameter_schema_id"]),
-                "input_schema_id": _uuid_str(input_schema_id),
-                "input_schema_version": input_schema_version,
-                "output_schema_id": _uuid_str(output_schema_id),
-                "output_schema_version": output_schema_version,
-                "schema_profile": record["schema_profile"],
-                "required_environment_capabilities": json.dumps(capabilities),
-                "resolved_json": artifacts["resolved_text"],
-                "resolved_digest": artifacts["resolved_digest"],
-                "bundle_text": artifacts["bundle_text"],
-                "bundle_digest": artifacts["bundle_digest"],
-                "source": "migration",
-                "created_by": _uuid_str(record["account_id"]),
-                "published_by": _uuid_str(record["account_id"]),
-            },
-        )
-        connection.execute(_UPDATE_CURRENT_VERSION_SQL, {"version_id": str(version_id), "id": agent_key, "organisation_id": org_key})
-        versions_created += 1
+        versions_created += created
+        versions_linked += linked
+        slugs_assigned += slugged
     return versions_created, versions_linked, slugs_assigned
 
 
