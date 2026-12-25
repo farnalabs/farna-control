@@ -57,6 +57,7 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
+from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
@@ -281,21 +282,6 @@ class AgentListResponse(BaseModel):
     page_size: int
 
 
-_AGENT_VERSION_READ_FIELDS: tuple[str, ...] = (
-    "prompt_template",
-    "model_backend_id",
-    "agent_commands",
-    "token_budget",
-    "parameter_schema_id",
-    "input_schema_id",
-    "input_schema_version",
-    "output_schema_id",
-    "output_schema_version",
-    "schema_profile",
-    "required_environment_capabilities",
-)
-
-
 async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uuid.UUID) -> AgentResponse:
     """Build the response, reading the frozen current version when farna_agents is on."""
     response = AgentResponse.model_validate(agent)
@@ -313,7 +299,7 @@ async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uu
         return response
     if version.prompt_template is None:
         return response
-    return response.model_copy(update={field: getattr(version, field) for field in _AGENT_VERSION_READ_FIELDS})
+    return response.model_copy(update={field: getattr(version, field) for field in FROZEN_CONTENT_FIELDS})
 
 
 class PromptOptimizeRequest(BaseModel):

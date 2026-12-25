@@ -1,4 +1,4 @@
-"""Unit checks for migration 0401 (purge-aware agent-version triggers)."""
+"""Unit checks for migration 0402 (purge-aware agent-version triggers)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from types import ModuleType
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0401_agent_version_purge_triggers.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0402_agent_version_purge_triggers.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0401_purge_triggers", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0402_purge_triggers", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -23,9 +23,9 @@ def _load_migration() -> ModuleType:
 
 def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
-    assert module.revision == "0401_agent_version_purge_triggers"
-    assert module.down_revision == "0400_farna_agent_backfill"
-    assert assert_single_linear_head(script_directory()) == "0401_agent_version_purge_triggers"
+    assert module.revision == "0402_agent_version_purge_triggers"
+    assert module.down_revision == "0401_farna_agent_backfill"
+    assert assert_single_linear_head(script_directory()) == "0402_agent_version_purge_triggers"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

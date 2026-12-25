@@ -3,7 +3,7 @@
 The canonicalisation in this module is the frozen backfill/resolver seam for
 ``inline_llm`` agents: every frozen field an inline snapshot overlays is copied
 into a published ``agent_versions`` row and digested canonically. The data
-migration ``0400_farna_agent_backfill`` carries a self-contained copy of the
+migration ``0401_farna_agent_backfill`` carries a self-contained copy of the
 same canonicalisation (migrations never import application modules); a test
 pins the two implementations to identical output.
 """

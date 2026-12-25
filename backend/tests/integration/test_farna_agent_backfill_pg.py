@@ -30,7 +30,7 @@ from farna.db.models.agent_version import AgentVersion
 pytestmark = pytest.mark.integration
 
 BACKEND_ROOT = Path(__file__).parents[2]
-_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0400_farna_agent_backfill.py"
+_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0401_farna_agent_backfill.py"
 _BASE_TIME = datetime(2026, 12, 1, 9, 0, 0, tzinfo=UTC)
 
 
@@ -246,7 +246,7 @@ async def seeded_backfill_db(migrated_db_url: str) -> Any:
     await _create_database(migrated_db_url, database)
     isolated_url = _with_database(migrated_db_url, database)
     try:
-        await asyncio.to_thread(_upgrade_database, isolated_url, "0399_farna_agent_schema")
+        await asyncio.to_thread(_upgrade_database, isolated_url, "0400_workspace_rules")
         seeded = await _seed_legacy_rows(isolated_url)
         await asyncio.to_thread(_upgrade_database, isolated_url, "heads")
         seeded.url = isolated_url

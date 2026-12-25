@@ -33,8 +33,8 @@ Downgrade leaves the backfilled versions and slugs in place: the rows are
 additive, published versions are immutable, and the legacy columns remain the
 source of truth for the previous release. Re-upgrading is a no-op.
 
-Revision ID: 0400_farna_agent_backfill
-Revises: 0399_farna_agent_schema
+Revision ID: 0401_farna_agent_backfill
+Revises: 0400_workspace_rules
 Create Date: 2026-12-21
 """
 
@@ -50,8 +50,8 @@ from typing import Any
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0400_farna_agent_backfill"
-down_revision: str | None = "0399_farna_agent_schema"
+revision: str = "0401_farna_agent_backfill"
+down_revision: str | None = "0400_workspace_rules"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

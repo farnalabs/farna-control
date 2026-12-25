@@ -1,4 +1,4 @@
-"""Unit checks for migration 0400 (FAR-3516 agent backfill) and its frozen canonicalisation."""
+"""Unit checks for migration 0401 (FAR-3516 agent backfill) and its frozen canonicalisation."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from farna.db.crud import agent_version as runtime_agent_version
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0400_farna_agent_backfill.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0401_farna_agent_backfill.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0400_farna_agent_backfill", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0401_farna_agent_backfill", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -28,11 +28,11 @@ def _load_migration() -> ModuleType:
 
 def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
-    assert module.revision == "0400_farna_agent_backfill"
-    assert module.down_revision == "0399_farna_agent_schema"
+    assert module.revision == "0401_farna_agent_backfill"
+    assert module.down_revision == "0400_workspace_rules"
     head = assert_single_linear_head(script_directory())
     assert isinstance(head, str)
-    assert head == "0401_agent_version_purge_triggers"
+    assert head == "0402_agent_version_purge_triggers"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:
