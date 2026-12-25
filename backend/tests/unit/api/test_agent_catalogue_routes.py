@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, Generator
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,10 +10,18 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+import farna.catalogue_bundle_content as catalogue_bundle_content
+import farna.catalogue_bundle_requirements as catalogue_requirements
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.agent_catalogue import (
+    AgentCatalogueBundle,
+    AgentCatalogueBundleContent,
+    bundle_digest,
+    get_agent_catalogue_bundle,
+)
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.pipeline_engine.git_content import GitContentRefError
 from farna.settings import Settings, get_settings
@@ -209,6 +218,177 @@ def test_add_to_pipeline_saved_none_returns_404(client: tuple[TestClient, AsyncM
     assert response.json()["detail"] == "Pipeline not found"
 
 
+def test_copy_unknown_bundle_version_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", params={"version": "9.9.9"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle version not found"
+
+
+def test_add_unknown_bundle_version_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post(
+        f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer",
+        params={"version": "9.9.9"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle version not found"
+
+
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", "post"),
+        (f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer", "post"),
+    ],
+)
+def test_catalogue_selection_refuses_an_incompatible_stack_tuple(
+    client: tuple[TestClient, AsyncMock],
+    path: str,
+    method: str,
+) -> None:
+    http, _session = client
+    with patch(f"{_PREFIX}current_run_stack_tuple", return_value="typescript-pnpm-vitest"):
+        response = getattr(http, method)(path)
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert "catalogue_bundle.stack_tuple_mismatch" in detail
+    assert "python-uv-pytest" in detail
+    assert "typescript-pnpm-vitest" in detail
+
+
+def _register_historical_version(monkeypatch: pytest.MonkeyPatch, identifier: str) -> tuple[str, str]:
+    """Make version 1.1.0 current (typescript-only) and deprecate compatible 1.0.0."""
+    old_bundle = get_agent_catalogue_bundle(identifier, "1.0.0")
+    old_requirements = catalogue_requirements.get_catalogue_bundle_requirements(identifier, "1.0.0")
+    assert old_bundle is not None
+    assert old_requirements is not None
+    new_content = AgentCatalogueBundleContent(
+        identifier=old_bundle.identifier,
+        name=old_bundle.name,
+        kind=old_bundle.kind,
+        description="Current bundle content.",
+        prompt_template=old_bundle.prompt_template,
+        agent_commands=old_bundle.agent_commands,
+        required_environment_capabilities=old_bundle.required_environment_capabilities,
+        connector_type_refs=old_bundle.connector_type_refs,
+    )
+    provisional = AgentCatalogueBundle(
+        identifier=new_content.identifier,
+        name=new_content.name,
+        kind=new_content.kind,
+        version="1.1.0",
+        description=new_content.description,
+        prompt_template=new_content.prompt_template,
+        agent_commands=new_content.agent_commands,
+        required_environment_capabilities=new_content.required_environment_capabilities,
+        connector_type_refs=new_content.connector_type_refs,
+    )
+    new_requirements = catalogue_requirements.CatalogueBundleRequirements(
+        identifier=identifier,
+        version="1.1.0",
+        compatible_stack_tuples=("typescript-pnpm-vitest",),
+        required_capabilities=old_requirements.required_capabilities,
+        content_digest=bundle_digest(provisional),
+    )
+    deprecated_old = replace(
+        old_requirements,
+        deprecated=True,
+        deprecation_notice="Version 1.0.0 is deprecated. Use version 1.1.0.",
+        replaced_by_version="1.1.0",
+    )
+    updated_requirements = dict(catalogue_requirements.CATALOGUE_BUNDLE_REQUIREMENTS)
+    updated_requirements[(identifier, "1.0.0")] = deprecated_old
+    updated_requirements[(identifier, "1.1.0")] = new_requirements
+    updated_versions = dict(catalogue_requirements.CATALOGUE_BUNDLE_CURRENT_VERSIONS)
+    updated_versions[identifier] = "1.1.0"
+    updated_content = dict(catalogue_bundle_content.CATALOGUE_BUNDLE_CONTENT_VERSIONS)
+    updated_content[(identifier, "1.1.0")] = new_content
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_REQUIREMENTS", updated_requirements)
+    monkeypatch.setattr(catalogue_requirements, "CATALOGUE_BUNDLE_CURRENT_VERSIONS", updated_versions)
+    monkeypatch.setattr(catalogue_bundle_content, "CATALOGUE_BUNDLE_CONTENT_VERSIONS", updated_content)
+    return bundle_digest(old_bundle), old_bundle.description
+
+
+def _created_row_for_bundle(bundle: AgentCatalogueBundle) -> SimpleNamespace:
+    row = _agent_row()
+    row.catalogue_source = {
+        "identifier": bundle.identifier,
+        "version": bundle.version,
+        "digest": bundle_digest(bundle),
+        "provenance_class": "observed",
+    }
+    return row
+
+
+def test_copy_selects_and_pins_the_requested_version(
+    client: tuple[TestClient, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http, session = client
+    identifier = "persona-specification-implementer"
+    old_digest, old_description = _register_historical_version(monkeypatch, identifier)
+
+    with patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock):
+        current_response = http.post(f"/api/v1/agents/catalogue/{identifier}/copy")
+    assert current_response.status_code == 409, current_response.text
+    assert "typescript-pnpm-vitest" in current_response.json()["detail"]
+
+    def create_for_bundle(session: object, *, org_id: uuid.UUID, account_id: uuid.UUID, bundle: AgentCatalogueBundle) -> SimpleNamespace:
+        del session, org_id, account_id
+        return _created_row_for_bundle(bundle)
+
+    with (
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, side_effect=create_for_bundle) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+    ):
+        response = http.post(f"/api/v1/agents/catalogue/{identifier}/copy", params={"version": "1.0.0"})
+    assert response.status_code == 201, response.text
+    selected = create.await_args.kwargs["bundle"]
+    assert selected.version == "1.0.0"
+    assert selected.deprecated is True
+    assert selected.description == old_description
+    body = response.json()
+    assert body["catalogue_source"]["version"] == "1.0.0"
+    assert body["catalogue_source"]["digest"] == old_digest
+    assert body["catalogue_source"]["identifier"] == identifier
+    assert session.begin.called
+
+
+def test_add_selects_the_requested_version(
+    client: tuple[TestClient, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http, _session = client
+    identifier = "persona-specification-implementer"
+    old_digest, old_description = _register_historical_version(monkeypatch, identifier)
+
+    def create_for_bundle(session: object, *, org_id: uuid.UUID, account_id: uuid.UUID, bundle: AgentCatalogueBundle) -> SimpleNamespace:
+        del session, org_id, account_id
+        return _created_row_for_bundle(bundle)
+
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_reapply_team_gate_inside_mutation_txn", new_callable=AsyncMock, return_value=_locked_pipeline()),
+        patch(f"{_PREFIX}_load_locked_pipeline_graph", new_callable=AsyncMock, return_value=([], [])),
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, side_effect=create_for_bundle) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_save_locked_graph", new_callable=AsyncMock, return_value=([], [], [])),
+    ):
+        response = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/{identifier}",
+            params={"version": "1.0.0"},
+        )
+    assert response.status_code == 201, response.text
+    selected = create.await_args.kwargs["bundle"]
+    assert selected.version == "1.0.0"
+    assert selected.deprecated is True
+    assert selected.description == old_description
+    body = response.json()
+    assert body["agent"]["catalogue_source"]["version"] == "1.0.0"
+    assert body["agent"]["catalogue_source"]["digest"] == old_digest
+
+
 @pytest.mark.parametrize(
     ("path", "method"),
     [
@@ -231,3 +411,19 @@ def test_catalogue_mutations_require_operator_role(
     response = getattr(http, method)(path)
     assert response.status_code == 403, response.text
     assert "requires 'operator' role" in response.json()["detail"]
+
+
+def test_copy_with_blank_selection_params_uses_defaults(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()) as create,
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+    ):
+        response = http.post(
+            "/api/v1/agents/catalogue/persona-specification-implementer/copy",
+            params={"version": " "},
+        )
+    assert response.status_code == 201, response.text
+    bundle = create.await_args.kwargs["bundle"]
+    assert bundle.identifier == "persona-specification-implementer"
+    assert bundle.version == "1.0.0"

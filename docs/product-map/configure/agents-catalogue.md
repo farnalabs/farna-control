@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/core/agent_catalogue.py
   - backend/src/farna/catalogue_bundle_requirements.py
+  - backend/src/farna/catalogue_bundle_content.py
   - backend/src/farna/api/routes/agent_catalogue.py
   - backend/src/farna/api/routes/agents.py
   - backend/src/farna/api/main.py
@@ -19,6 +20,7 @@ code:
   - frontend/src/manifest.yaml
 unit-tests:
   - backend/tests/unit/core/test_agent_catalogue.py
+  - backend/tests/unit/core/test_catalogue_bundle_lifecycle.py
   - backend/tests/unit/api/test_agent_catalogue_roundtrip.py
   - backend/tests/unit/api/test_agent_catalogue_routes.py
   - backend/tests/architecture/test_agents_catalogue_copy.py
@@ -53,14 +55,21 @@ and `Agent` editor; the copy keeps the immutable "based on" source provenance
 Adding a bundle to a pipeline creates the existing `Agent` entity and appends an
 existing-agent node to the pipeline graph through the shared graph write path.
 
-Each bundle declares the named stack tuple it targets (the pinned
-reference-stack tuple `python-uv-pytest`, which the version manifest records as
-`not_yet_supported` until its base proof cell passes) and the closed
-capability-manifest capabilities it needs. At run mint a catalogue-sourced
-Agent's declarations are checked against the run's stack tuple and the resolved
-capabilities of the run's bound slots; an incompatible stack tuple or an absent
-required capability fails closed with a named error, while a satisfied bundle
-mints normally.
+Each bundle version declares the named stack tuples it is compatible with (the
+pinned reference-stack tuple `python-uv-pytest`, which the version manifest
+records as `not_yet_supported` until its base proof cell passes) and the closed
+capability-manifest capabilities it needs. A bundle version can also carry a
+deprecation notice and the version that replaces it; the catalogue lists every
+declared version, renders each version's compatibility declaration and shows the
+deprecation notice for a deprecated version. Selecting a bundle version for copy
+or add-to-pipeline pins that exact version, refuses a stack tuple outside its
+compatibility declaration with a named error, and records the pinned version and
+digest. At run mint a catalogue-sourced Agent's pinned version declaration is
+checked against the run's stack tuple and the resolved capabilities of the run's
+bound slots; an incompatible stack tuple or an absent required capability fails
+closed with a named error, while a satisfied bundle mints normally. A pinned
+historical version keeps resolving after it is deprecated and superseded, so a
+historical run stays bound to the version it was minted with.
 
 ## Behaviors
 
@@ -85,18 +94,22 @@ mints normally.
 - [x] The catalogue UI copies a bundle into the existing Agent editor and adds a
       selected bundle to a chosen pipeline, then opens that pipeline editor.
       <!-- behaviour: agents-catalogue-05 | tests: frontend/src/__tests__/AgentCatalogueView.spec.ts::copies a bundle and opens the existing Agent editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::adds a catalogue bundle to a selected pipeline and opens the pipeline editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::reports a copy failure without navigating and retries the failed bundle -->
-- [x] AGT-04: every catalogue bundle declares the named stack tuple it targets
-      and the closed-manifest required capabilities it needs; at mint a
-      catalogue-sourced Agent is refused with a named error when the run's
-      stack tuple does not match the bundle's declared target stack tuple or a
-      declared capability is absent from the bound adapter, and a satisfied
-      bundle mints normally.
+- [x] AGT-04: every catalogue bundle version declares the named stack tuple
+      compatibility and the closed-manifest required capabilities it needs; at
+      mint a catalogue-sourced Agent is refused with a named error when the
+      run's stack tuple is outside its pinned version's compatibility
+      declaration or a declared capability is absent from the bound adapter,
+      and a satisfied bundle mints normally.
       <!-- behaviour: agents-catalogue-06 | tests: backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_every_catalogue_bundle_declares_its_support_contract, backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_unsupported_stack_tuple_fails_closed_with_a_named_error, backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_absent_required_capability_fails_closed_naming_port_capability_and_adapter, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_unsupported_stack_fails_at_mint_with_named_error, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_absent_required_capability_fails_at_mint_with_named_error, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_satisfied_bundle_mints_normally, backend/tests/unit/db/test_run_binding_snapshot.py::test_catalogue_satisfied_bundle_mints_normally -->
+- [x] AGT-05: catalogue bundle lifecycle supports version pinning, deprecation
+      notices and compatibility declarations across named stack tuples; a
+      bundle version's compatibility declaration is rendered and enforced at
+      selection, and a pinned historical run resolves its pinned bundle version
+      after deprecation.
+      <!-- behaviour: agents-catalogue-07 | tests: backend/tests/unit/core/test_catalogue_bundle_lifecycle.py::test_pinned_historical_version_resolves_after_deprecation, backend/tests/unit/core/test_catalogue_bundle_lifecycle.py::test_payload_declares_compatibility_and_deprecation_for_every_version, backend/tests/unit/db/test_run_binding_snapshot.py::test_catalogue_pinned_historical_version_mints_after_deprecation, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_pinned_historical_version_resolves_after_deprecation, backend/tests/unit/api/test_agent_catalogue_routes.py::test_catalogue_selection_refuses_an_incompatible_stack_tuple, frontend/src/__tests__/AgentCatalogueView.spec.ts::renders each bundle compatibility declaration, frontend/src/__tests__/AgentCatalogueView.spec.ts::shows a deprecation notice for a historical version and pins it when copying or adding -->
 
 ## Known Gaps
 
-- AGT-05 (version pinning, deprecation notices and compatibility declarations)
-  is a later requirement and is not delivered here.
 - The Beta reference stack exposes only the `python-uv-pytest` stack tuple
   (which the version manifest records as `not_yet_supported` until its base
   proof cell passes), so a real run cannot select a different stack tuple yet;
@@ -132,3 +145,13 @@ mints normally.
   for an unsupported stack (simulated by switching the run's stack tuple to
   the alternative declared `typescript-pnpm-vitest` tuple), an absent required
   capability and a satisfied bundle minting normally.
+- 2026-12-25: Delivered AGT-05. Bundle versions carry compatibility
+  declarations, a content digest and optional deprecation notice and
+  replacement version; the catalogue lists every declared version and renders
+  each compatibility declaration and deprecation notice, copy and
+  add-to-pipeline accept a pinned version and refuse a stack tuple outside the
+  version's compatibility declaration with a named 409 refusal, and mint
+  validates the Agent's pinned version and digest so a historical run still
+  resolves its pinned version after deprecation. Covered by lifecycle unit
+  tests, a real-Postgres pinned historical run mint test, API selection tests
+  and Vitest interface tests.
