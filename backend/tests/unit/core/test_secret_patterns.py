@@ -32,6 +32,7 @@ from farna.core.secret_patterns import (
     SENSITIVE_VALUE_MASK,
     _close_marker_end,
     is_corrupted_mask_echo,
+    mask_config_json,
     mask_secret_values_in_text,
 )
 
@@ -122,6 +123,43 @@ class TestFlatPatternFamilies:
         masked = mask_secret_values_in_text("Authorization: Bearer tok1234567890")
         assert "tok1234567890" not in masked
         assert MASK in masked
+
+    def test_masks_basic_auth_bare_and_quoted(self) -> None:
+        for text in (
+            "Authorization: Basic Zm9vOmJhcg==",
+            'Authorization: "Basic Zm9vOmJhcg=="',
+            '{"Authorization": "Basic Zm9vOmJhcg=="}',
+            "Basic Zm9vOmJhcg==",
+            "Authorization: Basic Og==",
+            "Basic YTpi",
+            "Authorization: Basic QTpB",
+            "Basic YTpB",
+            "Basic cjph",
+            "Basic YWI6Yw",
+            "Authorization: Basic YWRtaW46cMOkc3N3b3Jk",
+        ):
+            masked = mask_secret_values_in_text(text)
+            assert "Zm9vOmJhcg==" not in masked
+            assert "Og==" not in masked
+            assert "YTpi" not in masked
+            assert "QTpB" not in masked
+            assert "YTpB" not in masked
+            assert "cjph" not in masked
+            assert "YWI6Yw" not in masked
+            assert "YWRtaW46cMOkc3N3b3Jk" not in masked
+            assert MASK in masked
+        structured = mask_config_json({"Authorization": "Basic Zm9vOmJhcg=="})
+        assert "Zm9vOmJhcg==" not in str(structured)
+        nested = mask_config_json({"headers": [{"Authorization": "Basic Zm9vOmJhcg=="}]})
+        assert "Zm9vOmJhcg==" not in str(nested)
+        assert mask_secret_values_in_text("HTTP Basic Authentication required") == "HTTP Basic Authentication required"
+        assert mask_secret_values_in_text("Basic Settings") == "Basic Settings"
+        assert mask_secret_values_in_text("Basic API usage") == "Basic API usage"
+        assert mask_secret_values_in_text("Basic HTTP auth") == "Basic HTTP auth"
+        assert mask_secret_values_in_text("Basic 2024 release") == "Basic 2024 release"
+        assert mask_secret_values_in_text("Basic 2FA required") == "Basic 2FA required"
+        assert mask_secret_values_in_text("Basic dGVzdA==") == "Basic dGVzdA=="
+        assert mask_secret_values_in_text("Basic AA==") == "Basic AA=="
 
 
 class TestPrivateKeys:

@@ -225,6 +225,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
         "path": "/api/v1/agents/catalogue",
         "method": "get",
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
@@ -1208,6 +1213,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
     },
     {
+        "path": "/api/v1/admin/users/{user_id}/system-admin",
+        "method": "put",
+        "operation_id": "admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put",
+    },
+    {
         # FAR-3137 added the opt-in version-notification admin surface. Every
         # route is system-admin gated and reads/writes persisted ``system_config``
         # plus optionally fetches/verifies a signed manifest over the network, so
@@ -1425,6 +1435,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1478,7 +1513,8 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI and generated-frontend-type checks validate the full wire shape.
 _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "running_version": "1.0.0",
-    "enabled": False,
+    "egress_allowed": False,
+    "auto_check_enabled": False,
     "feed_url": "",
     "interval_seconds": 86400,
     "last_check_at": None,
@@ -1487,7 +1523,7 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "latest_version": None,
     "update_available": None,
     "state": "disabled",
-    "message": "Update check disabled, latest unknown",
+    "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
 }
 
@@ -1784,6 +1820,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "algorithm": "ed25519",
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
+    },
+    "/api/v1/admin/audit/verify": {
+        "valid": True,
+        "total_events": 0,
+        "checked_events": 0,
+        "continuity": {
+            "status": "unverified",
+            "reason": "no audit events have been recorded for this organisation yet",
+            "last_verified_at": None,
+            "last_event_at": None,
+            "continuous_since": None,
+            "gap": None,
+            "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+        },
     },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
@@ -2385,6 +2435,84 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/connectors/{connector_id}/code-source": {
+        "provider": "github",
+        "capabilities": ["list_repositories", "list_branches", "read_file"],
+        "terminology": {
+            "repository": "repository",
+            "pull_request": "pull request",
+            "review": "review",
+        },
+    },
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 10,
+                "name": "owner/repo",
+                "url": "https://github.com/owner/repo",
+                "default_branch": "main",
+                "commit_sha": None,
+                "protected": None,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        "provider": "github",
+        "items": [
+            {
+                "id": None,
+                "name": "main",
+                "url": None,
+                "default_branch": None,
+                "commit_sha": "abc123",
+                "protected": False,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 12,
+                "name": None,
+                "url": "https://github.com/owner/repo/pull/12",
+                "default_branch": None,
+                "commit_sha": None,
+                "protected": None,
+                "number": 12,
+                "title": "Fix",
+                "state": "open",
+                "source_branch": "feature",
+                "target_branch": "main",
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        "operation": "get_repository",
+        "result": {
+            "id": 10,
+            "name": "owner/repo",
+            "url": "https://github.com/owner/repo",
+            "default_branch": "main",
+        },
+    },
     "/api/v1/model-backends": {
         "items": [
             {
@@ -2925,12 +3053,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": ""},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so
@@ -5171,6 +5300,11 @@ async def test_live_response_matches_openapi_and_generated_type(
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/admin/audit/verify":
+        assert isinstance(body.get("continuity"), dict), body
+        assert body["continuity"]["status"] in {"verified", "lapse_detected", "broken_chain", "unverified"}, body
+        assert "expected_activity" in body["continuity"], body
 
     if sample["path"] == "/api/v1/auth/login":
         # The login success body is inline ``unknown`` (the handler returns a

@@ -154,8 +154,15 @@ is missing or not bcrypt (does not start with `$2`) is re-hashed from this entry
 | Backend | When to use | Key management |
 |---------|-------------|----------------|
 | Fernet (default) | Single-server, no external infra | `FERNET_KEY` env var |
-| HashiCorp Vault | Existing vault infra, audit logging | `VAULT_TOKEN` or AppRole |
+| OpenBao (MPL-2.0) | Vault-API compatible, per-organisation path scoping | `OPENBAO_TOKEN` or AppRole |
+| HashiCorp Vault | Existing Vault infra, audit logging | `VAULT_TOKEN` or AppRole |
 | AWS Secrets Manager | AWS-native, automatic rotation | IAM role |
+
+Farna Control does not bundle or embed either Vault or OpenBao; operators run
+their own server. OpenBao is preferred for new Vault-compatible deployments
+because its MPL-2.0 license avoids Vault's BUSL-1.1 embedding/bundling
+restrictions. See `docs/security/secret-management.md` for the full rationale
+and operator configuration.
 
 See `docs/security/secret-management.md` for detailed configuration of each.
 
@@ -448,7 +455,7 @@ curl -si https://farna-control.example.com/healthz | grep -iE "^(content-securit
 ### 4.5 API Key Management
 
 Connector credentials and third-party API keys are stored encrypted at rest
-using the configured secrets backend (Fernet, Vault, or AWS Secrets Manager).
+using the configured secrets backend (Fernet, OpenBao, Vault, or AWS Secrets Manager).
 
 - Decrypted values appear only in run-scoped context objects – never in logs,
   checkpoint blobs, OTel spans, or API responses (masked as `●●●●●`).
@@ -768,7 +775,7 @@ before marking a production deployment as complete.
 - [ ] No secrets committed to git (gitleaks CI pass)
 - [ ] Secrets are injected via environment, not hardcoded in any file
 - [ ] `FARNA_CONTROL_ADMIN_SECRET` (for migration CLI) is rotated separately from `SECRET_KEY`
-- [ ] Fernet/Vault/AWS Secrets Manager backend is correctly configured and tested
+- [ ] Fernet/OpenBao/Vault/AWS Secrets Manager backend is correctly configured and tested
 
 ### Database
 

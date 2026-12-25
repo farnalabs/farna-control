@@ -3,26 +3,40 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
-const { getMock } = vi.hoisted(() => ({ getMock: vi.fn() }))
+interface ApiFetchResult {
+  data?: unknown
+  error?: unknown
+}
+
+const { apiGetMock, apiPostMock, killSwitchGetMock, getAccessTokenMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn<
+    (url: string, init?: { params?: { query?: Record<string, unknown> } }) => Promise<ApiFetchResult>
+  >(),
+  apiPostMock: vi
+    .fn<(url: string, init?: { body?: unknown }) => Promise<ApiFetchResult>>()
+    .mockResolvedValue({ data: null, error: undefined }),
+  killSwitchGetMock: vi.fn<(path: string) => Promise<{ enabled: boolean }>>(),
+  getAccessTokenMock: vi.fn<() => string | null>(),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: apiGetMock,
+    POST: apiPostMock,
     PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
     DELETE: vi.fn().mockResolvedValue({ error: undefined }),
   },
-  getAccessToken: vi.fn(),
+  getAccessToken: getAccessTokenMock,
 }))
 
 vi.mock('../composables/useApi', () => ({
-  useApi: () => ({ put: vi.fn(), get: getMock, post: vi.fn(), delete: vi.fn(), patch: vi.fn() }),
+  useApi: () => ({ put: vi.fn(), get: killSwitchGetMock, post: vi.fn(), delete: vi.fn(), patch: vi.fn() }),
 }))
 
 vi.mock('../lib/api/schema', () => ({}))
 
 import SettingsGuardrailsView from '../views/SettingsGuardrailsView.vue'
-import { api, getAccessToken } from '../lib/api/client'
+import { api } from '../lib/api/client'
 
 const featureGateStub = { template: '<div><slot /></div>' }
 // Pass-through stub so the creation form's slot always renders for testing.
@@ -48,7 +62,33 @@ function fakeJwt(orgRole: string): string {
   return `${header}.${payload}.signature`
 }
 
-function guardrailItem(overrides: Record<string, unknown> = {}) {
+interface GuardrailConfigFixture {
+  interception_point?: string
+  action?: string
+  type?: string
+  field?: string
+  pattern?: string
+  schema?: unknown
+  [key: string]: unknown
+}
+
+interface GuardrailItemFixture {
+  id: string
+  pipeline_id: string
+  node_id?: string | null
+  name: string
+  check_type: string
+  config_json?: GuardrailConfigFixture | null
+}
+
+interface GuardrailListFixture {
+  items: GuardrailItemFixture[]
+  total: number
+  page: number
+  page_size: number
+}
+
+function guardrailItem(overrides: Partial<GuardrailItemFixture> = {}): GuardrailItemFixture {
   return {
     id: 'gr-1',
     pipeline_id: 'p1',
@@ -66,9 +106,12 @@ function guardrailItem(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function mountView(token: string, overrides: { list?: unknown; killSwitch?: unknown } = {}) {
-  ;(getAccessToken as any).mockReturnValue(token)
-  ;(api.GET as any).mockImplementation((url: string) => {
+function mountView(
+  token: string,
+  overrides: { list?: GuardrailListFixture; killSwitch?: { enabled: boolean } } = {},
+) {
+  getAccessTokenMock.mockReturnValue(token)
+  apiGetMock.mockImplementation((url: string) => {
     if (url === '/api/v1/checks') {
       return Promise.resolve({ data: overrides.list ?? { items: [], total: 0, page: 1, page_size: 100 }, error: undefined })
     }
@@ -77,7 +120,7 @@ function mountView(token: string, overrides: { list?: unknown; killSwitch?: unkn
     }
     return Promise.resolve({ data: null, error: undefined })
   })
-  getMock.mockResolvedValue(overrides.killSwitch ?? { enabled: false })
+  killSwitchGetMock.mockResolvedValue(overrides.killSwitch ?? { enabled: false })
   return mount(SettingsGuardrailsView, {
     global: {
       stubs: {
@@ -93,6 +136,50 @@ function mountView(token: string, overrides: { list?: unknown; killSwitch?: unkn
       },
     },
   })
+}
+
+interface GuardrailFormState {
+  name: string
+  pipeline_id: string
+  action: string
+  detectionType: string
+  field: string
+  pattern: string
+  schema: string
+}
+
+interface SettingsGuardrailsVm {
+  form: GuardrailFormState
+  importOpen: boolean
+  importing: boolean
+  importYaml: string
+  importError: string | null
+  importSuccess: string | null
+  closeImportDialog: (value: boolean | undefined) => void
+}
+
+function isSettingsGuardrailsVm(value: unknown): value is SettingsGuardrailsVm {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'form' in value &&
+    typeof value.form === 'object' &&
+    value.form !== null &&
+    'importOpen' in value &&
+    'importing' in value &&
+    'importYaml' in value &&
+    'importError' in value &&
+    'importSuccess' in value &&
+    'closeImportDialog' in value &&
+    typeof value.closeImportDialog === 'function'
+  )
+}
+
+function vmOf(wrapper: ReturnType<typeof mountView>): SettingsGuardrailsVm {
+  const vm: unknown = wrapper.vm
+  if (!isSettingsGuardrailsVm(vm)) {
+    throw new Error('SettingsGuardrailsView vm is missing its expected setup state')
+  }
+  return vm
 }
 
 async function flush() {
@@ -210,7 +297,7 @@ describe('SettingsGuardrailsView', () => {
 
   it('renders a guardrail whose config_json key is missing without crashing', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const withoutConfig = guardrailItem({ name: 'unconfigured_guardrail' }) as Record<string, unknown>
+    const withoutConfig = guardrailItem({ name: 'unconfigured_guardrail' })
     delete withoutConfig.config_json
 
     const wrapper = mountView(fakeJwt('admin'), {
@@ -249,19 +336,20 @@ describe('SettingsGuardrailsView', () => {
     expect(banner.exists()).toBe(true)
     expect(banner.attributes('aria-live')).toBe('polite')
     // Non-admins read the org-scoped endpoint (not the admin-only one).
-    expect(getMock).toHaveBeenCalledWith('/api/v1/org/settings/guardrails/kill-switch')
+    expect(killSwitchGetMock).toHaveBeenCalledWith('/api/v1/org/settings/guardrails/kill-switch')
   })
 
   it('regex detection requires a pattern before POSTing', async () => {
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
 
-    ;(wrapper.vm as any).form.name = 'block_cc'
-    ;(wrapper.vm as any).form.pipeline_id = 'p1'
-    ;(wrapper.vm as any).form.action = 'block'
-    ;(wrapper.vm as any).form.detectionType = 'regex'
-    ;(wrapper.vm as any).form.field = 'payload.card_number'
-    ;(wrapper.vm as any).form.pattern = ''
+    const vm = vmOf(wrapper)
+    vm.form.name = 'block_cc'
+    vm.form.pipeline_id = 'p1'
+    vm.form.action = 'block'
+    vm.form.detectionType = 'regex'
+    vm.form.field = 'payload.card_number'
+    vm.form.pattern = ''
 
     await wrapper.find('form').trigger('submit')
     await flush()
@@ -276,16 +364,7 @@ describe('SettingsGuardrailsView', () => {
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
 
-    const vm = wrapper.vm as unknown as {
-      form: {
-        name: string
-        pipeline_id: string
-        action: string
-        detectionType: string
-        field: string
-        pattern: string
-      }
-    }
+    const vm = vmOf(wrapper)
     vm.form.name = 'block_cc'
     vm.form.pipeline_id = 'p1'
     vm.form.action = 'block'
@@ -317,12 +396,13 @@ describe('SettingsGuardrailsView', () => {
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
 
-    ;(wrapper.vm as any).form.name = 'schema_guard'
-    ;(wrapper.vm as any).form.pipeline_id = 'p1'
-    ;(wrapper.vm as any).form.action = 'block'
-    ;(wrapper.vm as any).form.detectionType = 'json_schema'
-    ;(wrapper.vm as any).form.field = 'payload.record'
-    ;(wrapper.vm as any).form.schema = 'not-json'
+    const vm = vmOf(wrapper)
+    vm.form.name = 'schema_guard'
+    vm.form.pipeline_id = 'p1'
+    vm.form.action = 'block'
+    vm.form.detectionType = 'json_schema'
+    vm.form.field = 'payload.record'
+    vm.form.schema = 'not-json'
 
     await wrapper.find('form').trigger('submit')
     await flush()
@@ -397,15 +477,16 @@ describe('SettingsGuardrailsView', () => {
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
 
-    ;(wrapper.vm as any).importSuccess = 'stale'
+    const vm = vmOf(wrapper)
+    vm.importSuccess = 'stale'
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
 
     expect(wrapper.find('[data-testid="settings-guardrails-import-dialog"]').exists()).toBe(true)
-    expect((wrapper.vm as any).importOpen).toBe(true)
-    expect((wrapper.vm as any).importYaml).toBe('')
-    expect((wrapper.vm as any).importError).toBe(null)
-    expect((wrapper.vm as any).importSuccess).toBe(null)
+    expect(vm.importOpen).toBe(true)
+    expect(vm.importYaml).toBe('')
+    expect(vm.importError).toBe(null)
+    expect(vm.importSuccess).toBe(null)
   })
 
   it('does not POST when the import YAML is empty', async () => {
@@ -414,7 +495,8 @@ describe('SettingsGuardrailsView', () => {
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).importYaml = '   '
+    const vm = vmOf(wrapper)
+    vm.importYaml = '   '
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await flush()
@@ -423,7 +505,7 @@ describe('SettingsGuardrailsView', () => {
   })
 
   it('imports a config YAML as the applied state and refreshes the guardrail list', async () => {
-    ;(api.POST as any).mockResolvedValue({
+    apiPostMock.mockResolvedValue({
       data: {
         imported: true,
         hash: 'abc123def',
@@ -435,11 +517,12 @@ describe('SettingsGuardrailsView', () => {
     })
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
+    expect(apiGetMock.mock.calls.filter(([url]) => url === '/api/v1/checks').length).toBe(1)
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).importYaml = 'guardrails:\n  - id: g1'
+    const vm = vmOf(wrapper)
+    vm.importYaml = 'guardrails:\n  - id: g1'
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await flush()
@@ -452,11 +535,11 @@ describe('SettingsGuardrailsView', () => {
     expect(success.exists()).toBe(true)
     expect(success.text()).toContain('abc123def')
     // The list refresh after a successful import re-fetches /api/v1/checks.
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(2)
+    expect(apiGetMock.mock.calls.filter(([url]) => url === '/api/v1/checks').length).toBe(2)
   })
 
   it('surfaces an import API error in the dialog without refreshing the list', async () => {
-    ;(api.POST as any).mockResolvedValue({
+    apiPostMock.mockResolvedValue({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:conflict',
@@ -470,7 +553,8 @@ describe('SettingsGuardrailsView', () => {
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).importYaml = 'guardrails:\n  - id: g1'
+    const vm = vmOf(wrapper)
+    vm.importYaml = 'guardrails:\n  - id: g1'
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await flush()
@@ -480,7 +564,7 @@ describe('SettingsGuardrailsView', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('collide')
     expect(wrapper.find('[data-testid="settings-guardrails-import-success"]').exists()).toBe(false)
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
+    expect(apiGetMock.mock.calls.filter(([url]) => url === '/api/v1/checks').length).toBe(1)
   })
 
   it('ignores a close request while an import is in flight', async () => {
@@ -491,22 +575,23 @@ describe('SettingsGuardrailsView', () => {
     await flush()
 
     // A close request while a request is in flight must not dismiss the dialog.
-    ;(wrapper.vm as any).importing = true
-    ;(wrapper.vm as any).closeImportDialog(false)
-    expect((wrapper.vm as any).importOpen).toBe(true)
+    const vm = vmOf(wrapper)
+    vm.importing = true
+    vm.closeImportDialog(false)
+    expect(vm.importOpen).toBe(true)
 
     // An explicit open request is honoured even while importing.
-    ;(wrapper.vm as any).closeImportDialog(true)
-    expect((wrapper.vm as any).importOpen).toBe(true)
+    vm.closeImportDialog(true)
+    expect(vm.importOpen).toBe(true)
 
     // Once the import settles, a close request dismisses the dialog.
-    ;(wrapper.vm as any).importing = false
-    ;(wrapper.vm as any).closeImportDialog(false)
-    expect((wrapper.vm as any).importOpen).toBe(false)
+    vm.importing = false
+    vm.closeImportDialog(false)
+    expect(vm.importOpen).toBe(false)
   })
 
   it('reports a zero-change import when the response omits diff and hash', async () => {
-    ;(api.POST as any).mockResolvedValue({
+    apiPostMock.mockResolvedValue({
       data: { imported: true, status: 'clean' },
       error: undefined,
     })
@@ -515,7 +600,8 @@ describe('SettingsGuardrailsView', () => {
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).importYaml = 'guardrails: []'
+    const vm = vmOf(wrapper)
+    vm.importYaml = 'guardrails: []'
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await flush()
@@ -527,14 +613,15 @@ describe('SettingsGuardrailsView', () => {
   })
 
   it('surfaces a thrown import failure without refreshing the list', async () => {
-    ;(api.POST as any).mockRejectedValue(new Error('network down'))
+    apiPostMock.mockRejectedValue(new Error('network down'))
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
+    expect(apiGetMock.mock.calls.filter(([url]) => url === '/api/v1/checks').length).toBe(1)
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).importYaml = 'guardrails:\n  - id: g1'
+    const vm = vmOf(wrapper)
+    vm.importYaml = 'guardrails:\n  - id: g1'
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await flush()
@@ -543,7 +630,8 @@ describe('SettingsGuardrailsView', () => {
     const error = wrapper.find('[data-testid="settings-guardrails-import-error"]')
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('network down')
-    expect((wrapper.vm as any).importing).toBe(false)
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
+    expect(vm.importing).toBe(false)
+    expect(apiGetMock.mock.calls.filter(([url]) => url === '/api/v1/checks').length).toBe(1)
   })
+
 })

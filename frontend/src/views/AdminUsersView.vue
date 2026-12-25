@@ -65,7 +65,16 @@
                   </div>
                 </div>
                 <div>
-                  <span class="font-medium">{{ u.display_name || u.email }}</span>
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium">{{ u.display_name || u.email }}</span>
+                    <span
+                      v-if="u.is_system_admin"
+                      class="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                      data-testid="admin-users-system-admin-badge"
+                    >
+                      {{ $t('views.AdminUsersView.system_admin_badge') }}
+                    </span>
+                  </div>
                   <span class="block text-xs text-muted-foreground">{{ u.email }}</span>
                 </div>
               </div>
@@ -386,6 +395,18 @@
       confirm-test-id="admin-invitations-confirm-revoke"
       @confirm="revokeInvitation"
     />
+
+    <FormDialog
+      v-model:open="showSystemAdminDialog"
+      :title="systemAdminDialogTitle"
+      :description="systemAdminDialogDescription"
+      :confirm-text="systemAdminConfirmLabel"
+      :confirm-severity="systemAdminTarget?.is_system_admin ? 'danger' : 'primary'"
+      width="28rem"
+      cancel-test-id="admin-users-system-admin-cancel"
+      confirm-test-id="admin-users-system-admin-confirm"
+      @confirm="confirmSystemAdminChange"
+    />
   </div>
   </FeatureGate>
 </template>
@@ -397,6 +418,7 @@ import { ref, computed, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { useApi } from '../composables/useApi'
+import { useCurrentUser } from '../composables/useCurrentUser'
 import { useDataFetch } from '../composables/useDataFetch'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import DataCard from '../components/ui/DataCard.vue'
@@ -423,6 +445,7 @@ interface UserItem {
   display_name: string
   org_role: string
   is_active: boolean
+  is_system_admin: boolean
   auth_provider: string
   created_at: string
   last_login: string | null
@@ -439,6 +462,7 @@ type InvitationItem = components['schemas']['InvitationItem']
 type InvitationListResponse = components['schemas']['InvitationListResponse']
 
 const { t } = useI18n()
+const { isSystemAdmin } = useCurrentUser()
 const { get, put: httpPut, post, delete: httpDelete } = useApi()
 
 const page = ref(1)
@@ -628,6 +652,59 @@ async function updateRole(u: UserItem, newRole: unknown) {
   }
 }
 
+const showSystemAdminDialog = ref(false)
+const systemAdminTarget = ref<UserItem | null>(null)
+
+const systemAdminDialogTitle = computed(() =>
+  systemAdminTarget.value?.is_system_admin
+    ? t('views.AdminUsersView.revoke_system_admin_title')
+    : t('views.AdminUsersView.grant_system_admin_title'),
+)
+const systemAdminDialogDescription = computed(() => {
+  const email = systemAdminTarget.value?.email ?? ''
+  return systemAdminTarget.value?.is_system_admin
+    ? t('views.AdminUsersView.confirm_revoke_system_admin', { email })
+    : t('views.AdminUsersView.confirm_grant_system_admin', { email })
+})
+const systemAdminConfirmLabel = computed(() =>
+  systemAdminTarget.value?.is_system_admin
+    ? t('views.AdminUsersView.revoke_system_admin')
+    : t('views.AdminUsersView.grant_system_admin'),
+)
+
+function openSystemAdminConfirm(u: UserItem) {
+  systemAdminTarget.value = u
+  showSystemAdminDialog.value = true
+}
+
+async function confirmSystemAdminChange() {
+  const u = systemAdminTarget.value
+  if (!u) return
+  const nextValue = !u.is_system_admin
+  actionLoading.value[u.id] = true
+  try {
+    const data = await httpPut<UserItem>(`/api/v1/admin/users/${u.id}/system-admin`, { is_system_admin: nextValue })
+    updateUserInList(data)
+    showFlash(
+      'success',
+      t(
+        nextValue
+          ? 'views.AdminUsersView.system_admin_granted'
+          : 'views.AdminUsersView.system_admin_revoked',
+        { email: u.email },
+      ),
+    )
+  } catch (e) {
+    showFlash(
+      'error',
+      e instanceof Error ? e.message : t('views.AdminUsersView.failed_to_update_system_admin'),
+    )
+  } finally {
+    actionLoading.value[u.id] = false
+    showSystemAdminDialog.value = false
+  }
+}
+
 async function deactivate(u: UserItem) {
   actionLoading.value[u.id] = true
   try {
@@ -672,14 +749,24 @@ function openCredentialDialog(mode: CredentialMode, email: string, password: str
 }
 
 function rowActions(u: UserItem) {
-  const actions: { key: string; label: string; onClick: () => void; disabled?: boolean; danger?: boolean }[] = [
-    {
-      key: 'reset-password',
-      label: t('views.AdminUsersView.reset_password'),
-      onClick: () => resetPassword(u),
+  const actions: { key: string; label: string; onClick: () => void; disabled?: boolean; danger?: boolean }[] = []
+  if (isSystemAdmin.value) {
+    actions.push({
+      key: 'toggle-system-admin',
+      label: u.is_system_admin
+        ? t('views.AdminUsersView.revoke_system_admin')
+        : t('views.AdminUsersView.grant_system_admin'),
+      onClick: () => openSystemAdminConfirm(u),
       disabled: actionLoading.value[u.id],
-    },
-  ]
+      danger: u.is_system_admin,
+    })
+  }
+  actions.push({
+    key: 'reset-password',
+    label: t('views.AdminUsersView.reset_password'),
+    onClick: () => resetPassword(u),
+    disabled: actionLoading.value[u.id],
+  })
   if (u.is_active) {
     actions.push({
       key: 'deactivate',
