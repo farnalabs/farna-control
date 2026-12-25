@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "183c528e32011fe8cfc0f96e57f909cbc3bd1a67",
+  "batch_head_sha": "25434fb9e4b13e1ed7298a87f898e4bed1279d95",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -512,9 +512,18 @@
       "group_total": 12,
       "partial": false,
       "sha": "183c528e32011fe8cfc0f96e57f909cbc3bd1a67"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: backend unit (shard 4/6)",
+      "group_total": 12,
+      "partial": false,
+      "sha": "25434fb9e4b13e1ed7298a87f898e4bed1279d95"
     }
   ],
-  "repair_commit": "183c528e32011fe8cfc0f96e57f909cbc3bd1a67",
+  "repair_commit": "25434fb9e4b13e1ed7298a87f898e4bed1279d95",
   "repair_progress": {
     "groups": [
       {
@@ -618,66 +627,13 @@
       "job:Validation: backend non-unit suites",
       "job:Validation: backend unit (shard 1/6)",
       "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 3/6)"
+      "job:Validation: backend unit (shard 3/6)",
+      "job:Validation: backend unit (shard 4/6)"
     ],
     "run_id": 51795110091
   },
-  "repair_retries": {
-    "51795110091::job:Validation: backend unit (shard 4/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "3f0ffe6qhgFp9EoJJsja\",\"part\":{\"id\":\"prt_2ad945d28001w2MJJFTsJdxxd5\",\"messageID\":\"msg_2ad945728001dT8W2Pyo5myAyx\",\"sessionID\":\"ses_d526ce3f0ffe6qhgFp9EoJJsja\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798208511674,\"sessionID\":\"ses_d526ce3f0ffe6qhgFp9EoJJsja\",\"part\":{\"id\":\"prt_2ad945d33001vF4Sc1G07G6pHp\",\"messageID\":\"msg_2ad945728001dT8W2Pyo5myAyx\",\"sessionID\":\"ses_d526ce3f0ffe6qhgFp9EoJJsja\",\"type\":\"text\",\"text\":\"Fixed the circular-import failure group by moving the shared UUID parsing helpers to the dependency-free `farna.util.uuid` module, preserving their `graph_validator._types` re-export, and removing the lazy cross-module import in `team_visibility.py`. Changes left in the working tree; quick gate (`git diff --check`, `py_compile`) passed.\",\"time\":{\"start\":1798208511283,\"end\":1798208511612}}}\n{\"type\":\"step_finish\",\"timestamp\":1798208511674,\"sessionID\":\"ses_d526ce3f0ffe6qhgFp9EoJJsja\",\"part\":{\"id\":\"prt_2ad945e7f001cnuYeGvl0T3Cyb\",\"reason\":\"stop\",\"messageID\":\"msg_2ad945728001dT8W2Pyo5myAyx\",\"sessionID\":\"ses_d526ce3f0ffe6qhgFp9EoJJsja\",\"type\":\"step-finish\",\"tokens\":{\"total\":60980,\"input\":357,\"output\":79,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":60544}},\"cost\":0.000282582}}\n",
-        "quick_gate_failure": "- ruff_check: F401 [*] `farna.util.uuid.try_parse_uuid` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:29\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                             ^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nF401 [*] `farna.util.uuid.try_parse_uuids` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:45\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                                             ^^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nFound 2 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 4/6)",
-      "last_failure_at": "2026-12-25T14:21:52Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/core/graph_validator/_types.py",
-          "backend/src/farna/core/team_visibility.py",
-          "backend/src/farna/util/uuid.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "detail": "F401 [*] `farna.util.uuid.try_parse_uuid` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:29\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                             ^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nF401 [*] `farna.util.uuid.try_parse_uuids` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:45\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                                             ^^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nFound 2 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "F401 [*] `farna.util.uuid.try_parse_uuid` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:29\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                             ^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nF401 [*] `farna.util.uuid.try_parse_uuids` imported but unused\n --> backend/src/farna/core/graph_validator/_types.py:6:45\n  |\n4 | from typing import Literal\n5 |\n6 | from farna.util.uuid import try_parse_uuid, try_parse_uuids\n  |                                             ^^^^^^^^^^^^^^^\n7 |\n8 | # Canonical graph payload field sets.\n  |\nhelp: Remove unused import\n\nFound 2 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 51795110091,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 51795110091,
-  "updated_at": "2026-12-25T14:21:54Z",
+  "updated_at": "2026-12-25T14:26:37Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
