@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "13ef227933c3089194db4bce0aa2443054990bde",
-  "batch_head_sha": "13ef227933c3089194db4bce0aa2443054990bde",
+  "batch_head_sha": "0b7cc9b4d5771dba1c364daae948b133098c44e2",
   "batch_id": "1798179329-44aaa6ee",
   "branch": "batch/1798179329-44aaa6ee",
-  "checkpointed_at": "2026-12-25T06:15:42Z",
+  "checkpointed_at": "2026-12-25T06:15:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-25T06:15:48Z",
+      "head_sha": "0b7cc9b4d5771dba1c364daae948b133098c44e2",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4761
+    }
+  ],
   "created_at": "2026-12-25T06:15:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -131,12 +139,7 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-1491-readiness-core",
       "head_sha": "527da07e86bcbfe4b16d76e3056835fbc936955c",
@@ -148,7 +151,13 @@
       ],
       "number": 4761,
       "title": "refactor(FAR-1491): move readiness evaluation from API route into core"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1844-audit-session-leak",
       "head_sha": "7cfb114593c95c605081fd70d7ad064f76d17325",
@@ -163,6 +172,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-25T06:15:42Z",
+  "updated_at": "2026-12-25T06:15:48Z",
   "version": 1
 }
