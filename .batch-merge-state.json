@@ -15,25 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798189772-dd15bdd1::4624": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798189772-dd15bdd1",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "oPObHinlEju1\",\"part\":{\"id\":\"prt_2ace66bd7001b1dBhdXFE0n90n\",\"messageID\":\"msg_2ace6500e001iYL218hEb0dN0O\",\"sessionID\":\"ses_d531e35a5ffe65oPObHinlEju1\",\"type\":\"text\",\"text\":\"Resolved 11 of 12 conflicted paths, preserving both branch intents (secret-use/onboarding checks, agent-version pinning validation, environment-profile behavior, model registrations, tenant count 124, test expectations, CLI validators).\\n\\nLeft `backend/tests/architecture/mutation_survivor_baseline.json` untouched because it is a forbidden path; its conflict markers remain. Quick gates passed on the 11 resolved files: `git diff --check`, `py_compile`, `ruff@0.15.18 check`, and `ruff format --check`; `pyproject.toml` parses. Stopping so the orchestrator can abort this PR safely.\",\"time\":{\"start\":1798197111767,\"end\":1798197112307}}}\n{\"type\":\"step_finish\",\"timestamp\":1798197112418,\"sessionID\":\"ses_d531e35a5ffe65oPObHinlEju1\",\"part\":{\"id\":\"prt_2ace66df6001uZwmY2G9TmZK9B\",\"reason\":\"stop\",\"messageID\":\"msg_2ace6500e001iYL218hEb0dN0O\",\"sessionID\":\"ses_d531e35a5ffe65oPObHinlEju1\",\"type\":\"step-finish\",\"tokens\":{\"total\":145090,\"input\":5121,\"output\":144,\"reasoning\":587,\"cache\":{\"write\":0,\"read\":139238}},\"cost\":0.001624464}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/mutation_survivor_baseline.json"
-      ],
-      "last_failure_at": "2026-12-25T11:11:52Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4624,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "b73eb580-1447-43f0-a289-c964eaeac583",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
@@ -97,6 +78,18 @@
       "number": 4690,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "agent timed out after 900s",
+      "agent_timed_out": true,
+      "conflict_failure_reason": "conflict_agent_timeout",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "570d61b9fb1d5cbaddb2c6ed9fb6b975c5852d3e",
+      "number": 4624,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
     }
   ],
   "included": [
@@ -180,22 +173,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "dist/far-3519-snapshot-pinning",
-      "head_sha": "570d61b9fb1d5cbaddb2c6ed9fb6b975c5852d3e",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4624,
-      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    },
-    {
       "head_ref": "dist/far-3520-capability-validation",
       "head_sha": "d8a015b953192f3ae634f04beb5002914eddb6cf",
       "labels": [
@@ -247,6 +224,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T11:12:27Z",
+  "updated_at": "2026-12-25T11:27:59Z",
   "version": 1
 }
