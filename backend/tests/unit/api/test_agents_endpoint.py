@@ -67,6 +67,9 @@ def _make_agent() -> MagicMock:
     a.template_id = None
     a.parameter_schema_id = None
     a.schema_profile = None
+    a.kind = "inline_llm"
+    a.slug = None
+    a.current_version_id = None
     a.created_at = _NOW
     a.updated_at = _NOW
     return a
@@ -302,6 +305,9 @@ def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
         agent_commands=None,
         schema_profile=None,
         parameter_schema_id=parameter_schema_id,
+        kind="inline_llm",
+        slug=None,
+        current_version_id=None,
         prompt_version_history=[],
         created_at=_NOW,
         updated_at=_NOW,

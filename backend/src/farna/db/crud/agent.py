@@ -60,6 +60,7 @@ class CreateAgentOptions(TypedDict, total=False):
     schema_profile: str | None
     parameter_schema_id: uuid.UUID | None
     catalogue_source: dict[str, Any] | None
+    kind: str
 
 
 _SLUG_ALLOCATION_ATTEMPTS = 5
@@ -105,6 +106,7 @@ async def create_agent(
     schema_profile = options.get("schema_profile")
     parameter_schema_id = options.get("parameter_schema_id")
     catalogue_source = options.get("catalogue_source")
+    kind = options.get("kind", "inline_llm")
     unknown_options = set(options) - set(CreateAgentOptions.__annotations__)
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
@@ -136,6 +138,7 @@ async def create_agent(
             schema_profile=schema_profile,
             parameter_schema_id=parameter_schema_id,
             catalogue_source=catalogue_source,
+            kind=kind,
         )
 
     slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
@@ -153,7 +156,8 @@ async def create_agent(
                 raise
             attempt += 1
             slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
-    await create_initial_published_version(session, agent, source="authored")
+    if kind != "harness":
+        await create_initial_published_version(session, agent, source="authored")
 
     return agent
 

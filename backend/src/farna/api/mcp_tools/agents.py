@@ -93,6 +93,8 @@ async def create_agent(
     is_executable: bool = True,
     template_id: str | None = None,
     agent_commands: list[str] | None = None,
+    kind: str | None = None,
+    slug: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -139,6 +141,15 @@ async def create_agent(
         parsed_template_id, template_err = _parse_optional_uuid(template_id, "template_id")
         if template_err is not None:
             return template_err
+        if kind is not None and kind not in ("inline_llm", "harness"):
+            return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
+        if slug is not None:
+            from farna.core.agent_composition import AgentCompositionError, validate_identifier
+
+            try:
+                validate_identifier(slug, "slug")
+            except AgentCompositionError as exc:
+                return {"error": "validation_failed", "field": "slug", "detail": str(exc)}
 
         from farna.db.crud.agent import create_agent as db_create_agent
 
@@ -173,6 +184,10 @@ async def create_agent(
                 required_environment_capabilities=required_environment_capabilities,
                 parameter_schema_id=parsed_parameter_schema_id,
             )
+            if kind is not None:
+                agent.kind = kind
+            if slug is not None:
+                agent.slug = slug
 
         return {
             "id": str(agent.id),
@@ -213,11 +228,14 @@ def _agent_item(a: Any) -> dict[str, Any]:
 async def list_agents(
     cursor: str | None = None,
     limit: int = 20,
+    kind: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_agents")
+        if kind is not None and kind not in ("inline_llm", "harness"):
+            return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
 
         from farna.db.crud.agent import list_agents as db_list_agents
 
@@ -225,7 +243,12 @@ async def list_agents(
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
-            result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim)
+            if kind is None:
+                result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim)
+            else:
+                from farna.db.crud.agent_query import list_agents_by_kind
+
+                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim, cursor=cursor)
 
         return {
             "data": [_agent_item(a) for a in result.items],
@@ -235,6 +258,8 @@ async def list_agents(
         }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except ValueError as exc:
+        return {"error": "validation_failed", "detail": str(exc)}
     except ProgrammingError:
         _log.exception("list_agents failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
@@ -517,3 +542,7 @@ async def list_feature_flags() -> dict[str, Any]:
     except Exception as exc:
         _log.exception("list_feature_flags failed")
         return _tool_exception_error("Failed to list feature flags", exc, "mcp.list_feature_flags")
+
+
+from farna.api.mcp_tools import farna_agent_versions as _mcp_tools_farna_agent_versions  # noqa: E402,F401
+from farna.api.mcp_tools import farna_snippets as _mcp_tools_farna_snippets  # noqa: E402,F401

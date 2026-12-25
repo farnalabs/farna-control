@@ -211,6 +211,11 @@ PERMISSIONS: dict[str, str] = {
     "agent.update": "operator",
     "agent.delete": "operator",
     "agent.list": "viewer",
+    "agent.publish": "operator",
+    "agent.export": "operator",
+    # snippets
+    "snippet.list": "viewer",
+    "snippet.manage": "operator",
     # schemas
     "schema.create": "operator",
     "schema.update": "operator",
