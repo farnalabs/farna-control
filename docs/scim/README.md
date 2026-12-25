@@ -197,31 +197,29 @@ per 60-second window); override with `--min-interval`, `--window-seconds` and
 `--max-in-window`. Exit codes: `0` pass, `1` conformance failure, `2` usage
 error (including a missing token), `3` environment or stack failure.
 
-`ServiceProviderConfig` declares `bulk`, `sort`, `etag` and `changePassword`
-unsupported; the gate asserts those declarations, never counts them as
-failures, and excludes any matching tester tag if one ever appears. No whole
-tester tag is skipped.
+### Strict gate
 
-### Known gaps: per-ticket expected-failure markers
+The gate is strict: **every** `ERROR`, `DEVIATION` or `CRITICAL` result is an
+unexpected failure and fails the gate. There is no expected-failure registry
+or ticket-keyed marker mechanism; do not add a tolerance or blanket tag skip.
 
-The tester currently reports real gaps that are already ticketed. They are
-expected failures keyed per ticket in `KNOWN_FAILURE_MARKERS` in
-`scripts/scim_conformance/gate_core.py`; a failure is expected only when its
-check title, resource type, attribute and reason match a narrow marker. Any
-other `ERROR` or `DEVIATION` fails the gate. Do not add a blanket tag skip.
+The only exclusions are intentionally unsupported protocol capabilities:
+`ServiceProviderConfig` must declare `bulk`, `sort`, `etag` and
+`changePassword` unsupported, the gate asserts those declarations, and any
+matching tester tag is excluded. A server that declares one of them supported
+fails the gate.
 
-| Ticket | Gap the marker covers |
-|---|---|
-| FAR-3549 | `active=false` lifecycle: deactivated resources must stay readable; deactivation is not DELETE |
-| FAR-3550 | `attributes` / `excludedAttributes` response projection on `/Users`, `/Users/{id}`, `/Groups`, `/Groups/{id}` |
-| FAR-3552 | POST `/.search` must answer 501 when unsupported and malformed-JSON / required-remove `scimType` codes |
-
-When a ticket lands, delete its marker entries from `KNOWN_FAILURE_MARKERS` (the
-comments name each ticket). Those checks must then pass; a still-failing check
-is unexpected and fails the gate. The self-test
-`backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that a
-known-ticket failure is expected and an unknown failure fails the gate,
-including a new failure on the same check title as a known marker.
+The gate verifies the **supported SCIM subset** through the published front
+door — discovery, User/Group CRUD, filtering, PATCH, lifecycle and a synthetic
+IdP cycle — not full RFC 7643/7644 coverage. Explicit non-goals remain
+unsupported and are not claimed as covered: bulk (`/Bulk`), sorting
+(`sortBy` / `sortOrder`), ETag / `meta.version` / conditional requests,
+`/Me`, POST `/.search` (search is supported only through `GET` with `filter`),
+`changePassword`, and per-tenant tokens (one shared boot-configured bearer
+targets one organisation). See `conformance-matrix.md` for the full list. The self-test
+`backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that every
+`ERROR`, `DEVIATION` and `CRITICAL` outcome is classified unexpected and makes
+the report not ok.
 
 ### What the compose harness seeds
 
