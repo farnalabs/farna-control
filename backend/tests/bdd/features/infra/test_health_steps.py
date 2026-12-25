@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from farna.api.routes.health import CheckResult
+from farna.core.health import CheckResult
 from farna.settings import Settings
 
 scenarios("health.feature")
@@ -93,7 +93,7 @@ def _bdd_readiness(request: Any) -> None:
         for name, status in statuses.items():
             stack.enter_context(
                 patch(
-                    f"farna.api.routes.health._check_{name}",
+                    f"farna.core.health._check_{name}",
                     AsyncMock(return_value=_result(name, status)),
                 )
             )

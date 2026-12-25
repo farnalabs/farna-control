@@ -22,7 +22,7 @@ from farna.api.mcp_server import (
     create_agent,
     get_org_config,
 )
-from farna.api.routes.health import (
+from farna.core.health import (
     _check_checkpointer,
     _check_database,
     _check_migrations,
@@ -39,7 +39,7 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     ``_resolve_alembic_ini``-raises test cannot be short-circuited by a cache
     warmed elsewhere (which would silently turn the intended fail path into
     a database path)."""
-    from farna.api.routes import health as health_mod
+    from farna.core import health as health_mod
 
     health_mod._REPO_HEADS_CACHE = None
     yield
@@ -356,8 +356,8 @@ class TestHealthCheckNoExceptionLeak:
     @pytest.mark.asyncio
     async def test_database_check_detail_hides_exception(self) -> None:
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health.get_or_create_engine") as mock_engine,
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health.get_or_create_engine") as mock_engine,
         ):
             # ``engine.connect`` must return the ASYNC context manager itself
             # (a sync lambda), not an AsyncMock child: awaiting the coroutine
@@ -382,8 +382,8 @@ class TestHealthCheckNoExceptionLeak:
     @pytest.mark.asyncio
     async def test_redis_check_detail_hides_exception(self) -> None:
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health.aioredis.Redis") as mock_redis_cls,
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health.aioredis.Redis") as mock_redis_cls,
         ):
             redis_inst = AsyncMock()
             redis_inst.ping.side_effect = ConnectionError("redis://default:password@10.0.0.99:6379")
@@ -399,7 +399,7 @@ class TestHealthCheckNoExceptionLeak:
 
     @pytest.mark.asyncio
     async def test_checkpointer_check_detail_hides_exception(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from farna.api.routes import health as health_mod
+        from farna.core import health as health_mod
 
         monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
         engine = AsyncMock()
@@ -411,8 +411,8 @@ class TestHealthCheckNoExceptionLeak:
         health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health.get_or_create_engine", return_value=engine),
         ):
             result = await _check_checkpointer()
 
@@ -423,8 +423,8 @@ class TestHealthCheckNoExceptionLeak:
     @pytest.mark.asyncio
     async def test_migrations_check_detail_hides_exception(self) -> None:
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health._resolve_alembic_ini") as mock_ini,
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health._resolve_alembic_ini") as mock_ini,
         ):
             mock_ini.side_effect = ConnectionError("Cannot connect to db.prod.internal:5432")
 
@@ -439,8 +439,8 @@ class TestHealthCheckNoExceptionLeak:
     async def test_database_check_preserves_unavailable_semantics(self) -> None:
         """Database failures must stay 'unavailable' (gates bluegreen)."""
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health.get_or_create_engine") as mock_engine,
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health.get_or_create_engine") as mock_engine,
         ):
             conn_cm = AsyncMock()
             conn_cm.__aenter__ = AsyncMock(return_value=conn_cm)
@@ -458,8 +458,8 @@ class TestHealthCheckNoExceptionLeak:
     async def test_redis_check_preserves_degraded_semantics(self) -> None:
         """Redis failures must stay 'degraded' (non-gating)."""
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_health_settings()),
-            patch("farna.api.routes.health.aioredis.Redis") as mock_redis_cls,
+            patch("farna.core.health.get_settings", return_value=_make_health_settings()),
+            patch("farna.core.health.aioredis.Redis") as mock_redis_cls,
         ):
             redis_inst = AsyncMock()
             redis_inst.ping.side_effect = OSError("Connection refused")
