@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -122,16 +124,148 @@ def _proxy_via(headers: httpx.Headers) -> str | None:
     return str(forwarded_for) if forwarded_for else None
 
 
+_MODEL_LIST_MAX_PAGES = 10
+_VERSION_SUFFIX_RE = re.compile(r"[-_.](?:\d{4}-\d{2}-\d{2}|\d{8}|\d{4}(?:-preview)?|\d{3}|v\d+)$")
+
+
+def _normalise_model_id(value: str) -> str:
+    return value.strip().removeprefix("models/")
+
+
+def _strip_model_version_suffix(model_id: str) -> str:
+    match = _VERSION_SUFFIX_RE.search(model_id)
+    if match is None:
+        return model_id
+    return model_id[: match.start()]
+
+
+def _model_id_matches(requested: str, listed: str) -> bool:
+    requested_name = _normalise_model_id(requested)
+    listed_name = _normalise_model_id(listed)
+    if requested_name == listed_name:
+        return True
+    requested_tail = requested_name.rsplit("/", 1)[-1]
+    listed_tail = listed_name.rsplit("/", 1)[-1]
+    if requested_tail == listed_tail:
+        return True
+    requested_effective = requested_tail.removesuffix("-latest").removesuffix(":latest")
+    listed_effective = listed_tail.removesuffix("-latest").removesuffix(":latest")
+    if requested_effective == listed_effective:
+        return True
+    requested_base = _strip_model_version_suffix(requested_effective)
+    listed_base = _strip_model_version_suffix(listed_effective)
+    requested_versioned = requested_base != requested_effective
+    listed_versioned = listed_base != listed_effective
+    if requested_versioned and listed_versioned:
+        return False
+    if requested_versioned:
+        return bool(requested_base) and requested_base == listed_effective
+    if listed_versioned:
+        return bool(listed_base) and requested_effective == listed_base
+    return False
+
+
+def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None, dict[str, str] | None, bool] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    items: list[Any] | None = None
+    for key in ("data", "models"):
+        candidate = body.get(key)
+        if isinstance(candidate, list):
+            items = candidate
+            break
+    if items is None:
+        return None
+    model_ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for field in ("id", "name", "model"):
+            value = item.get(field)
+            if isinstance(value, str) and value:
+                model_ids.add(_normalise_model_id(value))
+                break
+    has_more = body.get("has_more") is True or body.get("hasMore") is True
+    next_url: str | None = None
+    for key in ("next", "next_url"):
+        candidate_url = body.get(key)
+        if isinstance(candidate_url, str) and candidate_url:
+            next_url = candidate_url
+            break
+    if next_url is None:
+        paging = body.get("paging")
+        if isinstance(paging, dict):
+            candidate_url = paging.get("next")
+            if isinstance(candidate_url, str) and candidate_url:
+                next_url = candidate_url
+    next_params: dict[str, str] | None = None
+    if next_url is None:
+        for key, param_name in (("next_page_token", "page_token"), ("nextPageToken", "pageToken")):
+            token = body.get(key)
+            if isinstance(token, str) and token:
+                next_params = {param_name: token}
+                break
+    if next_url is None and next_params is None and has_more:
+        last_id = body.get("last_id") or body.get("lastId")
+        if isinstance(last_id, str) and last_id:
+            next_params = {"after_id": last_id}
+    return model_ids, next_url, next_params, has_more
+
+
+async def _collect_model_ids(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    first_response: httpx.Response,
+) -> tuple[set[str], bool] | None:
+    parsed = _model_listing_page(first_response)
+    if parsed is None:
+        return None
+    model_ids: set[str] = set()
+    page = parsed
+    pages_loaded = 0
+    while True:
+        page_ids, next_url, next_params, has_more = page
+        model_ids.update(page_ids)
+        pages_loaded += 1
+        if next_url is None and next_params is None:
+            return model_ids, not has_more
+        if pages_loaded >= _MODEL_LIST_MAX_PAGES:
+            return model_ids, False
+        if next_url is not None:
+            target = next_url if "://" in next_url else urljoin(url, next_url)
+            if urlparse(target)[:2] != urlparse(url)[:2]:
+                return model_ids, False
+            response = await client.get(target, headers=headers)
+        else:
+            response = await client.get(url, params=next_params, headers=headers)
+        if not response.is_success:
+            return model_ids, False
+        parsed_next = _model_listing_page(response)
+        if parsed_next is None:
+            return model_ids, False
+        page = parsed_next
+
+
 async def openai_compatible_health_check(
     base_url: str,
     api_key: str | None,
     extra_headers: dict[str, str] | None = None,
+    model_id: str | None = None,
 ) -> HealthResult:
     """Try GET {base_url}/models to verify reachability + credentials.
 
     For Bearer-auth endpoints, pass *api_key*. For providers that use
     custom auth headers (x-api-key, x-goog-api-key, api-key), pass the
-    key via *extra_headers* and set *api_key* to None.
+    key via *extra_headers* and set *api_key* to None. When *model_id* is
+    supplied, a complete provider model listing must include it (matching
+    provider prefixes, ``-latest`` aliases and dated/versioned variants);
+    paginated listings are followed, and an incomplete or unrecognised
+    listing is treated as reachable rather than a false negative.
 
     PINNED TRANSPORT (FAR-512): the probe uses a pinned-IP client so the
     validated address is pinned onto the connection (never re-resolved at
@@ -150,6 +284,20 @@ async def openai_compatible_health_check(
             server_time = _parse_server_time(response.headers)
             proxy_via = _proxy_via(response.headers)
             if response.is_success:
+                if model_id:
+                    collected = await _collect_model_ids(client, url, headers, response)
+                    if collected is not None:
+                        model_ids, complete = collected
+                        if not any(_model_id_matches(model_id, listed) for listed in model_ids):
+                            if complete:
+                                return HealthResult(
+                                    ok=False,
+                                    detail=f"Configured model '{model_id}' was not found in the provider's model list",
+                                    status_code=404,
+                                    server_time=server_time,
+                                    proxy_via=proxy_via,
+                                )
+                            logger.warning("Configured model %r was not present in an incomplete provider model list; treating the reachable endpoint as healthy", model_id)
                 return HealthResult(
                     ok=True,
                     status_code=response.status_code,

@@ -1538,6 +1538,42 @@ elements:
       - testid: first-run-wizard-model-visibility
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-model-backend-choice
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-checking
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-not-applicable
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-list-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-submit
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-next-connector
         type: link
         dynamic_testid: false
@@ -9067,6 +9103,7 @@ features:
         behaviours:
             # Model Backends table actions (FAR-3497)
             - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
+            - "[x] POST /api/v1/model-backends/{backend_id}/health-check returns a stable reason_code on an unhealthy result (invalid_credentials, rate_limited, model_not_found, unreachable, timeout or unknown) classified from the sanitized provider result (status code, transport error kind or detail) via farna.model_backends.health.classify_health_failure, keeping the existing bounded health-check timeout, credential redaction and model_backend.update (operator) permission; healthy and not_applicable results carry no reason_code (backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/model_backends/test_health_classification.py, backend/tests/unit/api/test_model_backend_health_check_classification.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
@@ -9158,6 +9195,7 @@ features:
             - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
+            - "[x] The onboarding model step (FAR-3567) is the live model UI in FirstRunWizardActionScreen: it reuses an active model backend silently with a compact summary and Change control, shows the shared model-backend form only when no suitable backend exists, lists configured models with provider and model identity, and runs the bounded POST /api/v1/model-backends/{id}/health-check before enabling Run; unhealthy results carry a stable reason_code (invalid_credentials, rate_limited, model_not_found, unreachable, timeout, unknown) with specific recovery copy and Retry / Choose another actions, and not_applicable is shown truthfully as unverified. The selected active backend id is carried through FirstRunWizardModal/useFirstRun as model_backend_id on POST /api/v1/libraries/{id}/onboarding-pipeline, validated server-side (same-org, active, usable, typed model_backend_not_found / model_backend_inactive / model_backend_unusable refusals plus the 409 model_backend_team_mismatch rule against the eventual pipeline/install owner) and bound to the materialised agents; POST /api/v1/libraries/{id}/create-pipeline accepts the same optional selection so an org with multiple backends avoids model_backend_choice_required and enforces the same team-visibility rule before any write. Secrets never enter emitted events, URLs, logs or onboarding state (frontend/src/components/onboarding/OnboardingModelStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/src/farna/api/routes/library.py, frontend/src/__tests__/components/OnboardingModelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardModal.spec.ts, backend/tests/unit/api/test_model_backend_health_check_classification.py, backend/tests/unit/api/test_library_onboarding_pipeline.py, backend/tests/unit/api/test_library_endpoint.py)"
     feat-org:
         description: Organization settings and feature flags
         status: covered

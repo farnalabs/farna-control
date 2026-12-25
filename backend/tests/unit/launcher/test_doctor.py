@@ -873,7 +873,6 @@ async def test_unbuildable_backend_is_a_failure_not_a_silent_skip() -> None:
 
 
 async def test_anthropic_backend_probes_models_not_health() -> None:
-    """Finding 2: anthropic's real probe is ``/models`` with its own auth headers."""
     seen: list[httpx.Request] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -888,7 +887,7 @@ async def test_anthropic_backend_probes_models_not_health() -> None:
 
     assert result["status"] == "ok"
     assert len(seen) == 1
-    assert str(seen[0].url) == "https://api.anthropic.com/models"
+    assert str(seen[0].url) == "https://api.anthropic.com/v1/models"
     assert "/health" not in str(seen[0].url)
     assert seen[0].headers["x-api-key"] == "sk-ant-1"
     assert seen[0].headers["anthropic-version"] == "2023-06-01"

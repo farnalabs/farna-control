@@ -52,7 +52,6 @@
       <FirstRunWizardActionScreen
         v-else-if="screen === 'action'"
         v-model:spec="spec"
-        :model-backend-configured="modelBackendConfigured"
         :runner-readiness="runnerReadiness"
         :dismissing="store.dismissing"
         :dismiss-error="store.error"
@@ -158,6 +157,7 @@ const {
 const spec = ref(t('components.onboarding.FirstRunWizard.default_spec'))
 const started = ref(false)
 const goalChosen = ref(false)
+const modelBackendId = ref<string | null>(null)
 const modelBackendName = ref<string | null>(null)
 const formSaving = ref(false)
 const actionError = ref<string | null>(null)
@@ -189,7 +189,6 @@ const headingText = computed(() =>
     : t('components.onboarding.FirstRunWizard.title'),
 )
 
-const modelBackendConfigured = computed(() => store.readiness?.model_backend_configured === true)
 const runnerReadiness = computed(() => store.readiness?.runner_readiness ?? null)
 
 const closeBlocked = computed(
@@ -229,10 +228,11 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   requestClose()
 }
 
-function handleRun(payload: { modelBackendName: string | null }): void {
+function handleRun(payload: { modelBackendId: string | null; modelBackendName: string | null }): void {
+  modelBackendId.value = payload.modelBackendId
   modelBackendName.value = payload.modelBackendName
   started.value = true
-  void startFirstRun(spec.value)
+  void startFirstRun(spec.value, payload.modelBackendId)
 }
 
 function handleGoalContinue(goal: FirstRunGoal): void {
@@ -242,7 +242,7 @@ function handleGoalContinue(goal: FirstRunGoal): void {
 }
 
 function handleRetry(): void {
-  void startFirstRun(spec.value)
+  void startFirstRun(spec.value, modelBackendId.value)
 }
 
 function handleRetryAudit(): void {
@@ -324,6 +324,7 @@ watch(
       started.value = false
       goalChosen.value = false
       store.setSelectedGoal(null)
+      modelBackendId.value = null
       modelBackendName.value = null
       formSaving.value = false
       actionError.value = null
@@ -336,6 +337,7 @@ watch(
     started.value = false
     goalChosen.value = false
     store.setSelectedGoal(null)
+    modelBackendId.value = null
     modelBackendName.value = null
     formSaving.value = false
     actionError.value = null

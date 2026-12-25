@@ -5771,6 +5771,26 @@ export default {
       }
     },
     "onboarding": {
+      "OnboardingModelStep": {
+        "heading": "Model backend",
+        "loading": "Loading model backends...",
+        "list_error": "Could not load the configured model backends. Try again.",
+        "backend_choice_label": "Model backend",
+        "saving": "Saving...",
+        "save_and_test": "Save and test model",
+        "retry": "Retry",
+        "choose_another": "Choose another",
+        "health_checking": "Checking the model...",
+        "health_passed": "Model check passed. The provider responded.",
+        "health_not_applicable": "This provider cannot be checked automatically. You can continue, but the model has not been verified.",
+        "health_invalid_credentials": "The provider rejected these credentials. Check the API key and try again.",
+        "health_rate_limited": "The provider is rate limiting requests. Wait a moment and try again.",
+        "health_model_not_found": "The provider does not recognise this model ID. Check the model name and try again.",
+        "health_unreachable": "The provider could not be reached. Check the base URL and network, then try again.",
+        "health_timeout": "The provider did not respond in time. Try again.",
+        "health_unknown": "The model check failed. Try again or choose another model backend.",
+        "health_error": "The model check could not be run. Try again."
+      },
       "SpotlightOverlay": {
         "dismiss_hint": "Click anywhere to dismiss this guide",
         "next": "Next"

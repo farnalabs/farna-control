@@ -54,6 +54,7 @@ class AnthropicBackend(ModelBackendBase):
             model_kwargs["anthropic_api_url"] = anthropic_api_url
         self._model = ChatAnthropic(model=model_id, api_key=api_key, **model_kwargs)
         self._backend_id = f"anthropic/{model_id}"
+        self._model_id = model_id
         self._api_key = api_key
 
     @property
@@ -64,10 +65,14 @@ class AnthropicBackend(ModelBackendBase):
         return f"AnthropicBackend(model_id={self._backend_id!r})"
 
     async def health_check(self) -> HealthResult:
+        health_base_url = self._base_url.rstrip("/")
+        if not health_base_url.endswith("/v1"):
+            health_base_url = f"{health_base_url}/v1"
         return await openai_compatible_health_check(
-            base_url=self._base_url,
+            base_url=health_base_url,
             api_key=None,
             extra_headers={"x-api-key": self._api_key, "anthropic-version": "2023-06-01"},
+            model_id=self._model_id,
         )
 
     async def invoke(

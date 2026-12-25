@@ -4767,6 +4767,9 @@ export interface paths {
          *     The stored credential is decrypted and re-pinged against the provider; the
          *     result is persisted in a short transaction after the read transaction
          *     commits, so the network call never holds a DB connection or row lock.
+         *     The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
+         *     carries a stable ``reason_code`` classified from the sanitized provider
+         *     result so onboarding can show specific recovery copy.
          */
         post: operations["recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post"];
         delete?: never;
@@ -16141,6 +16144,11 @@ export interface components {
              * @description Overrides the template's default description
              */
             description?: string | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id for a materialised companion agent.
+             */
+            model_backend_id?: string | null;
         };
         /** CreateReportRequest */
         CreateReportRequest: {
@@ -19323,6 +19331,8 @@ export interface components {
             status: "healthy" | "unhealthy" | "not_applicable";
             /** Detail */
             detail?: string | null;
+            /** Reason Code */
+            reason_code?: ("invalid_credentials" | "rate_limited" | "model_not_found" | "unreachable" | "timeout" | "unknown") | null;
             /** Checked At */
             checked_at?: string | null;
         };
@@ -19397,6 +19407,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Tier */
             tier: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
             /** Fallback Backend Ids */
             fallback_backend_ids?: string[] | null;
             /**
@@ -19958,6 +19973,11 @@ export interface components {
             tier_backend_mapping?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id selected in the onboarding model step.
+             */
+            model_backend_id?: string | null;
         };
         /**
          * OnboardingPipelineResponse
