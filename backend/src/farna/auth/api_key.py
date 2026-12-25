@@ -55,11 +55,15 @@ from farna.db.models.api_key import (
     REVOCATION_REASON_ACCOUNT_DECOMMISSIONED as _ACCOUNT_DECOMMISSIONED,
 )
 from farna.db.models.api_key import (
-    REVOCATION_REASON_KEY_ROTATION,
-    REVOCATION_REASON_OPERATOR,
-    REVOCATION_REASON_RUN_TEARDOWN,
-    OrgApiKey,
+    REVOCATION_REASON_KEY_ROTATION as _KEY_ROTATION,
 )
+from farna.db.models.api_key import (
+    REVOCATION_REASON_OPERATOR as _OPERATOR,
+)
+from farna.db.models.api_key import (
+    REVOCATION_REASON_RUN_TEARDOWN as _RUN_TEARDOWN,
+)
+from farna.db.models.api_key import OrgApiKey
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org
@@ -67,9 +71,13 @@ from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
 
-# Explicit re-export for callers (service accounts, docs) importing the reason
-# from the API-key service.
+# Explicit re-exports for callers (service accounts, admin routes, docs)
+# importing the revocation reasons from the API-key service; mypy requires the
+# module-level assignments for an explicit export.
 REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = _ACCOUNT_DECOMMISSIONED
+REVOCATION_REASON_KEY_ROTATION = _KEY_ROTATION
+REVOCATION_REASON_OPERATOR = _OPERATOR
+REVOCATION_REASON_RUN_TEARDOWN = _RUN_TEARDOWN
 
 # KEYS-04/KEYS-05 revocation reasons are defined in ``farna.db.models.api_key``
 # and re-exported here so every existing importer keeps the same name.
