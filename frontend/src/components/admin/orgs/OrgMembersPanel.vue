@@ -110,6 +110,7 @@
                   v-if="member.is_active"
                   variant="danger-text"
                   size="sm"
+                  :disabled="isBusy(member.account_id)"
                   :data-testid="`admin-system-orgs-member-remove-${member.account_id}`"
                   @click="askRemove(member)"
                 >

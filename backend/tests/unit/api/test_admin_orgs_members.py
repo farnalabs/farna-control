@@ -290,8 +290,6 @@ async def test_list_orgs_reports_active_member_counts(sqlite_session: AsyncSessi
 
 @pytest.mark.anyio
 async def test_list_and_count_organisations_without_exclusions_include_reserved(sqlite_session: AsyncSession) -> None:
-    """The CRUD helpers default to no exclusion; the route passes the reserved
-    ids explicitly. Both the excluding and the non-excluding paths work."""
     async with sqlite_session.begin():
         await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
         await _seed_org(sqlite_session, org_id=SYSTEM_ORG_ID, name="System", slug="system")
@@ -306,8 +304,6 @@ async def test_list_and_count_organisations_without_exclusions_include_reserved(
 
 @pytest.mark.anyio
 async def test_list_orgs_paginates_beyond_the_first_hundred(sqlite_session: AsyncSession) -> None:
-    """FAR-3578: the listing is server-paginated, so orgs beyond the old
-    fixed 100-row cap are reachable through the page query."""
     async with sqlite_session.begin():
         for index in range(105):
             await _seed_org(
@@ -655,6 +651,28 @@ async def test_restore_member_reactivates_membership(sqlite_session: AsyncSessio
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
     assert orgs.json()["items"][0]["member_count"] == 2
+
+
+@pytest.mark.anyio
+async def test_restore_member_reports_inactive_account_after_restore(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        disabled = await _seed_account(sqlite_session, email="disabled@example.com", offset_seconds=1, active=False)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=disabled, role="runner", deactivated=True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{disabled.id}/restore")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["is_active"] is False
+    assert body["role"] == "runner"
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
+    by_email = {item["email"]: item for item in listed.json()["items"]}
+    assert by_email["disabled@example.com"]["is_active"] is False
 
 
 @pytest.mark.anyio
