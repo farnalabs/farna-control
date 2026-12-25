@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "13ef227933c3089194db4bce0aa2443054990bde",
-  "batch_head_sha": "655f73eccb2fbd2db027064c793e4efc0a94e8de",
+  "batch_head_sha": "8f19a0eadcc546d69489c99399f37c3e86de3b3d",
   "batch_id": "1798179329-44aaa6ee",
   "branch": "batch/1798179329-44aaa6ee",
   "checkpointed_at": "2026-12-25T06:15:52Z",
@@ -208,8 +208,37 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 1,
+      "partial": false,
+      "sha": "8f19a0eadcc546d69489c99399f37c3e86de3b3d"
+    }
+  ],
+  "repair_commit": "8f19a0eadcc546d69489c99399f37c3e86de3b3d",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 51738085381
+  },
   "run_id": 51738085381,
-  "updated_at": "2026-12-25T06:40:35Z",
+  "updated_at": "2026-12-25T06:44:45Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4763,
   "version": 1
