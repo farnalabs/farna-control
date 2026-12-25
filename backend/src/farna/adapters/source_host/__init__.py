@@ -55,6 +55,8 @@ class SourceHostConnectorUnboundError(SourceHostAdapterError):
 
 _EMPTY_RESULT_ERROR = "source_host.empty_result"
 _CAPABILITY_UNAVAILABLE_ERROR = "source_host.capability_unavailable"
+_OPTIONAL_DICT_STR_ANY = dict[str, Any] | None
+_DEFAULT_COMMIT_MESSAGE = "Update via Farna Control"
 
 
 def _pull_request_matches(raw: Any, repo: str, head: str, base: str) -> bool:
@@ -207,7 +209,7 @@ class SourceHostAdapter(PortAdapterBase):
                 raise SourceHostAdapterError("source-host branch read returned a non-mapping record", error_code=_EMPTY_RESULT_ERROR)
             return dict(found)
 
-        return cast("dict[str, Any] | None", await self._invoke("read_branch", _read, acl_operation="read"))
+        return cast(_OPTIONAL_DICT_STR_ANY, await self._invoke("read_branch", _read, acl_operation="read"))
 
     async def find_pull_request(self, repo: str, *, head: str, base: str = "main") -> dict[str, Any] | None:
         """Find an open pull request from *head* into *base*, or ``None`` when absent."""
@@ -231,7 +233,7 @@ class SourceHostAdapter(PortAdapterBase):
                     return dict(raw)
             return None
 
-        return cast("dict[str, Any] | None", await self._invoke("find_pull_request", _find, acl_operation="read"))
+        return cast(_OPTIONAL_DICT_STR_ANY, await self._invoke("find_pull_request", _find, acl_operation="read"))
 
     async def write_repository_file(
         self,
@@ -239,7 +241,7 @@ class SourceHostAdapter(PortAdapterBase):
         path: str,
         content: str,
         *,
-        message: str = "Update via Farna Control",
+        message: str = _DEFAULT_COMMIT_MESSAGE,
         sha: str | None = None,
     ) -> dict[str, Any]:
         """Write one file into the repository through the bound source host."""
@@ -270,7 +272,7 @@ class SourceHostAdapter(PortAdapterBase):
         actions: list[dict[str, Any]],
         *,
         ref: str = "main",
-        message: str = "Update via Farna Control",
+        message: str = _DEFAULT_COMMIT_MESSAGE,
     ) -> dict[str, Any]:
         """Create a commit on the repository through a batch of file actions."""
         _require_text(repo, "source_host.create_commit requires a non-empty repository reference")
@@ -482,7 +484,7 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
                 return None
             return _first_mapping(result.records, "GitLab branch query returned a non-mapping record")
 
-        return cast("dict[str, Any] | None", await self._invoke("read_branch", _read, acl_operation="read"))
+        return cast(_OPTIONAL_DICT_STR_ANY, await self._invoke("read_branch", _read, acl_operation="read"))
 
     async def find_pull_request(self, repo: str, *, head: str, base: str = "main") -> dict[str, Any] | None:
         """Find an open GitLab merge request from *head* into *base*, or ``None``."""
@@ -520,7 +522,7 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
                 seen_cursors.add(next_cursor)
                 cursor = next_cursor
 
-        return cast("dict[str, Any] | None", await self._invoke("find_pull_request", _find, acl_operation="read"))
+        return cast(_OPTIONAL_DICT_STR_ANY, await self._invoke("find_pull_request", _find, acl_operation="read"))
 
     async def write_repository_file(
         self,
@@ -528,7 +530,7 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
         path: str,
         content: str,
         *,
-        message: str = "Update via Farna Control",
+        message: str = _DEFAULT_COMMIT_MESSAGE,
         sha: str | None = None,
     ) -> dict[str, Any]:
         """Write one repository file through GitLab's repository files API."""
@@ -551,7 +553,7 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
         actions: list[dict[str, Any]],
         *,
         ref: str = "main",
-        message: str = "Update via Farna Control",
+        message: str = _DEFAULT_COMMIT_MESSAGE,
     ) -> dict[str, Any]:
         """Create a GitLab commit from port-shaped file actions."""
         _require_text(repo, "source_host.create_commit requires a non-empty repository reference")
