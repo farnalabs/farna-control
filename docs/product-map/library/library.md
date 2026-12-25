@@ -126,8 +126,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **twelve `library_collection` entries among
-fifty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **thirteen `library_collection` entries among
+sixty built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -151,6 +151,18 @@ counts, prerequisite shape and copy hygiene are pinned by
 `backend/tests/unit/library_service/test_catalogue_naming.py`, with the
 buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
+
+The onboarding starter bundle **Review a Pull Request** (`onboarding-review-pr`)
+ships the review-a-PR workflow: a decision schema, a pipeline template with the
+review-a-PR onboarding policy (`pr.review` only) and the collection entry for
+the supported code-source forges (GitHub, GitLab, Gitea and Bitbucket; Azure
+Repos lacks review posting and is excluded). Its first artefact is the posted
+forge review; the job reads the PR/MR diff, relevant files and checks through
+the common code-source contract, records findings with file and line evidence,
+deduplicates retries and preserves a generated-but-not-posted review as
+evidence. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_review_pr_bundle.py` and
+`backend/tests/unit/core/onboarding_jobs/test_review_pr.py`.
 
 ## Known Gaps
 

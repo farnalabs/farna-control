@@ -1,0 +1,296 @@
+"""Code-source review reads through mocked forge APIs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from farna.connectors.azure_repos import AzureReposConnector
+from farna.connectors.base import ConnectorBase, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
+from farna.connectors.bitbucket import BitbucketConnector
+from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
+from farna.connectors.gitea import GiteaConnector
+from farna.connectors.github import GitHubConnector
+from farna.connectors.gitlab import GitLabConnector
+
+_GH = "https://api.github.com"
+_GL = "https://gitlab.com/api/v4"
+_GT = "https://codeberg.org/api/v1"
+_BB = "https://api.bitbucket.org/2.0"
+_AZ = "https://dev.azure.com/myorg"
+
+
+class _RecordingConnector(ConnectorBase):
+    def __init__(self, result: ConnectorResult) -> None:
+        self._result = result
+        self.queries: list[ConnectorQuery] = []
+
+    @property
+    def connector_type(self) -> ConnectorType:
+        return ConnectorType.GITHUB
+
+    async def health_check(self) -> HealthResult:
+        return HealthResult(ok=True)
+
+    async def query(self, q: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(q)
+        return self._result
+
+    async def write(self, payload: Any) -> dict[str, Any]:
+        return {}
+
+
+async def test_adapter_rejects_non_text_pull_request_diff() -> None:
+    connector = _RecordingConnector(ConnectorResult(records=[{"diff": ["not", "text"]}]))
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    with pytest.raises(CodeSourceValidationError, match="not text"):
+        await adapter.get_pull_request_diff("7")
+    assert connector.queries[0].resource == "pr_diff"
+
+
+@respx.mock
+async def test_github_review_reads_and_normalisation() -> None:
+    connector = GitHubConnector(token="ghp_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+
+    def _pull(request: httpx.Request) -> httpx.Response:
+        if "diff" in request.headers.get("accept", ""):
+            return httpx.Response(200, text="diff --git a/src/app.py b/src/app.py\n+line")
+        return httpx.Response(
+            200,
+            json={
+                "number": 7,
+                "title": "PR",
+                "state": "closed",
+                "merged": True,
+                "head": {"ref": "feature", "sha": "abc1234"},
+                "base": {"ref": "main"},
+                "html_url": "https://github.com/owner/repo/pull/7",
+            },
+        )
+
+    respx.get(f"{_GH}/repos/owner/repo/pulls/7").mock(side_effect=_pull)
+    respx.get(f"{_GH}/repos/owner/repo/pulls/7/files", params={"per_page": 100}).mock(
+        return_value=httpx.Response(200, json=[{"filename": "src/app.py", "status": "modified", "patch": "+line"}]),
+    )
+    respx.get(f"{_GH}/repos/owner/repo/commits/abc1234/check-runs", params={"per_page": 100}).mock(
+        return_value=httpx.Response(200, json={"check_runs": [{"name": "unit", "status": "completed", "conclusion": "success", "details_url": "https://checks/1"}]}),
+    )
+    respx.get(f"{_GH}/repos/owner/repo/pulls/7/reviews", params={"per_page": 50}).mock(
+        return_value=httpx.Response(200, json=[{"id": 3, "state": "COMMENTED", "body": "note", "submitted_at": "2026-01-01T00:00:00Z"}]),
+    )
+
+    pr = await adapter.get_pull_request("7")
+    assert pr["merged"] is True
+    assert pr["head_sha"] == "abc1234"
+    assert await adapter.get_pull_request_diff("7") == "diff --git a/src/app.py b/src/app.py\n+line"
+    files = await adapter.list_pull_request_files("7")
+    assert files.items == [{"path": "src/app.py", "status": "modified", "patch": "+line"}]
+    checks = await adapter.list_checks("7", "abc1234")
+    assert checks.items == [{"name": "unit", "status": "completed", "conclusion": "success", "url": "https://checks/1"}]
+    reviews = await adapter.list_pull_request_reviews("7")
+    assert reviews.items == [{"id": 3, "state": "COMMENTED", "body": "note", "submitted_at": "2026-01-01T00:00:00Z"}]
+
+
+@respx.mock
+async def test_gitlab_review_reads_and_changes_normalisation() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    project = "group%2Frepo"
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.get(f"{_GL}/projects/{project}/merge_requests/7").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "iid": 7,
+                "title": "MR",
+                "state": "opened",
+                "sha": "glsha",
+                "diff_refs": {"head_sha": "glsha"},
+                "source_branch": "feature",
+                "target_branch": "main",
+                "web_url": "https://gitlab.com/group/repo/-/merge_requests/7",
+            },
+        ),
+    )
+    changes_payload = {
+        "changes": [
+            {"new_path": "src/a.py", "old_path": "src/a.py", "diff": "@@ -1 +1 @@\n-a\n+b", "new_file": False, "deleted_file": False, "renamed_file": False},
+            {"new_path": "src/b.py", "old_path": "src/old_b.py", "diff": "+new", "new_file": True},
+            {"new_path": "src/c.py", "old_path": "src/c.py", "diff": "-old", "deleted_file": True},
+            {"new_path": "src/d.py", "old_path": "src/old_d.py", "diff": "", "renamed_file": True},
+        ]
+    }
+    respx.get(f"{_GL}/projects/{project}/merge_requests/7/changes").mock(return_value=httpx.Response(200, json=changes_payload))
+    respx.get(f"{_GL}/projects/{project}/merge_requests/7/notes", params={"per_page": 50}).mock(
+        return_value=httpx.Response(200, json=[{"id": 9, "body": "review note", "created_at": "2026-01-01T00:00:00Z"}]),
+    )
+    respx.get(f"{_GL}/projects/{project}/repository/commits/glsha/statuses", params={"per_page": 100}).mock(
+        return_value=httpx.Response(200, json=[{"id": 5, "status": "success", "name": "pipeline"}]),
+    )
+
+    pr = await adapter.get_pull_request("7")
+    assert pr["head_sha"] == "glsha"
+    diff = await adapter.get_pull_request_diff("7")
+    assert "diff --git a/src/a.py b/src/a.py" in diff
+    assert "+new" in diff
+    files = await adapter.list_pull_request_files("7")
+    assert [(item["path"], item["status"]) for item in files.items] == [
+        ("src/a.py", "modified"),
+        ("src/b.py", "added"),
+        ("src/c.py", "deleted"),
+        ("src/d.py", "renamed"),
+    ]
+    reviews = await adapter.list_pull_request_reviews("7")
+    assert reviews.items[0]["id"] == 9
+    assert reviews.items[0]["body"] == "review note"
+    checks = await adapter.list_checks("7", "glsha")
+    assert checks.items[0]["status"] == "success"
+
+
+@respx.mock
+async def test_gitea_review_reads() -> None:
+    connector = GiteaConnector(token="gitea_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITEA, owner="owner", repository="repo")
+    respx.get(f"{_GT}/repos/owner/repo/pulls/5").mock(
+        return_value=httpx.Response(200, json={"number": 5, "title": "PR", "state": "open", "head": {"ref": "feature", "sha": "gt-sha"}, "base": {"ref": "main"}}),
+    )
+    respx.get(f"{_GT}/repos/owner/repo/pulls/5.diff").mock(return_value=httpx.Response(200, text="diff --git a/a.py b/a.py\n+x"))
+    respx.get(f"{_GT}/repos/owner/repo/pulls/5/files", params={"limit": 100}).mock(
+        return_value=httpx.Response(200, json=[{"filename": "a.py", "status": "modified", "patch": "+x"}]),
+    )
+    respx.get(f"{_GT}/repos/owner/repo/pulls/5/reviews", params={"limit": 50}).mock(
+        return_value=httpx.Response(200, json=[{"id": 2, "state": "APPROVED", "body": "ok"}]),
+    )
+    respx.get(f"{_GT}/repos/owner/repo/commits/gt-sha/statuses", params={"limit": 100}).mock(
+        return_value=httpx.Response(200, json=[{"context": "unit", "status": "success"}]),
+    )
+
+    pr = await adapter.get_pull_request("5")
+    assert pr["head_sha"] == "gt-sha"
+    assert "diff --git" in await adapter.get_pull_request_diff("5")
+    files = await adapter.list_pull_request_files("5")
+    assert files.items[0]["path"] == "a.py"
+    reviews = await adapter.list_pull_request_reviews("5")
+    assert reviews.items[0]["body"] == "ok"
+    checks = await adapter.list_checks("5", "gt-sha")
+    assert checks.items[0]["name"] == "unit"
+
+
+@respx.mock
+async def test_bitbucket_review_reads() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.get(f"{_BB}/repositories/team/repo/pullrequests/9").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 9,
+                "title": "PR",
+                "state": "OPEN",
+                "source": {"branch": {"name": "feature"}, "commit": {"hash": "bb-sha"}},
+                "destination": {"branch": {"name": "main"}},
+            },
+        ),
+    )
+    respx.get(f"{_BB}/repositories/team/repo/pullrequests/9/diff").mock(return_value=httpx.Response(200, text="diff --git a/a.py b/a.py\n+x"))
+    respx.get(f"{_BB}/repositories/team/repo/pullrequests/9/diffstat", params={"pagelen": 100}).mock(
+        return_value=httpx.Response(200, json={"values": [{"new": {"path": "a.py"}, "status": "modified"}]}),
+    )
+    respx.get(f"{_BB}/repositories/team/repo/pullrequests/9/comments", params={"pagelen": 50}).mock(
+        return_value=httpx.Response(200, json={"values": [{"id": 4, "content": {"raw": "comment body"}, "created_at": "2026-01-01"}]}),
+    )
+    respx.get(f"{_BB}/repositories/team/repo/commit/bb-sha/statuses", params={"pagelen": 100}).mock(
+        return_value=httpx.Response(200, json={"values": [{"name": "build", "state": "SUCCESSFUL"}]}),
+    )
+
+    pr = await adapter.get_pull_request("9")
+    assert pr["head_sha"] == "bb-sha"
+    assert "diff --git" in await adapter.get_pull_request_diff("9")
+    files = await adapter.list_pull_request_files("9")
+    assert files.items[0]["path"] == "a.py"
+    reviews = await adapter.list_pull_request_reviews("9")
+    assert reviews.items[0]["body"] == "comment body"
+    checks = await adapter.list_checks("9", "bb-sha")
+    assert checks.items[0]["name"] == "build"
+
+
+@respx.mock
+async def test_azure_review_reads() -> None:
+    connector = AzureReposConnector(token="az_test", organization="myorg")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "pullRequestId": 3,
+                "title": "PR",
+                "status": "active",
+                "sourceRefName": "refs/heads/feature",
+                "targetRefName": "refs/heads/main",
+                "lastMergeSourceCommit": {"commitId": "az-sha"},
+                "sourceRefName2": "ignored",
+            },
+        ),
+    )
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3/iterations", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"id": 2}]}),
+    )
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3/iterations/2/changes", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"changeEntries": [{"item": {"path": "/src/a.py"}, "changeType": "edit"}]}),
+    )
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3/threads", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"id": 1, "comments": [{"content": "thread"}]}]}),
+    )
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/commits/az-sha/statuses", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"name": "az-check", "state": "succeeded"}]}),
+    )
+
+    pr = await adapter.get_pull_request("3")
+    assert pr["head_sha"] == "az-sha"
+    assert "diff --git a/src/a.py b/src/a.py" in await adapter.get_pull_request_diff("3")
+    files = await adapter.list_pull_request_files("3")
+    assert files.items[0] == {"path": "src/a.py", "status": "edit", "patch": None}
+    reviews = await adapter.list_pull_request_reviews("3")
+    assert reviews.items[0]["id"] == 1
+    assert not reviews.items[0]["body"]
+    checks = await adapter.list_checks("3", "az-sha")
+    assert checks.items[0]["name"] == "az-check"
+
+
+async def test_azure_helper_edge_cases() -> None:
+    from farna.connectors.azure_repos import _azure_pr_change_entries, _azure_pr_refs, _entry_path
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def get(self, url: str, **kwargs: Any) -> Any:
+            del kwargs
+            self.calls += 1
+            if url.endswith("/iterations"):
+                return _Resp([], "json", {"value": []})
+            return _Resp([{"item": {"path": "/a"}, "changeType": "edit"}], "json", {"changeEntries": [{"item": {"path": "/a"}, "changeType": "edit"}]})
+
+    client = _FakeClient()
+    query = ConnectorQuery(resource="pr_files", filters={"project": "p", "repo": "r", "pull_number": "1"})
+    entries = await _azure_pr_change_entries(client, query)  # type: ignore[arg-type]
+    assert entries[0]["item"]["path"] == "/a"
+    assert not _entry_path({"item": None})
+    assert not _entry_path({"item": {"path": None}})
+    assert _entry_path({"item": {"path": "/b"}}) == "b"
+    assert _azure_pr_refs(query)[2] == "1"
+
+
+class _Resp:
+    def __init__(self, _: Any, _kind: str, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._payload

@@ -1,0 +1,551 @@
+"""Tests for the Review a Pull Request onboarding job."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from farna.connectors.code_source import (
+    CodeSourceAccessDeniedError,
+    CodeSourceCapability,
+    CodeSourceError,
+    CodeSourceMissingScopeError,
+    CodeSourceNotFoundError,
+    CodeSourceProvider,
+    UnsupportedCodeSourceCapabilityError,
+)
+from farna.core.onboarding_jobs import CredentialScopeError, JobKind, OperationRecord, operation_key
+from farna.core.onboarding_jobs.review_pr import (
+    REVIEW_GENERATED_NOT_POSTED_MESSAGE,
+    REVIEW_STATUS_ALREADY_POSTED,
+    REVIEW_STATUS_GENERATED_NOT_POSTED,
+    REVIEW_STATUS_POSTED,
+    GeneratedReview,
+    ReviewFinding,
+    ReviewJobError,
+    ReviewTargetAccessError,
+    ReviewTargetClosedError,
+    ReviewTargetMergedError,
+    ReviewValidationError,
+    collect_review_context,
+    execute_review_job,
+    render_review_body,
+    review_marker,
+    validate_generated_review,
+)
+
+VALID_REVIEW: dict[str, Any] = {
+    "decision": "request_changes",
+    "summary": "Found a blocking bug.",
+    "findings": [
+        {
+            "severity": "critical",
+            "file": "src/app.py",
+            "line": 12,
+            "comment": "Unvalidated input reaches the query.",
+        }
+    ],
+}
+
+
+@dataclass
+class FakeReviewAdapter:
+    provider: CodeSourceProvider = CodeSourceProvider.GITHUB
+    pull_request: dict[str, Any] | Exception = field(
+        default_factory=lambda: {
+            "number": "7",
+            "title": "Add feature",
+            "state": "open",
+            "merged": False,
+            "head_sha": "abc1234",
+            "source_branch": "feature",
+            "url": "https://forge.test/owner/repo/pull/7",
+        }
+    )
+    diff: str = "diff --git a/src/app.py b/src/app.py\n+value = input()\n"
+    files: list[dict[str, Any]] = field(
+        default_factory=lambda: [
+            {"path": "src/app.py", "status": "modified"},
+            {"path": "src/deleted.py", "status": "deleted"},
+        ]
+    )
+    file_contents: dict[str, str] = field(default_factory=lambda: {"src/app.py": "value = input()\n"})
+    checks: list[dict[str, Any]] = field(default_factory=lambda: [{"name": "unit", "status": "completed", "conclusion": "failure"}])
+    reviews: list[dict[str, Any]] = field(default_factory=list)
+    post_result: Any = field(default_factory=lambda: {"id": 77})
+    post_error: Exception | None = None
+    list_reviews_error: Exception | None = None
+    read_error_paths: set[str] = field(default_factory=set)
+    calls: list[tuple[str, Any]] = field(default_factory=list)
+
+    async def get_pull_request(self, number: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_pull_request", number, kwargs))
+        if isinstance(self.pull_request, Exception):
+            raise self.pull_request
+        return dict(self.pull_request)
+
+    async def get_pull_request_diff(self, number: str, **kwargs: Any) -> str:
+        self.calls.append(("get_pull_request_diff", number, kwargs))
+        return self.diff
+
+    async def list_pull_request_files(self, number: str, **kwargs: Any) -> Any:
+        self.calls.append(("list_pull_request_files", number, kwargs))
+        return _List(self.provider, list(self.files))
+
+    async def read_file(self, path: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("read_file", path, kwargs))
+        if path in self.read_error_paths:
+            raise CodeSourceNotFoundError("file not found")
+        return {"path": path, "content": self.file_contents.get(path, "")}
+
+    async def list_checks(self, number: str, ref: str, **kwargs: Any) -> Any:
+        self.calls.append(("list_checks", number, ref, kwargs))
+        return _List(self.provider, list(self.checks))
+
+    async def list_pull_request_reviews(self, number: str, **kwargs: Any) -> Any:
+        self.calls.append(("list_pull_request_reviews", number, kwargs))
+        if self.list_reviews_error is not None:
+            raise self.list_reviews_error
+        return _List(self.provider, list(self.reviews))
+
+    async def post_pull_request_review(self, number: str, decision: str, **kwargs: Any) -> Any:
+        self.calls.append(("post_pull_request_review", number, decision, kwargs))
+        if self.post_error is not None:
+            raise self.post_error
+        return self.post_result
+
+
+@dataclass
+class _List:
+    provider: CodeSourceProvider
+    items: list[dict[str, Any]]
+    next_cursor: str | None = None
+    limit: int = 100
+
+
+def _generator(payload: dict[str, Any]) -> Any:
+    async def _generate(_context: Any) -> dict[str, Any]:
+        return payload
+
+    return _generate
+
+
+async def test_execute_review_job_posts_review_with_evidence_and_only_review_access() -> None:
+    adapter = FakeReviewAdapter(diff=f"diff --git a/src/app.py b/src/app.py\n+token={SECRET_TOKEN}\n")
+    adapter.read_error_paths.add("src/missing.py")
+    adapter.files.append({"path": "src/missing.py", "status": "modified"})
+    adapter.files.append({"path": None, "status": "modified"})
+
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert outcome.message == "review posted"
+    assert outcome.review_id == "77"
+    assert outcome.review_url == "https://forge.test/owner/repo/pull/7#pullrequestreview-77"
+    assert outcome.operation_record is not None
+    assert outcome.operation_record.identifier == "77"
+    assert outcome.evidence["diff_sha256"]
+    assert outcome.evidence["checks"] == [{"name": "unit", "status": "completed", "conclusion": "failure"}]
+    assert outcome.evidence["findings"][0]["file"] == "src/app.py"
+    assert outcome.to_dict()["status"] == REVIEW_STATUS_POSTED
+    assert outcome.audit_event.event_type.value == "review_recorded"
+    assert SECRET_TOKEN not in repr(outcome.evidence["marker"])
+    post_calls = [call for call in adapter.calls if call[0] == "post_pull_request_review"]
+    assert len(post_calls) == 1
+    assert post_calls[0][2] == "request_changes"
+    posted_body = post_calls[0][3]["body"]
+    assert "src/app.py:12" in posted_body
+    assert review_marker(outcome.operation_key) in posted_body
+    call_names = {call[0] for call in adapter.calls}
+    assert "create_branch" not in call_names
+    assert "push_branch" not in call_names
+    assert "create_pull_request" not in call_names
+    assert "get_pull_request_diff" in call_names
+    assert "read_file" in call_names
+    assert "list_checks" in call_names
+
+
+async def test_execute_review_job_accepts_sync_generator_and_generated_review() -> None:
+    adapter = FakeReviewAdapter()
+    review = GeneratedReview(
+        decision="approve",
+        summary="Looks good.",
+        findings=(ReviewFinding(severity="minor", file="src/app.py", line=1, comment="Nit."),),
+    )
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-2",
+        repository="repo",
+        owner="owner",
+        generate_review=lambda _context: review,
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+
+
+async def test_execute_review_job_accepts_comment_decision() -> None:
+    adapter = FakeReviewAdapter()
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-3",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator({"decision": "comment", "summary": "A note.", "findings": []}),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert outcome.review["decision"] == "comment"
+
+
+async def test_execute_review_job_refuses_over_scoped_and_missing_credentials() -> None:
+    adapter = FakeReviewAdapter()
+    with pytest.raises(CredentialScopeError, match=r"contents\.write"):
+        await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-1",
+            generate_review=_generator(VALID_REVIEW),
+            credential_scopes={"pr.review", "contents.write"},
+        )
+    with pytest.raises(ReviewJobError) as caught:
+        await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-1",
+            generate_review=_generator(VALID_REVIEW),
+            credential_scopes=set(),
+        )
+    assert caught.value.error_code == "missing_credential_scope"
+    assert not adapter.calls
+
+
+async def test_execute_review_job_refuses_forge_without_review_capability() -> None:
+    adapter = FakeReviewAdapter(provider=CodeSourceProvider.AZURE_REPOS)
+    with pytest.raises(UnsupportedCodeSourceCapabilityError) as caught:
+        await execute_review_job(
+            adapter,
+            connector_type="azure_repos",
+            number="7",
+            run_id="run-1",
+            generate_review=_generator(VALID_REVIEW),
+        )
+    assert caught.value.capability is CodeSourceCapability.POST_PULL_REQUEST_REVIEW
+    assert caught.value.error_code == "unsupported_capability"
+    assert not adapter.calls
+
+
+async def test_execute_review_job_refuses_mismatched_adapter_provider() -> None:
+    adapter = FakeReviewAdapter(provider=CodeSourceProvider.GITHUB)
+    with pytest.raises(ReviewJobError) as caught:
+        await execute_review_job(
+            adapter,
+            connector_type="gitlab",
+            number="7",
+            run_id="run-1",
+            generate_review=_generator(VALID_REVIEW),
+        )
+    assert caught.value.error_code == "provider_mismatch"
+    assert not adapter.calls
+
+
+async def test_execute_review_job_refuses_closed_and_merged_pull_requests() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.pull_request = {
+        "number": "7",
+        "state": "closed",
+        "merged": False,
+        "head_sha": "abc",
+        "url": "https://forge.test/owner/repo/pull/7",
+    }
+    with pytest.raises(ReviewTargetClosedError):
+        await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-1",
+            repository="repo",
+            owner="owner",
+            generate_review=_generator(VALID_REVIEW),
+        )
+    for state, merged in (("closed", True), ("merged", False)):
+        adapter.pull_request = {
+            "number": "7",
+            "state": state,
+            "merged": merged,
+            "head_sha": "abc",
+            "url": "https://forge.test/owner/repo/pull/7",
+        }
+        with pytest.raises(ReviewTargetMergedError):
+            await execute_review_job(
+                adapter,
+                connector_type="github",
+                number="7",
+                run_id="run-1",
+                repository="repo",
+                owner="owner",
+                generate_review=_generator(VALID_REVIEW),
+            )
+    adapter.pull_request = {"number": "7", "state": "", "merged": False, "head_sha": "abc"}
+    with pytest.raises(ReviewTargetClosedError):
+        await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-1",
+            repository="repo",
+            owner="owner",
+            generate_review=_generator(VALID_REVIEW),
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CodeSourceNotFoundError("private"),
+        CodeSourceAccessDeniedError("denied"),
+        CodeSourceMissingScopeError("scope"),
+    ],
+)
+async def test_execute_review_job_refuses_inaccessible_private_pull_request(error: Exception) -> None:
+    adapter = FakeReviewAdapter(pull_request=error)
+    with pytest.raises(ReviewTargetAccessError):
+        await execute_review_job(
+            adapter,
+            connector_type="github",
+            number="7",
+            run_id="run-1",
+            repository="repo",
+            owner="owner",
+            generate_review=_generator(VALID_REVIEW),
+        )
+
+
+SECRET_TOKEN = "ghp_" + "A" * 36
+
+
+async def test_execute_review_job_preserves_generated_review_when_posting_fails() -> None:
+    adapter = FakeReviewAdapter(post_error=CodeSourceError(f"HTTP 500 with {SECRET_TOKEN}"))
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_GENERATED_NOT_POSTED
+    assert outcome.message == REVIEW_GENERATED_NOT_POSTED_MESSAGE
+    assert outcome.review == VALID_REVIEW
+    assert outcome.review_id is None
+    assert outcome.operation_record is None
+    assert outcome.evidence["findings"] == VALID_REVIEW["findings"]
+    assert outcome.evidence["diff_sha256"]
+    assert outcome.evidence["error_code"] == "code_source_error"
+    assert SECRET_TOKEN not in outcome.evidence["error_message"]
+    assert outcome.audit_event.event_type.value == "refusal"
+    assert adapter.calls[-1][0] == "post_pull_request_review"
+
+
+async def test_execute_review_job_preserves_generated_review_when_existing_review_check_fails() -> None:
+    adapter = FakeReviewAdapter(list_reviews_error=CodeSourceError("review list failed"))
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_GENERATED_NOT_POSTED
+    assert outcome.review == VALID_REVIEW
+    assert "post_pull_request_review" not in {call[0] for call in adapter.calls}
+
+
+async def test_execute_review_job_dedupes_existing_review_from_marker() -> None:
+    adapter = FakeReviewAdapter()
+    first = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    marker = review_marker(first.operation_key)
+    adapter.reviews = [{"id": 5, "body": "unrelated"}, {"id": 88, "body": f"summary\n\n{marker}"}]
+    second = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert second.status == REVIEW_STATUS_ALREADY_POSTED
+    assert second.review_id == "88"
+    assert second.operation_record is not None
+    assert second.operation_record.identifier == "88"
+    assert [call[0] for call in adapter.calls].count("post_pull_request_review") == 1
+
+
+async def test_execute_review_job_dedupes_local_operation_record() -> None:
+    adapter = FakeReviewAdapter()
+    key = operation_key(job=JobKind.REVIEW_A_PR, target="owner/repo#7", operation="review.post", run_id="run-1")
+    records = [OperationRecord(key=key, operation="review.post", identifier="9")]
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+        records=records,
+    )
+    assert outcome.status == REVIEW_STATUS_ALREADY_POSTED
+    assert outcome.review_id == "9"
+    assert outcome.operation_record is records[0]
+    assert "list_pull_request_reviews" not in {call[0] for call in adapter.calls}
+
+
+async def test_execute_review_job_extracts_note_review_id_and_handles_missing_id() -> None:
+    adapter = FakeReviewAdapter(post_result={"note": {"id": 44}})
+    note_outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert note_outcome.review_id == "44"
+    adapter.post_result = None
+    adapter.reviews = []
+    adapter.calls.clear()
+    missing_outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-2",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert missing_outcome.review_id is None
+    assert missing_outcome.review_url is None
+
+
+async def test_execute_review_job_uses_source_branch_when_head_sha_missing_and_truncates_content() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.pull_request = {
+        "number": "7",
+        "title": "Add feature",
+        "state": "open",
+        "merged": False,
+        "head_sha": None,
+        "source_branch": "feature",
+        "url": "https://forge.test/owner/repo/pull/7",
+    }
+    adapter.files = [{"path": "src/app.py", "status": "modified"}]
+    adapter.file_contents = {"src/app.py": "x" * 50}
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+        max_files=10,
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    read_call = next(call for call in adapter.calls if call[0] == "read_file")
+    assert read_call[2]["ref"] == "feature"
+    checks_call = next(call for call in adapter.calls if call[0] == "list_checks")
+    assert checks_call[2] == "feature"
+
+
+def test_validate_generated_review_coverage() -> None:
+    valid = validate_generated_review(VALID_REVIEW)
+    assert valid.findings[0].line == 12
+    assert validate_generated_review(valid).decision == "request_changes"
+    for bad in (
+        {"decision": 1, "summary": "x"},
+        {"decision": "maybe", "summary": "x"},
+        {"decision": "approve", "summary": " "},
+        {"decision": "approve", "summary": "x", "findings": "not-a-list"},
+        {"decision": "approve", "summary": "x", "findings": ["not-a-mapping"]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "bad", "file": "a", "line": 1, "comment": "c"}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": " ", "line": 1, "comment": "c"}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": 1, "comment": " "}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": True, "comment": "c"}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": 0, "comment": "c"}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": "nope", "comment": "c"}]},
+    ):
+        with pytest.raises(ReviewValidationError):
+            validate_generated_review(bad)
+    with pytest.raises(ReviewValidationError):
+        validate_generated_review("not-a-mapping")
+    parsed = validate_generated_review({"decision": "APPROVE", "summary": "ok", "findings": [{"severity": "Minor", "file": "a", "line": "3", "comment": "c"}]})
+    assert parsed.decision == "approve"
+    assert parsed.findings[0].line == 3
+    assert parsed.findings[0].severity == "minor"
+
+
+def test_render_review_body_without_findings_and_with_findings() -> None:
+    review = GeneratedReview(decision="approve", summary="Looks good.", findings=())
+    body = render_review_body(review, "MARKER")
+    assert body == "Looks good.\n\nMARKER"
+    with_findings = GeneratedReview(
+        decision="request_changes",
+        summary="Fix it.",
+        findings=(ReviewFinding(severity="major", file="a.py", line=2, comment="Bug."),),
+    )
+    rendered = render_review_body(with_findings, "MARKER")
+    assert "Findings:" in rendered
+    assert "- [major] a.py:2: Bug." in rendered
+
+
+async def test_collect_review_context_skips_deleted_and_invalid_paths_and_truncates() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [
+        {"path": "src/app.py", "status": "modified"},
+        {"path": "gone.py", "status": "deleted"},
+        {"path": None, "status": "modified"},
+    ]
+    adapter.file_contents = {"src/app.py": "y" * 60}
+    adapter.diff = f"diff --git a/src/app.py b/src/app.py\n+{SECRET_TOKEN}\n"
+    context = await collect_review_context(adapter, "7", repository="repo", owner="owner", max_files=10, max_file_bytes=10)
+    assert context.files == tuple(adapter.files)
+    assert len(context.file_contents) == 1
+    assert "...[truncated]" in context.file_contents[0]["content"]
+    assert "<untrusted-data" in context.prompt_input
+    assert SECRET_TOKEN not in context.prompt_input
+    assert context.location == "owner/repo"
+    assert context.diff_sha256
+
+
+async def test_collect_review_context_without_owner_uses_repository_location() -> None:
+    adapter = FakeReviewAdapter(provider=CodeSourceProvider.GITLAB)
+    context = await collect_review_context(adapter, "7", repository="group/repo")
+    assert context.location == "group/repo"
+    assert context.prompt_input

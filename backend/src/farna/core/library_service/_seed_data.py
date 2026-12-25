@@ -18,6 +18,7 @@ from typing import Any
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
+from farna.core.library_service import onboarding_review_pr
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
@@ -2287,6 +2288,51 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# Onboarding starter job: Review a Pull Request
+# ---------------------------------------------------------------------------
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000100",
+            primitive_type="schema",
+            name="Onboarding Review Decision",
+            slug=onboarding_review_pr.SCHEMA_SLUG,
+            description=("Output schema for the Review a Pull Request onboarding job: an approve, request-changes or comment decision with findings carrying file and line evidence."),
+            content_json={
+                "definition_json": onboarding_review_pr.REVIEW_DECISION_SCHEMA,
+                "abstract_name": "onboarding_review_decision",
+                "latest_version": "1.0",
+            },
+            tags=["schema", "review", "onboarding", "pull-request"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000101",
+            primitive_type="pipeline_template",
+            name=onboarding_review_pr.REVIEW_PIPELINE["name"],
+            slug=onboarding_review_pr.PIPELINE_SLUG,
+            description=onboarding_review_pr.REVIEW_PIPELINE["description"],
+            content_json=onboarding_review_pr.REVIEW_PIPELINE,
+            tags=list(onboarding_review_pr.REVIEW_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000102",
+            primitive_type="library_collection",
+            name=onboarding_review_pr.COLLECTION_NAME,
+            slug=onboarding_review_pr.COLLECTION_SLUG,
+            description=onboarding_review_pr.REVIEW_COLLECTION["description"],
+            content_json={
+                **onboarding_review_pr.REVIEW_COLLECTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "A code-source connector token with pull-request review permission only"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                ],
+            },
+            tags=list(onboarding_review_pr.REVIEW_COLLECTION["tags"]),
         ),
     ]
 )

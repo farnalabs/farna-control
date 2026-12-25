@@ -1419,6 +1419,7 @@ def _build_bundle_from_pins(
     edges: list[dict[str, Any]] = []
     redacted_credentials: list[dict[str, Any]] = []
     triggers: list[dict[str, Any]] = []
+    pipeline_config: dict[str, Any] = {}
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
@@ -1446,7 +1447,7 @@ def _build_bundle_from_pins(
             if isinstance(embedded_redactions, list):
                 redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
         elif ptype == "pipeline_template":
-            _append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug)
+            pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
         elif ptype == "check":
@@ -1465,6 +1466,7 @@ def _build_bundle_from_pins(
         edges=edges,
         redacted_credentials=redacted_credentials,
         triggers=triggers,
+        config_json=pipeline_config,
     )
 
 
@@ -1476,6 +1478,7 @@ def _assemble_bundle(
     edges: list[dict[str, Any]],
     redacted_credentials: list[dict[str, Any]],
     triggers: list[dict[str, Any]] | None = None,
+    config_json: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -1501,6 +1504,7 @@ def _assemble_bundle(
             # install — the installed pipeline inherits the org/instance default.
             "hitl_review_window_seconds": None,
             "retry_policy": {},
+            "config_json": dict(config_json or {}),
         },
         "agents": agents,
         "schemas": schemas,
@@ -1711,7 +1715,7 @@ def _append_pipeline_template_pin(
     graph_nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
-) -> None:
+) -> dict[str, Any]:
     """Contribute a ``pipeline_template`` pin to the bundle.
 
     The template's embedded agents become bundle agent entries (with fresh
@@ -1730,6 +1734,16 @@ def _append_pipeline_template_pin(
     export_agent_ids = _append_template_agents(template_agents, agents, schema_ids_by_slug)
     node_id_map = _append_template_nodes(template_nodes, graph_nodes, export_agent_ids, schema_ids_by_slug)
     _append_template_edges(template_edges, edges, node_id_map)
+    return _template_pipeline_config(pin, content)
+
+
+def _template_pipeline_config(pin: LibraryPrimitive, content: dict[str, Any]) -> dict[str, Any]:
+    raw_config = content.get("config_json")
+    if raw_config is None:
+        return {}
+    if not isinstance(raw_config, dict):
+        raise CollectionInstallError(f"Pipeline template '{pin.name}' declares a non-object 'config_json'")
+    return dict(raw_config)
 
 
 def _append_template_agents(

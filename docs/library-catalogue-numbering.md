@@ -9,8 +9,8 @@ seed data, the collection cards or the collection detail page.
 At the time of this pass the built-in set in
 `backend/src/farna/core/library_service/_seed_data.py` is:
 
-- **12 `library_collection` entries** (the Collections tab);
-- **57 built-in primitives in total** across every primitive type.
+- **13 `library_collection` entries** (the Collections tab);
+- **60 built-in primitives in total** across every primitive type.
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
@@ -106,3 +106,16 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Onboarding starter entries
+
+**Review a Pull Request** (`onboarding-review-pr`) is the onboarding starter job
+for reviewing an existing pull request. Its first artefact is the posted forge
+review, not a code change: it reads the selected PR/MR diff, relevant files and
+available checks through the common code-source contract, produces findings
+with file and line evidence and posts an approve, request-changes or comment
+review. It requires pull-request review permission only (no code write, branch
+push, issue mutation or merge). A forge without review posting is refused with a
+typed capability error; Azure Repos is not listed for this entry. A retry does
+not post a duplicate review, and a review that fails to post is preserved as
+generated-but-not-posted evidence.

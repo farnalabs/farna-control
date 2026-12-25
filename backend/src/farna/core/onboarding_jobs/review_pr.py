@@ -1,0 +1,528 @@
+"""Review-a-PR onboarding job: read a pull request, generate findings, post once."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from farna.connectors.code_source import (
+    CodeSourceAccessDeniedError,
+    CodeSourceAdapter,
+    CodeSourceCapability,
+    CodeSourceError,
+    CodeSourceMissingScopeError,
+    CodeSourceNotFoundError,
+    provider_for_connector,
+    require_capability,
+)
+from farna.core.onboarding_jobs.audit import AuditEvent, AuditEventType, build_audit_event
+from farna.core.onboarding_jobs.contracts import JobKind, validate_credential_scopes
+from farna.core.onboarding_jobs.idempotency import DuplicateOperationError, OperationRecord, operation_key, reject_duplicate
+from farna.core.onboarding_jobs.untrusted import data_boundary, hash_input, redact_secrets
+
+REVIEW_DECISIONS = ("approve", "request_changes", "comment")
+FINDING_SEVERITIES = ("critical", "major", "minor")
+OPEN_STATES = ("open", "opened", "active", "pending")
+CLOSED_STATES = ("closed", "declined", "abandoned", "superseded")
+MERGED_STATES = ("merged", "completed")
+REVIEW_STATUS_POSTED = "posted"
+REVIEW_STATUS_ALREADY_POSTED = "already_posted"
+REVIEW_STATUS_GENERATED_NOT_POSTED = "generated_not_posted"
+REVIEW_GENERATED_NOT_POSTED_MESSAGE = "review generated, not posted"
+REQUIRED_SCOPE = "pr.review"
+MARKER_PREFIX = "farna-onboarding-review:"
+DEFAULT_MAX_FILES = 10
+DEFAULT_MAX_FILE_BYTES = 20000
+
+
+class ReviewJobError(RuntimeError):
+    """Typed refusal from the review-a-PR onboarding job."""
+
+    error_code = "review_job_error"
+
+    def __init__(self, message: str, *, error_code: str | None = None) -> None:
+        self.error_code = error_code or type(self).error_code
+        super().__init__(message)
+
+
+class ReviewTargetError(ReviewJobError):
+    """The selected pull request cannot be reviewed."""
+
+    error_code = "review_target_error"
+
+
+class ReviewTargetClosedError(ReviewTargetError):
+    error_code = "review_target_closed"
+
+
+class ReviewTargetMergedError(ReviewTargetError):
+    error_code = "review_target_merged"
+
+
+class ReviewTargetAccessError(ReviewTargetError):
+    error_code = "review_target_inaccessible"
+
+
+class ReviewValidationError(ReviewJobError, ValueError):
+    error_code = "review_validation_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewFinding:
+    severity: str
+    file: str
+    line: int
+    comment: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"severity": self.severity, "file": self.file, "line": self.line, "comment": self.comment}
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedReview:
+    decision: str
+    summary: str
+    findings: tuple[ReviewFinding, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision": self.decision,
+            "summary": self.summary,
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewContext:
+    provider: str
+    location: str
+    number: str
+    pull_request: dict[str, Any]
+    diff: str
+    diff_sha256: str
+    files: tuple[dict[str, Any], ...]
+    file_contents: tuple[dict[str, Any], ...]
+    checks: tuple[dict[str, Any], ...]
+    prompt_input: str
+    input_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewJobOutcome:
+    status: str
+    message: str
+    review: dict[str, Any]
+    evidence: dict[str, Any]
+    operation_key: str
+    review_id: str | None
+    review_url: str | None
+    operation_record: OperationRecord | None
+    audit_event: AuditEvent
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "message": self.message,
+            "review": dict(self.review),
+            "evidence": dict(self.evidence),
+            "operation_key": self.operation_key,
+            "review_id": self.review_id,
+            "review_url": self.review_url,
+        }
+
+
+def _normalise_decision(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ReviewValidationError("review decision must be a string")
+    decision = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if decision not in REVIEW_DECISIONS:
+        raise ReviewValidationError(f"review decision must be one of {REVIEW_DECISIONS}, got {value!r}")
+    return decision
+
+
+def _parse_line(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ReviewValidationError("finding line must be a positive integer")
+    if isinstance(value, int):
+        line = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        line = int(value.strip())
+    else:
+        raise ReviewValidationError("finding line must be a positive integer")
+    if line < 1:
+        raise ReviewValidationError("finding line must be a positive integer")
+    return line
+
+
+def validate_generated_review(payload: GeneratedReview | Mapping[str, Any]) -> GeneratedReview:
+    if isinstance(payload, GeneratedReview):
+        return validate_generated_review(payload.to_dict())
+    if not isinstance(payload, Mapping):
+        raise ReviewValidationError("review payload must be a mapping")
+    decision = _normalise_decision(payload.get("decision"))
+    summary = payload.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise ReviewValidationError("review summary must be a non-empty string")
+    raw_findings = payload.get("findings", [])
+    if not isinstance(raw_findings, (list, tuple)):
+        raise ReviewValidationError("review findings must be a list")
+    findings: list[ReviewFinding] = []
+    for raw in raw_findings:
+        if not isinstance(raw, Mapping):
+            raise ReviewValidationError("each review finding must be a mapping")
+        severity = str(raw.get("severity", "")).strip().lower()
+        if severity not in FINDING_SEVERITIES:
+            raise ReviewValidationError(f"finding severity must be one of {FINDING_SEVERITIES}")
+        file_path = raw.get("file")
+        if not isinstance(file_path, str) or not file_path.strip():
+            raise ReviewValidationError("each finding requires a file path")
+        comment = raw.get("comment")
+        if not isinstance(comment, str) or not comment.strip():
+            raise ReviewValidationError("each finding requires a comment")
+        findings.append(
+            ReviewFinding(
+                severity=severity,
+                file=file_path.strip(),
+                line=_parse_line(raw.get("line")),
+                comment=comment.strip(),
+            )
+        )
+    return GeneratedReview(decision=decision, summary=summary.strip(), findings=tuple(findings))
+
+
+def review_marker(key: str) -> str:
+    return f"<!-- {MARKER_PREFIX}{key} -->"
+
+
+def render_review_body(review: GeneratedReview, marker: str) -> str:
+    lines = [review.summary.strip(), ""]
+    if review.findings:
+        lines.append("Findings:")
+        lines.extend(f"- [{finding.severity}] {finding.file}:{finding.line}: {finding.comment}" for finding in review.findings)
+        lines.append("")
+    lines.append(marker)
+    return "\n".join(lines).strip()
+
+
+def _target_label(location: str, number: str) -> str:
+    return f"{location}#{number}"
+
+
+def _target_state(pr: Mapping[str, Any], provider: str) -> None:
+    state = str(pr.get("state") or "").strip().lower()
+    merged = bool(pr.get("merged")) or state in MERGED_STATES
+    if merged:
+        raise ReviewTargetMergedError(f"{provider} pull request {pr.get('number') or ''} is already merged".strip())
+    if state in CLOSED_STATES or state not in OPEN_STATES:
+        raise ReviewTargetClosedError(f"{provider} pull request {pr.get('number') or ''} is not open (state={state or 'unknown'})")
+
+
+async def _pull_request_metadata(adapter: CodeSourceAdapter, number: str, repository: str | None, owner: str | None) -> dict[str, Any]:
+    try:
+        return await adapter.get_pull_request(number, repository=repository, owner=owner)
+    except (CodeSourceNotFoundError, CodeSourceAccessDeniedError, CodeSourceMissingScopeError) as exc:
+        raise ReviewTargetAccessError(f"{adapter.provider.value} pull request is not accessible (private or missing): {exc}") from exc
+
+
+def _bounded_text(value: str, limit: int) -> str:
+    return value if len(value) <= limit else value[:limit] + "\n...[truncated]"
+
+
+def _prompt_sections(
+    pull_request: Mapping[str, Any],
+    diff: str,
+    files: Sequence[Mapping[str, Any]],
+    file_contents: Sequence[Mapping[str, Any]],
+    checks: Sequence[Mapping[str, Any]],
+) -> str:
+    return "\n\n".join(
+        (
+            "Pull request metadata:\n" + data_boundary(redact_secrets(str(dict(pull_request))), label="pull_request"),
+            "Diff:\n" + data_boundary(redact_secrets(diff), label="diff"),
+            "Changed files:\n" + data_boundary(redact_secrets(str([dict(item) for item in files])), label="files"),
+            "Relevant file contents:\n" + data_boundary(redact_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
+            "Available checks:\n" + data_boundary(redact_secrets(str([dict(item) for item in checks])), label="checks"),
+        )
+    )
+
+
+async def collect_review_context(
+    adapter: CodeSourceAdapter,
+    number: str,
+    *,
+    repository: str | None = None,
+    owner: str | None = None,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+) -> ReviewContext:
+    provider = adapter.provider.value
+    pull_request = await _pull_request_metadata(adapter, number, repository, owner)
+    _target_state(pull_request, provider)
+    diff = await adapter.get_pull_request_diff(number, repository=repository, owner=owner)
+    listed_files = await adapter.list_pull_request_files(number, repository=repository, owner=owner)
+    files = tuple(listed_files.items)
+    ref = str(pull_request.get("head_sha") or pull_request.get("source_branch") or "")
+    file_contents: list[dict[str, Any]] = []
+    for item in files[:max_files]:
+        path = item.get("path")
+        if not isinstance(path, str) or not path:
+            continue
+        if str(item.get("status") or "").lower() == "deleted":
+            continue
+        try:
+            content = await adapter.read_file(path, ref=ref, repository=repository, owner=owner)
+        except CodeSourceNotFoundError:
+            continue
+        file_contents.append({"path": path, "content": _bounded_text(str(content.get("content") or ""), max_file_bytes)})
+    checks_list = await adapter.list_checks(number, ref or str(pull_request.get("source_branch") or ""), repository=repository, owner=owner)
+    checks = tuple(checks_list.items)
+    location = f"{owner}/{repository}" if owner and repository else str(repository or "")
+    prompt_input = _prompt_sections(pull_request, diff, files, file_contents, checks)
+    input_sha256 = hash_input(
+        {
+            "pull_request": pull_request,
+            "diff": diff,
+            "files": files,
+            "file_contents": file_contents,
+            "checks": checks,
+        }
+    )
+    return ReviewContext(
+        provider=provider,
+        location=location,
+        number=str(number),
+        pull_request=pull_request,
+        diff=diff,
+        diff_sha256=hashlib.sha256(diff.encode()).hexdigest(),
+        files=files,
+        file_contents=tuple(file_contents),
+        checks=checks,
+        prompt_input=prompt_input,
+        input_sha256=input_sha256,
+    )
+
+
+def _extract_review_id(result: Any) -> str | None:
+    if not isinstance(result, Mapping):
+        return None
+    review_id = result.get("id")
+    if review_id is None and isinstance(result.get("note"), Mapping):
+        review_id = result["note"].get("id")
+    return str(review_id) if review_id is not None else None
+
+
+def _review_url(pr_url: str | None, review_id: str | None) -> str:
+    base = pr_url or ""
+    return f"{base}#pullrequestreview-{review_id}" if base and review_id else ""
+
+
+def _evidence(
+    context: ReviewContext,
+    review: GeneratedReview,
+    *,
+    key: str,
+    target: str,
+    marker: str,
+) -> dict[str, Any]:
+    return {
+        "operation_key": key,
+        "target": target,
+        "provider": context.provider,
+        "pull_request": {
+            "number": context.pull_request.get("number"),
+            "title": context.pull_request.get("title"),
+            "state": context.pull_request.get("state"),
+            "url": context.pull_request.get("url"),
+            "head_sha": context.pull_request.get("head_sha"),
+        },
+        "input_sha256": context.input_sha256,
+        "diff_sha256": context.diff_sha256,
+        "changed_files": [item.get("path") for item in context.files],
+        "checks": [dict(item) for item in context.checks],
+        "findings": [finding.to_dict() for finding in review.findings],
+        "summary": review.summary,
+        "decision": review.decision,
+        "marker": marker,
+    }
+
+
+def _generated_not_posted(
+    context: ReviewContext,
+    review: GeneratedReview,
+    *,
+    key: str,
+    target: str,
+    marker: str,
+    exc: Exception,
+) -> ReviewJobOutcome:
+    error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
+    evidence = _evidence(context, review, key=key, target=target, marker=marker)
+    evidence["error_code"] = error_code
+    evidence["error_message"] = redact_secrets(str(exc))
+    audit_event = build_audit_event(
+        AuditEventType.REFUSAL,
+        job=JobKind.REVIEW_A_PR,
+        details={"refusal_reason": f"review_not_posted:{error_code}"},
+    )
+    return ReviewJobOutcome(
+        status=REVIEW_STATUS_GENERATED_NOT_POSTED,
+        message=REVIEW_GENERATED_NOT_POSTED_MESSAGE,
+        review=review.to_dict(),
+        evidence=evidence,
+        operation_key=key,
+        review_id=None,
+        review_url=None,
+        operation_record=None,
+        audit_event=audit_event,
+    )
+
+
+def _already_posted(
+    context: ReviewContext,
+    review: GeneratedReview,
+    *,
+    key: str,
+    target: str,
+    marker: str,
+    review_id: str | None,
+    record: OperationRecord | None,
+) -> ReviewJobOutcome:
+    evidence = _evidence(context, review, key=key, target=target, marker=marker)
+    pr_url = str(context.pull_request.get("url") or "")
+    review_url = _review_url(pr_url, review_id)
+    audit_event = build_audit_event(
+        AuditEventType.REVIEW_RECORDED,
+        job=JobKind.REVIEW_A_PR,
+        details={"review_id": review_id or "", "review_url": review_url},
+    )
+    return ReviewJobOutcome(
+        status=REVIEW_STATUS_ALREADY_POSTED,
+        message="review already posted; duplicate review not posted",
+        review=review.to_dict(),
+        evidence=evidence,
+        operation_key=key,
+        review_id=review_id,
+        review_url=review_url or None,
+        operation_record=record,
+        audit_event=audit_event,
+    )
+
+
+async def _post_review(
+    adapter: CodeSourceAdapter,
+    review: GeneratedReview,
+    *,
+    number: str,
+    body: str,
+    repository: str | None,
+    owner: str | None,
+) -> dict[str, Any]:
+    return await adapter.post_pull_request_review(number, review.decision, body=body, repository=repository, owner=owner)
+
+
+async def execute_review_job(
+    adapter: CodeSourceAdapter,
+    *,
+    connector_type: str,
+    number: str,
+    run_id: str,
+    generate_review: Callable[[ReviewContext], GeneratedReview | Mapping[str, Any] | Awaitable[GeneratedReview | Mapping[str, Any]]],
+    credential_scopes: Iterable[str] = (REQUIRED_SCOPE,),
+    repository: str | None = None,
+    owner: str | None = None,
+    records: Sequence[OperationRecord] = (),
+    max_files: int = DEFAULT_MAX_FILES,
+) -> ReviewJobOutcome:
+    scopes = validate_credential_scopes(JobKind.REVIEW_A_PR, frozenset(credential_scopes))
+    if REQUIRED_SCOPE not in scopes:
+        raise ReviewJobError(f"review-a-pr requires the {REQUIRED_SCOPE} credential scope", error_code="missing_credential_scope")
+    provider = provider_for_connector(connector_type)
+    require_capability(provider, CodeSourceCapability.POST_PULL_REQUEST_REVIEW)
+    if adapter.provider is not provider:
+        raise ReviewJobError(
+            f"connector type {connector_type!r} does not match adapter provider {adapter.provider.value!r}",
+            error_code="provider_mismatch",
+        )
+    context = await collect_review_context(adapter, number, repository=repository, owner=owner, max_files=max_files)
+    generated = generate_review(context)
+    if inspect.isawaitable(generated):
+        generated = await generated
+    review = validate_generated_review(generated)
+    target = _target_label(context.location, context.number)
+    key = operation_key(job=JobKind.REVIEW_A_PR, target=target, operation="review.post", run_id=run_id)
+    marker = review_marker(key)
+    body = render_review_body(review, marker)
+    try:
+        reject_duplicate(records, key)
+    except DuplicateOperationError as exc:
+        existing_record = next((record for record in records if record.key == key), None)
+        return _already_posted(context, review, key=key, target=target, marker=marker, review_id=exc.existing_id, record=existing_record)
+    try:
+        existing_reviews = await adapter.list_pull_request_reviews(number, repository=repository, owner=owner)
+    except CodeSourceError as exc:
+        return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
+    for existing in existing_reviews.items:
+        if marker in str(existing.get("body") or ""):
+            existing_id = str(existing.get("id")) if existing.get("id") is not None else None
+            record = OperationRecord(key=key, operation="review.post", identifier=existing_id)
+            return _already_posted(context, review, key=key, target=target, marker=marker, review_id=existing_id, record=record)
+    try:
+        result = await _post_review(adapter, review, number=number, body=body, repository=repository, owner=owner)
+    except Exception as exc:
+        return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
+    review_id = _extract_review_id(result)
+    record = OperationRecord(key=key, operation="review.post", identifier=review_id)
+    evidence = _evidence(context, review, key=key, target=target, marker=marker)
+    pr_url = str(context.pull_request.get("url") or "")
+    review_url = _review_url(pr_url, review_id)
+    audit_event = build_audit_event(
+        AuditEventType.REVIEW_RECORDED,
+        job=JobKind.REVIEW_A_PR,
+        details={"review_id": review_id or "", "review_url": review_url},
+    )
+    return ReviewJobOutcome(
+        status=REVIEW_STATUS_POSTED,
+        message="review posted",
+        review=review.to_dict(),
+        evidence=evidence,
+        operation_key=key,
+        review_id=review_id,
+        review_url=review_url or None,
+        operation_record=record,
+        audit_event=audit_event,
+    )
+
+
+__all__ = [
+    "CLOSED_STATES",
+    "DEFAULT_MAX_FILES",
+    "DEFAULT_MAX_FILE_BYTES",
+    "FINDING_SEVERITIES",
+    "MARKER_PREFIX",
+    "MERGED_STATES",
+    "OPEN_STATES",
+    "REQUIRED_SCOPE",
+    "REVIEW_DECISIONS",
+    "REVIEW_GENERATED_NOT_POSTED_MESSAGE",
+    "REVIEW_STATUS_ALREADY_POSTED",
+    "REVIEW_STATUS_GENERATED_NOT_POSTED",
+    "REVIEW_STATUS_POSTED",
+    "GeneratedReview",
+    "ReviewContext",
+    "ReviewFinding",
+    "ReviewJobError",
+    "ReviewJobOutcome",
+    "ReviewTargetAccessError",
+    "ReviewTargetClosedError",
+    "ReviewTargetError",
+    "ReviewTargetMergedError",
+    "ReviewValidationError",
+    "collect_review_context",
+    "execute_review_job",
+    "render_review_body",
+    "review_marker",
+    "validate_generated_review",
+]

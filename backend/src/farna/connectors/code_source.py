@@ -422,6 +422,10 @@ _OPERATION_CAPABILITIES: dict[str, CodeSourceCapability] = {
     "read_file": CodeSourceCapability.READ_FILE,
     "list_files": CodeSourceCapability.LIST_FILES,
     "get_pull_request": CodeSourceCapability.GET_PULL_REQUEST,
+    "get_pull_request_diff": CodeSourceCapability.GET_PULL_REQUEST,
+    "list_pull_request_files": CodeSourceCapability.GET_PULL_REQUEST,
+    "list_checks": CodeSourceCapability.GET_PULL_REQUEST,
+    "list_pull_request_reviews": CodeSourceCapability.GET_PULL_REQUEST,
     "create_branch": CodeSourceCapability.CREATE_BRANCH,
     "push_branch": CodeSourceCapability.PUSH_BRANCH,
     "create_pull_request": CodeSourceCapability.CREATE_PULL_REQUEST,
@@ -595,15 +599,79 @@ class CodeSourceAdapter:
         result = await self._query("list_files", "tree", filters, limit, cursor)
         return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
 
-    async def get_pull_request(self, number: str, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+    def _pull_request_filters(
+        self,
+        number: str,
+        repository: str | None,
+        owner: str | None,
+    ) -> tuple[str, dict[str, Any]]:
         safe_number = _validated_number(number)
         filters = self._repository_filters(repository, owner)
         filters["pull_number"] = safe_number
         filters["iid"] = safe_number
+        return safe_number, filters
+
+    async def get_pull_request(self, number: str, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+        _, filters = self._pull_request_filters(number, repository, owner)
         resource = "merge_request" if self.provider is CodeSourceProvider.GITLAB else "pull"
         result = await self._query("get_pull_request", resource, filters, 1)
         record = _single_record(self.provider, result.records, "pull request")
         return _normalise_item("pull_requests", record)
+
+    async def get_pull_request_diff(self, number: str, *, repository: str | None = None, owner: str | None = None) -> str:
+        _, filters = self._pull_request_filters(number, repository, owner)
+        result = await self._query("get_pull_request_diff", "pr_diff", filters, 1)
+        record = _single_record(self.provider, result.records, "pull request diff")
+        diff = record.get("diff")
+        if not isinstance(diff, str):
+            raise CodeSourceValidationError(f"{self.provider.value} pull request diff response is not text")
+        return diff
+
+    async def list_pull_request_files(
+        self,
+        number: str,
+        *,
+        repository: str | None = None,
+        owner: str | None = None,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> CodeSourceList:
+        _, filters = self._pull_request_filters(number, repository, owner)
+        result = await self._query("list_pull_request_files", "pr_files", filters, limit, cursor)
+        items = [_normalise_pull_request_file(record) for record in result.records]
+        return CodeSourceList(provider=self.provider, items=items, next_cursor=result.next_cursor, limit=limit)
+
+    async def list_checks(
+        self,
+        number: str,
+        ref: str,
+        *,
+        repository: str | None = None,
+        owner: str | None = None,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> CodeSourceList:
+        _, filters = self._pull_request_filters(number, repository, owner)
+        safe_ref = _validated_ref(ref, "ref")
+        filters["ref"] = safe_ref
+        filters["sha"] = safe_ref
+        result = await self._query("list_checks", "checks", filters, limit, cursor)
+        items = [_normalise_check(record) for record in result.records]
+        return CodeSourceList(provider=self.provider, items=items, next_cursor=result.next_cursor, limit=limit)
+
+    async def list_pull_request_reviews(
+        self,
+        number: str,
+        *,
+        repository: str | None = None,
+        owner: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> CodeSourceList:
+        _, filters = self._pull_request_filters(number, repository, owner)
+        result = await self._query("list_pull_request_reviews", "pull_reviews", filters, limit, cursor)
+        items = [_normalise_review(record) for record in result.records]
+        return CodeSourceList(provider=self.provider, items=items, next_cursor=result.next_cursor, limit=limit)
 
     async def create_branch(self, branch: str, *, from_ref: str = "main", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         safe_branch = _validated_ref(branch, "branch")
@@ -657,8 +725,10 @@ class CodeSourceAdapter:
                 raise CodeSourceValidationError("github review decision must be one of approve, request_changes, comment")
             return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.GITLAB:
+            if decision_key == "comment":
+                return await self._write("post_pull_request_review", "mr_comment", {**filters, "iid": safe_number, "body": body})
             if decision_key not in {"approve", "request_changes"}:
-                raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes")
+                raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes, comment")
             return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
         if self.provider is CodeSourceProvider.GITEA:
             events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
@@ -723,14 +793,45 @@ def _normalise_pull_request(record: Mapping[str, Any]) -> dict[str, Any]:
     source_branch = _strip_refs_heads(record.get("sourceRefName") or _deep_get(source, "branch", "name") or _deep_get(record, "head", "ref") or record.get("headRefName") or record.get("source_branch"))
     target_branch = _strip_refs_heads(record.get("targetRefName") or _deep_get(destination, "branch", "name") or _deep_get(record, "base", "ref") or record.get("baseRefName") or record.get("target_branch"))
     number = _first(record, "number", "iid", "pullRequestId", "id")
+    head_sha = _deep_get(record, "diff_refs", "head_sha") or _deep_get(record, "head", "sha") or _deep_get(record, "source", "commit", "hash") or _deep_get(record, "lastMergeSourceCommit", "commitId") or record.get("sha") or record.get("head_sha")
     return {
         "id": _scalar(_first(record, "id", "pullRequestId", "number", "iid")),
         "number": _scalar(number),
         "title": _scalar(record.get("title")),
         "state": _scalar(record.get("state", record.get("status"))),
+        "merged": bool(record.get("merged") or record.get("merged_at")),
+        "head_sha": _scalar(head_sha),
         "source_branch": _scalar(source_branch),
         "target_branch": _scalar(target_branch),
         "url": _scalar(_nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
+    }
+
+
+def _normalise_pull_request_file(record: Mapping[str, Any]) -> dict[str, Any]:
+    path = _first(record, "path", "filename", "new_path", "old_path") or _nested(record.get("new"), "path") or _nested(record.get("old"), "path")
+    return {
+        "path": _scalar(path),
+        "status": _scalar(_first(record, "status", "changeType")),
+        "patch": _scalar(_first(record, "patch", "diff")),
+    }
+
+
+def _normalise_check(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "name": _scalar(_first(record, "name", "context", "display_name", "description", "id")),
+        "status": _scalar(_first(record, "status", "state")),
+        "conclusion": _scalar(_first(record, "conclusion")),
+        "url": _scalar(_first(record, "details_url", "target_url", "url")),
+    }
+
+
+def _normalise_review(record: Mapping[str, Any]) -> dict[str, Any]:
+    body = _first(record, "body") or _deep_get(record, "content", "raw") or ""
+    return {
+        "id": _scalar(_first(record, "id")),
+        "state": _scalar(_first(record, "state", "status")),
+        "body": body if isinstance(body, str) else "",
+        "submitted_at": _scalar(_first(record, "submitted_at", "created_at")),
     }
 
 

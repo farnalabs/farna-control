@@ -234,8 +234,13 @@ async def test_gitlab_operations_and_bounded_listing() -> None:
     review = await adapter.post_pull_request_review("5", "approve")
     assert review["decision"] == "approve"
 
-    with pytest.raises(CodeSourceError, match="review decision"):
-        await adapter.post_pull_request_review("5", "comment")
+    note_route = respx.post(f"{_GL}/projects/{project}/merge_requests/5/notes").mock(return_value=httpx.Response(201, json={"id": 900}))
+    comment = await adapter.post_pull_request_review("5", "comment", body="note")
+    assert comment["id"] == 900
+    assert note_route.called
+
+    with pytest.raises(CodeSourceValidationError, match="review decision"):
+        await adapter.post_pull_request_review("5", "reject")
 
     respx.get(f"{_GL}/projects/{project}/issues", params={"per_page": 3, "state": "opened"}).mock(
         return_value=httpx.Response(200, json=[{"iid": 8, "title": "Bug"}]),

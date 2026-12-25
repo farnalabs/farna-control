@@ -344,6 +344,10 @@ class GitLabConnector(ConnectorBase):
       "merge_requests"    — list merge requests (filters: state, labels, milestone, source_branch, target_branch)
       "merge_request"     — get single MR by IID
       "mr_changes"        — get the diff/changed files of a merge request (records[0]["changes"])
+      "pr_diff"           — get the unified diff of a merge request
+      "pr_files"          — list the changed files of a merge request
+      "pull_reviews"      — list notes on a merge request
+      "checks"            — list commit statuses for a commit SHA
       "branch"            — get single branch
       "branches"          — list branches
       "tags"              — list tags
@@ -755,6 +759,14 @@ class GitLabConnector(ConnectorBase):
                 return await self._query_merge_request(q)
             case "mr_changes":
                 return await self._query_mr_changes(q)
+            case "pr_diff":
+                return await self._query_mr_diff(q)
+            case "pr_files":
+                return await self._query_mr_files(q)
+            case "pull_reviews":
+                return await self._query_mr_reviews(q)
+            case "checks":
+                return await self._query_checks(q)
             case "issues":
                 return await self._query_issues(q)
             case "issue":
@@ -894,6 +906,59 @@ class GitLabConnector(ConnectorBase):
             f"/projects/{encoded}/merge_requests/{mr_iid}/changes",
         )
         return _single_result(r)
+
+    async def _query_mr_diff(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api("GET", f"/projects/{encoded}/merge_requests/{mr_iid}/changes")
+        body = _safe_json(r)
+        changes = body.get("changes", []) if isinstance(body, dict) else []
+        parts = [f"diff --git a/{change.get('old_path') or change.get('new_path')} b/{change.get('new_path') or change.get('old_path')}\n{change.get('diff', '')}" for change in changes if isinstance(change, dict)]
+        return ConnectorResult(records=[{"diff": "\n".join(parts)}], total=1)
+
+    async def _query_mr_files(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api("GET", f"/projects/{encoded}/merge_requests/{mr_iid}/changes")
+        body = _safe_json(r)
+        changes = body.get("changes", []) if isinstance(body, dict) else []
+        records = [
+            {
+                "path": change.get("new_path") or change.get("old_path"),
+                "old_path": change.get("old_path"),
+                "status": "added" if change.get("new_file") else "deleted" if change.get("deleted_file") else "renamed" if change.get("renamed_file") else "modified",
+                "patch": change.get("diff", ""),
+            }
+            for change in changes
+            if isinstance(change, dict)
+        ]
+        return ConnectorResult(records=records[: q.limit], total=len(records))
+
+    async def _query_mr_reviews(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api(
+            "GET",
+            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+            params=self._list_params(q),
+        )
+        notes = _safe_json(r)
+        return self._result(notes, r)
+
+    async def _query_checks(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        encoded = _project_path(project)
+        ref = validate_code_source_ref(self._require_filter(q.filters, "sha", q.resource))
+        r = await self._call_api(
+            "GET",
+            f"/projects/{encoded}/repository/commits/{quote(ref, safe='')}/statuses",
+            params=self._list_params(q),
+        )
+        statuses = _safe_json(r)
+        return self._result(statuses, r)
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         """List project issues (filters: state, labels, milestone, search, sort, order_by, assignee_id)."""

@@ -558,6 +558,8 @@ class GitHubConnector(ConnectorBase):
       "assignees"       — list assignees; filters: {"repo": ...}
       "timeline"        — list issue timeline; filters: {"repo": ..., "issue_number": ...}
       "pr_diff"         — get raw diff of a PR; filters: {"repo": ..., "pull_number": ...}
+      "pull_reviews"    — list reviews on a PR; filters: {"repo": ..., "pull_number": ...}
+      "checks"          — list check runs for a commit ref; filters: {"repo": ..., "ref": ...}
       "search_issues"   — search issues via the Search API; filters: {"q": ..., optional sort/order/state/labels}
                           (returns total_count and Link-header pagination)
       "rate_limit"      — current rate-limit budget via GET /rate_limit; records[0] is the full
@@ -1323,6 +1325,8 @@ class GitHubConnector(ConnectorBase):
             "assignees": self._query_assignees,
             "timeline": self._query_timeline,
             "pr_diff": self._query_pr_diff,
+            "pull_reviews": self._query_pr_reviews,
+            "checks": self._query_checks,
             "search_issues": self._query_search_issues,
             "rate_limit": self._query_rate_limit,
             "branch_protection": self._query_branch_protection,
@@ -1525,6 +1529,29 @@ class GitHubConnector(ConnectorBase):
             headers={"Accept": "application/vnd.github.v3.diff"},
         )
         return self._result([{"diff": r.text}], r, total=1)
+
+    async def _query_pr_reviews(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = self._require_filter(q.filters, "repo", "pr_reviews")
+        pull_number = self._require_filter(q.filters, "pull_number", "pr_reviews")
+        r = await self._call_api(
+            "GET",
+            f"/repos/{owner_repo}/pulls/{pull_number}/reviews",
+            params={"per_page": q.limit},
+        )
+        reviews = self._parse_json(r)
+        return self._paginated_result(reviews, r)
+
+    async def _query_checks(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = self._require_filter(q.filters, "repo", "checks")
+        ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "checks"))
+        r = await self._call_api(
+            "GET",
+            f"/repos/{owner_repo}/commits/{quote(ref, safe='/')}/check-runs",
+            params={"per_page": q.limit},
+        )
+        body = self._parse_json_object(r)
+        checks = cast("list[dict[str, Any]]", body.get("check_runs", []))
+        return self._result(checks, r, total=len(checks))
 
     async def _query_search_issues(self, q: ConnectorQuery) -> ConnectorResult:
         search_query = self._require_filter(q.filters, "q", "search_issues")

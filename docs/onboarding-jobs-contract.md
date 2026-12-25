@@ -42,6 +42,33 @@ stability and non-JSON types are rejected.
 `DuplicateOperationError` carrying the existing identifier, so a retry stops
 and preserves the branch or PR rather than creating a duplicate.
 
+## Review a PR starter job
+
+`backend/src/farna/core/onboarding_jobs/review_pr.py` implements the
+Review a Pull Request starter job. It accepts only the `pr.review` scope
+(over-scoped credentials raise `CredentialScopeError`; an absent scope is
+refused), verifies the forge declares `post_pull_request_review` through the
+common code-source contract (an unsupported forge raises
+`UnsupportedCodeSourceCapabilityError`, never a fallback to another provider)
+and reads the selected pull request's diff, changed files, relevant file
+contents and available checks through `CodeSourceAdapter`.
+
+A review target that is closed raises `ReviewTargetClosedError`, a merged one
+raises `ReviewTargetMergedError`, and a private/inaccessible pull request
+(`not_found`, `no_access` or `missing_scope` from the code-source contract)
+raises `ReviewTargetAccessError`. Generated reviews are validated to require
+decision, summary and per-finding severity, file, line and comment.
+
+The `review.post` operation key is derived with `operation_key`, embedded in a
+deterministic review-body marker and checked both against the passed
+`OperationRecord` list and the forge's existing pull-request reviews before
+posting, so a retry does not post a duplicate review. When posting fails (or
+the existing-review check fails), the job returns the generated review with
+its findings, diff digest, checks and refusal evidence and the message
+`review generated, not posted`, and writes a refusal audit event rather than
+discarding the review. A successful post returns the posted review id, its
+evidence and a `REVIEW_RECORDED` audit event.
+
 ## Audit
 
 `build_audit_event` emits frozen `AuditEvent` records for auth, credential

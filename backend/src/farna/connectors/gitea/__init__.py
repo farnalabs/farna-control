@@ -50,6 +50,10 @@ class GiteaConnector(ConnectorBase):
       "repos"   — list repositories accessible to the token
       "file"    — read a file; filters: {"repo": "owner/repo", "path": "...", "ref": "main"}
       "pulls"   — list pull requests; filters: {"repo": "owner/repo", "state": "open"}
+      "pr_diff" — get raw diff of a pull request
+      "pr_files" — list changed files of a pull request
+      "pull_reviews" — list reviews on a pull request
+      "checks"  — list commit statuses for a commit ref
       "issues"  — list issues; filters: {"repo": "owner/repo", "state": "open"}
 
     Supported write resources:
@@ -167,6 +171,14 @@ class GiteaConnector(ConnectorBase):
                     return await self._query_file(client, q)
                 case "pulls":
                     return await self._query_pulls(client, q)
+                case "pr_diff":
+                    return await self._query_pr_diff(client, q)
+                case "pr_files":
+                    return await self._query_pr_files(client, q)
+                case "pull_reviews":
+                    return await self._query_pr_reviews(client, q)
+                case "checks":
+                    return await self._query_checks(client, q)
                 case "issues":
                     return await self._query_issues(client, q)
                 case _:
@@ -250,6 +262,27 @@ class GiteaConnector(ConnectorBase):
     async def _query_issues(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
         path = f"/repos/{q.filters['repo']}/issues"
         return await self._paged_result(client, path, q, _page_from_cursor(q.cursor), {"state": q.filters.get("state", "open")})
+
+    async def _query_pr_diff(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}.diff")
+        r.raise_for_status()
+        return ConnectorResult(records=[{"diff": r.text}], total=1)
+
+    async def _query_pr_files(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        path = f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}/files"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
+    async def _query_pr_reviews(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        path = f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}/reviews"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
+    async def _query_checks(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        ref = validate_code_source_ref(q.filters.get("sha") or q.filters.get("ref") or "")
+        path = f"/repos/{self._encoded_repo(q.filters)}/commits/{quote(ref, safe='')}/statuses"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:

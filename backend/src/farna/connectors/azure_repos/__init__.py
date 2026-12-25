@@ -27,6 +27,36 @@ from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
 
+def _entry_path(entry: dict[str, Any]) -> str:
+    path = (entry.get("item") or {}).get("path") or ""
+    return str(path).lstrip("/")
+
+
+def _azure_pr_refs(q: ConnectorQuery) -> tuple[str, str, str, str]:
+    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+    return project, repo, number, f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}"
+
+
+async def _azure_pr_change_entries(client: httpx.AsyncClient, q: ConnectorQuery) -> list[dict[str, Any]]:
+    _, _, _, base = _azure_pr_refs(q)
+    iterations_r = await client.get(f"{base}/iterations", params={"api-version": "7.0"})
+    iterations_r.raise_for_status()
+    iterations = _safe_records(iterations_r.json(), "value") or [{"id": 1}]
+    iteration_id = iterations[-1].get("id", 1)
+    changes_r = await client.get(f"{base}/iterations/{iteration_id}/changes", params={"api-version": "7.0"})
+    changes_r.raise_for_status()
+    return _safe_records(changes_r.json(), "changeEntries")
+
+
+async def _azure_pr_threads(client: httpx.AsyncClient, q: ConnectorQuery) -> list[dict[str, Any]]:
+    _, _, _, base = _azure_pr_refs(q)
+    r = await client.get(f"{base}/threads", params={"api-version": "7.0"})
+    r.raise_for_status()
+    return _safe_records(r.json(), "value")
+
+
 class AzureReposConnector(ConnectorBase):
     """Read/write Azure Repos via the Azure DevOps REST API v7.0.
 
@@ -44,6 +74,10 @@ class AzureReposConnector(ConnectorBase):
                    "state": "active"}
       "commits"  — list commits; filters: {"project": "...", "repo": "...",
                    "branch": "main"}
+      "pr_files" — list changed files of a pull request
+      "pr_diff"  — list changed paths of a pull request
+      "pull_reviews" — list pull request threads
+      "checks"   — list commit statuses for a commit SHA
 
     Supported write resources:
       "file"    — create/update a file via a commit; data: {"project": ...,
@@ -265,6 +299,29 @@ class AzureReposConnector(ConnectorBase):
                         records=_safe_records(body, "value"),
                         total=_safe_paging_total(body, "count"),
                     )
+                case "pr_files":
+                    entries = await _azure_pr_change_entries(client, q)
+                    records = [{"path": _entry_path(entry), "status": entry.get("changeType")} for entry in entries]
+                    return ConnectorResult(records=records[: q.limit], total=len(records))
+                case "pr_diff":
+                    entries = await _azure_pr_change_entries(client, q)
+                    lines = [f"diff --git a/{_entry_path(entry)} b/{_entry_path(entry)}" for entry in entries]
+                    return ConnectorResult(records=[{"diff": "\n".join(lines)}], total=1)
+                case "pull_reviews":
+                    threads = await _azure_pr_threads(client, q)
+                    return ConnectorResult(records=threads, total=len(threads))
+                case "checks":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("sha") or q.filters.get("ref") or "")
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/commits/{quote(ref, safe='')}/statuses",
+                        params={"api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    body = r.json()
+                    records = _safe_records(body, "value")
+                    return ConnectorResult(records=records[: q.limit], total=len(records))
                 case _:
                     raise ValueError(f"Unsupported Azure Repos resource: {q.resource!r}")
 
