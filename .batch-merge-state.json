@@ -133,6 +133,57 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
+  "failed_at": "2026-12-25T07:28:55Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159964640971,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159964641023,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159964641032,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159972566367,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159964640971,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159964641023,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159964641032,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159972566367,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51744974357
+  },
   "included": [
     {
       "head_ref": "dist/far-3516-agent-backfill",
@@ -153,10 +204,11 @@
     "batch_size": 1,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51744974357,
-  "updated_at": "2026-12-25T07:09:32Z",
+  "updated_at": "2026-12-25T07:28:55Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4764,
   "version": 1
 }
