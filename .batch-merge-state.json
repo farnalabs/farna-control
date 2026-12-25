@@ -15,6 +15,7 @@
       "pr_number": 4604
     }
   ],
+  "continuation_run_id": "e1f2c737-b032-4012-a682-4fd986fb4b96",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": "2026-12-25T17:39:19Z",
   "excluded": [
@@ -670,7 +671,7 @@
       "timestamp": "2026-12-25T17:32:43Z"
     }
   ],
-  "updated_at": "2026-12-25T17:39:50Z",
+  "updated_at": "2026-12-25T17:39:52Z",
   "validation_pr_number": 4767,
   "version": 1
 }
