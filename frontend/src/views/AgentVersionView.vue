@@ -1,8 +1,6 @@
 <template>
-  <div class="page-wide">
-    <h1 class="text-xl font-semibold tracking-tight" data-testid="agent-version-view-title">
-      {{ $t('views.AgentVersionView.title') }}
-    </h1>
+  <div class="page-wide py-8">
+    <PageHeader :title="$t('views.AgentVersionView.title')" data-testid="agent-version-view-title" />
 
     <p
       v-if="!versionId"
@@ -11,28 +9,19 @@
     >{{ $t('views.AgentVersionView.no_version') }}</p>
 
     <template v-else>
-      <p
-        v-if="loading"
-        class="mt-4 text-sm text-muted-foreground"
-        data-testid="agent-version-view-loading"
-        aria-live="polite"
-      >{{ $t('views.AgentVersionView.loading') }}</p>
-
-      <div
-        v-else-if="error"
-        class="mt-4 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm"
-        role="alert"
-        aria-live="assertive"
-        data-testid="agent-version-view-error"
-      >
-        <p>{{ error }}</p>
-        <button
-          type="button"
-          class="mt-2 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid="agent-version-view-retry"
-          @click="load"
-        >{{ $t('views.AgentVersionView.retry') }}</button>
+      <div v-if="loading" class="mt-4" data-testid="agent-version-view-loading" aria-live="polite">
+        <LoadingSpinner :padded="false" size="sm" />
+        <span class="sr-only">{{ $t('views.AgentVersionView.loading') }}</span>
       </div>
+
+      <ErrorAlert
+        v-else-if="error"
+        class="mt-4"
+        :message="error"
+        :on-retry="load"
+        retry-test-id="agent-version-view-retry"
+        data-testid="agent-version-view-error"
+      />
 
       <dl
         v-else-if="version"
@@ -110,12 +99,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
+import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
+import PageHeader from '../components/shared/PageHeader.vue'
 
 type AgentVersionRead = components['schemas']['AgentVersionReadResponse']
 
@@ -145,4 +137,8 @@ const { data: version, error, loading, load } = useDataFetch<AgentVersionRead | 
   },
   { initialValue: null, immediate: true },
 )
+
+watch([agentId, versionId], () => {
+  if (versionId.value) void load()
+})
 </script>

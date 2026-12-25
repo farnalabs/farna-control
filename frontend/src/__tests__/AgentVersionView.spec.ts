@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { useRoute } from 'vue-router'
 
 vi.mock('../lib/api/client', () => ({
@@ -134,5 +135,37 @@ describe('AgentVersionView', () => {
     expect(wrapper.find('[data-testid="agent-version-view-parent"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="agent-version-view-capabilities"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="agent-version-view-published"]').exists()).toBe(false)
+  })
+
+  it('refetches when the route query version changes while mounted', async () => {
+    const route = reactive({ params: { id: AGENT_ID }, query: { version: VERSION_ID } })
+    useRouteMock.mockReturnValue(route)
+    const nextVersionId = '55555555-5555-4555-8555-555555555555'
+    getMock.mockResolvedValueOnce({ data: versionPayload, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="agent-version-view-version"]').text()).toContain('v3')
+
+    getMock.mockResolvedValueOnce({
+      data: { ...versionPayload, id: nextVersionId, version_no: 4 },
+      error: undefined,
+    })
+    route.query.version = nextVersionId
+    await flushPromises()
+    await flushPromises()
+
+    expect(getMock).toHaveBeenLastCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
+      params: { path: { agent_id: AGENT_ID, version_id: nextVersionId } },
+    })
+    expect(wrapper.get('[data-testid="agent-version-view-version-id"]').text()).toContain(nextVersionId)
+    expect(wrapper.get('[data-testid="agent-version-view-version"]').text()).toContain('v4')
+
+    getMock.mockClear()
+    route.query.version = ''
+    await flushPromises()
+
+    expect(getMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="agent-version-view-no-version"]').exists()).toBe(true)
   })
 })

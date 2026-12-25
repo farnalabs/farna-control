@@ -20,6 +20,7 @@ from farna.core.run_field_provenance import (
     bootstrap_stage_for_error_code,
     build_run_agent_provenance,
     canonicalize_run_error_code,
+    canonicalize_run_record_error_code,
     serialize_run_agent_provenance,
 )
 
@@ -547,6 +548,35 @@ def test_canonicalize_run_error_code_handles_none_and_legacy_domains() -> None:
     assert canonicalize_run_error_code(" digest_mismatch ") == "bootstrap.digest_mismatch"
     assert canonicalize_run_error_code("unmapped-raw-code") == "harness.unknown"
     assert canonicalize_run_error_code(" executor_stalled ") == "agent.stall"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        (123, None),
+        ("", ""),
+        ("   ", "   "),
+        ("executor_stalled", "executor_stalled"),
+        ("unmapped-raw-code", "unmapped-raw-code"),
+        ("harness.unknown", "harness.unknown"),
+        (" digest_mismatch ", "bootstrap.digest_mismatch"),
+        (" agent_bundle_digest_mismatch ", "agent_bundle.digest_mismatch"),
+    ],
+    ids=[
+        "none",
+        "non-string",
+        "empty",
+        "blank",
+        "legacy-alias-verbatim",
+        "unmapped-verbatim",
+        "dotted-non-bootstrap-verbatim",
+        "raw-bootstrap",
+        "legacy-bootstrap",
+    ],
+)
+def test_canonicalize_run_record_error_code_only_maps_bootstrap_codes(raw: Any, expected: Any) -> None:
+    assert canonicalize_run_record_error_code(raw) == expected
 
 
 def test_reported_outputs_absent_for_missing_or_non_mapping_outputs() -> None:

@@ -40,6 +40,7 @@ __all__ = [
     "build_run_agent_provenance",
     "build_run_field_provenance",
     "canonicalize_run_error_code",
+    "canonicalize_run_record_error_code",
     "serialize_run_agent_provenance",
     "serialize_run_field_provenance",
 ]
@@ -237,6 +238,24 @@ def canonicalize_run_error_code(code: str | None) -> str | None:
     if _is_bootstrap_error_code(raw):
         return map_bootstrap_error_code(raw)
     return map_legacy_code(raw)
+
+
+def canonicalize_run_record_error_code(code: str | None) -> str | None:
+    """Canonicalise only bootstrap codes; preserve every other code verbatim.
+
+    The signed run record predates the shared canonical error mapping that
+    FAR-3530 introduces, so a pin-less run with a legacy alias or unmapped raw
+    error code must keep its historical canonical bytes and manifest digest. Bootstrap-domain codes
+    still map through the same bootstrap-aware mapping as the read surfaces.
+    """
+    if not isinstance(code, str):
+        return None
+    raw = code.strip()
+    if not raw or not _is_bootstrap_error_code(raw):
+        return code
+    from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code
+
+    return map_bootstrap_error_code(raw)
 
 
 def bootstrap_failure_for_error_code(code: Any) -> AgentBootstrapFailure | None:

@@ -10,6 +10,7 @@ whose ``run_record_file`` pointer disagrees with its file list.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
@@ -17,6 +18,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+
+import pytest
 
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
@@ -162,6 +165,31 @@ class TestBuildRunRecord:
         run = SimpleNamespace(total_cost_usd=True)
 
         assert build_run_record(run)["total_cost_usd"] is None
+
+    def test_pinless_legacy_error_code_preserves_historical_canonical_bytes(self) -> None:
+        run = _fake_run()
+        run.error_code = "executor_stalled"
+
+        record = build_run_record(run)
+        encoded = encode_run_record(run)
+
+        assert record["error_code"] == "executor_stalled"
+        assert "agent_provenance" not in record
+        assert len(encoded) == 1421
+        assert hashlib.sha256(encoded).hexdigest() == "c577230b17288b4ba16745c676d7b6e776416c6642aea6214dcb80b7c823e0a4"
+
+    @pytest.mark.parametrize("raw_code", ["executor_stalled", "unmapped-raw-code", "   "])
+    def test_pinless_non_bootstrap_error_code_is_kept_verbatim(self, raw_code: str) -> None:
+        run = _fake_run()
+        run.error_code = raw_code
+
+        assert build_run_record(run)["error_code"] == raw_code
+
+    def test_bootstrap_error_code_is_canonicalised_in_record(self) -> None:
+        run = _fake_run()
+        run.error_code = "digest_mismatch"
+
+        assert build_run_record(run)["error_code"] == "bootstrap.digest_mismatch"
 
 
 class TestPackCarriesSignedRunRecord:

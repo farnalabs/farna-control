@@ -32,7 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_record_error_code, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 
 __all__ = [
@@ -128,7 +128,7 @@ def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = N
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
         "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
-        "error_code": canonicalize_run_error_code(_str_or_none(getattr(run, "error_code", None))),
+        "error_code": canonicalize_run_record_error_code(_str_or_none(getattr(run, "error_code", None))),
         "error_detail": _str_or_none(getattr(run, "error_detail", None)),
         "work_intact": _bool_or_none(getattr(run, "work_intact", None)),
         "total_cost_usd": _decimal_or_none(getattr(run, "total_cost_usd", None)),
