@@ -1057,6 +1057,22 @@ class TestOrphanSecrets:
         await session.commit()
         assert not await _scan_orphan_secrets(session, _ORG_A)
 
+    async def test_agent_version_secret_ref_without_key_does_not_shield_secret(self, session: AsyncSession) -> None:
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="version_secret", encrypted_value=b"x"))
+        session.add(
+            AgentVersionSecretRef(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_A,
+                agent_version_id=uuid.uuid4(),
+                env_var="REMOVED_SECRET",
+                mode="remove",
+                secret_key=None,
+            )
+        )
+        await session.commit()
+        candidates = await _scan_orphan_secrets(session, _ORG_A)
+        assert _candidate_names(candidates) == ["version_secret"]
+
     async def test_soft_deleted_agent_still_shields_secret(self, session: AsyncSession) -> None:
         register_soft_delete_filter()
         session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="agent_secret", encrypted_value=b"x"))
