@@ -351,8 +351,16 @@ def _contiguous_token_bounds(text: str, index: int) -> tuple[int, int]:
     return start, end
 
 
-def _connection_credential_bounds(text: str, scheme_end: int) -> tuple[int, int] | None:
+def _connection_credential_bounds(
+    text: str,
+    scheme_end: int,
+    token_bounds: tuple[int, int],
+) -> tuple[int, int] | None:
     """Bounds of the contiguous credential token around a ``://`` anchor.
+
+    ``token_bounds`` is the whitespace-delimited token around the anchor,
+    computed once per token by the caller so repeated anchors inside one token
+    never rescan it.
 
     Returns ``None`` when the token is not connection-string shaped: the
     authority before any path must carry a ``:`` userinfo separator (the
@@ -360,7 +368,7 @@ def _connection_credential_bounds(text: str, scheme_end: int) -> tuple[int, int]
     fail-closed path from swallowing benign prose between a URL and a distant
     ``@``.
     """
-    token_start, token_end = _contiguous_token_bounds(text, scheme_end)
+    token_start, token_end = token_bounds
     authority_start = scheme_end + len("://")
     slash = text.find("/", authority_start, token_end)
     authority_end = slash if slash != -1 else token_end
@@ -369,20 +377,24 @@ def _connection_credential_bounds(text: str, scheme_end: int) -> tuple[int, int]
     return token_start, token_end
 
 
-def _bounded_span_bounds(text: str, pattern: re.Pattern[str], anchor: str, close: str, off: int) -> tuple[int, int] | None:
-    if pattern is CONNECTION_STRING_PATTERN:
-        bounds = _connection_credential_bounds(text, off)
-        if bounds is None:
-            return None
-        token_start, token_end = bounds
-        close_off = text.rfind(close, off + len(anchor), token_end)
-        if close_off == -1:
-            return None
-        return token_start, close_off
-    close_off = text.find(close, off + len(anchor))
-    if close_off == -1:
-        return None
-    return off, close_off
+def _append_bounded_window(
+    text: str,
+    pattern: re.Pattern[str],
+    render: Any,
+    span_mask: str,
+    matches: list[tuple[int, int, str]],
+    *,
+    window_start: int,
+    span_start: int,
+    close_off: int,
+    close: str,
+) -> None:
+    close_end = _close_marker_end(text, pattern, close_off, close)
+    if close_end - span_start > SECRET_VALUE_REDACT_CHAR_CAP:
+        matches.append((span_start, close_end, span_mask))
+        return
+    window = text[window_start:close_end]
+    matches.extend((window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window))
 
 
 def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any) -> str:
@@ -394,19 +406,45 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     matches: list[tuple[int, int, str]] = []
     pos = 0
     while (off := text.find(anchor, pos)) != -1:
+        if pattern is CONNECTION_STRING_PATTERN:
+            # Walk each whitespace-delimited token once: its bounds and the
+            # closing ``@`` are shared by every ``://`` anchor inside it, so
+            # repeated anchors never rescan the token (no quadratic blowup).
+            token_start, token_end = _contiguous_token_bounds(text, off)
+            last_at = text.rfind(close, token_start, token_end)
+            scan = off
+            while scan != -1:
+                if last_at >= scan + len(anchor) and _connection_credential_bounds(text, scan, (token_start, token_end)) is not None:
+                    _append_bounded_window(
+                        text,
+                        pattern,
+                        render,
+                        span_mask,
+                        matches,
+                        window_start=max(0, scan - prefix),
+                        span_start=token_start,
+                        close_off=last_at,
+                        close=close,
+                    )
+                scan = text.find(anchor, scan + len(anchor), token_end)
+            pos = token_end
+            continue
         pos = off + 1
         window_start = max(0, off - prefix)
-        bounds = _bounded_span_bounds(text, pattern, anchor, close, off)
-        if bounds is None:
+        close_off = text.find(close, off + len(anchor))
+        if close_off == -1:
             continue
-        fallback_start, close_off = bounds
-        span_start = fallback_start if pattern is CONNECTION_STRING_PATTERN else window_start
-        close_end = _close_marker_end(text, pattern, close_off, close)
-        if close_end - span_start > SECRET_VALUE_REDACT_CHAR_CAP:
-            matches.append((span_start, close_end, span_mask))
-            continue
-        window = text[window_start:close_end]
-        matches.extend((window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window))
+        _append_bounded_window(
+            text,
+            pattern,
+            render,
+            span_mask,
+            matches,
+            window_start=window_start,
+            span_start=window_start,
+            close_off=close_off,
+            close=close,
+        )
     return _resolve_overlaps(text, matches)
 
 
