@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6db243d191f216125ea51357520e43f5d18830b8",
-  "batch_head_sha": "7b671b40e836a5105da4ad6aac4f5183864e9106",
+  "batch_head_sha": "f073f15709789f6a9d73c196e1fcd4a4c7cac06f",
   "batch_id": "1798185688-62cd5de7",
   "branch": "batch/1798185688-62cd5de7",
   "checkpointed_at": "2026-12-25T08:01:45Z",
@@ -136,13 +136,7 @@
       ],
       "number": 4605,
       "title": "feat(FAR-3516): backfill existing agents as published v1"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3515-node-runner-ui",
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -158,7 +152,13 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3517-agent-resolver",
       "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
@@ -174,6 +174,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T08:01:49Z",
+  "updated_at": "2026-12-25T08:05:43Z",
   "version": 1
 }
