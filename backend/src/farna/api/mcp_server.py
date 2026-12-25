@@ -109,6 +109,9 @@ from farna.auth.api_key import (
 from farna.auth.api_key import (
     revoke_api_key as auth_revoke_api_key,  # noqa: F401
 )
+from farna.auth.api_key import (
+    update_api_key as auth_update_api_key,  # noqa: F401
+)
 from farna.auth.dependencies import resolve_role_from_membership
 from farna.auth.human_linkage import (
     LINKAGE_OAUTH_CONSENT,
@@ -4023,9 +4026,11 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "create_api_key": "secrets_api_keys",
     "create_secret": "secrets_api_keys",
     "delete_secret": "secrets_api_keys",
+    "get_orphaned_api_keys": "secrets_api_keys",
     "list_api_keys": "secrets_api_keys",
     "list_secrets": "secrets_api_keys",
     "revoke_api_key": "secrets_api_keys",
+    "set_api_key_rotation_policy": "secrets_api_keys",
     "_build_trigger_event_query": "triggers",
     "_create_trigger_impl": "triggers",
     "_paginate_trigger_events": "triggers",

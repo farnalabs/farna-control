@@ -618,6 +618,8 @@ class TestConstants:
             "list_secrets",
             "create_api_key",
             "list_api_keys",
+            "get_orphaned_api_keys",
+            "set_api_key_rotation_policy",
             "revoke_api_key",
             "get_hitl_email_alerts",
             "set_hitl_email_alerts",

@@ -51,6 +51,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.notifier import (
+    EVENT_API_KEY_EXPIRING,
     EVENT_AUDIT_CHAIN_LAPSE,
     EVENT_BUDGET_EXCEEDED,
     EVENT_CAPACITY_BACKPRESSURE,
@@ -381,6 +382,14 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 24,
     },
+    EVENT_API_KEY_EXPIRING: {
+        "level": "warning",
+        "scope": "admin",
+        "category": "api_key.expiring",
+        "dismiss_strategy": "org_admin",
+        "dismissible_at_scope": True,
+        "ttl_hours": 720,
+    },
 }
 
 _TITLE_TEMPLATES: dict[str, str] = {
@@ -414,6 +423,7 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_PIPELINE_DECAY: "Pipeline degraded — {pipeline_name}",
     EVENT_PIPELINE_DECAY_RECOVERED: "Pipeline recovered — {pipeline_name}",
     EVENT_AUDIT_CHAIN_LAPSE: "Audit chain continuity lapse detected — {status}",
+    EVENT_API_KEY_EXPIRING: "API key expiring soon — {key_name}",
 }
 
 _BODY_TEMPLATES: dict[str, str] = {
@@ -464,6 +474,7 @@ _BODY_TEMPLATES: dict[str, str] = {
         "expected max gap: {gap_threshold_minutes} minutes. Gap window: {gap_started_at} to "
         "{gap_ended_at}. Review the Audit Log page."
     ),
+    EVENT_API_KEY_EXPIRING: ('API key "{key_name}" ({lookup_prefix}) expires on {expires_at}. Rotate it or create its replacement before it stops working.'),
 }
 
 _ACTION_URL_TEMPLATES: dict[str, str | None] = {
@@ -504,6 +515,7 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     EVENT_PIPELINE_DECAY: "/analytics?pipeline_id={pipeline_id}",
     EVENT_PIPELINE_DECAY_RECOVERED: "/analytics?pipeline_id={pipeline_id}",
     EVENT_AUDIT_CHAIN_LAPSE: "/admin/audit",
+    EVENT_API_KEY_EXPIRING: "/settings/mcp",
 }
 
 # FAR-1410 — payload-driven wording overrides, selected from the payload's

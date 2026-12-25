@@ -77,6 +77,8 @@ _EXPECTED_TOOLS = frozenset(
         "create_api_key",
         "list_api_keys",
         "revoke_api_key",
+        "get_orphaned_api_keys",
+        "set_api_key_rotation_policy",
         "get_hitl_email_alerts",
         "set_hitl_email_alerts",
         "create_agent",

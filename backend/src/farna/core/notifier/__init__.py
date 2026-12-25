@@ -60,6 +60,7 @@ from farna.db.models.notification_delivery import NotificationDeliveryLog
 from farna.db.models.notification_endpoint import NotificationEndpoint
 
 __all__ = [
+    "EVENT_API_KEY_EXPIRING",
     "EVENT_AUDIT_CHAIN_LAPSE",
     "EVENT_BUDGET_EXCEEDED",
     "EVENT_CAPACITY_BACKPRESSURE",
@@ -236,6 +237,11 @@ EVENT_RUN_STALLED = "run_stalled"
 # so an operator can page on provider refusals specifically; the refusal is
 # never retried, so one alert per terminal run is the whole signal.
 EVENT_PROVIDER_FAILURE = "provider_failure"
+# KEYS-05 — an API key is inside its expiry-notice window. Registered here
+# so the in-app category is exposed to notification preferences; the lifecycle
+# sweep emits targeted (owner or admin) notices directly rather than through
+# webhook dispatch.
+EVENT_API_KEY_EXPIRING = "api_key_expiring"
 EVENT_BUDGET_EXCEEDED = "budget_exceeded"
 EVENT_CIRCUIT_BREAKER_TRIPPED = "circuit_breaker_tripped"
 EVENT_CLAIM_EXPIRED = "claim_expired"

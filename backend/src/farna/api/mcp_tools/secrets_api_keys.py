@@ -57,6 +57,7 @@ from farna.api.mcp_tools._patch_surface import (
     auth_create_api_key,
     auth_list_api_keys,
     auth_revoke_api_key,
+    auth_update_api_key,
     get_settings,
     resolve_plan_context,
     resolve_role_from_membership,
@@ -66,6 +67,7 @@ from farna.api.routes.api_keys import enforce_grants_mint_cap_for
 from farna.auth.api_key import (
     KEY_SCOPE_ORG,
     ApiKeyGrantsUnavailableError,
+    ApiKeyLifecyclePolicyError,
     ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     ApiKeyTtlError,
@@ -416,6 +418,7 @@ class _CreateApiKeyParsed(NamedTuple):
     name: str
     expires_at: datetime | None
     team_id: uuid.UUID | None
+    rotation_interval_days: int | None = None
 
 
 async def _validate_api_key_args(
@@ -426,6 +429,7 @@ async def _validate_api_key_args(
     team_id: str | None,
     grants: list[str] | None,
     org_id: uuid.UUID,
+    rotation_interval_days: int | None = None,
 ) -> _CreateApiKeyParsed | dict[str, Any]:
     """Validate ``create_api_key``'s arguments before it touches the database.
 
@@ -442,6 +446,12 @@ async def _validate_api_key_args(
     validation_error = _validate_api_key_role_and_name(name, role)
     if validation_error is not None:
         return validation_error
+    if rotation_interval_days is not None and (isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1):
+        return {
+            "error": "validation_failed",
+            "field": "rotation_interval_days",
+            "detail": "rotation_interval_days must be a positive integer number of days",
+        }
 
     name = name.strip()
 
@@ -470,7 +480,7 @@ async def _validate_api_key_args(
                 "detail": "API key grant-sets are not enabled for this organisation",
             }
 
-    return _CreateApiKeyParsed(name, parsed_expires_at, team_uuid)
+    return _CreateApiKeyParsed(name, parsed_expires_at, team_uuid, rotation_interval_days)
 
 
 async def _mint_api_key_txn(
@@ -482,6 +492,7 @@ async def _mint_api_key_txn(
     team_uuid: uuid.UUID | None,
     parsed_expires_at: datetime | None,
     grants: list[str] | None,
+    rotation_interval_days: int | None = None,
 ) -> tuple[Any, str] | dict[str, Any]:
     """Mint the API key inside its own session (caps + break-glass denial).
 
@@ -508,12 +519,14 @@ async def _mint_api_key_txn(
                 team_id=team_uuid,
                 expires_at=parsed_expires_at,
                 grants=grants,
+                rotation_interval_days=rotation_interval_days,
             )
-        except (ApiKeyScopeError, ApiKeyTtlError) as exc:
+        except (ApiKeyScopeError, ApiKeyTtlError, ApiKeyLifecyclePolicyError) as exc:
             # FAR-1478 / FAR-2281: a >365d expiry on a service-owned key, or a
             # role not permitted for the key's scope (admin on a team-scoped
             # key) — client errors with the same 422 shape as the REST surface,
-            # never a silent clamp.
+            # never a silent clamp. KEYS-05: an invalid rotation interval is the
+            # same client-error class.
             return {"error": "validation_error", "status": 422, "detail": str(exc)}
     return key, full_key
 
@@ -540,9 +553,14 @@ def _api_key_created_audit_payload(
     }
 
 
-def _api_key_created_response(key: Any, full_key: str, grants: list[str] | None) -> dict[str, Any]:
+def _api_key_created_response(
+    key: Any,
+    full_key: str,
+    grants: list[str] | None,
+    rotation_interval_days: int | None = None,
+) -> dict[str, Any]:
     """Serialize a freshly minted API key to the ``create_api_key`` shape."""
-    return {
+    payload: dict[str, Any] = {
         "id": str(key.id),
         "name": key.name,
         "role": key.role,
@@ -552,6 +570,9 @@ def _api_key_created_response(key: Any, full_key: str, grants: list[str] | None)
         "team_id": str(key.team_id) if key.team_id else None,
         "grants": sorted(grants) if grants is not None else None,
     }
+    if rotation_interval_days is not None:
+        payload["rotation_interval_days"] = rotation_interval_days
+    return payload
 
 
 @mcp.tool(
@@ -566,7 +587,8 @@ def _api_key_created_response(key: Any, full_key: str, grants: list[str] | None)
         "restricts the key to exactly those permissions instead of its full role "
         "bundle; omit it for the legacy role bundle, pass [] to deny everything. "
         "Requires the org's api_key_grants flag; grants must be delegable and "
-        "within your own live capability. NOTE: over MCP, every read-only tool is "
+        "within your own live capability. Optional 'rotation_interval_days' "
+        "(positive integer days) schedules automatic rotation of the key. NOTE: over MCP, every read-only tool is "
         "gated by the single coarse key 'resource.read_only' (include it to allow "
         "MCP reads; fine-grained read keys like 'pipeline.list' do NOT apply to "
         "MCP read tools), whereas REST enforces the fine-grained keys exactly."
@@ -579,6 +601,7 @@ async def create_api_key(
     expires_at: str | None = None,
     team_id: str | None = None,
     grants: list[str] | None = None,
+    rotation_interval_days: int | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -595,6 +618,7 @@ async def create_api_key(
             team_id=team_id,
             grants=grants,
             org_id=org_id,
+            rotation_interval_days=rotation_interval_days,
         )
         if isinstance(args, dict):
             return args
@@ -607,6 +631,7 @@ async def create_api_key(
             team_uuid=args.team_id,
             parsed_expires_at=args.expires_at,
             grants=grants,
+            rotation_interval_days=args.rotation_interval_days,
         )
         if isinstance(outcome, dict):
             return outcome
@@ -621,7 +646,7 @@ async def create_api_key(
             log_context="mcp.create_api_key_audit_failed",
         )
 
-        return _api_key_created_response(key, full_key, grants)
+        return _api_key_created_response(key, full_key, grants, rotation_interval_days)
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except IntegrityError:
@@ -677,6 +702,108 @@ async def list_api_keys() -> dict[str, Any]:
     except Exception as exc:
         _log.exception(_MSG_LIST_API_KEYS_FAILED)
         return _tool_exception_error("Failed to list API keys", exc, "mcp.list_api_keys")
+
+
+@mcp.tool(
+    description=(
+        "Report active API keys whose owner is no longer an active identity in "
+        "this organisation (the KEYS-05 orphaned-key report). Reconciles key "
+        "owners against active identities with per-field provenance (observed, "
+        "derived, unavailable); excludes actively-owned keys; never returns raw "
+        "key values or hashes. Read-only."
+    ),
+)
+@_RETRY_DB
+async def get_orphaned_api_keys() -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("get_orphaned_api_keys")
+        org_id = _ctx_org_id_val()
+        if ORG_ROLE_HIERARCHY.get(_ctx_role_val() or "", -1) < ORG_ROLE_HIERARCHY["operator"]:
+            raise MCPAuthorizationError("Only admin or operator users can list API keys")
+        from farna.auth.key_lifecycle import build_orphaned_key_report
+
+        async with _session(org_id) as s:
+            report = await build_orphaned_key_report(s, org_id=org_id)
+        return report.to_dict()
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("get_orphaned_api_keys failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED_HEADS}
+    except SQLAlchemyError as exc:
+        if (contract_error := _tool_session_contract_error(exc, "mcp.get_orphaned_api_keys")) is not None:
+            return contract_error
+        _log.exception("get_orphaned_api_keys failed")
+        return _tool_error(_MSG_DB_TEMPORARILY_UNAVAILABLE, code="database_unavailable")
+    except Exception as exc:
+        _log.exception("get_orphaned_api_keys failed")
+        return _tool_exception_error("Failed to report orphaned API keys", exc, "mcp.get_orphaned_api_keys")
+
+
+@mcp.tool(
+    description=(
+        "Set or clear an API key's scheduled rotation interval in days. "
+        "Positive integer days schedules automatic rotation; null clears the "
+        "policy. Owner-bound like other user-scoped key management; a user key "
+        "may be changed only by its owner or an admin with api_key.manage_any. "
+        "Mirrors the API-key lifecycle policy update."
+    ),
+)
+@mcp_audited("api_key_updated", "api_key", fail_closed=True)
+async def set_api_key_rotation_policy(key_id: str, rotation_interval_days: int | None) -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("set_api_key_rotation_policy")
+        org_id = _ctx_org_id_val()
+        account_id = _ctx_user_id_val()
+        actor_role = _ctx_role_val() or ""
+        try:
+            kid = uuid.UUID(key_id)
+        except ValueError:
+            return {"error": "invalid_id", "field": "key_id", "detail": f"Invalid UUID format: {key_id}"}
+        if rotation_interval_days is not None and (isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1):
+            return {
+                "error": "validation_failed",
+                "field": "rotation_interval_days",
+                "detail": "rotation_interval_days must be a positive integer number of days",
+            }
+        async with _session(org_id) as s:
+            await _deny_break_glass_mint(s, account_id)
+            key = await auth_update_api_key(
+                s,
+                kid,
+                org_id,
+                actor_account_id=account_id,
+                actor_role=actor_role,
+                rotation_interval_days=rotation_interval_days,
+            )
+        if key is None:
+            return {"error": "not_found", "detail": "API key not found"}
+        return {
+            "id": str(kid),
+            "rotation_interval_days": key.rotation_interval_days,
+            "rotation_due_at": key.rotation_due_at.isoformat() if key.rotation_due_at else None,
+        }
+    except ApiKeyLifecyclePolicyError as exc:
+        return {"error": "validation_failed", "field": "rotation_interval_days", "detail": str(exc)}
+    except ApiKeyOwnerAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("set_api_key_rotation_policy failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED_HEADS}
+    except SQLAlchemyError as exc:
+        if (contract_error := _tool_session_contract_error(exc, "mcp.set_api_key_rotation_policy")) is not None:
+            return contract_error
+        _log.exception("set_api_key_rotation_policy failed")
+        return _tool_error(_MSG_DB_TEMPORARILY_UNAVAILABLE, code="database_unavailable")
+    except Exception as exc:
+        _log.exception("set_api_key_rotation_policy failed")
+        return _tool_exception_error("Failed to set API key rotation policy", exc, "mcp.set_api_key_rotation_policy")
 
 
 @mcp.tool(

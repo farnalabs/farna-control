@@ -228,6 +228,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # uses the same operator floor as the REST list endpoint.
     "list_api_keys": ToolRequirement("api_key.list"),
     "revoke_api_key": ToolRequirement("api_key.revoke"),
+    "get_orphaned_api_keys": ToolRequirement("api_key.list"),
+    "set_api_key_rotation_policy": ToolRequirement("api_key.update"),
     # FAR-614: the first caller-scoped (``.self``) MCP tools — get/set the
     # CALLER's own HITL email-alert preference. Target = the caller's account
     # by construction; no target parameter exists to misuse.
