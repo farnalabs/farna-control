@@ -68,6 +68,7 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.routes.api_keys import enforce_grants_mint_cap_for
 from farna.auth.api_key import (
     KEY_SCOPE_ORG,
+    MAX_ROTATION_INTERVAL_DAYS,
     ApiKeyGrantsUnavailableError,
     ApiKeyLifecyclePolicyError,
     ApiKeyOwnerAuthorizationError,
@@ -435,11 +436,11 @@ class _CreateApiKeyParsed(NamedTuple):
 def _rotation_interval_validation_error(rotation_interval_days: int | None) -> dict[str, Any] | None:
     if rotation_interval_days is None:
         return None
-    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1:
+    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1 or rotation_interval_days > MAX_ROTATION_INTERVAL_DAYS:
         return {
             "error": "validation_failed",
             "field": "rotation_interval_days",
-            "detail": "rotation_interval_days must be a positive integer number of days",
+            "detail": f"rotation_interval_days must be a positive integer number of days (1-{MAX_ROTATION_INTERVAL_DAYS})",
         }
     return None
 

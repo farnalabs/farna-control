@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth import key_lifecycle as key_lifecycle_module
 from farna.auth.api_key import (
+    MAX_ROTATION_INTERVAL_DAYS,
     ApiKeyInvalidError,
     ApiKeyLifecyclePolicyError,
     create_api_key,
@@ -196,7 +197,7 @@ async def test_create_api_key_sets_rotation_policy_and_due_at(session: AsyncSess
     assert await validate_api_key(session, full_key, org_id) is key
 
 
-@pytest.mark.parametrize("bad_interval", [0, -1, True, "7"])
+@pytest.mark.parametrize("bad_interval", [0, -1, True, "7", MAX_ROTATION_INTERVAL_DAYS + 1, 10**10])
 async def test_create_api_key_rejects_invalid_rotation_interval(session: AsyncSession, bad_interval: object) -> None:
     org_id = await _seed_org(session)
     owner = await _seed_owner(session, org_id, label="policy-bad")
@@ -209,6 +210,41 @@ async def test_create_api_key_rejects_invalid_rotation_interval(session: AsyncSe
             account_id=owner,
             rotation_interval_days=bad_interval,  # type: ignore[arg-type]
         )
+
+
+async def test_update_api_key_unchanged_rotation_interval_preserves_due_at(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label="policy-rotation-echo")
+    now = datetime.now(UTC)
+    key, _raw = await _mint(session, org_id=org_id, account_id=owner, name="rotation-echo", rotation_interval_days=7)
+    due_at = now - timedelta(days=1)
+    key.rotation_due_at = due_at
+    await session.flush()
+
+    echoed = await update_api_key(
+        session,
+        key.id,
+        org_id,
+        actor_account_id=owner,
+        actor_role="admin",
+        name="renamed",
+        rotation_interval_days=7,
+    )
+
+    assert echoed is key
+    assert echoed.rotation_interval_days == 7
+    assert _aware(echoed.rotation_due_at) == due_at
+
+    changed = await update_api_key(
+        session,
+        key.id,
+        org_id,
+        actor_account_id=owner,
+        actor_role="admin",
+        rotation_interval_days=14,
+    )
+    assert changed is key
+    assert _aware(changed.rotation_due_at) > now
 
 
 async def test_update_api_key_sets_clears_policy_and_resets_expiry_notice(session: AsyncSession) -> None:
@@ -449,6 +485,7 @@ async def test_run_scheduled_rotation_handles_defensive_rows_and_null_due_at(ses
     result_obj = MagicMock()
     result_obj.scalars.return_value.all.return_value = [malformed, no_due, future]
     fake_session.execute = AsyncMock(return_value=result_obj)
+    fake_session.get = AsyncMock(return_value=None)
     fake_session.flush = AsyncMock()
     fake_session.begin_nested = MagicMock(return_value=_NoopAsyncCM())
 
@@ -484,6 +521,57 @@ async def test_run_scheduled_rotation_skips_expired_key(session: AsyncSession) -
     await session.refresh(expired_key)
     assert expired_key.revoked_at is None
     assert expired_raw.startswith("mk_")
+
+
+async def test_run_scheduled_rotation_preserves_long_lifetime_for_human_owner(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label="rotation-human-long")
+    now = datetime.now(UTC)
+    created_at = now - timedelta(days=1)
+    expires_at = created_at + timedelta(days=400)
+    key, _raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name="human-long-key",
+        expires_at=expires_at,
+        rotation_interval_days=7,
+    )
+    key.created_at = created_at
+    key.rotation_due_at = now - timedelta(days=1)
+    await session.flush()
+
+    result = await run_scheduled_rotation(session, org_id=org_id, now=now)
+
+    assert result.count == 1
+    rotated = result.rotated[0].key
+    assert _aware(rotated.expires_at) == now + timedelta(days=400)
+
+
+async def test_run_scheduled_rotation_clamps_long_lifetime_for_service_owner(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    service = await _seed_account(session, label="rotation-service-long", kind="service")
+    await _seed_membership(session, org_id=org_id, account_id=service)
+    now = datetime.now(UTC)
+    created_at = now - timedelta(days=1)
+    key, _raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=service,
+        name="service-long-key",
+        expires_at=now + timedelta(days=30),
+        rotation_interval_days=7,
+    )
+    key.created_at = created_at
+    key.expires_at = created_at + timedelta(days=400)
+    key.rotation_due_at = now - timedelta(days=1)
+    await session.flush()
+
+    result = await run_scheduled_rotation(session, org_id=org_id, now=now)
+
+    assert result.count == 1
+    rotated = result.rotated[0].key
+    assert _aware(rotated.expires_at) == now + timedelta(days=365)
 
 
 async def test_run_scheduled_rotation_sweep_delivery_failure_compensates_committed_rotation(
@@ -771,6 +859,33 @@ async def test_deliver_rotated_key_email_falls_back_to_admin_for_inactive_member
     assert sender.call_args.args[1] == [admin_account.email]
 
 
+async def test_deliver_rotated_key_email_live_break_glass_owner_gets_own_secret(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    live_break_glass = await _seed_account(
+        session,
+        label="delivery-live-break-glass",
+        is_break_glass=True,
+        break_glass_expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    await _seed_membership(session, org_id=org_id, account_id=live_break_glass)
+    key, full_key = await _mint(session, org_id=org_id, account_id=live_break_glass, name="live-break-glass-key")
+    sender = MagicMock(return_value=True)
+
+    sent = await deliver_rotated_key_email(
+        session,
+        org_id=org_id,
+        key=key,
+        full_key=full_key,
+        settings=SimpleNamespace(smtp_host="smtp.example"),
+        sender=sender,
+    )
+
+    assert sent is True
+    account = await session.get(Account, live_break_glass)
+    assert account is not None
+    assert sender.call_args.args[1] == [account.email]
+
+
 # ---------------------------------------------------------------------------
 # Expiry notices
 # ---------------------------------------------------------------------------
@@ -849,6 +964,60 @@ async def test_send_expiry_notices_routes_inactive_human_owner_to_admin(session:
     assert result.notices[0].scope == "admin"
     assert result.notices[0].target_user_id is None
     assert key.expiry_notice_sent_at is not None
+
+
+async def test_send_expiry_notices_routes_denied_break_glass_owner_to_admin(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    now = datetime.now(UTC)
+    denied_break_glass = await _seed_account(
+        session,
+        label="expiry-denied-break-glass-owner",
+        is_break_glass=True,
+        break_glass_expires_at=now - timedelta(hours=1),
+    )
+    await _seed_membership(session, org_id=org_id, account_id=denied_break_glass)
+    denied_key, _ = await _mint(
+        session,
+        org_id=org_id,
+        account_id=denied_break_glass,
+        name="denied-break-glass-owner-key",
+        expires_at=now + timedelta(days=1),
+    )
+
+    result = await send_expiry_notices(session, org_id=org_id, now=now)
+
+    assert result.count == 1
+    assert result.notices[0].key_id == denied_key.id
+    assert result.notices[0].scope == "admin"
+    assert result.notices[0].target_user_id is None
+
+
+def test_is_live_human_owner_rejects_decommissioned_and_denied_break_glass() -> None:
+    now = datetime.now(UTC)
+    membership = SimpleNamespace(deactivated_at=None)
+    base_account = {
+        "kind": "human",
+        "decommissioned_at": None,
+        "active": True,
+        "is_break_glass": False,
+        "break_glass_expires_at": None,
+        "break_glass_deactivated_at": None,
+    }
+    assert key_lifecycle_module._is_live_human_owner(SimpleNamespace(**base_account), membership, now=now) is True
+    decommissioned = {**base_account, "decommissioned_at": now - timedelta(days=1)}
+    assert key_lifecycle_module._is_live_human_owner(SimpleNamespace(**decommissioned), membership, now=now) is False
+    denied_break_glass = {
+        **base_account,
+        "is_break_glass": True,
+        "break_glass_expires_at": now - timedelta(hours=1),
+    }
+    assert key_lifecycle_module._is_live_human_owner(SimpleNamespace(**denied_break_glass), membership, now=now) is False
+    live_break_glass = {
+        **base_account,
+        "is_break_glass": True,
+        "break_glass_expires_at": now + timedelta(hours=1),
+    }
+    assert key_lifecycle_module._is_live_human_owner(SimpleNamespace(**live_break_glass), membership, now=now) is True
 
 
 async def test_send_expiry_notices_rejects_non_positive_window(session: AsyncSession) -> None:

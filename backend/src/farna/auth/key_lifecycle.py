@@ -56,7 +56,7 @@ from farna.auth.permissions import parse_grants
 from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
 from farna.db.crud.break_glass_deny import denied_predicate, is_break_glass_denied
 from farna.db.crud.notifications import create_notification
-from farna.db.models.account import KIND_HUMAN, Account
+from farna.db.models.account import KIND_HUMAN, KIND_SERVICE, Account
 from farna.db.models.api_key import (
     REVOCATION_REASON_ACCOUNT_DECOMMISSIONED,
     REVOCATION_REASON_KEY_ROTATION,
@@ -233,17 +233,19 @@ def _masked_prefix(key: OrgApiKey) -> str:
     return _mask_lookup_prefix(key.lookup_prefix)
 
 
-def _retained_lifetime(key: OrgApiKey, moment: datetime) -> timedelta:
+def _retained_lifetime(key: OrgApiKey, moment: datetime, *, is_service_owner: bool) -> timedelta:
     """Return the replacement key's lifetime, preserving the old key's span.
 
     Service-owned keys cap at 365 days, so a legacy longer span is clamped to
-    that documented ceiling rather than failing the sweep.
+    that documented ceiling rather than failing the sweep. Human/org-owned keys
+    are not capped by the service ceiling, so their original span is preserved.
     """
     created_at = _as_utc(key.created_at) or moment
     expires_at = _as_utc(key.expires_at)
     lifetime = _DEFAULT_KEY_LIFETIME if expires_at is None or expires_at <= created_at else expires_at - created_at
-    ceiling = timedelta(days=SERVICE_KEY_MAX_TTL_DAYS)
-    return min(lifetime, ceiling)
+    if is_service_owner:
+        return min(lifetime, timedelta(days=SERVICE_KEY_MAX_TTL_DAYS))
+    return lifetime
 
 
 def _replacement_grants(key: OrgApiKey) -> frozenset[str] | None:
@@ -258,24 +260,38 @@ def _scope_for_key(key: OrgApiKey) -> str:
     return raw_scope if isinstance(raw_scope, str) and raw_scope else "org"
 
 
-async def _rotation_recipients(session: AsyncSession, *, org_id: uuid.UUID, key: OrgApiKey) -> list[str]:
+def _is_live_human_owner(account: Account | None, membership: OrgMembership | None, *, now: datetime) -> bool:
+    """Whether *account* is a live human owner (kind human + active identity)."""
+    return account is not None and account.kind == KIND_HUMAN and _identity_state(account, membership, now=now) == _IDENTITY_STATE_ACTIVE
+
+
+async def _rotation_recipients(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    key: OrgApiKey,
+    now: datetime | None = None,
+) -> list[str]:
     """Return the delivery recipients for a rotated key's one-time secret.
 
     A live human owner gets the secret at their own account email; otherwise
     (service-owned key, inactive/missing human owner) the organisation's active
     human admins receive it so an operator can hand it to the consumer.
     """
+    moment = now or datetime.now(UTC)
     account = await session.get(Account, key.account_id)
-    if account is not None and account.kind == KIND_HUMAN and account.active is True and account.is_break_glass is not True and account.decommissioned_at is None and isinstance(getattr(account, "email", None), str) and account.email:
-        membership_id = await session.scalar(
-            select(OrgMembership.id).where(
+    membership = (
+        await session.scalar(
+            select(OrgMembership).where(
                 OrgMembership.account_id == account.id,
                 OrgMembership.organisation_id == org_id,
-                OrgMembership.deactivated_at.is_(None),
             )
         )
-        if membership_id is not None:
-            return [str(account.email)]
+        if account is not None
+        else None
+    )
+    if _is_live_human_owner(account, membership, now=moment) and account is not None and isinstance(getattr(account, "email", None), str) and account.email:
+        return [str(account.email)]
     rows = await session.execute(
         select(Account.email)
         .join(OrgMembership, OrgMembership.account_id == Account.id)
@@ -285,7 +301,8 @@ async def _rotation_recipients(session: AsyncSession, *, org_id: uuid.UUID, key:
             OrgMembership.deactivated_at.is_(None),
             Account.active.is_(True),
             Account.kind == KIND_HUMAN,
-            Account.is_break_glass.is_(False),
+            Account.decommissioned_at.is_(None),
+            ~denied_predicate(),
             Account.email.is_not(None),
         )
         .order_by(Account.email.asc())
@@ -418,6 +435,10 @@ async def _rotate_key_row(
     replacement again and re-delivers a fresh secret instead of stranding the
     owner with a key nobody received.
     """
+    is_service_owner = False
+    owner = await session.get(Account, key.account_id)
+    if owner is not None and getattr(owner, "kind", None) == KIND_SERVICE:
+        is_service_owner = True
     replacement, full_key = await create_api_key(
         session,
         org_id=org_id,
@@ -425,7 +446,7 @@ async def _rotate_key_row(
         role=key.role,
         account_id=key.account_id,
         team_id=key.team_id,
-        expires_at=moment + _retained_lifetime(key, moment),
+        expires_at=moment + _retained_lifetime(key, moment, is_service_owner=is_service_owner),
         scope=_scope_for_key(key),
         grants=_replacement_grants(key),
         rotation_interval_days=interval_days,
@@ -1177,7 +1198,7 @@ async def send_expiry_notices(
     rows = list((await session.execute(stmt)).all())
     notices: list[ExpiryNotice] = []
     for key, account, membership in rows:
-        human_owner = account is not None and account.kind == KIND_HUMAN and account.active is True and membership is not None and membership.deactivated_at is None
+        human_owner = _is_live_human_owner(account, membership, now=moment)
         target_user_id = account.id if human_owner and account is not None else None
         scope = "user" if target_user_id is not None else "admin"
         expires_at = _as_utc(key.expires_at) or window_end

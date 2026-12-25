@@ -808,7 +808,7 @@ class TestCreateApiKeyLifecyclePolicy(AuthContext):
         assert mock_crud.await_args.kwargs["rotation_interval_days"] == 14
         assert result["rotation_interval_days"] == 14
 
-    @pytest.mark.parametrize("bad_interval", [0, -1, True])
+    @pytest.mark.parametrize("bad_interval", [0, -1, True, 3651, 10**10])
     async def test_create_rejects_invalid_rotation_interval(self, bad_interval: object) -> None:
         from farna.api.mcp_server import create_api_key
 
@@ -954,8 +954,11 @@ class TestSetApiKeyRotationPolicy(AuthContext):
         with patch("farna.api.mcp_server.validate_current_auth", return_value=True):
             invalid_id = await set_api_key_rotation_policy("not-a-uuid", 30)
             invalid_interval = await set_api_key_rotation_policy(str(_KEY_ID), True)  # type: ignore[arg-type]
+            huge_interval = await set_api_key_rotation_policy(str(_KEY_ID), 10**10)
         assert invalid_id["error"] == "invalid_id"
         assert invalid_interval["error"] == "validation_failed"
+        assert huge_interval["error"] == "validation_failed"
+        assert huge_interval["field"] == "rotation_interval_days"
 
         session = make_session_scope()
         session.get = AsyncMock(return_value=_make_account())

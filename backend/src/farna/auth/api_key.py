@@ -178,6 +178,11 @@ USER_KEY_MAX_TTL_DAYS = 90
 # deferred Phase-2 TTL decision). Shorter TTLs (e.g. the per-run sandbox
 # keys' 300s-24h window) are always fine; only a LONGER request is refused.
 SERVICE_KEY_MAX_TTL_DAYS = 365
+#: Upper bound for ``rotation_interval_days`` so the derived ``rotation_due_at``
+#: stays representable (``timedelta`` and the integer column both overflow on
+#: unbounded input) and a policy cannot schedule a rotation beyond any real
+#: key lifetime. Ten years.
+MAX_ROTATION_INTERVAL_DAYS = 3650
 
 
 async def api_key_grants_enabled(org_id: uuid.UUID, *, strict: bool = False) -> bool:
@@ -274,11 +279,11 @@ async def _enforce_service_key_ttl(
 
 
 def _validate_rotation_interval(rotation_interval_days: int | None) -> None:
-    """Refuse a non-positive rotation interval before any row is built."""
+    """Refuse a non-positive or unbounded rotation interval before any row is built."""
     if rotation_interval_days is None:
         return
-    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1:
-        raise ApiKeyLifecyclePolicyError("rotation_interval_days must be a positive integer number of days")
+    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1 or rotation_interval_days > MAX_ROTATION_INTERVAL_DAYS:
+        raise ApiKeyLifecyclePolicyError(f"rotation_interval_days must be a positive integer number of days (1-{MAX_ROTATION_INTERVAL_DAYS})")
 
 
 def _rotation_due_at(now: datetime, rotation_interval_days: int | None) -> datetime | None:
@@ -1081,7 +1086,8 @@ async def update_api_key(
         key.expiry_notice_sent_at = None
     if rotation_interval_days is not _UNSET:
         interval = cast("int | None", rotation_interval_days)
-        key.rotation_interval_days = interval
-        key.rotation_due_at = _rotation_due_at(datetime.now(UTC), interval)
+        if interval != key.rotation_interval_days:
+            key.rotation_interval_days = interval
+            key.rotation_due_at = _rotation_due_at(datetime.now(UTC), interval)
     await session.flush()
     return key

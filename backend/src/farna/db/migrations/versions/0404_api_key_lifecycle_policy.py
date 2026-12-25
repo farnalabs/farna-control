@@ -29,8 +29,8 @@ Downgrade
 Drops the CHECK constraint and the three columns. **DATA LOSS** for the
 stored lifecycle policy metadata.
 
-Revision ID: 0403_api_key_lifecycle_policy
-Revises: 0402_agent_version_purge_triggers
+Revision ID: 0404_api_key_lifecycle_policy
+Revises: 0395_secret_use_grandfather
 Create Date: 2026-12-25
 """
 
@@ -39,8 +39,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0403_api_key_lifecycle_policy"
-down_revision: str | None = "0402_agent_version_purge_triggers"
+revision: str = "0404_api_key_lifecycle_policy"
+down_revision: str | None = "0395_secret_use_grandfather"
 branch_labels = None
 depends_on = None
 
