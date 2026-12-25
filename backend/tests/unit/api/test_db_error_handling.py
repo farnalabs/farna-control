@@ -979,6 +979,23 @@ class TestManualNodeOutputSchemaErrorMapping:
         assert "node-123" in excinfo.value.detail
 
 
+class TestEnvironmentProfileInUseErrorMapping:
+    """A referenced environment-profile delete refusal maps to a generic 409."""
+
+    def test_maps_to_409_without_leaking_reference_labels(self) -> None:
+        from farna.api.db_error_handling import _translate_wrapped_exception
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        profile_id = uuid.uuid4()
+        exc = EnvironmentProfileInUseError(profile_id, ["pipeline:hidden-pipeline"])
+        with pytest.raises(HTTPException) as excinfo:
+            _translate_wrapped_exception(exc, "test_prefix")
+        assert excinfo.value.status_code == status.HTTP_409_CONFLICT
+        assert "environment_profile_in_use" in excinfo.value.detail
+        assert str(profile_id) in excinfo.value.detail
+        assert "hidden-pipeline" not in excinfo.value.detail
+
+
 class TestInstallationBindingRefusals:
     async def test_unbound_slot_maps_to_409_with_named_refusal(self) -> None:
         error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")

@@ -639,12 +639,12 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
-  it('navigates back to the agents list on cancel', async () => {
+  it('navigates back to the pipelines list on cancel', async () => {
     const wrapper = mountEdit()
     await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
 
     await wrapper.find('[data-testid="agent-editor-cancel"]').trigger('click')
-    expect(routerMock.push).toHaveBeenCalledWith({ name: 'agent-list' })
+    expect(routerMock.push).toHaveBeenCalledWith({ name: 'pipeline-list' })
     wrapper.unmount()
   })
 

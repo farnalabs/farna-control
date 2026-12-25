@@ -76,15 +76,18 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
       // The copy wizard is a Pipelines surface: its own view links back to
       // /pipelines, and its manifest parent is /pipelines (FAR-2583).
       { path: '/pipelines/copy', name: 'pipeline-copy' },
+      // The live agent create/edit routes keep their live /pipelines parent so
+      // cancelling or the breadcrumb never bounces a normal-mode user to the
+      // Dashboard while /agents is unreleased.
+      { path: '/agents/new', name: 'agent-create' },
+      { path: '/agents/agent-1/edit', name: 'agent-edit' },
     ],
   },
   {
     owner: '/agents',
     subpages: [
       { path: '/agents/snippets', name: 'agent-snippets' },
-      { path: '/agents/new', name: 'agent-create' },
       { path: '/agents/agent-1', name: 'agent-detail' },
-      { path: '/agents/agent-1/edit', name: 'agent-edit' },
       { path: '/agents/agent-1/versions', name: 'agent-versions' },
     ],
   },
