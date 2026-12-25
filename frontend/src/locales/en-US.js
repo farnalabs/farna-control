@@ -1612,6 +1612,34 @@ export default {
       "edit_node_category": "Edit Node Category",
       "this_action_cannot_be_undone": "This action cannot be undone."
     },
+    "AgentsPageHeader": {
+      "title": "Agents",
+      "subtitle": "Define reusable agents and the guidance snippets they compose.",
+      "tab_agents": "Agents",
+      "tab_snippets": "Snippets"
+    },
+    "AgentsListView": {
+      "placeholder_title": "Agents",
+      "placeholder_description": "Agent management is not yet available on this page."
+    },
+    "AgentSnippetsView": {
+      "placeholder_title": "Snippets",
+      "placeholder_description": "The snippet library is not yet available on this page."
+    },
+    "AgentDetailView": {
+      "title": "Agent Details",
+      "subtitle": "Inspect the agent's current published version, resolved guidance and version history.",
+      "back_to_agents": "Back to agents",
+      "placeholder_title": "Agent details",
+      "placeholder_description": "Agent detail is not yet available on this page."
+    },
+    "AgentVersionsView": {
+      "title": "Agent Versions",
+      "subtitle": "Review the agent's published versions and compare their resolved configuration.",
+      "back_to_agents": "Back to agents",
+      "placeholder_title": "Agent versions",
+      "placeholder_description": "Agent version history is not yet available on this page."
+    },
     "AgentEditorView": {
       "create_title": "New Agent",
       "create_subtitle": "Define an agent once, then bind it to agent and runner nodes across your pipelines.",
@@ -1716,6 +1744,7 @@ export default {
       "node_dispatch_label": "Dispatch",
       "node_connector_badge": "CONNECTOR",
       "node_connector_label": "Connector",
+      "node_composite_label": "Composite",
       "semantic_badge_connector": "connector",
       "semantic_badge_dispatch": "dispatch",
       "semantic_badge_operation": "operation",
@@ -1827,6 +1856,24 @@ export default {
       "environment_profile_update_failed": "Failed to update the environment profile: {error}",
       "environment_profile_load_failed": "Failed to load environment profiles: {error}",
       "environment_profile_unavailable": "Bound profile (not in your list)",
+      "node_runner_label": "Runner",
+      "node_runner_scope_label": "Runner scope",
+      "node_runner_hint": "Optional runner for this sandbox node. Leave unset to inherit the enclosing composite scope or pipeline environment profile, or choose an explicit profile to override it for this node.",
+      "node_runner_scope_hint": "Runner scope for sandbox nodes inside this composite unless they set their own runner. Leave unset to inherit the enclosing composite scope or pipeline default; separately triggered child pipelines resolve their own runner.",
+      "node_runner_inherit_pipeline_default": "Inherit pipeline default",
+      "node_runner_inherit_composite_scope": "Inherit composite scope",
+      "node_runner_effective_label": "Effective runner",
+      "node_runner_source_label": "Source",
+      "node_runner_source_node": "Node override",
+      "node_runner_source_composite": "Composite scope",
+      "node_runner_source_pipeline_default": "Pipeline default",
+      "node_runner_source_legacy_default": "Default route (no profile bound)",
+      "node_runner_no_profile": "Default route (no profile bound)",
+      "node_runner_validation_error": "Runner validation failed: {error}",
+      "node_runner_error_guidance": "Fix the runner binding or profile, then save the pipeline again.",
+      "node_runner_retry_profiles": "Retry loading profiles",
+      "composite_template_label": "Composite template",
+      "edit_composite_template": "Edit sub-pipeline",
       "hitl_review_window_label": "HITL Window (s)",
       "hitl_review_window_inherit": "org default",
       "hitl_review_window_help": "Seconds an unanswered human review gate waits before the run is cancelled and its concurrency slot released. Allowed range 60 to 604800 seconds. Leave empty to clear the override and inherit the organization default.",
@@ -5297,7 +5344,15 @@ export default {
       "node_manual_badge": "MANUAL",
       "node_agent_badge": "AGENT",
       "node_composite_badge": "COMPOSITE",
-      "node_default_label": "Node {id}"
+      "node_default_label": "Node {id}",
+      "node_properties": "Node properties",
+      "node_id_label": "ID",
+      "node_type_label": "Type",
+      "node_type_composite": "Composite",
+      "node_type_unknown": "Node",
+      "runner_saved": "Runner set to {label}",
+      "runner_cleared": "Runner cleared",
+      "runner_save_failed": "Failed to save runner: {error}"
     },
     "SettingsGuardrailsView": {
       "title": "Guardrails",
@@ -6255,6 +6310,8 @@ export default {
       "item_evidence_redaction": "Evidence Redaction",
       "item_feature_flags": "Features",
       "item_runners": "Runners",
+      "item_agents": "Agents",
+      "item_snippets": "Snippets",
       "item_run_retention": "Run Retention",
       "item_error_dashboard": "Error Dashboard",
       "item_notification_log": "Webhook Deliveries",
@@ -6516,6 +6573,8 @@ export default {
       "label": "Command palette",
       "search_placeholder": "Search pages...",
       "no_results": "No results found",
+      "new_agent": "New Agent",
+      "edit_agent": "Edit {name}",
       "section_pages": "Pages",
       "reason_feature_instance": "Disabled",
       "reason_feature_organisation": "Disabled for your organization",

@@ -89,20 +89,34 @@ def _append_error(current: str | None, message: str) -> str:
     return message if current is None else f"{current}; {message}"
 
 
+async def revoke_run_credentials_in_session(
+    session: Any,
+    *,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> int:
+    """Revoke per-run API keys and agent bundle grants on the caller's session."""
+    from farna.auth.api_key import revoke_run_api_key
+    from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_run
+
+    keys_revoked = await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
+    grants_revoked = await revoke_agent_bundle_grants_for_run(session, org_id=org_id, run_id=run_id)
+    return int(keys_revoked) + int(grants_revoked)
+
+
 async def _revoke_credentials(
     *,
     run_id: uuid.UUID,
     org_id: uuid.UUID,
     session_factory: Callable[..., Any],
 ) -> int:
-    """Revoke every per-run key linked to the run. Raises on failure (fail-closed)."""
-    from farna.auth.api_key import revoke_run_api_key
+    """Revoke every per-run key and bundle grant linked to the run. Raises on failure (fail-closed)."""
     from farna.db.rls import set_rls_execution_context, set_rls_org
 
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
-        return await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
+        return await revoke_run_credentials_in_session(session, run_id=run_id, org_id=org_id)
 
 
 async def _destroy_run_workspaces(run_id: uuid.UUID) -> dict[str, int]:

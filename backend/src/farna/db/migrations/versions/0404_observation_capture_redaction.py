@@ -11,8 +11,8 @@ default and existing rows are backfilled to false in a bounded UPDATE. The ORM
 declares the final NOT NULL contract; a later release contraction adds the
 NOT NULL constraint once every writer supplies the value.
 
-Revision ID: 0403_observation_capture_redaction
-Revises: 0402_agent_version_purge_triggers
+Revision ID: 0404_observation_capture_redaction
+Revises: 0395_secret_use_grandfather
 Create Date: 2026-12-16
 """
 
@@ -23,8 +23,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0403_observation_capture_redaction"
-down_revision: str | None = "0402_agent_version_purge_triggers"
+revision: str = "0404_observation_capture_redaction"
+down_revision: str | None = "0395_secret_use_grandfather"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

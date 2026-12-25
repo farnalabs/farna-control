@@ -203,6 +203,7 @@ _NON_CREDENTIAL_METADATA_KEYS: frozenset[str] = frozenset(
         "reported_output_tokens",
         "reported_total_tokens",
         "secret_id",
+        "secret_key_names",
         "secret_name",
         "secret_type",
         "token_count",

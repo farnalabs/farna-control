@@ -108,6 +108,14 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    enforce_library_primitive_secret_use,
+    record_graph_secret_ref_stamps,
+    record_library_primitive_stamps,
+)
 from farna.core.team_visibility import (
     ModelBackendTeamMismatch,
     extract_connector_bindings,
@@ -1182,6 +1190,16 @@ async def create_library_primitive_endpoint(
                 # as-is, and a submitted mask sentinel is never persisted.
                 write_content = dict(write_content)
                 write_content["nodes"] = resolve_and_reject_mask_sentinels(list(write_content["nodes"]), None)
+            await enforce_library_primitive_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                resource_id=None,
+                incoming_content=write_content,
+                stored_content=None,
+                operation="library.create_primitive",
+                is_new_resource=True,
+            )
             prim = await create_library_primitive(
                 session,
                 org_id=principal.organisation_id,
@@ -1206,6 +1224,12 @@ async def create_library_primitive_endpoint(
                 visibility=req.visibility,
                 account_id=principal.account_id,
                 tier=req.tier,
+            )
+            await record_library_primitive_stamps(
+                session,
+                org_id=principal.organisation_id,
+                resource_id=prim.id,
+                content=write_content,
             )
     except IntegrityError:
         _log.exception("library.create_library_primitive_endpoint")
@@ -1233,7 +1257,7 @@ async def create_library_primitive_endpoint(
     dependencies=[Depends(audited("library_primitive_updated", "library_primitive", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("library.update_library_primitive_endpoint")
-async def update_library_primitive_endpoint(
+async def update_library_primitive_endpoint(  # NOSONAR S3776 - one update endpoint; each branch maps one documented primitive update arm
     primitive_id: uuid.UUID,
     req: LibraryPrimitiveUpdate,
     session: AsyncSession = Depends(get_db_session),
@@ -1271,7 +1295,19 @@ async def update_library_primitive_endpoint(
                         list(updates["content_json"]["nodes"]),
                         [n for n in (existing.content_json or {}).get("nodes", []) if isinstance(n, dict)],
                     )
+            if "content_json" in updates and existing is not None:
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=existing.id,
+                    incoming_content=updates["content_json"],
+                    stored_content=existing.content_json,
+                    operation="library.update_primitive",
+                )
             prim = await update_library_primitive(session, primitive_id, updates)
+            if prim is not None:
+                await session.refresh(prim)
     except IntegrityError:
         _log.exception("library.update_library_primitive_endpoint")
         raise _conflict_error() from None
@@ -1349,6 +1385,16 @@ async def restore_library_primitive_endpoint(
                     existing,
                     dev_mode=getattr(get_settings(), "dev_mode", True),
                 )
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=primitive_id,
+                    incoming_content=existing.content_json,
+                    stored_content=existing.content_json,
+                    operation="library.restore_primitive",
+                    always_required_reason="restore_requires_secret_use",
+                )
             prim = await restore_library_primitive(session, primitive_id)
     except ProgrammingError:
         _log.exception("library.restore_library_primitive_endpoint")
@@ -1405,6 +1451,20 @@ async def copy_to_adapt_endpoint(
                         detail=air_gap_refusal,
                     )
 
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            source_primitive = await get_library_primitive(session, primitive_id)
+            if source_primitive is not None:
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=None,
+                    incoming_content=source_primitive.content_json,
+                    stored_content=None,
+                    operation="library.copy_to_adapt",
+                    copy_or_import=True,
+                )
         result = await copy_to_adapt(
             session,
             principal.organisation_id,
@@ -1414,6 +1474,14 @@ async def copy_to_adapt_endpoint(
             org_role=principal.org_role,
             via_mcp=False,
         )
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            await record_library_primitive_stamps(
+                session,
+                org_id=principal.organisation_id,
+                resource_id=result.id,
+                content=result.content_json,
+            )
     except AirGapIntegrationImportError as exc:
         # Raised by the service guard when a built-in integration (no DB row, so
         # the pre-transaction check above cannot see it) is imported in air-gap
@@ -1931,6 +1999,7 @@ async def confirm_import_endpoint(
                 schema_id_overrides=req.schema_overrides,
                 schema_version_overrides=req.schema_version_overrides,
                 connector_instance_overrides=req.connector_overrides,
+                secret_use_actor=actor_from_principal(principal),
             )
             # FAR-1515 MAJOR 4: the import rewires and writes the graph with
             # the import's owner team — gate the REWIRED bindings materialize
@@ -3246,13 +3315,32 @@ async def create_pipeline_from_template_endpoint(
             # directly, so it runs the same node environment-profile validation
             # (flag, type, same-org existence, team visibility) BEFORE creating
             # the pipeline row.
-            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+            from farna.api.routes.pipelines import _validate_node_agent_version_bindings, _validate_node_environment_profile_bindings
 
             await _validate_node_environment_profile_bindings(
                 session,
                 graph_nodes,
                 principal.organisation_id,
                 None,
+            )
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=graph_nodes,
+                stored_nodes=None,
+                operation="library.create_pipeline_from_template",
+                resource_type="pipeline",
+                is_new_resource=True,
+                copy_or_import=True,
+                audit_context={"primitive_id": str(primitive_id)},
+            )
+            await _validate_node_agent_version_bindings(
+                session,
+                graph_nodes,
+                principal.organisation_id,
             )
             pipeline = await create_pipeline(
                 session,
@@ -3295,6 +3383,14 @@ async def create_pipeline_from_template_endpoint(
                 org_id=principal.organisation_id,
                 owner_team_id=pipeline.owner_team_id,
                 bindings=extract_connector_bindings(graph_nodes),
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline.id,
+                nodes=graph_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
             )
             await session.flush()
             # FAR-2819: assigning ``graph_nodes_json`` above dirties the row, so
@@ -3943,6 +4039,7 @@ async def _install_collection_in_transaction(
             tier_backend_mapping=tier_backend_mapping,
             licence_gate_baseline=licence_gate_baseline,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
         # FAR-1515 MAJOR 4: a collection install materialises the same
@@ -4161,6 +4258,7 @@ async def install_collection_batch_endpoint(
             req.collection_ids,
             owner_team_id=req.owner_team_id,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
 
     return CollectionInstallBatchResponse(
@@ -4375,6 +4473,7 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_description=req.description,
             tier_backend_mapping=req.tier_backend_mapping,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
         if selected_backend is not None:
@@ -5068,6 +5167,7 @@ async def upgrade_collection_endpoint(
                 created_by=principal.account_id,
                 install_id=install_id,
                 collection_id=primitive_id,
+                secret_use_actor=actor_from_principal(principal),
             )
     except UpgradeInstallNotFoundError as exc:
         raise HTTPException(

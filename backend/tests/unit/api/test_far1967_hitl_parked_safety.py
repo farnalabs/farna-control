@@ -65,6 +65,7 @@ async def test_parked_run_cancels_through_the_normal_path() -> None:
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=run)),
         patch("farna.api.routes.runs.request_cancellation", new=request),
         patch("farna.api.routes.runs.finalize_cancelled_run", new=finalize),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()),
     ):
         await _cancel_run(session, principal, uuid.uuid4())
 
@@ -89,6 +90,7 @@ async def test_parked_run_skips_cost_finalization() -> None:
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=parked)),
         patch("farna.api.routes.runs.request_cancellation", new=AsyncMock(return_value=parked)),
         patch("farna.api.routes.runs.finalize_cancelled_run", new=parked_finalize),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 
@@ -103,6 +105,7 @@ async def test_parked_run_skips_cost_finalization() -> None:
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=running)),
         patch("farna.api.routes.runs.request_cancellation", new=AsyncMock(return_value=running)),
         patch("farna.api.routes.runs.finalize_cancelled_run", new=running_finalize),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 
@@ -121,6 +124,7 @@ async def test_every_paused_status_is_cancellable(status: str) -> None:
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=run)),
         patch("farna.api.routes.runs.request_cancellation", new=request),
         patch("farna.api.routes.runs.finalize_cancelled_run", new=AsyncMock()),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 
