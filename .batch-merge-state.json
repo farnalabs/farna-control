@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "b98182e3a684e17a03c76f1867ac1fa8f0ea97a0",
+  "batch_head_sha": "4c00719de4c5ad6f17eae1e85246b93eeb7ee2de",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -575,9 +575,18 @@
       "group_total": 12,
       "partial": false,
       "sha": "b98182e3a684e17a03c76f1867ac1fa8f0ea97a0"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 12,
+      "group_key": "job:Validation: integration shard 4/4",
+      "group_total": 12,
+      "partial": false,
+      "sha": "4c00719de4c5ad6f17eae1e85246b93eeb7ee2de"
     }
   ],
-  "repair_commit": "b98182e3a684e17a03c76f1867ac1fa8f0ea97a0",
+  "repair_commit": "4c00719de4c5ad6f17eae1e85246b93eeb7ee2de",
   "repair_progress": {
     "groups": [
       {
@@ -688,12 +697,13 @@
       "job:Validation: bdd (full suite)",
       "job:Validation: integration shard 1/4",
       "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 3/4"
+      "job:Validation: integration shard 3/4",
+      "job:Validation: integration shard 4/4"
     ],
     "run_id": 51795110091
   },
   "run_id": 51795110091,
-  "updated_at": "2026-12-25T14:58:53Z",
+  "updated_at": "2026-12-25T15:00:45Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
