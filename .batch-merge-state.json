@@ -158,6 +158,37 @@
       "title": "feat(FAR-3567): onboarding model step with bounded health check and backend selection"
     }
   ],
+  "failed_at": "2026-12-25T01:45:02Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159831518611,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159831680420,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159831518611,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159831680420,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51700281146
+  },
   "included": [
     {
       "head_ref": "dist/far-3392-tracker-source-bindings",
@@ -193,10 +224,11 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51700281146,
-  "updated_at": "2026-12-25T01:16:34Z",
+  "updated_at": "2026-12-25T01:45:02Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4753,
   "version": 1
 }
