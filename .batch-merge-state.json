@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "94bff1467f30a0395a83fb9aadd978194a58bd7d",
+  "batch_head_sha": "04e0422635f063f31de8815a29f3f54fbe2842ad",
   "batch_id": "1798224158-980c31ab",
   "branch": "batch/1798224158-980c31ab",
   "checkpointed_at": "2026-12-25T18:42:56Z",
@@ -169,13 +169,7 @@
       ],
       "number": 4676,
       "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-mcp-view-spec",
       "head_sha": "71c36247c7d18863e82fff77ceaf8ce04f91ace1",
@@ -199,7 +193,13 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3380-catalogue-lifecycle",
       "head_sha": "1afa656b9d92983bab51b154568ec4f1d6ce577a",
@@ -229,6 +229,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T22:10:57Z",
+  "updated_at": "2026-12-25T22:11:24Z",
   "version": 1
 }
