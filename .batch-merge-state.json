@@ -118,6 +118,7 @@
       "timeout_seconds": 900.0
     }
   },
+  "continuation_run_id": "a639f73a-4fd9-4107-b2ea-5bc24597732c",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
   "excluded": [
@@ -333,6 +334,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T09:18:12Z",
+  "updated_at": "2026-12-25T09:18:14Z",
   "version": 1
 }
