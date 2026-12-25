@@ -15,6 +15,25 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798189772-dd15bdd1::4624": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798189772-dd15bdd1",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "798196545511,\"sessionID\":\"ses_d5327db15ffeqPo2iVAjKmzi4e\",\"part\":{\"id\":\"prt_2acddc399001E06qDI9hopDkGY\",\"messageID\":\"msg_2acddb53a001ZNI8vdUjOowMm3\",\"sessionID\":\"ses_d5327db15ffeqPo2iVAjKmzi4e\",\"type\":\"text\",\"text\":\"Resolved all 12 conflicted paths, combining both sides' functionality (secret-use enforcement, onboarding policy validation, agent-version pinning, environment-profile logic, model registrations, migration count, test expectations, and mutation baseline entries). No conflict markers remain.\\n\\nQuick gates passed: `git diff --check`, `py_compile` on all changed Python files, `ruff@0.15.18 check` and `format --check`, and JSON parse/union verification of `mutation_survivor_baseline.json`. Working tree left unstaged for the orchestrator.\",\"time\":{\"start\":1798196544409,\"end\":1798196545402}}}\n{\"type\":\"step_finish\",\"timestamp\":1798196545511,\"sessionID\":\"ses_d5327db15ffeqPo2iVAjKmzi4e\",\"part\":{\"id\":\"prt_2acddc77d001L70dt2gl1JDfm9\",\"reason\":\"stop\",\"messageID\":\"msg_2acddb53a001ZNI8vdUjOowMm3\",\"sessionID\":\"ses_d5327db15ffeqPo2iVAjKmzi4e\",\"type\":\"step-finish\",\"tokens\":{\"total\":170310,\"input\":1373,\"output\":120,\"reasoning\":113,\"cache\":{\"write\":0,\"read\":168704}},\"cost\":0.000851862}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/mutation_survivor_baseline.json"
+      ],
+      "last_failure_at": "2026-12-25T11:02:25Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4624,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "cc798bfb-15f3-4398-88bc-c92143977b77",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
@@ -228,6 +247,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T10:53:21Z",
+  "updated_at": "2026-12-25T11:02:25Z",
   "version": 1
 }
