@@ -4,9 +4,6 @@
 # Usage (as a NON-ROOT user, on a clean Linux host/container):
 #   scripts/linux/native-firstrun-smoke.sh <farna-control-X.Y.Z-linux-ARCH.tar.gz>
 #
-# RELEASE_MANIFEST.json and RELEASE_MANIFEST.json.sig must sit beside the
-# tarball: the install goes through the real `install.sh --from-file` path.
-#
 # What it proves, in order (each step fails the run loudly):
 #   1. install.sh --from-file installs the bundle into a FRESH home, run from
 #      a cwd the smoke user cannot search (FAR-2589: GNU find used to abort
