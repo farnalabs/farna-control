@@ -17,18 +17,18 @@
   ],
   "conflict_retries": {
     "1798189772-dd15bdd1::4650": {
-      "agent_returncode": 0,
-      "attempts": 1,
+      "agent_returncode": 124,
+      "attempts": 2,
       "batch_id": "1798189772-dd15bdd1",
       "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "16ffeVcbtctgblWnInS\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798198819490,\"sessionID\":\"ses_d53066216ffeVcbtctgblWnInS\",\"part\":{\"id\":\"prt_2ad0076ba001ZX8O1SvmYSARof\",\"messageID\":\"msg_2ad005356001svExD4q3Cp5QDI\",\"sessionID\":\"ses_d53066216ffeVcbtctgblWnInS\",\"type\":\"text\",\"text\":\"Resolved all conflicted paths, combined both branches\u2019 validation and secret-use enforcement, kept the current agent-schema migration, renumbered the snapshot-pin and bundled-runner migrations onto the merged linear head (`0404`\u2192`0406`), fixed the dangling secret-use migration link, and updated affected tests/docs/staging. No conflict markers or unmerged entries remain. `git diff --check` and `py_compile` on changed Python files passed; ruff was unavailable offline.\",\"time\":{\"start\":1798198818490,\"end\":1798198819333}}}\n{\"type\":\"step_finish\",\"timestamp\":1798198819490,\"sessionID\":\"ses_d53066216ffeVcbtctgblWnInS\",\"part\":{\"id\":\"prt_2ad007a09001BfUNW7gIxjhTZP\",\"reason\":\"stop\",\"messageID\":\"msg_2ad005356001svExD4q3Cp5QDI\",\"sessionID\":\"ses_d53066216ffeVcbtctgblWnInS\",\"type\":\"step-finish\",\"tokens\":{\"total\":203027,\"input\":265,\"output\":100,\"reasoning\":678,\"cache\":{\"write\":0,\"read\":201984}},\"cost\":0.001112502}}\n"
+        "agent_stderr": "agent timed out after 900s",
+        "agent_stdout": ""
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T11:40:20Z",
-      "last_reason": "conflict_unresolved",
+      "last_failure_at": "2026-12-25T11:56:56Z",
+      "last_reason": "conflict_agent_timeout",
       "pr_number": 4650,
-      "timed_out": false,
+      "timed_out": true,
       "timeout_seconds": 900.0
     }
   },
@@ -241,6 +241,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T11:41:25Z",
+  "updated_at": "2026-12-25T11:56:56Z",
   "version": 1
 }
