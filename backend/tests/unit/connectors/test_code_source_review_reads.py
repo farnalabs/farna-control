@@ -47,6 +47,8 @@ class _RecordingConnector(ConnectorBase):
 async def test_adapter_rejects_non_text_pull_request_diff() -> None:
     connector = _RecordingConnector(ConnectorResult(records=[{"diff": ["not", "text"]}]))
     adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    assert adapter.default_owner == "owner"
+    assert adapter.default_repository == "repo"
     with pytest.raises(CodeSourceValidationError, match="not text"):
         await adapter.get_pull_request_diff("7")
     assert connector.queries[0].resource == "pr_diff"
@@ -105,6 +107,36 @@ async def test_github_review_reads_and_normalisation() -> None:
     assert reviews.next_cursor is not None
     next_reviews = await adapter.list_pull_request_reviews("7", cursor=reviews.next_cursor)
     assert next_reviews.items == [{"id": 4, "state": "APPROVED", "body": "ok", "submitted_at": "2026-01-02T00:00:00Z"}]
+
+
+@respx.mock
+async def test_github_pr_files_and_checks_paginate() -> None:
+    connector = GitHubConnector(token="ghp_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    files_page = respx.get(f"{_GH}/repos/owner/repo/pulls/7/files", params={"per_page": 1, "page": 2}).mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"filename": "src/page_two.py", "status": "added"}],
+            headers={"Link": '<https://api.github.com/repos/owner/repo/pulls/7/files?page=3>; rel="next"'},
+        ),
+    )
+    checks_page = respx.get(f"{_GH}/repos/owner/repo/commits/abc/check-runs", params={"per_page": 100, "page": 2}).mock(
+        return_value=httpx.Response(
+            200,
+            json={"check_runs": [{"name": "build", "status": "completed", "conclusion": "success"}]},
+            headers={"Link": '<https://api.github.com/repos/owner/repo/commits/abc/check-runs?page=3>; rel="next"'},
+        ),
+    )
+    files = await adapter.list_pull_request_files("7", limit=1, cursor="2")
+    assert files.items == [{"path": "src/page_two.py", "status": "added", "patch": None}]
+    assert files.next_cursor is not None
+    assert "page=3" in files.next_cursor
+    checks = await adapter.list_checks("7", "abc", cursor="2")
+    assert checks.items[0]["name"] == "build"
+    assert checks.next_cursor is not None
+    assert "page=3" in checks.next_cursor
+    assert files_page.called
+    assert checks_page.called
 
 
 @respx.mock
@@ -339,6 +371,29 @@ async def test_gitlab_partial_review_body_failure_raises_partial_write() -> None
         await adapter.post_pull_request_review("5", "approve", body="review body")
     assert caught.value.posted_id == "42"
     assert caught.value.error_code == "partial_write"
+
+
+@respx.mock
+async def test_gitlab_invalid_review_note_json_after_approval_raises_partial_write() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/approve").mock(return_value=httpx.Response(201, json={"id": 42}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(200, text="not-json"))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("5", "approve", body="review body")
+    assert caught.value.posted_id == "42"
+
+
+@respx.mock
+async def test_bitbucket_invalid_review_comment_response_raises_partial_write() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/approve").mock(return_value=httpx.Response(200, json={"id": 9}))
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/comments").mock(return_value=httpx.Response(201, json=["not", "an", "object"]))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("9", "approve", body="review body")
+    assert caught.value.posted_id == "9"
 
 
 @respx.mock

@@ -109,6 +109,29 @@ def test_bundle_connector_checklist_groups_forge_alternatives() -> None:
     assert not _unmet_connector_requirements([{"connector_type_id": "github", "status": "configured+bound"}, "ignored"])
 
 
+def test_bundle_connector_checklist_entry_without_group_carries_no_group() -> None:
+    checklist = _build_connector_checklist({"agents": [{"connector_type_refs": [{"connector_type": "github", "capabilities": ["read"]}]}]})
+    assert checklist == [{"connector_type_id": "github", "status": "pending"}]
+
+
+def test_template_without_config_json_assembles_an_empty_pipeline_config() -> None:
+    primitive = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        source="farna_control",
+        primitive_type="pipeline_template",
+        name="Plain",
+        slug="plain-template",
+        description="Plain template",
+        author="Test",
+        version="1.0",
+        tags=[],
+        content_json={"agents": [], "graph_nodes": [], "edges": []},
+    )
+    bundle = _build_bundle_from_pins([primitive])
+    assert not bundle["pipeline"]["config_json"]
+
+
 def test_template_rejects_non_object_config_json() -> None:
     primitive = LibraryPrimitive(
         id=uuid.uuid4(),

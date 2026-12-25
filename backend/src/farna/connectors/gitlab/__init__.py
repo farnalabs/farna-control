@@ -1439,12 +1439,12 @@ class GitLabConnector(ConnectorBase):
                 f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
                 json={"body": body},
             )
+            return _safe_json_object(r)
         except ValueError as exc:
             raise ConnectorPartialWriteError(
                 f"GitLab {label} succeeded but the review body note failed: {exc}",
                 posted_id=posted_id,
             ) from exc
-        return _safe_json_object(r)
 
     async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
         """Withdraw an existing approval on a merge request.

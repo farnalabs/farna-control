@@ -383,13 +383,16 @@ class BitbucketConnector(ConnectorBase):
                                     json={"content": {"raw": review_body}},
                                 )
                                 comment_r.raise_for_status()
-                            except httpx.HTTPError as exc:
+                                parsed_comment = comment_r.json()
+                                if not isinstance(parsed_comment, dict):
+                                    raise ValueError("Bitbucket comment response is not an object")
+                            except (httpx.HTTPError, ValueError) as exc:
                                 posted_id = str(review_result.get("id") or "") or None
                                 raise ConnectorPartialWriteError(
                                     f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
                                     posted_id=posted_id,
                                 ) from exc
-                            comment = comment_r.json()
+                            comment: dict[str, Any] = parsed_comment
                             review_result["comment"] = comment
                             if comment.get("id") is not None:
                                 review_result["id"] = comment["id"]

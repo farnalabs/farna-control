@@ -82,6 +82,8 @@ class FakeReviewAdapter:
     post_error: Exception | None = None
     list_reviews_error: Exception | None = None
     read_error_paths: set[str] = field(default_factory=set)
+    default_owner: str | None = None
+    default_repository: str | None = None
     calls: list[tuple[str, Any]] = field(default_factory=list)
 
     async def get_pull_request(self, number: str, **kwargs: Any) -> dict[str, Any]:
@@ -167,7 +169,7 @@ async def test_execute_review_job_posts_review_with_evidence_and_only_review_acc
     assert outcome.evidence["findings"][0]["file"] == "src/app.py"
     assert outcome.to_dict()["status"] == REVIEW_STATUS_POSTED
     assert outcome.audit_event.event_type.value == "review_recorded"
-    assert SECRET_TOKEN not in repr(outcome.evidence["marker"])
+    assert SECRET_TOKEN not in repr(outcome.evidence)
     post_calls = [call for call in adapter.calls if call[0] == "post_pull_request_review"]
     assert len(post_calls) == 1
     assert post_calls[0][2] == "request_changes"
@@ -404,6 +406,99 @@ async def test_execute_review_job_reports_partial_post_without_false_state() -> 
     assert outcome.evidence["posted_id"] == "12"
     assert outcome.review == VALID_REVIEW
     assert outcome.audit_event.event_type.value == "refusal"
+    assert outcome.operation_record is not None
+    assert outcome.operation_record.identifier == "12"
+    adapter.post_error = None
+    retry = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+        records=[outcome.operation_record],
+    )
+    assert retry.status == REVIEW_STATUS_ALREADY_POSTED
+    assert retry.review_id == "12"
+    assert [call[0] for call in adapter.calls].count("post_pull_request_review") == 1
+
+
+async def test_execute_review_job_partial_without_posted_id_has_no_operation_record() -> None:
+    adapter = FakeReviewAdapter(post_error=ConnectorPartialWriteError("request-changes note failed"))
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_PARTIALLY_POSTED
+    assert outcome.operation_record is None
+    assert outcome.evidence["posted_id"] is None
+
+
+async def test_execute_review_job_redacts_secrets_from_evidence() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.pull_request = {
+        "number": "7",
+        "title": f"Fix {SECRET_TOKEN}",
+        "state": "open",
+        "merged": False,
+        "head_sha": "abc",
+        "url": f"https://forge.test/owner/repo/pull/7?token={SECRET_TOKEN}",
+    }
+    adapter.checks = [{"name": "ci", "url": f"https://checks.test/{SECRET_TOKEN}"}]
+    payload = {
+        "decision": "comment",
+        "summary": f"Summary with {SECRET_TOKEN}",
+        "findings": [{"severity": "minor", "file": "src/app.py", "line": 2, "comment": f"Echo {SECRET_TOKEN}"}],
+    }
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        generate_review=_generator(payload),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert SECRET_TOKEN not in repr(outcome.evidence)
+    assert outcome.evidence["target"].endswith("#7")
+    assert "[REDACTED]" in str(outcome.evidence["summary"])
+
+
+async def test_execute_review_job_uses_adapter_default_location() -> None:
+    adapter = FakeReviewAdapter(default_owner="owner", default_repository="repo")
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert outcome.evidence["target"] == "owner/repo#7"
+    read_call = next(call for call in adapter.calls if call[0] == "get_pull_request")
+    assert read_call[2]["repository"] == "repo"
+    assert read_call[2]["owner"] == "owner"
+
+
+async def test_execute_review_job_stops_on_repeating_review_cursor() -> None:
+    adapter = FakeReviewAdapter(review_pages={None: ([], "loop"), "loop": ([], "loop")})
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    review_calls = [call for call in adapter.calls if call[0] == "list_pull_request_reviews"]
+    assert len(review_calls) == 2
 
 
 async def test_execute_review_job_dedupe_paginates_existing_reviews() -> None:
@@ -628,12 +723,15 @@ def test_validate_generated_review_coverage() -> None:
     assert valid.findings[0].line == 12
     assert validate_generated_review(valid).decision == "request_changes"
     for bad in (
-        {"decision": 1, "summary": "x"},
-        {"decision": "maybe", "summary": "x"},
+        {"decision": 1, "summary": "x", "findings": []},
+        {"decision": "maybe", "summary": "x", "findings": []},
         {"decision": "approve", "summary": " "},
+        {"decision": "approve", "summary": "x"},
+        {"decision": "approve", "summary": "x", "findings": [], "extra": True},
         {"decision": "approve", "summary": "x", "findings": "not-a-list"},
         {"decision": "approve", "summary": "x", "findings": ["not-a-mapping"]},
         {"decision": "approve", "summary": "x", "findings": [{"severity": "bad", "file": "a", "line": 1, "comment": "c"}]},
+        {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": 1, "comment": "c", "extra": True}]},
         {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": " ", "line": 1, "comment": "c"}]},
         {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": 1, "comment": " "}]},
         {"decision": "approve", "summary": "x", "findings": [{"severity": "minor", "file": "a", "line": True, "comment": "c"}]},

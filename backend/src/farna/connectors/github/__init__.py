@@ -1435,13 +1435,17 @@ class GitHubConnector(ConnectorBase):
     async def _query_pr_files(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "pr_files")
         pull_number = self._require_filter(q.filters, "pull_number", "pr_files")
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         r = await self._call_api(
             "GET",
             f"/repos/{owner_repo}/pulls/{pull_number}/files",
-            params={"per_page": q.limit},
+            params=params,
         )
         files: list[dict[str, Any]] = self._parse_json(r)
-        return self._result(files, r, total=len(files))
+        return self._paginated_result(files, r)
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "issues")
@@ -1548,14 +1552,18 @@ class GitHubConnector(ConnectorBase):
     async def _query_checks(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "checks")
         ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "checks"))
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         r = await self._call_api(
             "GET",
             f"/repos/{owner_repo}/commits/{quote(ref, safe='/')}/check-runs",
-            params={"per_page": q.limit},
+            params=params,
         )
         body = self._parse_json_object(r)
         checks = cast("list[dict[str, Any]]", body.get("check_runs", []))
-        return self._result(checks, r, total=len(checks))
+        return self._paginated_result(checks, r)
 
     async def _query_search_issues(self, q: ConnectorQuery) -> ConnectorResult:
         search_query = self._require_filter(q.filters, "q", "search_issues")

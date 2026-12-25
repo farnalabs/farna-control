@@ -485,6 +485,14 @@ class CodeSourceAdapter:
         self._repository = repository
         self._workspace = workspace
 
+    @property
+    def default_owner(self) -> str | None:
+        return self._owner
+
+    @property
+    def default_repository(self) -> str | None:
+        return self._repository
+
     def _require(self, method: str) -> None:
         require_capability(self.provider, _capability_for_method(method))
 

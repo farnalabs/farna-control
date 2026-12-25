@@ -6,9 +6,9 @@ import hashlib
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
-from farna.connectors.base import ConnectorPartialWriteError
+from farna.connectors.base import ConnectorPartialWriteError, ConnectorPermissionError
 from farna.connectors.code_source import (
     CodeSourceAccessDeniedError,
     CodeSourceAdapter,
@@ -39,6 +39,8 @@ REQUIRED_SCOPE = "pr.review"
 MARKER_PREFIX = "farna-onboarding-review:"
 DEFAULT_MAX_FILES = 10
 DEFAULT_MAX_FILE_BYTES = 20000
+_REVIEW_FIELDS = frozenset({"decision", "summary", "findings"})
+_FINDING_FIELDS = frozenset({"severity", "file", "line", "comment"})
 
 
 class ReviewJobError(RuntimeError):
@@ -165,17 +167,25 @@ def validate_generated_review(payload: GeneratedReview | Mapping[str, Any]) -> G
         return validate_generated_review(payload.to_dict())
     if not isinstance(payload, Mapping):
         raise ReviewValidationError("review payload must be a mapping")
+    extra_review_fields = set(payload) - _REVIEW_FIELDS
+    if extra_review_fields:
+        raise ReviewValidationError(f"review payload has unknown fields: {sorted(extra_review_fields, key=str)}")
     decision = _normalise_decision(payload.get("decision"))
     summary = payload.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         raise ReviewValidationError("review summary must be a non-empty string")
-    raw_findings = payload.get("findings", [])
+    if "findings" not in payload:
+        raise ReviewValidationError("review findings are required")
+    raw_findings = payload.get("findings")
     if not isinstance(raw_findings, (list, tuple)):
         raise ReviewValidationError("review findings must be a list")
     findings: list[ReviewFinding] = []
     for raw in raw_findings:
         if not isinstance(raw, Mapping):
             raise ReviewValidationError("each review finding must be a mapping")
+        extra_finding_fields = set(raw) - _FINDING_FIELDS
+        if extra_finding_fields:
+            raise ReviewValidationError(f"finding has unknown fields: {sorted(extra_finding_fields, key=str)}")
         severity = str(raw.get("severity", "")).strip().lower()
         if severity not in FINDING_SEVERITIES:
             raise ReviewValidationError(f"finding severity must be one of {FINDING_SEVERITIES}")
@@ -262,6 +272,8 @@ async def collect_review_context(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
 ) -> ReviewContext:
     provider = adapter.provider.value
+    repository = repository if repository is not None else getattr(adapter, "default_repository", None)
+    owner = owner if owner is not None else getattr(adapter, "default_owner", None)
     pull_request = await _pull_request_metadata(adapter, number, repository, owner)
     _target_state(pull_request, provider)
     diff = await adapter.get_pull_request_diff(number, repository=repository, owner=owner)
@@ -330,6 +342,16 @@ def _review_url(pr_url: str | None, review_id: str | None, provider: str) -> str
     return base
 
 
+def _redact_evidence(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, Mapping):
+        return {str(key): _redact_evidence(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_redact_evidence(item) for item in value]
+    return value
+
+
 def _evidence(
     context: ReviewContext,
     review: GeneratedReview,
@@ -338,26 +360,31 @@ def _evidence(
     target: str,
     marker: str,
 ) -> dict[str, Any]:
-    return {
-        "operation_key": key,
-        "target": target,
-        "provider": context.provider,
-        "pull_request": {
-            "number": context.pull_request.get("number"),
-            "title": context.pull_request.get("title"),
-            "state": context.pull_request.get("state"),
-            "url": context.pull_request.get("url"),
-            "head_sha": context.pull_request.get("head_sha"),
-        },
-        "input_sha256": context.input_sha256,
-        "diff_sha256": context.diff_sha256,
-        "changed_files": [item.get("path") for item in context.files],
-        "checks": [dict(item) for item in context.checks],
-        "findings": [finding.to_dict() for finding in review.findings],
-        "summary": review.summary,
-        "decision": review.decision,
-        "marker": marker,
-    }
+    return cast(
+        "dict[str, Any]",
+        _redact_evidence(
+            {
+                "operation_key": key,
+                "target": target,
+                "provider": context.provider,
+                "pull_request": {
+                    "number": context.pull_request.get("number"),
+                    "title": context.pull_request.get("title"),
+                    "state": context.pull_request.get("state"),
+                    "url": context.pull_request.get("url"),
+                    "head_sha": context.pull_request.get("head_sha"),
+                },
+                "input_sha256": context.input_sha256,
+                "diff_sha256": context.diff_sha256,
+                "changed_files": [item.get("path") for item in context.files],
+                "checks": [dict(item) for item in context.checks],
+                "findings": [finding.to_dict() for finding in review.findings],
+                "summary": review.summary,
+                "decision": review.decision,
+                "marker": marker,
+            }
+        ),
+    )
 
 
 def _generated_not_posted(
@@ -373,11 +400,14 @@ def _generated_not_posted(
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     evidence["error_code"] = error_code
     evidence["error_message"] = redact_secrets(str(exc))
+    operation_record: OperationRecord | None = None
     if isinstance(exc, ConnectorPartialWriteError):
         evidence["posted_id"] = exc.posted_id
         status = REVIEW_STATUS_PARTIALLY_POSTED
         message = f"{REVIEW_PARTIALLY_POSTED_MESSAGE}: {redact_secrets(str(exc))}"
         refusal_reason = f"review_partially_posted:{error_code}"
+        if exc.posted_id:
+            operation_record = OperationRecord(key=key, operation="review.post", identifier=exc.posted_id)
     else:
         status = REVIEW_STATUS_GENERATED_NOT_POSTED
         message = REVIEW_GENERATED_NOT_POSTED_MESSAGE
@@ -395,7 +425,7 @@ def _generated_not_posted(
         operation_key=key,
         review_id=None,
         review_url=None,
-        operation_record=None,
+        operation_record=operation_record,
         audit_event=audit_event,
     )
 
@@ -440,14 +470,17 @@ async def _find_existing_review(
     marker: str,
 ) -> Mapping[str, Any] | None:
     cursor: str | None = None
+    seen_cursors: set[str] = set()
     while True:
         page = await adapter.list_pull_request_reviews(number, repository=repository, owner=owner, cursor=cursor)
         for existing in page.items:
             if marker in str(existing.get("body") or ""):
                 return existing
-        cursor = page.next_cursor
-        if not cursor:
+        next_cursor = page.next_cursor
+        if not next_cursor or next_cursor in seen_cursors:
             return None
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
 
 
 async def _post_review(
@@ -501,7 +534,7 @@ async def execute_review_job(
         return _already_posted(context, review, key=key, target=target, marker=marker, review_id=exc.existing_id, record=existing_record)
     try:
         existing = await _find_existing_review(adapter, number=number, repository=repository, owner=owner, marker=marker)
-    except CodeSourceError as exc:
+    except (CodeSourceError, ConnectorPermissionError) as exc:
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
     if existing is not None:
         existing_id = str(existing.get("id")) if existing.get("id") is not None else None
@@ -509,7 +542,7 @@ async def execute_review_job(
         return _already_posted(context, review, key=key, target=target, marker=marker, review_id=existing_id, record=record)
     try:
         result = await _post_review(adapter, review, number=number, body=body, repository=repository, owner=owner)
-    except Exception as exc:
+    except (CodeSourceError, ConnectorPermissionError, ConnectorPartialWriteError) as exc:
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
     review_id = _extract_review_id(result)
     record = OperationRecord(key=key, operation="review.post", identifier=review_id)
