@@ -697,6 +697,63 @@ closure for a force-moved tag; the two `git ls-remote` tag-SHA rechecks in the
 release job (immediately before publishing and immediately before the
 post-upload proof) are detection of a move, not prevention.
 
+## Verifying a pack with the container image
+
+The same verifier is also published as a digest-pinned container image on
+GitHub Container Registry. `.github/workflows/verifier-container.yml` builds
+it from `packaging/farna-verifier/Dockerfile`: a digest-pinned `python:3.14-slim`
+base that installs the published `farna-verifier` wheel from PyPI, runs as the
+non-root `verifier` user (uid 10001), and has `farna-verifier` as its
+entrypoint. Version 1.2.0 is:
+
+    ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74
+
+Run it with no network attached, mounting the directory that holds the pack and
+the public key:
+
+```bash
+docker run --rm --network none -v "$PWD:/work" \
+  ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+  /work/pack.json --public-key /work/key.pem
+```
+
+`--network none` gives the container only a loopback interface, so the run is
+offline by construction. Run 51789480026 of `verifier-container.yml` proved the
+published digest under `--network none`: `--help` exited `0`, `--self-check`
+exited `6`, the golden valid pack exited `0` and the tampered pack exited `1`.
+
+The image is a separate artefact on ghcr and does not carry the
+minisign-signed `SHA256SUMS` checksum file that the `verifier-v<version>` file
+release does. Its anchor is the **digest** (the `verifier-v1.2.0` and `1.2.0`
+tags are conveniences; always reference the digest) plus GitHub build
+provenance, verified against that exact workflow:
+
+    gh attestation verify oci://ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+      --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml
+
+## Installing the verifier with Homebrew
+
+On macOS and Linux, Homebrew installs the native verifier binary from the
+`verifier-v<version>` release through the formula in `farnalabs/homebrew-tap`
+(`Formula/farna-verifier.rb`). Formula version `1.2.0` pins the four
+`verifier-v1.2.0` binaries by SHA-256 - `farna-verifier-1.2.0-macos-arm64`,
+`farna-verifier-1.2.0-macos-x64`, `farna-verifier-1.2.0-linux-arm64` and
+`farna-verifier-1.2.0-linux-x86_64` - and installs the matching one as
+`farna-verifier`:
+
+```bash
+brew install farnalabs/tap/farna-verifier
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+The formula's checksums pin the same native binaries whose release assets and
+attestations are described under
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release).
+`brew` was not run when this route was documented: the host used is Windows
+and has no Homebrew, so the install command is taken from the tap and formula
+names and is not locally exercised.
+
 ## Proving it offline
 
 "Offline" is a claim that has to be observed rather than asserted. It is proven
