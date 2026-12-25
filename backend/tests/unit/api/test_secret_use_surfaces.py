@@ -501,6 +501,7 @@ async def test_save_locked_graph_enforces_when_pipeline_row_exists(
             org_id=_ORG_ID,
             principal=principal,
             pipeline_owner_team_id=None,
+            pipeline_config=None,
             nodes=[],
             edges=[],
         )
