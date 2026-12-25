@@ -32,8 +32,8 @@
             <option v-for="value in optionsFor(category)" :key="value" :value="value">
               {{ value }}
             </option>
-            <option v-if="canRemoveInheritedPermission(inheritedValue(category))" value="__remove__">
-              {{ t('components.agents.AgentPermissionsEditor.remove_inherited', { value: inheritedPermissions[category] }) }}
+            <option v-if="showsRemoveOption(category)" value="__remove__">
+              {{ t('components.agents.AgentPermissionsEditor.remove_inherited', { value: inheritedPermissions[category] ?? 'allow' }) }}
             </option>
           </select>
           <p v-if="validationError(category)" class="mt-1 text-xs text-destructive" role="alert">
@@ -100,6 +100,10 @@ function selectValue(category: string): string {
   if (!(category in props.modelValue)) return ''
   const value = props.modelValue[category]
   return value === null ? '__remove__' : value ?? ''
+}
+
+function showsRemoveOption(category: string): boolean {
+  return props.modelValue[category] === null || canRemoveInheritedPermission(inheritedValue(category))
 }
 
 function inheritOptionLabel(category: string): string {

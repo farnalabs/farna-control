@@ -193,6 +193,7 @@ export function inheritedPermissionValues(
     for (const [category, value] of Object.entries(resolvedPermissions)) {
       if (typeof value === 'string') fallback[category] = value
     }
+    applyRemovedPermissions(fallback, provenance.removed)
     return fallback
   }
   const previousByCategory = new Map<string, unknown>()
@@ -214,7 +215,20 @@ export function inheritedPermissionValues(
       if (typeof previous === 'string') inherited[category] = previous
     }
   }
+  applyRemovedPermissions(inherited, provenance.removed)
   return inherited
+}
+
+function applyRemovedPermissions(
+  inherited: Record<string, string>,
+  removed: AgentProvenance['removed'],
+): void {
+  for (const entry of removed ?? []) {
+    if (entry.field !== 'permission') continue
+    const category = entry.targetKey
+    if (!category) continue
+    inherited[category] = 'allow'
+  }
 }
 
 function itemOrigin(origin: string | null | undefined): 'inherited' | 'changed' {

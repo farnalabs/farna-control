@@ -202,6 +202,31 @@ describe('agent inheritance helpers', () => {
     expect(inheritedPermissionValues(null)).toEqual({})
   })
 
+  it('derives an inherited allow for a removed inherited permission', () => {
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: {} },
+        provenance: {
+          permission: [],
+          removed: [
+            { field: 'permission', targetKey: 'read' },
+            { field: 'file', targetKey: 'skill/review/SKILL.md' },
+            { field: 'permission' },
+            {},
+          ],
+        },
+      }),
+    ).toEqual({ read: 'allow' })
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: { edit: 'ask' } },
+        provenance: {
+          removed: [{ field: 'permission', targetKey: 'read' }],
+        },
+      }),
+    ).toEqual({ edit: 'ask', read: 'allow' })
+  })
+
   it('splits resolved entries into inherited changed and removed lists', () => {
     const summary = summariseInheritance({
       resolved_json: {

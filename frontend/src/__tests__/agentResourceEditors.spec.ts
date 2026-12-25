@@ -421,6 +421,36 @@ describe('AgentPermissionsEditor', () => {
     wrapper.unmount()
     wildcard.unmount()
   })
+
+  it('shows the remove option for a persisted removal of an inherited allow', () => {
+    const removedPreview: AgentPreviewView = {
+      resolved_json: { permissions: {} },
+      provenance: {
+        permission: [],
+        removed: [{ field: 'permission', targetKey: 'read' }],
+      },
+    }
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: { modelValue: { read: null }, preview: removedPreview },
+    })
+    const select = wrapper.find('[data-testid="agent-permission-read"]')
+    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
+    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
+    expect(select.text()).toContain('Remove inherited allow')
+    wrapper.unmount()
+  })
+
+  it('keeps a persisted removal selectable when provenance has no inherited value', async () => {
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: { modelValue: { read: null }, preview: { resolved_json: {}, provenance: {} } },
+    })
+    const select = wrapper.find('[data-testid="agent-permission-read"]')
+    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
+    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
+    await select.setValue('__remove__')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null })
+    wrapper.unmount()
+  })
 })
 
 describe('AgentInheritanceSummary and AgentResolvedPreview', () => {

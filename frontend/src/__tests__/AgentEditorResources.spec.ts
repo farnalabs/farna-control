@@ -820,6 +820,34 @@ describe('AgentEditorView resource editors and inheritance', () => {
     wrapper.unmount()
   })
 
+  it('keeps a persisted removal of an inherited allow selected and saveable', async () => {
+    const removedPreview = {
+      ...previewPayload,
+      resolved_json: { ...previewPayload.resolved_json, permissions: {} },
+      provenance: {
+        ...previewPayload.provenance,
+        permission: [],
+        removed: [{ field: 'permission', targetKey: 'read', versionId: 'draft-1', previousVersionId: 'parent-v1' }],
+      },
+    }
+    seedDraftEdit(
+      ['agent.update'],
+      [draftVersion({ permissions_json: { read: null } })],
+      removedPreview,
+    )
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
+    const select = wrapper.find('[data-testid="agent-permission-read"]')
+    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
+    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
+    expect(select.text()).toContain('Remove inherited allow')
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPATCH.mock.calls.some((call) => call[0] === VERSION_PATCH_URL)).toBe(true))
+    const patch = apiPATCH.mock.calls.find((call) => call[0] === VERSION_PATCH_URL)
+    expect((patch?.[1].body as Record<string, unknown>).permissions_json).toEqual({ read: null })
+    wrapper.unmount()
+  })
+
   it('validates capability tokens before saving or publishing', async () => {
     seedDraftEdit(['agent.update', 'agent.publish'])
     const wrapper = await mountEdit()
