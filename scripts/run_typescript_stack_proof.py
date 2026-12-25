@@ -106,6 +106,8 @@ UNCLAIMED_FIELDS: Final[tuple[tuple[str, str], ...]] = (
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _NODE_MAJOR = re.compile(r"Node\s+(\d+)")
 _INSTALLED_PACKAGES = ("typescript", "vitest", "eslint")
+_WINDOWS_SHIM_SUFFIXES: Final[frozenset[str]] = frozenset({".cmd", ".bat"})
+_CMD_EXE: Final[str] = "cmd.exe"
 
 
 class StackProofError(RuntimeError):
@@ -214,10 +216,39 @@ def _summary_lines(output: str, patterns: Sequence[str]) -> list[str]:
     return lines
 
 
+def _is_windows_shim(path: str) -> bool:
+    """Return whether *path* names a Windows ``.cmd``/``.bat`` shim."""
+    return Path(path).suffix.lower() in _WINDOWS_SHIM_SUFFIXES
+
+
+def resolve_tool_command(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> list[str]:
+    """Return an argv that ``subprocess`` can launch on every platform.
+
+    Windows ``CreateProcess`` cannot execute a ``.cmd``/``.bat`` shim such as
+    ``pnpm.CMD`` directly (``WinError 193``). Resolve the executable against the
+    provided ``PATH`` and route a ``.cmd``/``.bat`` shim through the command
+    interpreter, mirroring ``scripts/run_check_pnpm_lock.py``. POSIX commands
+    pass through unchanged.
+    """
+    parts = list(argv)
+    if not parts:
+        raise StackProofError("cannot execute an empty command")
+    executable = parts[0]
+    resolved = executable
+    if not _is_windows_shim(executable):
+        search_path = env.get("PATH") if env is not None else None
+        resolved = shutil.which(executable, path=search_path) or executable
+    if _is_windows_shim(resolved):
+        comspec = (env.get("COMSPEC") if env is not None else None) or os.environ.get("COMSPEC") or _CMD_EXE
+        return [comspec, "/c", resolved, *parts[1:]]
+    return [resolved, *parts[1:]]
+
+
 def _run_command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+    command = resolve_tool_command(argv, env=env)
     try:
         return subprocess.run(
-            list(argv),
+            command,
             cwd=cwd,
             env=dict(env),
             capture_output=True,
@@ -658,23 +689,39 @@ def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixtur
     return problems
 
 
-def live_toolchain_unavailable_reason() -> str | None:
-    """Return why the pinned live toolchain is unavailable on this host, or None when it is."""
-    node = shutil.which("node")
-    if node is None:
-        return "node is not on PATH"
+def _probe_tool_version(argv: Sequence[str], *, timeout_seconds: int = 10) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
+    """Execute a resolved tool version probe; return ``(completed, None)`` or ``(None, failure)``."""
+    command = resolve_tool_command(argv)
     try:
         completed = subprocess.run(
-            [node, "--version"],
+            command,
             capture_output=True,
             text=True,
             check=False,
-            timeout=10,
+            timeout=timeout_seconds,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return "node --version could not be executed"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"could not be executed: {exc}"
     if completed.returncode != 0:
-        return "node --version failed"
+        return None, f"failed with exit code {completed.returncode}"
+    return completed, None
+
+
+def live_toolchain_unavailable_reason() -> str | None:
+    """Return why the pinned live toolchain is unavailable on this host, or None when it is.
+
+    Availability is established by actually launching each resolved tool through
+    the platform-safe wrapper (``resolve_tool_command``), not merely by
+    ``shutil.which``: on Windows a PATH resolve to ``pnpm.CMD`` is unlaunchable
+    without the command interpreter, and the guard must report that instead of
+    letting the live proof fail.
+    """
+    node = shutil.which("node")
+    if node is None:
+        return "node is not on PATH"
+    completed, node_failure = _probe_tool_version([node, "--version"])
+    if completed is None:
+        return f"node --version {node_failure}"
     try:
         manifest = load_manifest()
     except Exception:
@@ -692,9 +739,18 @@ def live_toolchain_unavailable_reason() -> str | None:
         return str(exc)
     if actual_major != expected_major:
         return f"the live proof requires Node {expected_major}; this host has Node {actual_major}"
-    if shutil.which("pnpm") is None and shutil.which("npm") is None:
+    failures: list[str] = []
+    for tool_name in ("pnpm", "npm"):
+        resolved = shutil.which(tool_name)
+        if resolved is None:
+            continue
+        probed, failure = _probe_tool_version([resolved, "--version"])
+        if probed is not None:
+            return None
+        failures.append(f"{tool_name} --version {failure}")
+    if not failures:
         return "neither pnpm nor npm is on PATH"
-    return None
+    return "; ".join(failures)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
