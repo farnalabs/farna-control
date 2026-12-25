@@ -60,14 +60,21 @@ raises `ReviewTargetAccessError`. Generated reviews are validated to require
 decision, summary and per-finding severity, file, line and comment.
 
 The `review.post` operation key is derived with `operation_key`, embedded in a
-deterministic review-body marker and checked both against the passed
-`OperationRecord` list and the forge's existing pull-request reviews before
+deterministic review-body marker and checked across every page of the forge's
+existing pull-request reviews (and the passed `OperationRecord` list) before
 posting, so a retry does not post a duplicate review. When posting fails (or
-the existing-review check fails), the job returns the generated review with
-its findings, diff digest, checks and refusal evidence and the message
-`review generated, not posted`, and writes a refusal audit event rather than
-discarding the review. A successful post returns the posted review id, its
-evidence and a `REVIEW_RECORDED` audit event.
+the existing-review check fails) before any side effect, the job returns the
+generated review with its findings, diff digest, checks and refusal evidence
+with status `generated_not_posted` and the message `review generated, not
+posted`, and writes a refusal audit event rather than discarding the review.
+When a connector applied one side effect before a later step failed (for
+example Approve/Request changes posted but the review body comment did not),
+it raises `ConnectorPartialWriteError`; the job preserves the generated review
+and reports status `partially_posted` with a `review partially posted: ...`
+message and `evidence["posted_id"]` (when a review id is known), never the
+false not-posted state. A successful post returns the posted review id, a
+provider-appropriate review URL, its evidence and a `REVIEW_RECORDED` audit
+event.
 
 ## Audit
 

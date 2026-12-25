@@ -80,9 +80,17 @@ async def test_github_review_reads_and_normalisation() -> None:
     respx.get(f"{_GH}/repos/owner/repo/commits/abc1234/check-runs", params={"per_page": 100}).mock(
         return_value=httpx.Response(200, json={"check_runs": [{"name": "unit", "status": "completed", "conclusion": "success", "details_url": "https://checks/1"}]}),
     )
-    respx.get(f"{_GH}/repos/owner/repo/pulls/7/reviews", params={"per_page": 50}).mock(
-        return_value=httpx.Response(200, json=[{"id": 3, "state": "COMMENTED", "body": "note", "submitted_at": "2026-01-01T00:00:00Z"}]),
-    )
+
+    def _reviews(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"id": 4, "state": "APPROVED", "body": "ok", "submitted_at": "2026-01-02T00:00:00Z"}])
+        return httpx.Response(
+            200,
+            json=[{"id": 3, "state": "COMMENTED", "body": "note", "submitted_at": "2026-01-01T00:00:00Z"}],
+            headers={"Link": '<https://api.github.com/repos/owner/repo/pulls/7/reviews?page=2>; rel="next"'},
+        )
+
+    respx.get(f"{_GH}/repos/owner/repo/pulls/7/reviews", params={"per_page": 50}).mock(side_effect=_reviews)
 
     pr = await adapter.get_pull_request("7")
     assert pr["merged"] is True
@@ -94,6 +102,9 @@ async def test_github_review_reads_and_normalisation() -> None:
     assert checks.items == [{"name": "unit", "status": "completed", "conclusion": "success", "url": "https://checks/1"}]
     reviews = await adapter.list_pull_request_reviews("7")
     assert reviews.items == [{"id": 3, "state": "COMMENTED", "body": "note", "submitted_at": "2026-01-01T00:00:00Z"}]
+    assert reviews.next_cursor is not None
+    next_reviews = await adapter.list_pull_request_reviews("7", cursor=reviews.next_cursor)
+    assert next_reviews.items == [{"id": 4, "state": "APPROVED", "body": "ok", "submitted_at": "2026-01-02T00:00:00Z"}]
 
 
 @respx.mock

@@ -1533,10 +1533,14 @@ class GitHubConnector(ConnectorBase):
     async def _query_pr_reviews(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "pr_reviews")
         pull_number = self._require_filter(q.filters, "pull_number", "pr_reviews")
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         r = await self._call_api(
             "GET",
             f"/repos/{owner_repo}/pulls/{pull_number}/reviews",
-            params={"per_page": q.limit},
+            params=params,
         )
         reviews = self._parse_json(r)
         return self._paginated_result(reviews, r)
