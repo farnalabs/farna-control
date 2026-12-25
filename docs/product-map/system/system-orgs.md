@@ -5,11 +5,18 @@ adr: []
 code:
   - backend/src/farna/api/routes/admin_orgs.py
   - backend/src/farna/core/system_audit_logger.py
+  - backend/src/farna/db/crud/org_membership.py
+  - backend/src/farna/db/crud/organisation.py
+  - backend/src/farna/db/crud/team_membership.py
+  - frontend/src/views/AdminSystemOrgsView.vue
+  - frontend/src/components/admin/orgs/OrgMembersPanel.vue
 unit-tests:
   - backend/tests/unit/api/test_admin_orgs.py
   - backend/tests/unit/api/test_admin_orgs_coverage_gaps.py
+  - backend/tests/unit/api/test_admin_orgs_members.py
   - backend/tests/unit/core/test_system_audit_logger.py
   - backend/tests/integration/test_system_audit_org_deletion.py
+  - frontend/src/__tests__/AdminSystemOrgsView.spec.ts
 bdd:
   - backend/tests/bdd/features/system_admin/system_admin_orgs.feature
   - backend/tests/bdd/features/system_admin/system_admin_users.feature
@@ -21,8 +28,11 @@ status: covered
 # System Orgs
 
 System-level organization administration for cross-tenant org management. System
-admins can create, list, and delete organizations; create users within orgs; and
-manage org-level licenses.
+admins can create, list (server-paginated, with live member counts), rename and
+delete organizations; create users within an org; list an org's memberships and
+change a member's role, remove a member, or restore a removed membership; and
+manage org-level licenses. The `/admin/system/orgs` console drives these
+surfaces.
 
 ## Behaviors
 
@@ -33,9 +43,11 @@ manage org-level licenses.
 - [x] GET `/api/v1/admin/orgs` lists orgs server-paginated (`page`/`page_size`,
       default 20 capped at 100, response `{items, total, page, page_size}`) so
       orgs beyond the first page are reachable, and hides the nil-UUID orphan
-      org and the modulo-library registry org from both items and total; a
-      regular admin receives 403 (`system_admin_orgs.feature`)
-      <!-- behaviour: system-orgs-02 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature -->
+      org and the modulo-library registry org from both items and total; each
+      listed org carries `member_count` counted from live (non-deactivated)
+      memberships of the visible orgs in one grouped query; a regular admin
+      receives 403 (`system_admin_orgs.feature`)
+      <!-- behaviour: system-orgs-02 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature, backend/tests/unit/api/test_admin_orgs_members.py::test_list_orgs_paginates_beyond_the_first_hundred, backend/tests/unit/api/test_admin_orgs_members.py::test_list_orgs_reports_active_member_counts -->
 - [x] POST `/api/v1/admin/orgs/{org_id}/users` creates a user within an org with
       cross-tenant account takeover protection (email already a member → 409,
       local account holding a password in another org → 409) and boundary
@@ -84,6 +96,44 @@ manage org-level licenses.
 - [x] Regular admin receives 403 on org creation and user creation in other orgs
       (`system_admin_orgs.feature`, `system_admin_users.feature`)
       <!-- behaviour: system-orgs-11 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature, backend/tests/bdd/features/system_admin/system_admin_users.feature -->
+- [x] PATCH `/api/v1/admin/orgs/{org_id}` renames an organisation's name and/or
+      slug (at least one field, empty body 422): the slug update only lands
+      while unique among live orgs, so another org's slug or a concurrent
+      unique-index race is 409; reserved orgs and a missing org are 404; the
+      change is audited (`organisation_updated`) and system-admin only (403)
+      <!-- behaviour: system-orgs-12 | tests: backend/tests/unit/api/test_admin_orgs_members.py::test_rename_org_updates_name_and_slug, backend/tests/unit/api/test_admin_orgs_members.py::test_rename_org_slug_conflict_returns_409 -->
+- [x] GET `/api/v1/admin/orgs/{org_id}/members` lists an org's human memberships
+      paginated (account_id, email, display_name, role, is_active, and the
+      `deactivated_at` tombstone fact) ordered deterministically by account
+      created_at then id; a missing or reserved org is 404 and a non-system
+      admin is 403
+      <!-- behaviour: system-orgs-13 | tests: backend/tests/unit/api/test_admin_orgs_members.py::test_list_members_returns_account_fields_and_liveness, backend/tests/unit/api/test_admin_orgs_members.py::test_list_members_paginates -->
+- [x] PUT `/api/v1/admin/orgs/{org_id}/members/{account_id}` changes a member's
+      role (role vocabulary validated, invalid role 422) and enforces the shared
+      last-admin guard (demoting the last active non-break-glass admin is 422
+      and the row stays unchanged; an unverifiable guard is 503); it refuses
+      service and break-glass targets (422), 404s a non-member, a tombstoned
+      member, a missing or reserved org, is audited
+      (`organisation_member_role_updated`) and system-admin only (403)
+      <!-- behaviour: system-orgs-14 | tests: backend/tests/unit/api/test_admin_orgs_members.py::test_update_member_role_changes_role, backend/tests/unit/api/test_admin_orgs_members.py::test_update_member_role_refuses_last_admin_demotion, backend/tests/unit/api/test_admin_orgs_members.py::test_update_member_role_rejects_service_account -->
+- [x] DELETE `/api/v1/admin/orgs/{org_id}/members/{account_id}` removes the
+      membership (org-membership tombstone plus token-family blacklisting and
+      org API-key revocation) and drops the member's team memberships, matching
+      the admin user-deactivation path; POST `.../restore` clears the tombstone
+      and reactivates the membership; both enforce the last-admin guard, refuse
+      service and break-glass targets (422), 404 missing/deactivated members and
+      missing or reserved orgs, are audited (`organisation_member_removed` /
+      `organisation_member_restored`) and are system-admin only (403)
+      <!-- behaviour: system-orgs-15 | tests: backend/tests/unit/api/test_admin_orgs_members.py::test_delete_member_deactivates_and_revokes_access, backend/tests/unit/api/test_admin_orgs_members.py::test_delete_member_removes_team_memberships, backend/tests/unit/api/test_admin_orgs_members.py::test_restore_member_reactivates_membership -->
+- [x] The `/admin/system/orgs` console drives the org and member surfaces: the
+      server-paged org table with create, rename and typed-slug delete dialogs,
+      and the per-org members panel with paginated listing, add user, inline
+      role change, inline-confirmed remove and restore for a tombstoned
+      membership. Role change and remove are gated on the membership
+      `deactivated_at` tombstone rather than the derived `is_active` flag, so a
+      globally inactive account with a live membership stays manageable and a
+      deactivated membership must be restored first
+      <!-- behaviour: system-orgs-16 | tests: frontend/src/__tests__/AdminSystemOrgsView.spec.ts::paginates the organisation table against the server, frontend/src/__tests__/AdminSystemOrgsView.spec.ts::renames an organisation and reloads the list, frontend/src/__tests__/AdminSystemOrgsView.spec.ts::gates member actions on the membership tombstone not is_active, frontend/src/__tests__/AdminSystemOrgsView.spec.ts::removes a member after confirmation and refreshes the org counts, frontend/src/__tests__/AdminSystemOrgsView.spec.ts::restores a removed member -->
 
 ## QA History
 
