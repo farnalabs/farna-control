@@ -17,8 +17,9 @@ support for a repository outside the named stack tuples:
   the eslint config files and the vitest config files). A repository missing
   any required marker declines with a named reason instead of inventing a
   command, and a repository with no TypeScript linkage (neither a ``typescript``
-  package dependency nor a ``tsconfig.json``) is declined as
-  ``language_not_typescript`` rather than accepted as a JavaScript repository.
+  package dependency nor a ``tsconfig.json``) is declined with the named
+  ``repository_unrecognised`` reason naming the missing TypeScript linkage
+  rather than accepted as a JavaScript repository.
 
 Every discovered command is recorded with a derived provenance record naming the
 probe method, plus the observed repository facts that back the derivation. A
@@ -108,7 +109,6 @@ class DeclineReason(StrEnum):
     TOOLCHAIN_NOT_UV = "toolchain_not_uv"
     TEST_TOOLING_NOT_PYTEST = "test_tooling_not_pytest"
     LINT_TOOLING_NOT_FOUND = "lint_tooling_not_found"
-    LANGUAGE_NOT_TYPESCRIPT = "language_not_typescript"
 
 
 class CommandRole(StrEnum):
@@ -484,7 +484,7 @@ def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -
         return _decline(
             stack.id,
             stack.name,
-            DeclineReason.LANGUAGE_NOT_TYPESCRIPT,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
             "The repository declares no typescript dependency in package.json and no tsconfig.json, so it does not match the TypeScript with pnpm and vitest stack.",
             evidence=evidence,
         )
@@ -542,8 +542,9 @@ def probe_repository(stack_id: str, files: Mapping[str, str]) -> RepositoryProbe
 
     ``files`` maps repository-relative POSIX paths to text content. Only the
     root-level files named in ``PROBE_RELEVANT_FILES`` are inspected, and only
-    ``pyproject.toml`` content is parsed; the other entries act as presence
-    markers.
+    the stack's manifest content (``pyproject.toml`` for the Python tuple,
+    ``package.json`` for the TypeScript tuple) is parsed; the other entries act
+    as presence markers.
     """
     resolved = _resolve_stack(stack_id)
     if isinstance(resolved, RepositoryProbeResult):

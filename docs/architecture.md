@@ -1571,7 +1571,8 @@ the vitest config files): it passes with `pnpm install --frozen-lockfile` (or
 `pnpm exec eslint .` when pnpm, vitest, eslint and TypeScript linkage (a
 `typescript` package dependency or `tsconfig.json`) are declared, and declines
 with a named reason when `package.json` is missing or invalid, TypeScript
-linkage is absent (`language_not_typescript`), pnpm is not declared, vitest is
+linkage is absent (declined as `repository_unrecognised` naming the missing
+`typescript` dependency and `tsconfig.json`), pnpm is not declared, vitest is
 not declared or the eslint lint tooling is missing. Each
 discovered command carries a derived provenance record naming the probe method
 and observed evidence records; a command is never labelled observed or

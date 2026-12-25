@@ -216,7 +216,7 @@ def _summary_lines(output: str, patterns: Sequence[str]) -> list[str]:
 
 def _run_command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(  # fixed argv built from the probe-derived command, no shell
+        return subprocess.run(
             list(argv),
             cwd=cwd,
             env=dict(env),
@@ -311,7 +311,7 @@ def _command_observations(role: CommandRole, exit_code: int, stdout: str, stderr
 def _shared_reference_stack_observations(manifest: VersionManifest) -> tuple[ProvenanceRecord, ...]:
     try:
         installation = install_reference_stack(manifest)
-    except Exception as exc:  # re-raised as a named stack-proof failure
+    except Exception as exc:
         raise StackProofError(f"shared reference-stack conformance kit failed: {exc}") from exc
     observations = [
         _derived(
@@ -663,18 +663,21 @@ def live_toolchain_unavailable_reason() -> str | None:
     node = shutil.which("node")
     if node is None:
         return "node is not on PATH"
-    completed = subprocess.run(  # fixed argv checking the installed node version
-        [node, "--version"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
+    try:
+        completed = subprocess.run(
+            [node, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "node --version could not be executed"
     if completed.returncode != 0:
         return "node --version failed"
     try:
         manifest = load_manifest()
-    except Exception:  # an unreadable manifest is reported as unavailable
+    except Exception:
         return "version manifest could not be loaded"
     stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == TYPESCRIPT_PNPM_VITEST_STACK_ID), None)
     if stack is None or not stack.support_window:

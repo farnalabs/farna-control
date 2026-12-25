@@ -198,7 +198,7 @@ def test_repository_probe_returns_named_decline_for_a_javascript_repository_with
     assert response.status_code == 200
     body = response.json()
     assert body["outcome"] == "decline"
-    assert body["reason_code"] == "language_not_typescript"
+    assert body["reason_code"] == "repository_unrecognised"
     assert "typescript" in body["reason"]
     assert not body["commands"]
 

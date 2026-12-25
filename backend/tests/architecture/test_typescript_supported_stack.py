@@ -135,7 +135,7 @@ def test_typescript_supported_stack_end_to_end(tmp_path: Path) -> None:
     assert stack.repository_probe is not None
     assert "TypeScript linkage" in stack.repository_probe
     assert stack.declined_outcome is not None
-    assert "language_not_typescript" in stack.declined_outcome
+    assert "TypeScript linkage" in stack.declined_outcome
     assert stack.proof_cell == _PROOF_CELL_ID
 
     proof_cell = next(cell for cell in manifest.proof_cells if cell.id == _PROOF_CELL_ID)
@@ -179,7 +179,7 @@ def test_typescript_supported_stack_end_to_end(tmp_path: Path) -> None:
     _write_javascript_repository(javascript_root)
     decline_result = probe_repository_path(_TYPESCRIPT_STACK_ID, javascript_root)
     assert decline_result.outcome is ProbeOutcome.DECLINE
-    assert decline_result.reason_code is DeclineReason.LANGUAGE_NOT_TYPESCRIPT
+    assert decline_result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
     assert decline_result.reason is not None
     assert "typescript" in decline_result.reason
     assert not decline_result.commands
@@ -267,6 +267,7 @@ def test_typescript_supported_stack_end_to_end(tmp_path: Path) -> None:
 def test_typescript_supported_stack_proof_cell_is_required_for_supported_status() -> None:
     data = _manifest_data()
     stack = next(candidate for candidate in data["supported_stacks"] if candidate["id"] == _TYPESCRIPT_STACK_ID)
+    assert stack["status"] == "supported"
     proof = next(cell for cell in data["proof_cells"] if cell["id"] == _PROOF_CELL_ID)
     proof["status"] = "not_run"
     proof["evidence"] = None
@@ -274,7 +275,6 @@ def test_typescript_supported_stack_proof_cell_is_required_for_supported_status(
 
     with pytest.raises(VersionManifestError, match="not a passing proof cell"):
         validate_manifest_data(data)
-    assert stack["status"] == "supported"
 
 
 def test_typescript_supported_stack_receipt_tampering_is_rejected() -> None:

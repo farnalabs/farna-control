@@ -645,7 +645,7 @@ def test_typescript_probe_declines_with_named_reason_when_typescript_is_missing(
     )
 
     assert result.outcome is ProbeOutcome.DECLINE
-    assert result.reason_code is DeclineReason.LANGUAGE_NOT_TYPESCRIPT
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
     assert result.reason
     assert "typescript" in result.reason
     assert "tsconfig.json" in result.reason
@@ -801,7 +801,7 @@ def test_probe_repository_path_declines_a_javascript_directory_without_typescrip
     result = probe_repository_path(_TYPESCRIPT_STACK, tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
-    assert result.reason_code is DeclineReason.LANGUAGE_NOT_TYPESCRIPT
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
     assert result.reason
     assert "typescript" in result.reason
     assert not result.commands
