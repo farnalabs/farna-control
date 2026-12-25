@@ -107,6 +107,7 @@ _TYPESCRIPT_PACKAGE_JSON = json.dumps(
         "packageManager": "pnpm@12.30.1",
         "devDependencies": {
             "eslint": "^10.10.0",
+            "typescript": "npm:@typescript/typescript6@^6.0.2",
             "vitest": "^5.0.0",
         },
     },
@@ -176,6 +177,29 @@ def test_repository_probe_returns_named_decline_for_a_typescript_repository_with
     assert body["outcome"] == "decline"
     assert body["reason_code"] == "repository_unrecognised"
     assert "package.json" in body["reason"]
+    assert not body["commands"]
+
+
+def test_repository_probe_returns_named_decline_for_a_javascript_repository_without_typescript(client: TestClient, tmp_path: Path) -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
+        },
+    )
+    (tmp_path / "package.json").write_text(package, encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "vitest.config.ts").write_text("", encoding="utf-8")
+    (tmp_path / "eslint.config.mjs").write_text("", encoding="utf-8")
+
+    response = client.post(_PATH, json={"stack_id": "typescript-pnpm-vitest", "repository_path": str(tmp_path)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "decline"
+    assert body["reason_code"] == "language_not_typescript"
+    assert "typescript" in body["reason"]
     assert not body["commands"]
 
 

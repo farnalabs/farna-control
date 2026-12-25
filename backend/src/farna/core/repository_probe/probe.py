@@ -13,9 +13,12 @@ support for a repository outside the named stack tuples:
   configuration files (``pyproject.toml``, ``uv.lock``, ``pytest.ini``,
   ``ruff.toml``, ``.ruff.toml``).
 * The ``typescript-pnpm-vitest`` tuple inspects only its fixed root-level
-  configuration files (``package.json``, ``pnpm-lock.yaml``, the eslint config
-  files and the vitest config files). A repository missing any required marker
-  declines with a named reason instead of inventing a command.
+  configuration files (``package.json``, ``pnpm-lock.yaml``, ``tsconfig.json``,
+  the eslint config files and the vitest config files). A repository missing
+  any required marker declines with a named reason instead of inventing a
+  command, and a repository with no TypeScript linkage (neither a ``typescript``
+  package dependency nor a ``tsconfig.json``) is declined as
+  ``language_not_typescript`` rather than accepted as a JavaScript repository.
 
 Every discovered command is recorded with a derived provenance record naming the
 probe method, plus the observed repository facts that back the derivation. A
@@ -50,6 +53,7 @@ _RUFF_TOML: Final[str] = "ruff.toml"
 _RUFF_DOT_TOML: Final[str] = ".ruff.toml"
 _PACKAGE_JSON: Final[str] = "package.json"
 _PNPM_LOCK: Final[str] = "pnpm-lock.yaml"
+_TSCONFIG_FILES: Final[tuple[str, ...]] = ("tsconfig.json",)
 _VITEST_CONFIG_FILES: Final[tuple[str, ...]] = (
     "vitest.config.ts",
     "vitest.config.mts",
@@ -77,6 +81,7 @@ PROBE_RELEVANT_FILES: Final[tuple[str, ...]] = (
     _RUFF_DOT_TOML,
     _PACKAGE_JSON,
     _PNPM_LOCK,
+    *_TSCONFIG_FILES,
     *_VITEST_CONFIG_FILES,
     *_ESLINT_CONFIG_FILES,
 )
@@ -103,6 +108,7 @@ class DeclineReason(StrEnum):
     TOOLCHAIN_NOT_UV = "toolchain_not_uv"
     TEST_TOOLING_NOT_PYTEST = "test_tooling_not_pytest"
     LINT_TOOLING_NOT_FOUND = "lint_tooling_not_found"
+    LANGUAGE_NOT_TYPESCRIPT = "language_not_typescript"
 
 
 class CommandRole(StrEnum):
@@ -230,8 +236,12 @@ def _discovered(
     )
 
 
-def _passed(stack: StackTuple, commands: tuple[DiscoveredCommand, ...]) -> RepositoryProbeResult:
-    evidence = tuple(record for command in commands for record in command.evidence)
+def _passed(
+    stack: StackTuple,
+    commands: tuple[DiscoveredCommand, ...],
+    extra_evidence: tuple[ProvenanceRecord, ...] = (),
+) -> RepositoryProbeResult:
+    evidence = extra_evidence + tuple(record for command in commands for record in command.evidence)
     return RepositoryProbeResult(
         outcome=ProbeOutcome.PASS,
         stack_id=stack.id,
@@ -406,6 +416,16 @@ def _pnpm_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[Pr
     return evidence
 
 
+def _typescript_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if _declares_package_dependency(package, "typescript"):
+        evidence.append(_observed("language.typescript.dependency", "package.json declares the typescript dependency"))
+    tsconfig = _present_config(files, _TSCONFIG_FILES)
+    if tsconfig is not None:
+        evidence.append(_observed("language.typescript.config", f"{tsconfig} present"))
+    return evidence
+
+
 def _vitest_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[ProvenanceRecord]:
     evidence: list[ProvenanceRecord] = []
     if _declares_package_dependency(package, "vitest"):
@@ -458,6 +478,17 @@ def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -
             evidence=evidence,
         )
 
+    typescript_evidence = _typescript_evidence(files, parsed_package)
+    if not typescript_evidence:
+        evidence = (_observed("language.typescript", "no typescript dependency in package.json and no tsconfig.json"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.LANGUAGE_NOT_TYPESCRIPT,
+            "The repository declares no typescript dependency in package.json and no tsconfig.json, so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+
     pnpm_evidence = _pnpm_evidence(files, parsed_package)
     if not pnpm_evidence:
         evidence = (_observed("toolchain.pnpm", "no packageManager pnpm entry and no pnpm-lock.yaml"),)
@@ -497,7 +528,7 @@ def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -
         _discovered(CommandRole.TEST, "pnpm exec vitest run", tuple(vitest_evidence), method=TYPESCRIPT_PNPM_VITEST_PROBE_METHOD),
         _discovered(CommandRole.LINT, "pnpm exec eslint .", tuple(eslint_evidence), method=TYPESCRIPT_PNPM_VITEST_PROBE_METHOD),
     )
-    return _passed(stack, commands)
+    return _passed(stack, commands, tuple(typescript_evidence))
 
 
 _PROBE_IMPLEMENTATIONS: Final[dict[str, ProbeImplementation]] = {
@@ -597,7 +628,8 @@ def probe_repository_path(
 
     Only the fixed root-level probe files for the named stack tuple are read
     (``pyproject.toml`` for the Python tuple, ``package.json`` for the
-    TypeScript tuple, with the remaining markers recorded by presence). When
+    TypeScript tuple, with the remaining markers including ``tsconfig.json``
+    recorded by presence). When
     ``base_root`` is set the resolved repository path must stay inside it, and
     a symlinked probe file that resolves outside the repository is ignored.
     """
