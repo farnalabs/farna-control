@@ -15,6 +15,25 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798224158-980c31ab::4624": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798224158-980c31ab",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "14lLhHIP9unz3eZ\",\"sessionID\":\"ses_d51799fd6ffe1HqgIIN8zlBXp2\",\"type\":\"text\",\"text\":\"Resolved all conflicts in the working tree:\\n\\n- `backend/pyproject.toml`: kept the incoming `test_snapshot_agent_pinning.py` mutation test-selection entry.\\n- `backend/tests/architecture/mutation_survivor_baseline.json`: kept main's survivors and added the incoming PR's `check_agent_version_pins` and legacy-profile entries; dropped stale entries tied to the older source shape.\\n- `backend/tests/unit/core/test_environment_profile_binding_p0.py`: kept assertions matching merged source (`node_id is None`) and removed the stale `graph_json` argument.\\n\\nQuick gates passed: no conflict markers, `git diff --check`, JSON parse, TOML parse, `py_compile`. Ruff unavailable.\",\"time\":{\"start\":1798224681875,\"end\":1798224683113}}}\n{\"type\":\"step_finish\",\"timestamp\":1798224683209,\"sessionID\":\"ses_d51799fd6ffe1HqgIIN8zlBXp2\",\"part\":{\"id\":\"prt_2ae8b206d0012DGFekbaZph7hz\",\"reason\":\"stop\",\"messageID\":\"msg_2ae8b0bea0014lLhHIP9unz3eZ\",\"sessionID\":\"ses_d51799fd6ffe1HqgIIN8zlBXp2\",\"type\":\"step-finish\",\"tokens\":{\"total\":123851,\"input\":922,\"output\":160,\"reasoning\":145,\"cache\":{\"write\":0,\"read\":122624}},\"cost\":0.000689172}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/mutation_survivor_baseline.json"
+      ],
+      "last_failure_at": "2026-12-25T18:51:23Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4624,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-25T18:42:38Z",
   "dispatched_at": null,
   "excluded": [
@@ -253,6 +272,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T18:42:59Z",
+  "updated_at": "2026-12-25T18:51:23Z",
   "version": 1
 }
