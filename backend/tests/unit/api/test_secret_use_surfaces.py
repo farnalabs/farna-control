@@ -45,6 +45,7 @@ _NODE_ID = str(uuid.UUID("00000000-0000-0000-0000-00000000c004"))
 _TABLES = {
     "accounts",
     "agents",
+    "agent_versions",
     "audit_events",
     "audit_chain_heads",
     "checks",
