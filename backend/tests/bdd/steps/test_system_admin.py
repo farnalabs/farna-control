@@ -546,7 +546,16 @@ def _list_all_orgs(request, client):
                 ),
             ]
         )
-    with patch("farna.api.routes.admin_orgs.list_organisations", new_callable=AsyncMock, return_value=mock_orgs):
+    reserved_ids = (
+        uuid.UUID("00000000-0000-0000-0000-000000000000"),
+        uuid.UUID("00000000-0000-0000-0000-000000000001"),
+    )
+    visible_orgs = [o for o in mock_orgs if o.id not in reserved_ids]
+    with (
+        patch("farna.api.routes.admin_orgs.system_engine_is_fallback", return_value=False),
+        patch("farna.api.routes.admin_orgs.list_organisations", new_callable=AsyncMock, return_value=mock_orgs),
+        patch("farna.api.routes.admin_orgs.count_organisations", new_callable=AsyncMock, return_value=len(visible_orgs)),
+    ):
         resp = client.get("/api/v1/admin/orgs")
     request.node._resp = resp
 
@@ -736,10 +745,14 @@ def _all_orgs_listed(request):
     resp = request.node._resp
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text[:200]}"
     body = resp.json()
-    assert isinstance(body, list), f"expected a list of organisations, got {type(body)}"
-    slugs = {item["slug"] for item in body}
+    assert isinstance(body.get("items"), list), f"expected a list of organisations in items, got {type(body)}"
+    items = body["items"]
+    slugs = {item["slug"] for item in items}
     assert {"acme-corp", "beta-ltd"} <= slugs, f"expected the seeded orgs, got {slugs!r}"
-    for item in body:
+    assert body["total"] == len(items), f"expected total {len(items)}, got {body['total']}"
+    assert body["page"] == 1
+    assert body["page_size"] == 20
+    for item in items:
         assert "id" in item
         assert "name" in item
         assert "status" in item
@@ -751,10 +764,11 @@ def _reserved_orgs_hidden(request):
     resp = request.node._resp
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text[:200]}"
     body = resp.json()
-    assert isinstance(body, list), f"expected a list of organisations, got {body!r}"
-    slugs = {item["slug"] for item in body}
+    assert isinstance(body.get("items"), list), f"expected a list of organisations in items, got {body!r}"
+    items = body["items"]
+    slugs = {item["slug"] for item in items}
     assert slugs == {"acme-corp", "beta-ltd"}, f"reserved orgs should be filtered out, got {slugs!r}"
-    ids = {item["id"] for item in body}
+    ids = {item["id"] for item in items}
     assert str(uuid.UUID("00000000-0000-0000-0000-000000000000")) not in ids, "orphan ingest org leaked"
     assert str(uuid.UUID("00000000-0000-0000-0000-000000000001")) not in ids, "modulo registry org leaked"
 

@@ -18,6 +18,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.db.crud.last_admin_guard import LastAdminLockoutUnavailableError
+from farna.db.crud.organisation import count_organisations, list_organisations
 from farna.db.models.account import Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
@@ -277,10 +278,60 @@ async def test_list_orgs_reports_active_member_counts(sqlite_session: AsyncSessi
         resp = await client.get("/api/v1/admin/orgs")
 
     assert resp.status_code == 200
-    items = {item["slug"]: item for item in resp.json()}
+    body = resp.json()
+    items = {item["slug"]: item for item in body["items"]}
     assert set(items) == {"acme", "beta"}
+    assert body["total"] == 2
+    assert body["page"] == 1
+    assert body["page_size"] == 20
     assert items["acme"]["member_count"] == 2
     assert items["beta"]["member_count"] == 0
+
+
+@pytest.mark.anyio
+async def test_list_and_count_organisations_without_exclusions_include_reserved(sqlite_session: AsyncSession) -> None:
+    """The CRUD helpers default to no exclusion; the route passes the reserved
+    ids explicitly. Both the excluding and the non-excluding paths work."""
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        await _seed_org(sqlite_session, org_id=SYSTEM_ORG_ID, name="System", slug="system")
+
+    async with sqlite_session.begin():
+        rows = await list_organisations(sqlite_session, limit=10, offset=0)
+        total = await count_organisations(sqlite_session)
+
+    assert {row.slug for row in rows} == {"acme", "system"}
+    assert total == 2
+
+
+@pytest.mark.anyio
+async def test_list_orgs_paginates_beyond_the_first_hundred(sqlite_session: AsyncSession) -> None:
+    """FAR-3578: the listing is server-paginated, so orgs beyond the old
+    fixed 100-row cap are reachable through the page query."""
+    async with sqlite_session.begin():
+        for index in range(105):
+            await _seed_org(
+                sqlite_session,
+                org_id=uuid4(),
+                name=f"Org {index:03d}",
+                slug=f"org-{index:03d}",
+            )
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        first = await client.get("/api/v1/admin/orgs")
+        beyond = await client.get("/api/v1/admin/orgs?page=6&page_size=20")
+
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["total"] == 105
+    assert first_body["page"] == 1
+    assert len(first_body["items"]) == 20
+
+    assert beyond.status_code == 200
+    beyond_body = beyond.json()
+    assert beyond_body["total"] == 105
+    assert beyond_body["page"] == 6
+    assert len(beyond_body["items"]) == 5
 
 
 @pytest.mark.anyio
@@ -305,7 +356,9 @@ async def test_list_orgs_with_only_reserved_orgs_returns_empty(sqlite_session: A
         resp = await client.get("/api/v1/admin/orgs")
 
     assert resp.status_code == 200
-    assert not resp.json()
+    body = resp.json()
+    assert not body["items"]
+    assert body["total"] == 0
 
 
 @pytest.mark.anyio
@@ -326,7 +379,7 @@ async def test_rename_org_updates_name_and_slug(sqlite_session: AsyncSession) ->
 
     async with _client(sqlite_session, SYS_ADMIN) as client:
         listed = await client.get("/api/v1/admin/orgs")
-    assert [item["slug"] for item in listed.json()] == ["acme-two"]
+    assert [item["slug"] for item in listed.json()["items"]] == ["acme-two"]
 
 
 @pytest.mark.anyio
@@ -601,7 +654,7 @@ async def test_restore_member_reactivates_membership(sqlite_session: AsyncSessio
     assert by_email["gone@example.com"]["is_active"] is True
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
-    assert orgs.json()[0]["member_count"] == 2
+    assert orgs.json()["items"][0]["member_count"] == 2
 
 
 @pytest.mark.anyio
@@ -884,7 +937,7 @@ async def test_delete_member_deactivates_and_revokes_access(sqlite_session: Asyn
     assert by_email["admin@example.com"]["is_active"] is True
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
-    assert orgs.json()[0]["member_count"] == 1
+    assert orgs.json()["items"][0]["member_count"] == 1
 
     async with sqlite_session.begin():
         blacklisted = (await sqlite_session.execute(select(TokenFamily.is_blacklisted).where(TokenFamily.family_id == family.family_id))).scalar_one()

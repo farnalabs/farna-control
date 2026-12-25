@@ -2959,17 +2959,22 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
-    "/api/v1/admin/orgs": [
-        {
-            "id": "00000000-0000-0000-0000-000000000001",
-            "name": "Contract Org",
-            "slug": "contract-org",
-            "plan_id": "team",
-            "status": "active",
-            "created_at": "2026-01-01T00:00:00Z",
-            "member_count": 2,
-        }
-    ],
+    "/api/v1/admin/orgs": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Org",
+                "slug": "contract-org",
+                "plan_id": "team",
+                "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "member_count": 2,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
     "/api/v1/admin/orgs/{org_id}": {
         "id": "00000000-0000-0000-0000-000000000001",
         "name": "Contract Org Renamed",

@@ -20195,6 +20195,17 @@ export interface components {
             /** Org Id */
             org_id?: string | null;
         };
+        /** OrgListResponse */
+        OrgListResponse: {
+            /** Items */
+            items: components["schemas"]["ListOrgItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
         /** OrgLoginProviderInfo */
         OrgLoginProviderInfo: {
             /** Provider Id */
@@ -47828,6 +47839,8 @@ export interface operations {
     admin_list_orgs_api_v1_admin_orgs_get: {
         parameters: {
             query?: {
+                page?: number;
+                page_size?: number;
                 _fresh?: boolean;
             };
             header?: never;
@@ -47842,7 +47855,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ListOrgItem"][];
+                    "application/json": components["schemas"]["OrgListResponse"];
                 };
             };
             /** @description Validation Error */

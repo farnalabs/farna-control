@@ -224,12 +224,16 @@ def test_create_org_unexpected_error_500(api: tuple[TestClient, AsyncMock], monk
 def test_list_orgs_hides_orphan_org(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     orphan = _org(org_id=SYSTEM_ORG_ID, name="orphan", slug="orphan")
+    monkeypatch.setattr(admin_orgs, "count_organisations", AsyncMock(return_value=1))
     monkeypatch.setattr(admin_orgs, "list_organisations", AsyncMock(return_value=[_org(), orphan]))
     resp = client.get("/api/v1/admin/orgs")
     assert resp.status_code == 200
     data = resp.json()
-    assert len(data) == 1
-    assert data[0]["slug"] == "target-org"
+    assert data["total"] == 1
+    assert data["page"] == 1
+    assert data["page_size"] == 20
+    assert len(data["items"]) == 1
+    assert data["items"][0]["slug"] == "target-org"
 
 
 def test_list_orgs_hides_registry_sentinel_org(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,11 +243,12 @@ def test_list_orgs_hides_registry_sentinel_org(api: tuple[TestClient, AsyncMock]
     client, _ = api
     sentinel = _org(org_id=REGISTRY_ORG_ID, name="Modulo", slug="modulo")
     orphan = _org(org_id=SYSTEM_ORG_ID, name="orphan", slug="orphan")
+    monkeypatch.setattr(admin_orgs, "count_organisations", AsyncMock(return_value=1))
     monkeypatch.setattr(admin_orgs, "list_organisations", AsyncMock(return_value=[_org(), sentinel, orphan]))
     resp = client.get("/api/v1/admin/orgs")
     assert resp.status_code == 200
     data = resp.json()
-    slugs = [row["slug"] for row in data]
+    slugs = [row["slug"] for row in data["items"]]
     assert "target-org" in slugs
     assert "modulo" not in slugs  # registry sentinel hidden
     assert "orphan" not in slugs  # orphan still hidden
@@ -252,6 +257,7 @@ def test_list_orgs_hides_registry_sentinel_org(api: tuple[TestClient, AsyncMock]
 @pytest.mark.parametrize(("exc", "expected"), _DB_ERROR_PARAMS)
 def test_list_orgs_error_mapping(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch, exc: Exception, expected: int) -> None:
     client, _ = api
+    monkeypatch.setattr(admin_orgs, "count_organisations", AsyncMock(return_value=1))
     monkeypatch.setattr(admin_orgs, "list_organisations", AsyncMock(side_effect=exc))
     resp = client.get("/api/v1/admin/orgs")
     assert resp.status_code == expected
@@ -259,6 +265,7 @@ def test_list_orgs_error_mapping(api: tuple[TestClient, AsyncMock], monkeypatch:
 
 def test_list_orgs_unexpected_error_500(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
+    monkeypatch.setattr(admin_orgs, "count_organisations", AsyncMock(return_value=1))
     monkeypatch.setattr(admin_orgs, "list_organisations", AsyncMock(side_effect=RuntimeError("boom")))
     resp = client.get("/api/v1/admin/orgs")
     assert resp.status_code == 500

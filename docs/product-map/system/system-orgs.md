@@ -30,9 +30,11 @@ manage org-level licenses.
       cost-component seeding; duplicate slug returns 409
       (`backend/tests/bdd/features/system_admin/system_admin_orgs.feature`)
       <!-- behaviour: system-orgs-01 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature -->
-- [x] GET `/api/v1/admin/orgs` lists all orgs (hides the nil-UUID orphan org and
-      the modulo-library registry org); regular admin receives 403
-      (`system_admin_orgs.feature`)
+- [x] GET `/api/v1/admin/orgs` lists orgs server-paginated (`page`/`page_size`,
+      default 20 capped at 100, response `{items, total, page, page_size}`) so
+      orgs beyond the first page are reachable, and hides the nil-UUID orphan
+      org and the modulo-library registry org from both items and total; a
+      regular admin receives 403 (`system_admin_orgs.feature`)
       <!-- behaviour: system-orgs-02 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature -->
 - [x] POST `/api/v1/admin/orgs/{org_id}/users` creates a user within an org with
       cross-tenant account takeover protection (email already a member → 409,

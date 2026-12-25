@@ -56,6 +56,7 @@ from farna.db.crud.org_membership import (
     set_org_membership_role,
 )
 from farna.db.crud.organisation import (
+    count_organisations,
     create_organisation,
     delete_organisation,
     get_organisation,
@@ -316,6 +317,13 @@ class ListOrgItem(BaseModel):
     member_count: int = 0
 
 
+class OrgListResponse(BaseModel):
+    items: list[ListOrgItem]
+    total: int
+    page: int
+    page_size: int
+
+
 # Reserved orgs are infrastructure, never customer tenants — hide them from
 # the admin listing. One frozenset so future reserved orgs are a single edit.
 RESERVED_ORG_IDS = frozenset({SYSTEM_ORG_ID, REGISTRY_ORG_ID})
@@ -326,7 +334,10 @@ RESERVED_ORG_IDS = frozenset({SYSTEM_ORG_ID, REGISTRY_ORG_ID})
 async def admin_list_orgs(
     _: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_system_db_session),
-) -> list[ListOrgItem]:
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> OrgListResponse:
+    validate_page(page)
     if system_engine_is_fallback():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -334,9 +345,17 @@ async def admin_list_orgs(
         )
     try:
         async with session.begin():
-            orgs = await list_organisations(session)
+            total = await count_organisations(session, exclude_ids=RESERVED_ORG_IDS)
+            orgs = await list_organisations(
+                session,
+                limit=page_size,
+                offset=(page - 1) * page_size,
+                exclude_ids=RESERVED_ORG_IDS,
+            )
             visible = [o for o in orgs if o.id not in RESERVED_ORG_IDS]
             member_counts = await count_active_members_by_org(session, [o.id for o in visible])
+        items = [_list_org_item(o, member_counts.get(o.id, 0)) for o in visible]
+        return OrgListResponse(items=items, total=total, page=page, page_size=page_size)
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_LIST_ORGS, MSG_FEATURE_NOT_AVAILABLE, exc)
     except SQLAlchemyError as exc:
@@ -346,7 +365,6 @@ async def admin_list_orgs(
         raise
     except Exception as exc:
         _raise_internal_error("Unexpected error in admin_list_orgs", exc)
-    return [_list_org_item(o, member_counts.get(o.id, 0)) for o in visible]
 
 
 class RenameOrgRequest(BaseModel):
