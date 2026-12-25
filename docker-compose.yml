@@ -1,4 +1,56 @@
 services:
+  # FAR-3546: one-shot best-effort root init that creates the shared host
+  # workspace folder and makes it writable by BOTH runtime users: the dev
+  # backend image runs as appuser (10001); runner_docker workspace containers
+  # run as 1001:1001. The folder is owned app-uid:1001 with mode 2770 (setgid
+  # group 1001, no world access); app services run with group_add 1001 and
+  # umask 0002 and the Docker runner container runs with umask 0002, so files
+  # either side creates are group-writable (0664) by the other. Reuses the
+  # postgres image already in the stack (air-gap capable, no extra pull).
+  #
+  # It is deliberately NON-BLOCKING: no app service depends on it, and the
+  # script logs a visible warning and exits 0 on failure (SELinux context,
+  # NFS root-squash, read-only bind, rootless chown) so an optional workspace
+  # convenience can never turn an upgrade into an outage. It only creates/
+  # chowns/chmods the dedicated default folder; a custom
+  # FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is left untouched (ownership/mode
+  # are the operator's responsibility).
+  workspace-init:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        target="$${WORKSPACE_TARGET:-/workspace}"
+        app_uid="$${WORKSPACE_APP_UID:-10001}"
+        owner_source="$${WORKSPACE_OWNER_FROM_DIR:-}"
+        if [ -n "$$owner_source" ]; then
+          detected_uid="$$(stat -c %u "$$owner_source" 2>/dev/null || echo 0)"
+          if [ -n "$$detected_uid" ] && [ "$$detected_uid" != "0" ]; then
+            app_uid="$$detected_uid"
+          fi
+        fi
+        host_path="$${WORKSPACE_HOST_PATH:-}"
+        default_path="$${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$$host_path" ] && [ -n "$$default_path" ] && [ "$$host_path" != "$$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid $${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+          exit 0
+        fi
+        if mkdir -p "$$target" && chown "$${app_uid}:1001" "$$target" && chmod 2770 "$$target"; then
+          echo "workspace-init: prepared $${target} for uid $${app_uid} and gid 1001 (mode 2770)"
+        else
+          echo "workspace-init: WARNING could not prepare $${target} (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid $${app_uid} and gid 1001 can read/write the workspace." >&2
+        fi
+        exit 0
+    environment:
+      WORKSPACE_APP_UID: "10001"
+      WORKSPACE_HOST_PATH: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
+      WORKSPACE_DEFAULT_PATH: ${PWD:-.}/local/workspace
+    volumes:
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/workspace
+    restart: "no"
+
   db:
     image: postgres:16-alpine
     # FAR-2808: without a restart policy a container that exits stays exited and
@@ -99,6 +151,16 @@ services:
     # uvicorn's own graceful shutdown. 60s matches the Helm chart's backend
     # terminationGracePeriodSeconds and lets in-flight requests finish.
     stop_grace_period: 60s
+    # FAR-3546: supplementary gid 1001 (Docker runner group) + umask 0002 so
+    # files this service creates in the setgid shared workspace are group-
+    # writable by the Docker runner user (and vice versa). The wrapper only
+    # sets the umask and execs the service's existing entrypoint/command.
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
+    # Compose drops the image CMD when it overrides ``entrypoint`` (the created
+    # container has Cmd=null), so the wrapper's ``exec "$@"`` would run nothing
+    # and exit 0. State the image's CMD explicitly here.
+    command: ["./entrypoint.sh"]
     depends_on:
       db:
         condition: service_healthy
@@ -135,6 +197,13 @@ services:
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
+      # FAR-3546: default host workspace folder mounted below. The app-visible
+      # path is /var/lib/farna/workspace; FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+      # is the SAME host path Docker mounts (what the Docker daemon sees), so
+      # the Docker runner bind-mounts the identical folder instead of resolving
+      # the in-container path on the host.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
+      FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
       # The DB capacity monitor (FAR-1882) auto-detects capacity from the
       # Postgres data volume by default. Mount it read-only at
       # DB_CAPACITY_PATH (the default, stated here so mount and setting cannot
@@ -157,6 +226,11 @@ services:
       # in-process, so it costs nothing at boot. Removing it would serve an
       # empty manifest, which changes product behaviour.
       - ./frontend/src/manifest.yaml:/app/manifest.yaml
+      # FAR-3546: empty host workspace folder the built-in runner may use
+      # (local/ is gitignored). `workspace-init` creates it and sets ownership
+      # (10001:1001, mode 0770) before this service starts; the SAME host path
+      # variable is passed to the app as the Docker-daemon-visible path.
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -202,6 +276,10 @@ services:
     # saqRunner.terminationGracePeriodSeconds.
     stop_grace_period: 180s
     command: ["python", "-m", "saq", "farna.core.saq_worker.runs_settings"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db:
         condition: service_healthy
@@ -232,6 +310,13 @@ services:
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
+      # FAR-3546: default host workspace folder mounted below. The app-visible
+      # path is /var/lib/farna/workspace; FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+      # is the SAME host path Docker mounts (what the Docker daemon sees), so
+      # the Docker runner bind-mounts the identical folder instead of resolving
+      # the in-container path on the host.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
+      FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
       # DB capacity monitor (FAR-1882). This worker EXECUTES runs, and two
       # run-creation paths run inside that execution: agent-signal child runs
       # (executor._fire_agent_signals -> trigger_engine.agent_signal) and
@@ -243,6 +328,8 @@ services:
     volumes:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
+      # FAR-3546: empty host workspace folder the built-in runner may use.
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -265,6 +352,10 @@ services:
     # worker also runs SAQ jobs (cron/reconcile), so it gets the same window.
     stop_grace_period: 180s
     command: ["python", "-m", "farna.core.saq_worker"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db:
         condition: service_healthy
@@ -294,12 +385,16 @@ services:
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       SAQ_AUTH_USERNAME: admin
       SAQ_AUTH_PASSWORD: farna
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
+      FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
       DB_CAPACITY_PATH: /var/lib/farna/db-volume
     ports:
       - "127.0.0.1:8081:8081"
     volumes:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
+      # FAR-3546: empty host workspace folder the built-in runner may use.
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/var/lib/farna/workspace
       # Cron/polling triggers create their runs in THIS process
       # (cron_helpers.fire_cron_trigger / _run_poll_fire / _create_ongoing_runs
       # all call crud.run.create_run), which is where the 98% hard-stop is

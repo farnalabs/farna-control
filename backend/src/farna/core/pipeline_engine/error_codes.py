@@ -1209,6 +1209,11 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3546: workspace allowlist refusals are raised as a typed dispatch
+    # refusal subclass. Preserve their stable code family in run analytics and
+    # the run UI instead of collapsing every removed/unavailable/mis-mapped
+    # folder into harness.unknown.
+    "WorkspaceFolderRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     # FAR-3512: dispatch-time profile-pin refusal (a SandboxDispatchUnboundError
     # subclass). Both the canonical dotted code and the raw class name resolve to
     # the registered code, never harness.unknown.

@@ -806,6 +806,15 @@ def test_air_gap_substrate_refused_exception_class_name_maps_to_dispatch_unbound
     assert AirGapSubstrateRefusedError.__name__ in LEGACY_ALIASES
 
 
+def test_workspace_folder_refused_exception_class_name_maps_to_dispatch_unbound() -> None:
+    raw_name = "WorkspaceFolderRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+
+
 def test_sandbox_capability_refused_exception_class_name_maps_to_dispatch_unbound():
     """``SandboxCapabilityRefusedError`` (a ``SandboxDispatchUnboundError``
     subclass raised before dispatch when a required execution-environment

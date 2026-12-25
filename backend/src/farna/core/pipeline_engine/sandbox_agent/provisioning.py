@@ -453,6 +453,7 @@ class _SandboxCreateWorkspaceRequest:
     _route_provider: Any
     _route_image_ref: str | None
     _resolved_provider: str
+    _pending_workspace_selection: Any | None = None
     secret_values: tuple[str, ...] = ()
 
 
@@ -531,6 +532,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         # and the sandbox_mode capability derivation can never disagree.
         egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
+        pending_workspace_selection=request._pending_workspace_selection,
         secret_values=tuple(secret_values),
         egress_broker_enabled=True,
     )
@@ -876,6 +878,7 @@ class _SandboxMaterialiseRequest:
     _route_provider: Any
     _route_image_ref: str | None
     _resolved_provider: str
+    _pending_workspace_selection: Any | None = None
 
 
 async def _sandbox_provision_and_materialise(
@@ -916,6 +919,7 @@ async def _sandbox_provision_and_materialise(
     _route_provider = request._route_provider
     _route_image_ref = request._route_image_ref
     _resolved_provider = request._resolved_provider
+    _pending_workspace_selection = request._pending_workspace_selection
     _exec_ctx = _state.exec_ctx
     sandbox = _state.sandbox
     _sandbox_id: str | None = _state.sandbox_id
@@ -964,6 +968,7 @@ async def _sandbox_provision_and_materialise(
                 _route_provider=_route_provider,
                 _route_image_ref=_route_image_ref,
                 _resolved_provider=_resolved_provider,
+                _pending_workspace_selection=_pending_workspace_selection,
                 secret_values=_provider_secret_values,
             ),
         )

@@ -43,7 +43,7 @@ from urllib.parse import quote_plus
 
 from farna.db.url_utils import APP_ROLE, OWNER_ROLE, derive_system_database_url
 from farna.launcher.entry import APP_DB_NAME
-from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV, LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV
 from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     EVIDENCE_SIGNING_KEY_FILENAME,
@@ -87,6 +87,7 @@ __all__ = [
     "compose_config",
     "compose_existing_config",
     "export_analytics_env",
+    "export_local_workspace_env",
     "load_launcher_config_inputs",
     "render_env_file",
     "resolve_pinned_runtime_keys",
@@ -146,6 +147,8 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     LICENSE_KEY_ENV,
     LICENSE_PUBLIC_KEY_ENV,
+    LOCAL_WORKSPACE_DIR_ENV,
+    LOCAL_WORKSPACE_HOST_DIR_ENV,
     # The native bundle is the single-user install, so it turns the browser
     # first-run setup route ON (FAR-3080/FAR-3082). The default install boots
     # with no human account and the installer leads the operator to the browser,
@@ -380,6 +383,24 @@ def _resolve_evidence_signing_key(composed: dict[str, str], data_dir: Path) -> N
     composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = str(load_or_create_evidence_signing_key(data_dir))
 
 
+def export_local_workspace_env(composed: dict[str, str]) -> None:
+    """Export the RESOLVED default-workspace settings to ``os.environ``.
+
+    The installers persist ``FARNA_CONTROL_LOCAL_WORKSPACE_DIR`` into
+    ``config.env`` (so the service and installer agree), and the launcher
+    carries it through ``resolve_pinned_runtime_keys``. But the path resolver
+    reads ``os.environ`` directly and the SAQ children are separate processes
+    that inherit the launcher's environment, so the resolved value must be
+    exported before children spawn — otherwise the API and workers would fall
+    back to the per-user default while the installer created a custom folder.
+    Absent/blank values are never exported.
+    """
+    for key in (LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV):
+        value = composed.get(key)
+        if value:
+            os.environ[key] = value
+
+
 def write_pinned_env_file(
     data_dir: Path,
     state: LauncherState,
@@ -410,6 +431,7 @@ def write_pinned_env_file(
     except OSError:
         pass  # unreadable existing file: the overwrite proceeds and is logged by the writer
     _write_env_file(str(path), rendered)
+    export_local_workspace_env(composed)
     if is_windows():
         try:
             _harden_windows_config_acl(path)

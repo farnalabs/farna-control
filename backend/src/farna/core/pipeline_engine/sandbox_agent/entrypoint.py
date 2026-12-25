@@ -1268,6 +1268,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # has NOT been used yet — its API client is built lazily on first use —
     # so nothing external is left open there.
     _route_provider: RuntimeProvider | None = None
+    _pending_workspace_selection: Any | None = None
     _route_hub: Any = None
     # FAR-1051 review: a kubernetes-bound profile's declared image_ref is the
     # authoritative pod image, exactly as the bundled-runner mapper
@@ -1322,6 +1323,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             # The route hub is aclosed in the finally below.
             _route_provider = _route.provider
             _route_hub = _route.hub
+            _pending_workspace_selection = getattr(_route, "pending_workspace_selection", None)
             # FAR-1051 review: a kubernetes route carries the bound profile's
             # declared image_ref (None on every other route), so one profile
             # resolves the SAME pod image on both dispatch arms. Read
@@ -1536,6 +1538,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 _route_provider=_route_provider,
                 _route_image_ref=_route_image_ref,
                 _resolved_provider=_resolved_provider,
+                _pending_workspace_selection=_pending_workspace_selection,
             ),
         )
         _exec_outcome = await _sandbox_apply_policy_and_exec(
