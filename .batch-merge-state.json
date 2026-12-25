@@ -187,8 +187,8 @@
       "title": "fix(FAR-3554): omit userName-fallback manager displayName and restore strict SCIM gate"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T00:13:40Z",
+  "updated_at": "2026-12-25T00:13:44Z",
   "version": 1
 }
