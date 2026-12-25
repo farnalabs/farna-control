@@ -78,8 +78,8 @@ _RUNTIME_SESSION_PREFIX: Final[str] = "local-session-"
 _GATEWAY_FIXTURE_NAME: Final[str] = "local-in-process-gateway:chat-completion"
 _RUNTIME_FIXTURE_NAME: Final[str] = "local-in-process-runtime:session-execute"
 _LIMITATIONS: Final[dict[str, str]] = {
-    "runtime": "The live target is the in-process local runtime binding executing inside the Python process; no external sandbox, container or network is exercised.",
-    "gateway": "The live target is a loopback HTTP server started in-process on 127.0.0.1 with an ephemeral port; no external model provider, network or credential is exercised.",
+    "runtime": "The live target is the in-process local runtime binding executing inside the Python process; no external sandbox, container or external network is exercised.",
+    "gateway": "The live target is a loopback HTTP server started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.",
 }
 
 

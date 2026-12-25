@@ -1578,7 +1578,7 @@ load-bearing seam (an in-process local runtime binding for the runtime seam and
 a loopback HTTP gateway binding for the gateway seam) executes a canonical
 workload live and matches the port contract reference with a passing
 conformance-kit result. These targets are local and in-process; no external
-sandbox, model provider, network or credential is exercised, and each recorded
+sandbox, external model provider, external network or credential is exercised, and each recorded
 result states that limitation. Captured-wire fixture replay results for the
 low-risk rules-projection, tracker and source-host bindings are recorded for
 synthetic reference wire fixtures replayed through the real adapters and

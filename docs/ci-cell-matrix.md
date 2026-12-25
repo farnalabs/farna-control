@@ -175,8 +175,8 @@ low-risk port.
 
 Limitations:
 
-- runtime: The live target is the in-process local runtime binding executing inside the Python process; no external sandbox, container or network is exercised.
-- gateway: The live target is a loopback HTTP server started in-process on 127.0.0.1 with an ephemeral port; no external model provider, network or credential is exercised.
+- runtime: The live target is the in-process local runtime binding executing inside the Python process; no external sandbox, container or external network is exercised.
+- gateway: The live target is a loopback HTTP server started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
 
 ### Low-risk captured-wire fixture replay results
 

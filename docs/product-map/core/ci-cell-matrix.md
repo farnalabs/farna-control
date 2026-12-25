@@ -60,7 +60,7 @@ route.
 
 ## Known Gaps
 
-- The cell execution proof covers the base cell and each single-seam-swap cell using validated reference and reference-derived alternate contract-reference fixtures resolved through each node's capability probe and binding decision; the alternate fixture is derived from the reference fixture rather than an independently implemented adapter. The live parity evidence records one real local/in-process second binding per load-bearing seam and matching contract-reference output (no external sandbox, model provider, network or credential is exercised), and the low-risk ports record synthetic captured-wire fixture replay results with no live parity claim. The pairwise covering array cells and the negative-control execution cells still ship with their own tickets; this entry does not claim those executions.
+- The cell execution proof covers the base cell and each single-seam-swap cell using validated reference and reference-derived alternate contract-reference fixtures resolved through each node's capability probe and binding decision; the alternate fixture is derived from the reference fixture rather than an independently implemented adapter. The live parity evidence records one real local/in-process second binding per load-bearing seam and matching contract-reference output (no external sandbox, external model provider, external network or credential is exercised), and the low-risk ports record synthetic captured-wire fixture replay results with no live parity claim. The pairwise covering array cells and the negative-control execution cells still ship with their own tickets; this entry does not claim those executions.
 
 ## QA History
 
