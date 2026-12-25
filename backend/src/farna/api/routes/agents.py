@@ -237,6 +237,16 @@ class AgentResponse(BaseModel):
     def _normalise_diverged_flag(cls, value: Any) -> bool:
         return value if isinstance(value, bool) else False
 
+    @field_validator("current_version_id", mode="before")
+    @classmethod
+    def _normalise_current_version_id(cls, value: Any) -> Any:
+        if isinstance(value, uuid.UUID):
+            return value
+        try:
+            return uuid.UUID(value) if isinstance(value, str) else None
+        except ValueError:
+            return None
+
     @model_validator(mode="after")
     def _derive_diverged_from_source(self) -> "AgentResponse":
         source = self.catalogue_source
