@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "ae91471a50d9531308aef71afcd80fa475c2ee51",
-  "batch_head_sha": "a7313922b72c6004c8d4414a0af6e1aa474618bd",
+  "batch_head_sha": "e75d8cabba7dff6e17ddf079fb6180a22f1e991a",
   "batch_id": "1798170268-1ff805a0",
   "branch": "batch/1798170268-1ff805a0",
   "checkpointed_at": "2026-12-25T03:44:40Z",
@@ -193,8 +193,37 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "e75d8cabba7dff6e17ddf079fb6180a22f1e991a"
+    }
+  ],
+  "repair_commit": "e75d8cabba7dff6e17ddf079fb6180a22f1e991a",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: new issues gate (SonarCloud)"
+    ],
+    "run_id": 51720032498
+  },
   "run_id": 51720032498,
-  "updated_at": "2026-12-25T04:15:34Z",
+  "updated_at": "2026-12-25T04:19:10Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4758,
   "version": 1
