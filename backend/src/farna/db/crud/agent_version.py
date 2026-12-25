@@ -529,7 +529,7 @@ async def create_agent_version(
     return version
 
 
-async def update_agent_version_fields(version: AgentVersion, updates: dict[str, Any]) -> AgentVersion:
+def update_agent_version_fields(version: AgentVersion, updates: dict[str, Any]) -> AgentVersion:
     """Apply scalar field updates to an agent version row."""
     apply_updates(version, updates)
     return version
