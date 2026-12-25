@@ -469,29 +469,30 @@ class TestReDoSBoundedMasking:
         assert MASK in masked
 
     def test_masks_connection_string_without_path_in_over_cap_text(self) -> None:
-        # No ``/`` after ``://`` → the authority runs to the token end.
         text = ("x" * 6000) + " postgres://user:secretpass@host"
         masked = mask_secret_values_in_text(text)
         assert "secretpass" not in masked
         assert masked.endswith("postgres://user:" + MASK + "@host")
 
     def test_masks_connection_string_after_invalid_anchor_in_same_token(self) -> None:
-        # The first ``://`` has no userinfo colon (not a connection string)
-        # but the later anchor in the same whitespace-free token does.
         text = ("x" * 6000) + " https://host/path,postgres://u:secretpass@h"
         masked = mask_secret_values_in_text(text)
         assert "secretpass" not in masked
         assert MASK in masked
 
     def test_repeated_anchor_token_is_linear(self) -> None:
-        # Repeated ``://`` anchors in one whitespace-free token must not
-        # rescan the token per anchor (was quadratic: 32KB took ~12s).
         text = "a://" * 8000
         started = time.perf_counter()
         masked = mask_secret_values_in_text(text)
         elapsed = time.perf_counter() - started
         assert masked == text
         assert elapsed < 1.0, f"repeated-anchor masking took {elapsed:.2f}s"
+
+    def test_repeated_anchors_then_credential_still_masks_secret(self) -> None:
+        text = ("a://" * 3_000) + " postgres://user:supersecret@host:5432/db"
+        masked = mask_secret_values_in_text(text)
+        assert "supersecret" not in masked
+        assert MASK in masked
 
 
 class TestWindowHelpers:

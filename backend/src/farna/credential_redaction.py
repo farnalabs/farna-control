@@ -355,12 +355,9 @@ def _connection_credential_bounds(
     text: str,
     scheme_end: int,
     token_bounds: tuple[int, int],
+    last_at: int,
 ) -> tuple[int, int] | None:
     """Bounds of the contiguous credential token around a ``://`` anchor.
-
-    ``token_bounds`` is the whitespace-delimited token around the anchor,
-    computed once per token by the caller so repeated anchors inside one token
-    never rescan it.
 
     Returns ``None`` when the token is not connection-string shaped: the
     authority before any path must carry a ``:`` userinfo separator (the
@@ -374,77 +371,79 @@ def _connection_credential_bounds(
     authority_end = slash if slash != -1 else token_end
     if text.find(":", authority_start, authority_end) == -1:
         return None
-    return token_start, token_end
+    if last_at < authority_start:
+        return None
+    return token_start, last_at
 
 
-def _append_bounded_window(
+def _window_matches(
     text: str,
     pattern: re.Pattern[str],
     render: Any,
     span_mask: str,
-    matches: list[tuple[int, int, str]],
-    *,
     window_start: int,
     span_start: int,
-    close_off: int,
-    close: str,
-) -> None:
-    close_end = _close_marker_end(text, pattern, close_off, close)
+    close_end: int,
+) -> list[tuple[int, int, str]]:
     if close_end - span_start > SECRET_VALUE_REDACT_CHAR_CAP:
-        matches.append((span_start, close_end, span_mask))
-        return
+        return [(span_start, close_end, span_mask)]
     window = text[window_start:close_end]
-    matches.extend((window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window))
+    return [(window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window)]
+
+
+def _connection_anchor_matches(
+    text: str,
+    pattern: re.Pattern[str],
+    render: Any,
+    span_mask: str,
+) -> list[tuple[int, int, str]]:
+    anchor, close, prefix = _BOUNDED_WINDOW_HINTS[pattern]
+    matches: list[tuple[int, int, str]] = []
+    pos = 0
+    while (off := text.find(anchor, pos)) != -1:
+        token_bounds = _contiguous_token_bounds(text, off)
+        token_start, token_end = token_bounds
+        last_at = text.rfind(close, token_start, token_end)
+        anchor_pos = off
+        while anchor_pos != -1 and anchor_pos < token_end:
+            bounds = _connection_credential_bounds(text, anchor_pos, token_bounds, last_at)
+            if bounds is not None:
+                span_start, close_off = bounds
+                close_end = _close_marker_end(text, pattern, close_off, close)
+                window_start = max(0, anchor_pos - prefix)
+                matches.extend(_window_matches(text, pattern, render, span_mask, window_start, span_start, close_end))
+            anchor_pos = text.find(anchor, anchor_pos + 1, token_end)
+        pos = token_end
+    return matches
+
+
+def _private_key_anchor_matches(
+    text: str,
+    pattern: re.Pattern[str],
+    render: Any,
+    span_mask: str,
+) -> list[tuple[int, int, str]]:
+    anchor, close, prefix = _BOUNDED_WINDOW_HINTS[pattern]
+    matches: list[tuple[int, int, str]] = []
+    pos = 0
+    while (off := text.find(anchor, pos)) != -1:
+        close_off = text.find(close, off + len(anchor))
+        if close_off == -1:
+            break
+        window_start = max(0, off - prefix)
+        close_end = _close_marker_end(text, pattern, close_off, close)
+        found = _window_matches(text, pattern, render, span_mask, window_start, window_start, close_end)
+        matches.extend(found)
+        pos = max((end for _start, end, _mask in found), default=off + 1)
+    return matches
 
 
 def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any) -> str:
     if len(text) <= SECRET_VALUE_REDACT_CHAR_CAP:
         return pattern.sub(replacement, text)
-    anchor, close, prefix = _BOUNDED_WINDOW_HINTS[pattern]
     render = replacement if callable(replacement) else (lambda _match: replacement)
     span_mask = SENSITIVE_VALUE_MASK if callable(replacement) else replacement
-    matches: list[tuple[int, int, str]] = []
-    pos = 0
-    while (off := text.find(anchor, pos)) != -1:
-        if pattern is CONNECTION_STRING_PATTERN:
-            # Walk each whitespace-delimited token once: its bounds and the
-            # closing ``@`` are shared by every ``://`` anchor inside it, so
-            # repeated anchors never rescan the token (no quadratic blowup).
-            token_start, token_end = _contiguous_token_bounds(text, off)
-            last_at = text.rfind(close, token_start, token_end)
-            scan = off
-            while scan != -1:
-                if last_at >= scan + len(anchor) and _connection_credential_bounds(text, scan, (token_start, token_end)) is not None:
-                    _append_bounded_window(
-                        text,
-                        pattern,
-                        render,
-                        span_mask,
-                        matches,
-                        window_start=max(0, scan - prefix),
-                        span_start=token_start,
-                        close_off=last_at,
-                        close=close,
-                    )
-                scan = text.find(anchor, scan + len(anchor), token_end)
-            pos = token_end
-            continue
-        pos = off + 1
-        window_start = max(0, off - prefix)
-        close_off = text.find(close, off + len(anchor))
-        if close_off == -1:
-            continue
-        _append_bounded_window(
-            text,
-            pattern,
-            render,
-            span_mask,
-            matches,
-            window_start=window_start,
-            span_start=window_start,
-            close_off=close_off,
-            close=close,
-        )
+    matches = _connection_anchor_matches(text, pattern, render, span_mask) if pattern is CONNECTION_STRING_PATTERN else _private_key_anchor_matches(text, pattern, render, span_mask)
     return _resolve_overlaps(text, matches)
 
 
