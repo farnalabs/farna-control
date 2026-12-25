@@ -119,6 +119,7 @@ class _AsyncConnRow:
     def __init__(self, row: object | None = None) -> None:
         self._row = row
         self.statements: list[str] = []
+        self.params: list[dict[str, object]] = []
 
     # FAR-1601: faithful ``AsyncConnection`` shape — the row-lock bound reads
     # ``conn.dialect`` (a real AsyncConnection has NO ``get_bind``); a
@@ -136,6 +137,7 @@ class _AsyncConnRow:
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _AsyncResultRow:
         self.statements.append(str(stmt))
+        self.params.append(params or {})
         return _AsyncResultRow(self._row)
 
     async def commit(self) -> None:
@@ -348,6 +350,46 @@ class TestFailRunTerminal:
         assert "error_code=:code" in joined
         assert "status='running'" in joined
         assert "claim_token = CAST(:tok AS text)" in joined
+
+    @pytest.mark.asyncio
+    async def test_fail_run_terminal_scrubs_credential_in_error_detail(self) -> None:
+        """OBS-02: a credential embedded in an exception detail is scrubbed
+        before the raw terminal UPDATE persists runs.error_detail."""
+        seeded = "ghp_" + ("a" * 40)
+        conn = _AsyncConnRow(("id",))
+        engine = MagicMock()
+        engine.connect.return_value = conn
+
+        ok = await pe.fail_run_terminal(  # type: ignore[arg-type]
+            engine,
+            str(uuid.uuid4()),
+            str(uuid.uuid4()),
+            error_code="executor_failed",
+            error_detail=f"upstream failed using {seeded}",
+            claim_token="tok-a",
+        )
+        assert ok is True
+        assert seeded not in str(conn.params)
+
+    @pytest.mark.asyncio
+    async def test_fail_run_terminal_scrubs_before_truncation(self) -> None:
+        """A token straddling the 5000-char cut is masked before truncation."""
+        seeded = "ghp_" + ("b" * 40)
+        conn = _AsyncConnRow(("id",))
+        engine = MagicMock()
+        engine.connect.return_value = conn
+        ok = await pe.fail_run_terminal(  # type: ignore[arg-type]
+            engine,
+            str(uuid.uuid4()),
+            str(uuid.uuid4()),
+            error_code="executor_failed",
+            error_detail=("x" * 4990) + seeded,
+            claim_token="tok-a",
+        )
+        assert ok is True
+        details = [p.get("detail") for p in conn.params if isinstance(p.get("detail"), str)]
+        assert details
+        assert all("ghp_" not in detail for detail in details)
 
     @pytest.mark.asyncio
     async def test_superseded_or_terminal_returns_false(self) -> None:

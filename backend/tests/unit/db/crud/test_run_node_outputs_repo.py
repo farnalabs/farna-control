@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
 from farna.db.crud.run_node_outputs import (
     FINAL_ATTEMPT_KEY,
     META_NODE_ID,
@@ -967,6 +968,102 @@ class TestJsonbSanitisation:
         row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
         assert row.schema_enforcement_json == {"outcome": "a\ufffdb", "detail": {"k\ufffd": ["x\ufffdy"]}}
         assert "\x00" not in json.dumps(row.schema_enforcement_json)
+
+
+_SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
+
+
+async def test_replace_scrubs_credentials_from_outputs_and_telemetry(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    outputs = {
+        "n1": {
+            "answer": f"use {_SEEDED_CREDENTIAL}",
+            "api_key": "opaque-api-secret",
+            "nested": {"password": "opaque-password"},
+        }
+    }
+    telemetry = {
+        "n1": {
+            "agent_stdout": f"token={_SEEDED_CREDENTIAL}",
+            "auth_token": "opaque-token",
+        }
+    }
+    await _replace(session, run, outputs=outputs, telemetry=telemetry)
+
+    blobs = await _read_blobs(session, run, raw=True)
+    outputs_text = json.dumps(blobs.outputs)
+    telemetry_text = json.dumps(blobs.telemetry)
+    assert _SEEDED_CREDENTIAL not in outputs_text
+    assert "opaque-api-secret" not in outputs_text
+    assert "opaque-password" not in outputs_text
+    assert _SEEDED_CREDENTIAL not in telemetry_text
+    assert "opaque-token" not in telemetry_text
+    assert blobs.outputs is not None
+    assert blobs.telemetry is not None
+    node = blobs.outputs["n1"]
+    assert node["api_key"] == REDACTED_VALUE
+    assert node["nested"]["password"] == REDACTED_VALUE
+    assert SENSITIVE_VALUE_MASK in node["answer"]
+    tele = blobs.telemetry["n1"]
+    assert tele["auth_token"] == REDACTED_VALUE
+    assert SENSITIVE_VALUE_MASK in tele["agent_stdout"]
+
+
+async def test_upsert_rows_scrubs_credentials_in_markers_and_artifacts(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    attempt_key = f"run:{run.id}:node:n1:1"
+    async with session.begin():
+        await set_rls_org(session, run.organisation_id)
+        await upsert_rows(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            rows=[
+                NodeOutputWrite(
+                    node_id="n1",
+                    attempt_key=attempt_key,
+                    markers={"pr_url": f"https://x.test/{_SEEDED_CREDENTIAL}", "token": "opaque-token"},
+                    artifacts=[{"rel_path": "out.txt", "secret": _SEEDED_CREDENTIAL}],
+                )
+            ],
+            ignore_conflicts=False,
+        )
+    row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
+    row_text = json.dumps({"markers": row.raw_output_markers, "artifacts": row.artifacts_json})
+    assert _SEEDED_CREDENTIAL not in row_text
+    assert "opaque-token" not in row_text
+    assert row.raw_output_markers["token"] == REDACTED_VALUE
+
+
+async def test_targeted_upsert_writers_scrub_credentials(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    attempt_key = f"run:{run.id}:node:n1:0"
+    pointers = [{"stream": "stdout", "rel_path": "a.bin", "metadata": {"api_key": _SEEDED_CREDENTIAL, "note": f"use {_SEEDED_CREDENTIAL}"}}]
+    record = {"outcome": "failed", "detail": {"secret": "opaque-secret", "note": f"use {_SEEDED_CREDENTIAL}"}}
+    async with session.begin():
+        await set_rls_org(session, run.organisation_id)
+        await persist_artifact_pointers(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            node_id="n1",
+            attempt_key=attempt_key,
+            pointers=pointers,
+        )
+        await persist_schema_enforcement_record(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            node_id="n1",
+            attempt_key=attempt_key,
+            enforcement_record=record,
+        )
+    row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
+    row_text = json.dumps({"artifacts": row.artifacts_json, "enforcement": row.schema_enforcement_json})
+    assert _SEEDED_CREDENTIAL not in row_text
+    assert "opaque-secret" not in row_text
+    assert row.artifacts_json[0]["metadata"]["api_key"] == REDACTED_VALUE
+    assert row.schema_enforcement_json["detail"]["secret"] == REDACTED_VALUE
 
 
 class TestUpsertRowsIgnoreConflicts:

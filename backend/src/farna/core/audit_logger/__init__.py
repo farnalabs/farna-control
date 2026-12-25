@@ -12,7 +12,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_logger.hashing import compute_event_hash
 from farna.core.sanitize_log import sanitise_log_value
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.crud.run import get_dialect_name
 from farna.db.crud.run_node_outputs import dialect_insert
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -154,7 +155,9 @@ async def append_audit_event(
     Retries up to APPEND_MAX_RETRIES times on an IntegrityError, with
     exponential backoff between attempts.
     """
-    resolved_payload = payload_json or {}
+    raw_payload = payload_json or {}
+    scrubbed_payload, _ = scrub_credentials(raw_payload, sentinel=REDACTED_VALUE, scrub_keys=True)
+    resolved_payload = cast(dict[str, Any], scrubbed_payload)
     for attempt in range(APPEND_MAX_RETRIES):
         try:
             return await _append_audit_event_attempt(

@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
 from farna.binding_snapshot import mint_run_binding_snapshot_in_session
+from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
     DeploymentDrainError,
@@ -32,6 +33,7 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     RateLimitConflictError,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
 from farna.db.crud.notifications import create_notification
@@ -375,6 +377,15 @@ def _strip_reserved_keys(input_payload: dict[str, Any]) -> dict[str, Any]:
     if WORK_ITEM_REFS_KEY in input_payload:
         notify_refs_shadow_strip_hit("input_payload")
     return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or k not in _RESERVED_INPUT_PAYLOAD_KEYS}
+
+
+def _scrub_run_input_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Scrub credentials before the input payload is hashed or persisted."""
+    try:
+        return scrub_capture_payload(payload)
+    except Exception:
+        _log.warning("run.input_payload_scrub_failed")
+        return capture_tombstone_payload()
 
 
 async def _load_registered_guardrail_capabilities(
@@ -2080,7 +2091,7 @@ def _stamp_guardrail_blocked_run(run: Run, guardrail_block_message: str) -> None
     """
     run.status = "check_failed"
     run.error_code = "check.blocked"
-    run.error_detail = guardrail_block_message
+    run.error_detail = scrub_text_credentials(guardrail_block_message)
     run.completed_at = datetime.now(UTC)
 
 
@@ -2173,7 +2184,7 @@ async def _persist_guardrail_check_results(
                 outcome="pass" if gr.passed else "fail",
                 passed=gr.passed,
                 score=gr.score,
-                detail=(gr.detail or "")[:2000],
+                detail=(scrub_text_credentials(gr.detail or "") or "")[:2000],
                 observed=guardrail_observed_by_check.get(gr.check_id, False),
             )
         )
@@ -2532,6 +2543,7 @@ async def create_run(
         opts.coalesce_key,
         opts.ci_failure_coalesce_key,
     )
+    stored_payload = _scrub_run_input_payload(stored_payload)
 
     identity = await _resolve_run_creation_identity(
         session,
@@ -3094,6 +3106,7 @@ async def coalesce_pending_run(
     """
     stored_payload = _strip_reserved_keys(input_payload)
     stored_payload[_COALESCE_KEY_FIELD] = coalesce_key
+    stored_payload = _scrub_run_input_payload(stored_payload)
 
     run = await _find_coalesce_target(session, org_id=org_id, pipeline_id=pipeline_id, coalesce_key=coalesce_key)
     if run is None:
@@ -4086,7 +4099,7 @@ def _apply_run_error_fields(run: Run, update: _RunStatusUpdate) -> None:
     if update.error_code is not None:
         run.error_code = update.error_code
     if update.error_detail is not None:
-        run.error_detail = update.error_detail
+        run.error_detail = scrub_text_credentials(update.error_detail)
 
 
 def _apply_run_cost_fields(run: Run, update: _RunStatusUpdate) -> None:
@@ -4566,7 +4579,7 @@ async def _update_run_status_fenced(
             "from_status": to_storage_status(update.from_status),
             "not_status": to_storage_status(update.not_status),
             "error_code": update.error_code,
-            "error_detail": update.error_detail,
+            "error_detail": scrub_text_credentials(update.error_detail),
             "total_tokens": update.total_tokens,
             "total_cost_usd": update.total_cost_usd,
             "cost_breakdown_sentinel": update.cost_breakdown is _COST_BREAKDOWN_SENTINEL,
@@ -4757,7 +4770,7 @@ async def transition_run(
             "rid": str(run_id),
             "oid": str(org_id),
             "error_code": error_code,
-            "error_detail": error_detail,
+            "error_detail": scrub_text_credentials(error_detail),
             "tok": claim_token,
             "allowed_from": list(to_storage_statuses(allowed_from)),
         },

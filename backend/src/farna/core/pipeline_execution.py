@@ -67,6 +67,7 @@ from farna.core.pipeline_engine.error_codes import (
     canonicalize_error_code_for_write,
     canonicalize_error_for_write,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.run import CAPACITY_MARKERS, get_run
 from farna.db.models.run_attempt import (
@@ -1712,7 +1713,7 @@ async def fail_run_terminal(
             {
                 "rid": run_id,
                 "code": error_code,
-                "detail": error_detail[:5000],
+                "detail": (scrub_text_credentials(error_detail) or "")[:5000],
                 "tok": claim_token,
             },
         )

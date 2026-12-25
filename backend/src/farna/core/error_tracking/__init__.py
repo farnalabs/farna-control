@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.error_tracking.alerting import AlertEngine
 from farna.core.error_tracking.forwarders import get_forwarder
 from farna.core.error_tracking.metrics import init_metrics, record_error_ingest
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.crud.error_tracking import (
     create_error_event,
     get_error_group_by_fingerprint,
@@ -152,14 +153,15 @@ async def _create_signal_event(
     environment: str | None,
 ) -> ErrorEvent:
     """Persist one per-signal ErrorEvent (the new signal writer)."""
+    scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
     event = ErrorEvent(
         organisation_id=org_id,
         fingerprint=fingerprint,
         level=level,
-        message=message,
+        message=scrub_text_credentials(message) or "",
         source="saq",
         signal=signal,
-        context_json=context_json,
+        context_json=scrubbed_context,
         environment=environment,
     )
     session.add(event)
@@ -234,10 +236,14 @@ class ErrorIngestionService:
         # handler, webhooks, cron_helpers, saq_hooks, public ingest).
         from farna.core.pipeline_engine.error_codes import sanitize_error_text
 
-        message = sanitize_error_text(message)
+        message = scrub_text_credentials(sanitize_error_text(message)) or ""
         raw_stacktrace = event_data.get("stacktrace")
-        stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
-        context_json = _sanitize_context_json(event_data.get("context_json"), sanitize_error_text)
+        stacktrace = None if raw_stacktrace is None else scrub_text_credentials(sanitize_error_text(raw_stacktrace))
+        raw_context = event_data.get("context_json")
+        if raw_context is not None:
+            scrubbed_context, _changed = scrub_credentials(raw_context, sentinel=REDACTED_VALUE, scrub_keys=True)
+            raw_context = scrubbed_context
+        context_json = _sanitize_context_json(raw_context, sanitize_error_text)
 
         fp = self.fingerprint(
             message=message,

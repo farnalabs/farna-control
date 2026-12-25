@@ -82,6 +82,26 @@ class TestCreateFeedbackRecord:
         r.correction_run_id = None
         return r
 
+    async def test_scrubs_credentials_from_rejected_output_and_reason(self, mock_session: AsyncMock, mgr: FeedbackManager) -> None:
+        """OBS-02: rejected_output (durable JSONB) and rejection_reason (durable
+        text) are credential-scrubbed before the FeedbackRecord is staged."""
+        mock_session.add = MagicMock()
+        mock_session.flush = AsyncMock()
+        seeded = "ghp_" + ("a" * 40)
+        record = await mgr.create_feedback_record(
+            run_id=_RUN_ID,
+            review_id=_REVIEW_ID,
+            account_id=_USER_ID,
+            rejection_reason=f"bad output using {seeded}",
+            rejected_output={"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+            producing_node_id=str(_PRODUCING_NODE_ID),
+            feedback_handler_type="human",
+        )
+        assert seeded not in str(record.rejected_output)
+        assert "opaque-api-secret" not in str(record.rejected_output)
+        assert record.rejected_output["api_key"] == "[REDACTED]"
+        assert seeded not in str(record.rejection_reason)
+
     async def test_creates_and_returns_record(self, mock_session: AsyncMock, mgr: FeedbackManager) -> None:
         mock_session.add = MagicMock()
         mock_session.flush = AsyncMock()
@@ -1538,3 +1558,26 @@ class TestRejectCorrectionAccountGate:
             assert record is not None
             assert record.account_id == _USER_ID
             assert record.feedback_status == "correcting"
+
+    async def test_get_or_create_scrubs_rejected_output_and_reason(self) -> None:
+        """OBS-02: the reject-to-correction path's durable FeedbackRecord is
+        credential-scrubbed before it is added to the session."""
+        from farna.core.feedback_manager import _get_or_create_feedback_record
+
+        seeded = "ghp_" + ("a" * 40)
+        with patch("farna.core.feedback_manager.coerce_uuid", return_value=None):
+            record = await _get_or_create_feedback_record(
+                self._make_session(),
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id="node-1",
+                review_id=_REVIEW_ID,
+                account_id=_USER_ID,
+                rejection_reason=f"bad output using {seeded}",
+                rejected_output={"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+            )
+        assert record is not None
+        assert seeded not in str(record.rejected_output)
+        assert "opaque-api-secret" not in str(record.rejected_output)
+        assert record.rejected_output["api_key"] == "[REDACTED]"
+        assert seeded not in str(record.rejection_reason)

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.core.pipeline_engine.event_broker import BrokerRegistry, RunEventBroker
 from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.crud.run import batch_delete_old_terminal_runs
 from farna.db.crud.run_events import RUN_EVENT_RETENTION_DAYS, purge_expired_run_events
 from farna.db.models.base import Base
@@ -396,6 +397,29 @@ async def test_append_empty_batch_does_not_open_a_session() -> None:
     store = RunEventStore(cast("async_sessionmaker[AsyncSession]", _ExplodingFactory()))
 
     await store.append_batch([])
+
+
+async def test_append_batch_scrubs_credentials_from_payload(store: RunEventStore) -> None:
+    """OBS-02: the durable run-event payload is credential-scrubbed at the
+    append_batch choke point before the row is inserted."""
+    run_id = uuid.uuid4()
+    seeded = "ghp_" + ("a" * 40)
+    await store.append_batch(
+        [
+            RunEvent(
+                seq=1,
+                event_type="node_failed",
+                run_id=run_id,
+                payload={"error": f"failed with {seeded}", "api_key": "opaque-api-secret"},
+            )
+        ]
+    )
+    page = await store.read_since(run_id, 0)
+    assert len(page.events) == 1
+    payload = page.events[0].payload
+    assert seeded not in str(payload)
+    assert "opaque-api-secret" not in str(payload)
+    assert payload["api_key"] == REDACTED_VALUE
 
 
 async def test_event_type_filter_narrows_rows(store: RunEventStore) -> None:
