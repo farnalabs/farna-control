@@ -4211,6 +4211,105 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_walrus_receiver_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark).append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_container_alias_skip",
+        """
+        import pytest
+
+        marks = []
+        (alias := marks).append(pytest.mark.skip(reason="later"))
+        pytestmark = marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_loop_assigned_skip_marker",
+        """
+        import pytest
+
+        pytestmark = []
+        for mark in [pytest.mark.skip(reason="later")]:
+            pytestmark.append(mark)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_constant_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(SKIP_FIXTURE)
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_usefixtures_constant_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures(SKIP_FIXTURE)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_concatenated_fixture_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures("skip_" + "fixture")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_invokes_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            return fn()
+
+        pytestmark = apply(lambda: [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -5229,6 +5328,67 @@ def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_assignment(tmp_path
             assert 1 == 1
 
         test_fake_stack_end_to_end.__test__ = True
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+_MODULE_COLLECTION_HIDING_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "module_dunder_test_false",
+        """
+        __test__ = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_assign_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        _ = setattr(test_fake_stack_end_to_end, "__test__", False)
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _MODULE_COLLECTION_HIDING_SOURCES,
+    ids=[label for label, _ in _MODULE_COLLECTION_HIDING_SOURCES],
+)
+def test_supported_stack_e2e_gate_rejects_module_collection_hiding(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"collection-hiding form {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_accepts_non_skip_loop_lambda_helper_and_module_test_true(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        __test__ = True
+        pytestmark = []
+        for mark in [pytest.mark.slow]:
+            pytestmark.append(mark)
+
+        def apply(fn):
+            return fn()
+
+        pytestmark.extend(apply(lambda: [pytest.mark.slow]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
         """,
     )
 

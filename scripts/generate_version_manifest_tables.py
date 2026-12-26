@@ -149,6 +149,8 @@ def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
             current = current.value
         elif isinstance(current, ast.Call):
             current = current.func
+        elif isinstance(current, ast.NamedExpr):
+            current = current.value
         elif isinstance(current, ast.Name):
             parts.append(current.id)
             break
@@ -772,8 +774,13 @@ def _raise_skips(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> boo
     return False
 
 
-def _usefixtures_names(nodes: Sequence[ast.AST], aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+def _usefixtures_names(
+    nodes: Sequence[ast.AST],
+    aliases: Mapping[str, tuple[str, ...]],
+    constants: Mapping[str, frozenset[str]] | None = None,
+) -> frozenset[str]:
     names: set[str] = set()
+    resolved_constants = constants or {}
     for node in nodes:
         for sub in ast.walk(node):
             if not isinstance(sub, ast.Call):
@@ -782,8 +789,7 @@ def _usefixtures_names(nodes: Sequence[ast.AST], aliases: Mapping[str, tuple[str
             if not chain or chain[-1] != "usefixtures":
                 continue
             for argument in sub.args:
-                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-                    names.add(argument.value)
+                names.update(_string_constant_values(argument, resolved_constants))
     return frozenset(names)
 
 
@@ -815,7 +821,7 @@ def _pytestmark_mutation_arguments(
     chain = _attribute_chain(node.func)
     if len(chain) != 2 or chain[1] not in _MARKER_MUTATION_METHODS:
         return None
-    if chain[0] in pytestmark_names and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+    if chain[0] in pytestmark_names:
         return list(node.args)
     if chain[0] in {"list", "set"} and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in pytestmark_names:
         return list(node.args[1:])
@@ -989,11 +995,11 @@ def _class_skip_valued_names(
                 targets = [statement.target]
             if isinstance(value, ast.Attribute):
                 chain = _attribute_chain(value)
-                if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(value.value, ast.Name):
+                if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS:
                     for target in targets:
                         for name in _target_names(target):
-                            if mutators.get(name) != value.value.id:
-                                mutators[name] = value.value.id
+                            if mutators.get(name) != chain[0]:
+                                mutators[name] = chain[0]
                                 changed = True
             if value is not None and _expr_skips(value, aliases, known):
                 for target in targets:
@@ -1009,8 +1015,8 @@ def _class_skip_valued_names(
                     container = mutators[sub.func.id]
                 else:
                     chain = _attribute_chain(sub.func)
-                    if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(sub.func, ast.Attribute) and isinstance(sub.func.value, ast.Name):
-                        container = sub.func.value.id
+                    if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(sub.func, ast.Attribute):
+                        container = chain[0]
                 if container is None:
                     continue
                 if any(_expr_skips(argument, aliases, known) for argument in sub.args) and container not in local_names:
@@ -1062,6 +1068,21 @@ def _skip_valued_names(
                     if name not in names:
                         names.add(name)
                         changed = True
+        for statement in _iter_module_scope_statements(tree.body):
+            if not isinstance(statement, ast.For | ast.AsyncFor):
+                continue
+            if not _expr_skips(statement.iter, aliases, known) and not _expr_calls_helpers(statement.iter, skip_return_helpers, candidates):
+                continue
+            for name in _value_names(statement.target):
+                if name not in names:
+                    names.add(name)
+                    changed = True
+        for name, named_value in _module_scope_named_exprs(tree):
+            if name in names:
+                continue
+            if _expr_skips(named_value, aliases, known) or _expr_calls_helpers(named_value, skip_return_helpers, candidates):
+                names.add(name)
+                changed = True
         for class_def in (node for node in tree.body if isinstance(node, ast.ClassDef)):
             for dotted in _class_skip_valued_names(class_def, aliases, known):
                 if dotted not in names:
@@ -1071,14 +1092,14 @@ def _skip_valued_names(
             chain = _attribute_chain(call.func)
             if not chain or chain[-1] not in _MARKER_MUTATION_METHODS or not isinstance(call.func, ast.Attribute):
                 continue
-            if len(chain) == 2 and isinstance(call.func.value, ast.Name):
-                target_name = call.func.value.id
-                if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args):
-                    names.add(target_name)
-                    changed = True
-            elif len(chain) == 2 and chain[0] in {"list", "set"} and call.args and isinstance(call.args[0], ast.Name):
+            if len(chain) == 2 and chain[0] in {"list", "set"} and call.args and isinstance(call.args[0], ast.Name):
                 target_name = call.args[0].id
                 if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args[1:]):
+                    names.add(target_name)
+                    changed = True
+            elif len(chain) == 2:
+                target_name = chain[0]
+                if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args):
                     names.add(target_name)
                     changed = True
             elif len(chain) == 3 and isinstance(call.func.value, ast.Attribute) and isinstance(call.func.value.value, ast.Name):
@@ -1113,13 +1134,23 @@ def _function_local_skip_names(
                         if name not in names:
                             names.add(name)
                             changed = True
+            elif isinstance(child, ast.For | ast.AsyncFor):
+                if _expr_skips(child.iter, aliases, known):
+                    for name in _value_names(child.target):
+                        if name not in names:
+                            names.add(name)
+                            changed = True
+            elif isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+                if child.target.id not in names and _expr_skips(child.value, aliases, known):
+                    names.add(child.target.id)
+                    changed = True
             elif isinstance(child, ast.Call):
                 chain = _attribute_chain(child.func)
                 if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute):
                     target_name: str | None = None
                     skip_arguments: Sequence[ast.expr] = ()
-                    if isinstance(child.func.value, ast.Name):
-                        target_name = child.func.value.id
+                    if chain[0] not in {"list", "set"}:
+                        target_name = chain[0]
                         skip_arguments = child.args
                     elif chain[0] in {"list", "set"} and child.args and isinstance(child.args[0], ast.Name):
                         target_name = child.args[0].id
@@ -1346,8 +1377,8 @@ def _function_parameter_origins(node: ast.FunctionDef | ast.AsyncFunctionDef) ->
             chain = _attribute_chain(child.func)
             container: str | None = None
             arguments: Sequence[ast.expr] = ()
-            if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Name):
-                container = child.func.value.id
+            if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute):
+                container = chain[0]
                 arguments = child.args
             elif chain and chain[0] in {"list", "set"} and len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and child.args and isinstance(child.args[0], ast.Name):
                 container = child.args[0].id
@@ -1805,6 +1836,8 @@ def _helper_parameter_returns_skip(
                         continue
                     if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases):
                         return True
+                    if isinstance(value, ast.Lambda) and _lambda_returns_skip(value, aliases, module_aliases, skip_return_helpers):
+                        return True
     return False
 
 
@@ -2014,7 +2047,8 @@ def _module_scope_skip(
         return True
     if _helper_parameter_returns_skip(tree, aliases, skip_names, skip_return_helpers, module_aliases, collector.pytestmark_values):
         return True
-    if any(_usefixtures_names([value], aliases) & skipping_helpers for value in collector.pytestmark_values):
+    module_constants = _module_string_constants(tree)
+    if any(_usefixtures_names([value], aliases, module_constants) & skipping_helpers for value in collector.pytestmark_values):
         return True
     mutation_helpers = _pytestmark_mutating_helpers(tree, aliases, pytestmark_names, mutator_aliases, skip_names)
     all_helpers = skipping_helpers | mutation_helpers
@@ -2813,6 +2847,36 @@ def _walrus_aliases_in_statement(statement: ast.AST) -> tuple[tuple[str, ast.exp
     return tuple(collector.mutations)
 
 
+def _walk_module_expression(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield nodes evaluated at module import time, skipping deferred bodies."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        for decorator in node.decorator_list:
+            yield from _walk_module_expression(decorator)
+        for default in node.args.defaults:
+            yield from _walk_module_expression(default)
+        for default in node.args.kw_defaults:
+            if default is not None:
+                yield from _walk_module_expression(default)
+        return
+    if isinstance(node, ast.ClassDef | ast.Lambda):
+        return
+    yield node
+    for child in ast.iter_child_nodes(node):
+        yield from _walk_module_expression(child)
+
+
+def _module_hides_collection(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    for statement in _iter_module_scope_statements(tree.body):
+        if not isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            continue
+        value, targets = _assignment_value_and_targets(statement)
+        if value is None or not _is_falsy_test_marker(value, aliases):
+            continue
+        if any(name == "__test__" for target in targets for name in _value_names(target)):
+            return True
+    return any(name == "__test__" and _is_falsy_test_marker(value, aliases) for name, value in _module_scope_named_exprs(tree))
+
+
 def _apply_test_attribute_mutation(
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]],
     test_aliases: dict[str, str],
@@ -2839,12 +2903,15 @@ def _apply_test_attribute_mutation(
             resolved_source = source if source in bindings else test_aliases.get(source)
             if resolved_source is not None:
                 test_aliases[name] = resolved_source
-    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
-        call = statement.value
-        chain = _resolve_chain(call.func, aliases)
-        if chain not in {("setattr",), ("builtins", "setattr")} or len(call.args) < 3:
-            return
-        target, attribute, assigned = call.args[0], call.args[1], call.args[2]
+    for node in _walk_module_expression(statement):
+        if not isinstance(node, ast.Call):
+            continue
+        chain = _resolve_chain(node.func, aliases)
+        if chain not in {("setattr",), ("builtins", "setattr")} or len(node.args) < 3:
+            continue
+        target, attribute, assigned = node.args[0], node.args[1], node.args[2]
+        if isinstance(target, ast.NamedExpr):
+            target = target.value
         if isinstance(target, ast.Name) and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned, aliases):
             test_name = test_aliases.get(target.id, target.id)
             bindings.pop(test_name, None)
@@ -3067,18 +3134,18 @@ def _module_e2e_functions(
     skip_return_helpers = _skip_returning_helper_names(tree, aliases, module_aliases)
     all_skipping = skipping_helpers | skip_return_helpers | extra_skipping_fixtures
     skipping_fixtures = frozenset(name for name in all_skipping if name in fixture_names) | extra_skipping_fixtures
-    if extra_module_skip or _module_scope_skip(tree, aliases, all_skipping):
+    module_constants = _module_string_constants(tree)
+    if extra_module_skip or _module_hides_collection(tree, aliases) or _module_scope_skip(tree, aliases, all_skipping):
         return ()
     if _autouse_skipping_fixture(tree, aliases, all_skipping):
         return ()
     bindings = _module_effective_bindings(tree, aliases)
-    module_constants = _module_string_constants(tree)
     infos: list[_TestFunctionInfo] = []
     for name, (node, reassigned_skip) in bindings.items():
         if not _is_e2e_test_name(name):
             continue
         decorator_skip = any(_decorator_or_mark_skips_candidates(decorator, aliases, module_aliases) or _decorator_uses_helper(decorator, skip_return_helpers, module_aliases) for decorator in node.decorator_list)
-        if _usefixtures_names(node.decorator_list, aliases) & skipping_fixtures:
+        if _usefixtures_names(node.decorator_list, aliases, module_constants) & skipping_fixtures:
             decorator_skip = True
         parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))
         body_skip = _body_has_skip(
