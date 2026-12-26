@@ -109,10 +109,6 @@ describe('canonical pipeline graph schema', () => {
   })
 
   it('accepts and preserves environment_profile_id once in the canonical node field allowlist', () => {
-    // FAR-3515: the strict node allowlist must accept the backend's
-    // environment_profile_id field (string or null) and preserve it through
-    // parsing, while declaring the field exactly once so the allowlist carries
-    // no duplicate entry.
     const bound = CanonicalPipelineGraphNodeSchema.parse({
       ...node,
       node_type: 'sandbox_agent',
