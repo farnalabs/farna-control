@@ -175,6 +175,32 @@ describe('OnboardingOutcomeResult - failure', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe('Check blocked the change')
     expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
   })
+
+  it('keeps preserved branch and changed files visible on a failed outcome', () => {
+    const wrapper = mountOutcome({
+      state: 'failed',
+      run: { ...completedRun, status: 'check_failed', error_detail: 'Check blocked the change' },
+      change: {
+        changedFiles: ['src/a.ts', 'tests/a.spec.ts'],
+        branchName: 'onboarding/find-bug/abc',
+        worktreePath: '/tmp/worktree',
+      },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-observed-change"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-change-branch"]').text()).toBe('onboarding/find-bug/abc')
+    expect(wrapper.find('[data-testid="first-run-wizard-change-files"]').text()).toContain('src/a.ts')
+    expect(wrapper.find('[data-testid="first-run-wizard-change-worktree"]').text()).toBe('/tmp/worktree')
+  })
+
+  it('omits change facts on failure when no preserved change evidence exists', () => {
+    const wrapper = mountOutcome({
+      state: 'failed',
+      run: { ...completedRun, status: 'failed', error_detail: 'failed before any change', run_classification: null },
+      change: null,
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-change"]').exists()).toBe(false)
+  })
 })
 
 describe('OnboardingOutcomeResult - success and change facts', () => {

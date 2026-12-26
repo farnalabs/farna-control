@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 const mockGet = vi.hoisted(() => vi.fn())
@@ -882,6 +882,11 @@ describe('isReleaseGatedVisibility (FAR-2638)', () => {
 })
 
 describe('resolveSystemMapsReleased (FAR-3569 shared release gate)', () => {
+  afterEach(() => {
+    mockPlanStore.loaded = false
+    mockPlanStore.devMode = false
+  })
+
   it('requires developer mode and a non-demo session for the release-gated route', () => {
     expect(resolveSystemMapsReleased({ devMode: true, demoSession: false })).toBe(true)
     expect(resolveSystemMapsReleased({ devMode: false, demoSession: false })).toBe(false)

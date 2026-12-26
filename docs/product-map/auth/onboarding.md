@@ -165,7 +165,9 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   trace card in `RunDetailView.vue` carries that anchor and the page scrolls to
   it after the async run load), Retry, Change setup (returns to the action
   screen) and View run details. Retry reuses the existing idempotent
-  `useFirstRun.startFirstRun` path.
+  `useFirstRun.startFirstRun` path. A failed outcome that carries preserved
+  change evidence keeps the observed change facts (branch, worktree path,
+  changed files, PR/review links) visible beside the failure recovery actions.
 - Evidence compact row plus a default-open `DataCard`/`Disclosure` receipt
   expander (run/pipeline receipt fields, per-field provenance, binding snapshot,
   attested audit line, check results and evidence-pack export) keeps the

@@ -738,6 +738,21 @@ describe('FirstRunWizardResultScreen - FAR-3569 outcome-first result and next st
     expect(withReview.emitted('dismiss')).toHaveLength(1)
   })
 
+  it('shows preserved change evidence when a terminal failure carries it', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, status: 'failed', error_detail: 'failed after editing' },
+      changeEvidence: {
+        changedFiles: ['src/a.ts'],
+        branchName: 'onboarding/find-bug/abc',
+      },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-observed-change"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-change-branch"]').text()).toBe('onboarding/find-bug/abc')
+  })
+
   it('treats every terminal failure status as a failed outcome with the run reason', () => {
     for (const status of ['check_failed', 'stalled', 'budget_exceeded', 'cost_ceiling_exceeded', 'router_no_match', 'compensation_failed']) {
       const wrapper = mountScreen({
