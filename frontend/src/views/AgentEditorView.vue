@@ -502,6 +502,7 @@ import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import {
+  buildParentVersionOptions,
   computeFieldErrors,
   initialAgentForm,
   normalizeTemplateId,
@@ -668,27 +669,16 @@ const sourceExampleOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
   ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
 ])
-const parentVersionOptions = computed<SelectOption[]>(() => {
-  const options: SelectOption[] = [
-    { value: '', label: t('views.AgentEditorView.parent_version_none') },
-    ...publishedAgentVersions.value.map((version) => ({
-      value: version.id,
-      label: t('views.AgentEditorView.version_option', { version: version.version_no }),
-    })),
-  ]
-  const currentParentId = parentVersionId.value
-  if (currentParentId && !options.some((option) => option.value === currentParentId)) {
-    const versionNo = basedOnParentNo.value
-    options.push({
-      value: currentParentId,
-      label:
-        versionNo != null
-          ? t('views.AgentEditorView.based_on_version', { version: versionNo })
-          : currentParentId,
-    })
-  }
-  return options
-})
+const parentVersionOptions = computed<SelectOption[]>(() =>
+  buildParentVersionOptions(
+    publishedAgentVersions.value,
+    t('views.AgentEditorView.parent_version_none'),
+    (version) => t('views.AgentEditorView.version_option', { version }),
+    parentVersionId.value,
+    basedOnParentNo.value,
+    (version) => t('views.AgentEditorView.based_on_version', { version }),
+  ),
+)
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
