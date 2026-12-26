@@ -247,8 +247,8 @@
       "title": "feat(FAR-3569): onboarding result and What shall we do next?"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T15:57:45Z",
+  "updated_at": "2026-12-26T15:57:49Z",
   "version": 1
 }
