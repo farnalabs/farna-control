@@ -1678,6 +1678,64 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pytestmark.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_ifexp_skip",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip(reason="later") if True else []
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_marker_reassignment",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if True:
+            test_fake_stack_end_to_end = pytest.mark.skip(reason="later")(test_fake_stack_end_to_end)
+        """,
+    ),
+    (
+        "module_level_iife_lambda_skip",
+        """
+        import pytest
+
+        (lambda: pytest.skip("later"))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "shadowed_by_skipping_definition",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+        """,
+    ),
 )
 
 
@@ -1865,6 +1923,148 @@ def test_supported_stack_e2e_gate_rejects_conftest_autouse_fixture_skip(tmp_path
     problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
     assert problems, "an autouse skipping conftest fixture must reject the module's tests"
+
+
+def test_supported_stack_e2e_gate_rejects_cross_conftest_fixture_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def parent_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready(parent_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a fixture chain across ancestor conftest files must reject the test"
+
+
+def test_supported_stack_e2e_gate_rejects_cross_conftest_getfixturevalue_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def parent_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready(request) -> bool:
+                request.getfixturevalue("parent_dep")
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a getfixturevalue chain across ancestor conftest files must reject the test"
+
+
+_BINDING_MUTATION_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "rebound_to_non_function",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end = "not a test"
+        """,
+    ),
+    (
+        "deleted",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del test_fake_stack_end_to_end
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _BINDING_MUTATION_SOURCES,
+    ids=[label for label, _ in _BINDING_MUTATION_SOURCES],
+)
+def test_supported_stack_e2e_gate_resolves_effective_module_binding(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"binding mutation {label!r} must not keep a test accepted"
+
+
+def test_supported_stack_e2e_gate_accepts_redefinition_after_skipped_definition(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 _UNCOLLECTABLE_MODULE_LEVEL_SOURCES: tuple[tuple[str, str], ...] = (

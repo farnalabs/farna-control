@@ -24,7 +24,7 @@ import argparse
 import ast
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,6 +225,10 @@ def _marks_expression_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]
         return any(_marks_expression_skips(item, aliases) for item in expr.elts)
     if isinstance(expr, ast.Starred):
         return _marks_expression_skips(expr.value, aliases)
+    if isinstance(expr, ast.BinOp):
+        return _marks_expression_skips(expr.left, aliases) or _marks_expression_skips(expr.right, aliases)
+    if isinstance(expr, ast.IfExp):
+        return _marks_expression_skips(expr.body, aliases) or _marks_expression_skips(expr.orelse, aliases)
     if isinstance(expr, ast.Call):
         if _is_skip_marker_reference(expr.func, aliases):
             return True
@@ -264,6 +268,15 @@ def _getattr_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -
     return isinstance(attribute, ast.Constant) and attribute.value in {"skip", "xfail", "importorskip"}
 
 
+def _lambda_body_skips(node: ast.Lambda, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    for sub in ast.walk(node.body):
+        if isinstance(sub, ast.Call) and _call_skips(sub, aliases):
+            return True
+        if isinstance(sub, ast.Raise) and _raise_skips(sub, aliases):
+            return True
+    return False
+
+
 def _call_skips(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     """True for a call that raises/records a skip at execution time.
 
@@ -271,6 +284,8 @@ def _call_skips(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     decorators and do not skip by themselves, so they are excluded here; they
     are detected from the decorator or ``pytestmark`` they are attached to.
     """
+    if isinstance(node.func, ast.Lambda):
+        return _lambda_body_skips(node.func, aliases)
     chain = _resolve_chain(node.func, aliases)
     if chain:
         terminal = chain[-1]
@@ -297,13 +312,13 @@ def _raise_skips(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> boo
     return False
 
 
-def _usefixtures_names(nodes: Sequence[ast.AST]) -> frozenset[str]:
+def _usefixtures_names(nodes: Sequence[ast.AST], aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
     names: set[str] = set()
     for node in nodes:
         for sub in ast.walk(node):
             if not isinstance(sub, ast.Call):
                 continue
-            chain = _attribute_chain(sub.func)
+            chain = _resolve_chain(sub.func, aliases)
             if not chain or chain[-1] != "usefixtures":
                 continue
             for argument in sub.args:
@@ -366,6 +381,10 @@ class _ModuleScopeCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         self.calls.append(node)
+        if self._class_depth == 0:
+            chain = _attribute_chain(node.func)
+            if len(chain) == 2 and chain[0] == "pytestmark" and chain[1] in {"append", "extend", "insert"}:
+                self.pytestmark_values.extend(node.args)
         self.generic_visit(node)
 
     def visit_Raise(self, node: ast.Raise) -> None:
@@ -399,7 +418,7 @@ def _module_scope_skip(
     collector.visit(tree)
     if any(_decorator_or_mark_skips(value, aliases) for value in collector.pytestmark_values):
         return True
-    if any(_usefixtures_names([value]) & skipping_helpers for value in collector.pytestmark_values):
+    if any(_usefixtures_names([value], aliases) & skipping_helpers for value in collector.pytestmark_values):
         return True
     for call in collector.calls:
         if _call_skips(call, aliases):
@@ -449,6 +468,7 @@ def _body_has_skip(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: Mapping[str, tuple[str, ...]],
     skipping_helpers: frozenset[str],
+    skipping_fixtures: frozenset[str],
 ) -> bool:
     for child in _body_nodes(node):
         if isinstance(child, ast.Call):
@@ -459,7 +479,7 @@ def _body_has_skip(
                 return True
             if chain and chain[-1] == "getfixturevalue":
                 for argument in child.args:
-                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value in skipping_helpers:
+                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value in skipping_fixtures:
                         return True
         if isinstance(child, ast.Raise) and _raise_skips(child, aliases):
             return True
@@ -469,19 +489,22 @@ def _body_has_skip(
 def _skipping_helper_names(
     tree: ast.Module,
     aliases: Mapping[str, tuple[str, ...]],
-    extra_helpers: frozenset[str] = frozenset(),
+    extra_fixtures: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
+    fixture_names = _fixture_names(tree, aliases)
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
     skipping: set[str] = set()
     changed = True
     while changed:
         changed = False
-        active = frozenset(skipping) | extra_helpers
+        active_helpers = frozenset(skipping)
+        active_fixtures = frozenset(name for name in skipping if name in fixture_names) | extra_fixtures
         for function in functions:
             if function.name in skipping:
                 continue
-            parameter_depends = any(name in active for name in _function_parameter_names(function))
-            if parameter_depends or _body_has_skip(function, aliases, active):
+            parameter_depends = function.name in fixture_names and any(name in active_fixtures for name in _function_parameter_names(function))
+            body_depends = _body_has_skip(function, aliases, active_helpers | active_fixtures, active_fixtures)
+            if parameter_depends or body_depends:
                 skipping.add(function.name)
                 changed = True
     return frozenset(skipping)
@@ -498,7 +521,7 @@ def _function_has_meaningful_body(
             if _call_skips(child, aliases):
                 continue
             chain = _resolve_chain(child.func, aliases)
-            if chain and chain[-1] == "print":
+            if chain and chain[-1] == "print" and chain[0] in {"print", "builtins"}:
                 continue
             return True
     return False
@@ -562,23 +585,79 @@ def _autouse_skipping_fixture(
     return False
 
 
-def _module_reassigned_skip_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
-    names: set[str] = set()
-    for node in tree.body:
-        value: ast.expr | None = None
-        targets: list[ast.expr] = []
-        if isinstance(node, ast.Assign):
-            value = node.value
-            targets = list(node.targets)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            value = node.value
-            targets = [node.target]
-        if value is None or not _decorator_or_mark_skips(value, aliases):
+def _nested_module_statements(statement: ast.stmt) -> Iterator[ast.stmt]:
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return
+    for field in ("body", "orelse", "finalbody"):
+        value = getattr(statement, field, None)
+        if isinstance(value, list):
+            for child in value:
+                if isinstance(child, ast.stmt):
+                    yield child
+                    yield from _nested_module_statements(child)
+    for handler in getattr(statement, "handlers", ()):
+        for child in handler.body:
+            yield child
+            yield from _nested_module_statements(child)
+    for case in getattr(statement, "cases", ()):
+        for child in case.body:
+            yield child
+            yield from _nested_module_statements(child)
+
+
+def _apply_binding_mutation(
+    bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]],
+    statement: ast.stmt,
+    aliases: Mapping[str, tuple[str, ...]],
+    *,
+    allow_definition: bool,
+) -> None:
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+        if allow_definition and statement.name.startswith("test_"):
+            bindings[statement.name] = (statement, False)
+        return
+    if isinstance(statement, ast.Delete):
+        for target in statement.targets:
+            if isinstance(target, ast.Name):
+                bindings.pop(target.id, None)
+        return
+    value: ast.expr | None = None
+    targets: list[ast.expr] = []
+    if isinstance(statement, ast.Assign):
+        value = statement.value
+        targets = list(statement.targets)
+    elif isinstance(statement, ast.AnnAssign | ast.AugAssign) and statement.value is not None:
+        value = statement.value
+        targets = [statement.target]
+    if value is None:
+        return
+    skips = _decorator_or_mark_skips(value, aliases)
+    for target in targets:
+        if not isinstance(target, ast.Name) or not target.id.startswith("test_"):
             continue
-        for target in targets:
-            if isinstance(target, ast.Name) and target.id.startswith("test_"):
-                names.add(target.id)
-    return frozenset(names)
+        if skips:
+            existing = bindings.get(target.id)
+            if existing is not None:
+                bindings[target.id] = (existing[0], True)
+            continue
+        bindings.pop(target.id, None)
+
+
+def _module_effective_bindings(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+) -> dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
+    bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            _apply_binding_mutation(bindings, statement, aliases, allow_definition=isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef))
+            continue
+        if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Delete):
+            _apply_binding_mutation(bindings, statement, aliases, allow_definition=False)
+            continue
+        for nested in _nested_module_statements(statement):
+            _apply_binding_mutation(bindings, nested, aliases, allow_definition=False)
+    return bindings
 
 
 @dataclass(frozen=True)
@@ -587,42 +666,52 @@ class _ConftestAnalysis:
     module_skip: bool
 
 
-def _analyze_conftest(path: Path) -> _ConftestAnalysis:
+def _analyze_conftest(path: Path, parent_fixtures: frozenset[str]) -> _ConftestAnalysis:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return _ConftestAnalysis(frozenset(), False)
     aliases = _import_aliases(tree)
-    skipping_helpers = _skipping_helper_names(tree, aliases)
+    skipping_helpers = _skipping_helper_names(tree, aliases, parent_fixtures)
     fixture_names = _fixture_names(tree, aliases)
-    skipping_fixtures = frozenset(name for name in skipping_helpers if name in fixture_names)
-    module_skip = _module_scope_skip(tree, aliases, skipping_helpers)
-    if not module_skip and _autouse_skipping_fixture(tree, aliases, skipping_helpers):
+    own_skipping_fixtures = frozenset(name for name in skipping_helpers if name in fixture_names)
+    all_skipping = skipping_helpers | parent_fixtures
+    module_skip = _module_scope_skip(tree, aliases, all_skipping)
+    if not module_skip and _autouse_skipping_fixture(tree, aliases, all_skipping):
         module_skip = True
-    return _ConftestAnalysis(skipping_fixtures, module_skip)
+    return _ConftestAnalysis(own_skipping_fixtures, module_skip)
+
+
+def _directory_conftest_context(
+    directory: Path,
+    root: Path,
+    cache: dict[Path, tuple[frozenset[str], bool]],
+) -> tuple[frozenset[str], bool]:
+    cached = cache.get(directory)
+    if cached is not None:
+        return cached
+    fixtures: frozenset[str] = frozenset()
+    module_skip = False
+    if directory != root and directory.parent.is_relative_to(root):
+        fixtures, module_skip = _directory_conftest_context(directory.parent, root, cache)
+    conftest = directory / "conftest.py"
+    if conftest.is_file():
+        analysis = _analyze_conftest(conftest, fixtures)
+        fixtures = fixtures | analysis.skipping_fixtures
+        module_skip = module_skip or analysis.module_skip
+    result = (fixtures, module_skip)
+    cache[directory] = result
+    return result
 
 
 def _conftest_context(
     path: Path,
     root: Path,
-    cache: dict[Path, _ConftestAnalysis],
+    cache: dict[Path, tuple[frozenset[str], bool]],
 ) -> tuple[frozenset[str], bool]:
-    skipping_fixtures: set[str] = set()
-    module_skip = False
-    directory = path.parent
-    while directory.is_relative_to(root):
-        conftest = directory / "conftest.py"
-        if conftest.is_file():
-            analysis = cache.get(conftest)
-            if analysis is None:
-                analysis = _analyze_conftest(conftest)
-                cache[conftest] = analysis
-            skipping_fixtures.update(analysis.skipping_fixtures)
-            module_skip = module_skip or analysis.module_skip
-        if directory == root:
-            break
-        directory = directory.parent
-    return frozenset(skipping_fixtures), module_skip
+    if not path.parent.is_relative_to(root):
+        return frozenset(), False
+    return _directory_conftest_context(path.parent, root, cache)
 
 
 def _module_e2e_functions(
@@ -635,28 +724,28 @@ def _module_e2e_functions(
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return ()
     aliases = _import_aliases(tree)
+    fixture_names = _fixture_names(tree, aliases)
     skipping_helpers = _skipping_helper_names(tree, aliases, extra_skipping_fixtures)
     all_skipping = skipping_helpers | extra_skipping_fixtures
+    skipping_fixtures = frozenset(name for name in skipping_helpers if name in fixture_names) | extra_skipping_fixtures
     if extra_module_skip or _module_scope_skip(tree, aliases, all_skipping):
         return ()
     if _autouse_skipping_fixture(tree, aliases, all_skipping):
         return ()
-    reassigned_skips = _module_reassigned_skip_names(tree, aliases)
+    bindings = _module_effective_bindings(tree, aliases)
     infos: list[_TestFunctionInfo] = []
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if not node.name.startswith("test_") or not _is_e2e_test_name(node.name):
+    for name, (node, reassigned_skip) in bindings.items():
+        if not _is_e2e_test_name(name):
             continue
         decorator_skip = any(_decorator_or_mark_skips(decorator, aliases) for decorator in node.decorator_list)
-        if _usefixtures_names(node.decorator_list) & all_skipping:
+        if _usefixtures_names(node.decorator_list, aliases) & skipping_fixtures:
             decorator_skip = True
-        parameter_skip = any(name in all_skipping for name in _function_parameter_names(node))
-        body_skip = _body_has_skip(node, aliases, all_skipping)
-        skipped = decorator_skip or parameter_skip or body_skip or node.name in reassigned_skips
+        parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))
+        body_skip = _body_has_skip(node, aliases, all_skipping, skipping_fixtures)
+        skipped = decorator_skip or parameter_skip or body_skip or reassigned_skip
         infos.append(
             _TestFunctionInfo(
-                name=node.name,
+                name=name,
                 skipped=skipped,
                 meaningful=_function_has_meaningful_body(node, aliases),
             )
@@ -666,7 +755,7 @@ def _module_e2e_functions(
 
 def _e2e_modules(root: Path) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
     modules: list[tuple[Path, tuple[_TestFunctionInfo, ...]]] = []
-    conftest_cache: dict[Path, _ConftestAnalysis] = {}
+    conftest_cache: dict[Path, tuple[frozenset[str], bool]] = {}
     for path in sorted(root.rglob("test_*.py")):
         if not path.is_file():
             continue
@@ -688,14 +777,17 @@ def supported_stack_e2e_test_problems(manifest: VersionManifest, tests_root: Pat
     from the AST of a ``test_*.py`` module under the test root rather than by
     substring search:
 
-    * the test is a collectable module-level ``def test_*`` function whose name
-      contains the stack id's normalised tokens and an ``e2e`` or
-      ``end_to_end`` token;
+    * the test is the effective module-level ``def test_*`` binding (a later
+      redefinition wins; a rebinding or ``del`` removes it) whose name contains
+      the stack id's normalised tokens and an ``e2e`` or ``end_to_end`` token;
     * the test function's name is cited in the tuple's proof cell evidence;
-    * the test is not skipped or xfailed, by a decorator, a module-level
-      ``pytestmark`` assignment, a module-level skip/importorskip call, a
-      runtime ``pytest.skip``/``pytest.xfail``/``pytest.importorskip`` call in
-      the body or in a module helper it calls, or a raised skip exception;
+    * the test is not skipped or xfailed, by a decorator or skipped marker
+      reassignment, a module-level ``pytestmark`` assignment or mutation, a
+      module-level skip/importorskip call, a runtime
+      ``pytest.skip``/``pytest.xfail``/``pytest.importorskip`` call or raised
+      skip exception in the body or a module helper it calls, or a same-module
+      or ancestor-conftest fixture (including autouse, fixture dependency
+      chains and ``getfixturevalue``) it uses;
     * the test body does real work (at least one assertion or a non-print call);
     * the test belongs to exactly one supported stack (a function name matching
       two stack ids is rejected as not dedicated).
