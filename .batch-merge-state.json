@@ -1,5 +1,244 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-26T15:56:44Z",
+  "attempt": 0,
+  "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
+  "batch_head_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
+  "batch_id": "1798300647-c88e17e7",
+  "branch": "batch/1798300647-c88e17e7",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-26T15:57:27Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "7545d5d10c8a8cae3101f9e519826665e733ea8a",
+      "number": 4690,
+      "reason": "not approved",
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "7f23055c73c24d1d8d0b45b4e3e73acede1e3013",
+      "number": 4725,
+      "reason": "not approved",
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_sha": "1061d49a6e15e917a94a9cafeb3715c0810bc3a7",
+      "number": 4784,
+      "reason": "not approved",
+      "title": "feat(FAR-3272): gate Fly and Railway migrations on an explicit backup acknowledgement and close the Fly boot fallback"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3515-node-runner-ui",
+      "head_sha": "53c2eb53e9a107caeb858abe4897984294cf3cbc",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4604,
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_ref": "dist/far-3520-capability-validation",
+      "head_sha": "0692394e859ef840781bc01886f0d04599eba22e",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "changelog: none",
+        "db: migrations",
+        "area: backend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4650,
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_ref": "dist/far-3526-snippet-library",
+      "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4676,
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_ref": "dist/far-3527-agent-ui",
+      "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4677,
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_ref": "dist/far-3528-agent-ui-b",
+      "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4717,
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_ref": "deliver/far-3578-system-orgs",
+      "head_sha": "ffb77860448a7c8180df425b213ed298d1d94daa",
+      "labels": [
+        "agent-generated",
+        "cant-autofix",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4739,
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
+    },
+    {
+      "head_ref": "dist/far-3421-redaction-tombstone-recovery",
+      "head_sha": "62e41433bd680b395e5a0f2e08591c4e8ef7e0a5",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4760,
+      "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
+    },
+    {
+      "head_ref": "dist/far-3380-catalogue-lifecycle",
+      "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4769,
+      "title": "feat(FAR-3380): add catalogue bundle lifecycle and compatibility declarations"
+    },
+    {
+      "head_ref": "dist/far-3422-key-lifecycle-automation",
+      "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4771,
+      "title": "feat(FAR-3422): add key lifecycle automation and offboarding reconciliation"
+    },
+    {
+      "head_ref": "dist/far-3373-typescript-stack",
+      "head_sha": "aa79ef4c34d5c0982e6b98ebb4e76a1b5dc926b8",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4774,
+      "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
+    },
+    {
+      "head_ref": "deliver/far-3595-container-comment",
+      "head_sha": "6e1af3d7e5ff5d4e0c2654d23bde76700f5a31ee",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4780,
+      "title": "docs(FAR-3595): correct the stale Python version comment in verifier-container.yml"
+    },
+    {
+      "head_ref": "fix/deb-mxc-libmxc-ffi-elf",
+      "head_sha": "d078aab58023ac1c468517511c6649944e1e130a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 4781,
+      "title": "fix(FAR-3594): install binutils so the .deb MXC ELF scan uses readelf"
+    },
+    {
+      "head_ref": "deliver/far-3569-onboarding-result-next-steps",
+      "head_sha": "22908194be7cfe05cf9c8d45ac796b89c4bbec6c",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4782,
+      "title": "feat(FAR-3569): onboarding result and What shall we do next?"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-26T15:57:27Z",
   "version": 1
 }
