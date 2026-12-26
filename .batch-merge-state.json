@@ -15,6 +15,90 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798300647-c88e17e7::4771": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798300647-c88e17e7",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "2b38aa686001mYOEjkRm67d2De\",\"sessionID\":\"ses_d4c7c57f4ffeeDbuAyCEVE8C1K\",\"type\":\"text\",\"text\":\"Resolved all four conflicted paths in the working tree:\\n\\n- `backend/.importlinter` merged both agent-resolution exemption comments.\\n- `backend/src/farna/api/routes/runs.py` standardized on the PR's module-level function import and call, matching related test patches.\\n- `backend/tests/unit/api/test_far1610_cancel_run_lock_bound.py` kept the batch assertion while patching the routes symbol.\\n- `docs/product-map/unbound-behaviours.md` regenerated via `scripts/run_behaviour_bindings_baseline.py --write-report` (891/1095, 512 node).\\n\\nQuick gates passed: no conflict markers, `py_compile`, `git diff --check`, and `uvx ruff@0.15.18` check/format. No git state changed.\",\"time\":{\"start\":1798308569908,\"end\":1798308579339}}}\n{\"type\":\"step_finish\",\"timestamp\":1798308579398,\"sessionID\":\"ses_d4c7c57f4ffeeDbuAyCEVE8C1K\",\"part\":{\"id\":\"prt_2b38b480f001MRAhw8oSzmV6AX\",\"reason\":\"stop\",\"messageID\":\"msg_2b38aa686001mYOEjkRm67d2De\",\"sessionID\":\"ses_d4c7c57f4ffeeDbuAyCEVE8C1K\",\"type\":\"step-finish\",\"tokens\":{\"total\":66938,\"input\":1191,\"output\":172,\"reasoning\":39,\"cache\":{\"write\":0,\"read\":65536}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-26T18:09:40Z",
+      "last_reason": "conflict_failed_quick_gate",
+      "pr_number": 4771,
+      "quick_gate": {
+        "changed_paths": [
+          "backend/.importlinter",
+          "backend/src/farna/api/mcp_server.py",
+          "backend/src/farna/api/mcp_tools/_patch_surface.py",
+          "backend/src/farna/api/mcp_tools/secrets_api_keys.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/auth/api_key.py",
+          "backend/src/farna/auth/key_lifecycle.py",
+          "backend/src/farna/core/mcp/scope_validator.py",
+          "backend/src/farna/core/saq_worker.py",
+          "backend/src/farna/core/secret_use.py",
+          "backend/src/farna/db/crud/api_key.py",
+          "backend/src/farna/db/crud/scim.py",
+          "backend/src/farna/db/migrations/versions/0404_api_key_lifecycle_policy.py",
+          "backend/src/farna/db/models/api_key.py",
+          "backend/tests/architecture/test_background_audit_coverage.py",
+          "backend/tests/integration/test_contract_roundtrip.py",
+          "backend/tests/integration/test_key_lifecycle_automation.py",
+          "backend/tests/unit/api/test_far1610_cancel_run_lock_bound.py",
+          "backend/tests/unit/api/test_far1825_lock_timeout_sweep.py",
+          "backend/tests/unit/api/test_far1967_hitl_parked_safety.py",
+          "backend/tests/unit/api/test_runs_endpoint.py",
+          "backend/tests/unit/auth/test_key_lifecycle.py",
+          "backend/tests/unit/core/test_secret_use.py",
+          "backend/tests/unit/db/crud/test_scim.py",
+          "backend/tests/unit/mcp/test_api_key_mgmt_tools.py",
+          "backend/tests/unit/mcp/test_scope_validator.py",
+          "backend/tests/unit/test_mcp_structural_coverage.py",
+          "backend/tests/unit/test_pipeline_execution.py",
+          "backend/tests/unit/test_saq_worker.py",
+          "docs/architecture.md",
+          "docs/architecture/lock-point-inventory.md",
+          "docs/product-map/auth/auth.md",
+          "docs/product-map/auth/scim-provisioning.md",
+          "docs/product-map/unbound-behaviours.md",
+          "docs/scim/provisioning.md"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "F601 Dictionary key literal `\"/api/v1/agent-versions/{version_id}/bundle\"` repeated\n    --> backend/tests/integration/test_contract_roundtrip.py:3982:5\n     |\n3980 |         }\n3981 |     ],\n3982 |     \"/api/v1/agent-versions/{version_id}/bundle\": {\"bundle\": {}},\n     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n3983 | }\n     |\nhelp: Remove repeated key literal `\"/api/v1/agent-versions/{version_id}/bundle\"`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "F601 Dictionary key literal `\"/api/v1/agent-versions/{version_id}/bundle\"` repeated\n    --> backend/tests/integration/test_contract_roundtrip.py:3982:5\n     |\n3980 |         }\n3981 |     ],\n3982 |     \"/api/v1/agent-versions/{version_id}/bundle\": {\"bundle\": {}},\n     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n3983 | }\n     |\nhelp: Remove repeated key literal `\"/api/v1/agent-versions/{version_id}/bundle\"`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "fb6969c0-6427-4435-a1f8-7d098b7d249f",
   "created_at": "2026-12-26T15:57:27Z",
   "dispatched_at": null,
@@ -226,6 +310,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T17:58:21Z",
+  "updated_at": "2026-12-26T18:09:40Z",
   "version": 1
 }
