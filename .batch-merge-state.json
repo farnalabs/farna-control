@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_head_sha": "6099aad465973badd4344b6764bce985c6ee3058",
   "batch_id": "1798300647-c88e17e7",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "b30a89e9-f32d-40b8-8041-12de5cd2479d",
   "created_at": "2026-12-26T15:57:27Z",
-  "dispatched_at": "2026-12-26T20:27:42Z",
+  "dispatched_at": "2026-12-26T21:11:07Z",
   "excluded": [
     {
       "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
@@ -155,47 +154,6 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "failed_at": "2026-12-26T20:51:04Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160791345856,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160791345877,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160799734356,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160791345856,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160791345877,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160799734356,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52004156485
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -330,9 +288,10 @@
     "batch_size": 13,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    51996625829
+    51996625829,
+    52004156485
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -437,34 +396,8 @@
     }
   ],
   "repair_commit": "6099aad465973badd4344b6764bce985c6ee3058",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)"
-    ],
-    "run_id": 52004156485
-  },
-  "run_id": 52004156485,
-  "updated_at": "2026-12-26T21:11:04Z",
-  "validation_conclusion": "failure",
+  "run_id": 52009228301,
+  "updated_at": "2026-12-26T21:11:38Z",
   "validation_pr_number": 4785,
   "version": 1
 }
