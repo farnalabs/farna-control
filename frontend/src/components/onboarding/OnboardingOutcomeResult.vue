@@ -283,8 +283,6 @@ const {
 
 const changeFacts = computed(() => resolveChangeFacts(props.run, props.change))
 
-// A failed onboarding job preserves its branch and worktree, so the preserved
-// observed facts stay visible beside the failure recovery actions.
 const showChangeFacts = computed(() =>
   changeFacts.value.hasAny && (props.state === 'success' || props.state === 'failed'),
 )
