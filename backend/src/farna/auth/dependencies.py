@@ -235,6 +235,19 @@ async def get_current_tenant_user_or_api_key(
     return bind_principal_context(request, tenant)
 
 
+async def get_current_user_or_api_key(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
+    settings: Settings = Depends(get_settings),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects Request
+) -> AuthenticatedPrincipal:
+    """Principal from either a Bearer JWT (no tenant claim required) or an ``mk_`` org API key."""
+    if credentials is None:
+        raise InvalidToken
+    if credentials.credentials.startswith("mk_"):
+        return await _resolve_api_key_principal(credentials.credentials, settings, request)
+    return await get_current_user(credentials=credentials, settings=settings, request=request)
+
+
 async def _resolve_api_key_principal(
     token: str,
     settings: Settings,

@@ -81,7 +81,14 @@ from farna.db.crud.last_admin_guard import (
     assert_not_last_admin,
     assert_not_last_system_admin,
 )
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+from farna.db.crud.org_membership import (
+    clear_org_membership_tombstone,
+    create_membership,
+    deactivate_org_membership,
+    get_membership_by_account_and_org,
+    list_members_for_org_page,
+    set_org_membership_role,
+)
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch, update_organisation
 from farna.db.crud.pipeline_snapshot import (
     SnapshotLockTerminateDeniedError,
@@ -121,8 +128,7 @@ from farna.db.crud.team import (
 from farna.db.crud.team import update_team as crud_update_team
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.crud.token_family import blacklist_family, list_families_for_account
-from farna.db.models.account import KIND_HUMAN, Account
-from farna.db.models.api_key import OrgApiKey
+from farna.db.models.account import Account
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
@@ -136,7 +142,6 @@ from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.models.token_family import TokenFamily
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import Settings, get_settings
@@ -1391,20 +1396,16 @@ async def _list_org_accounts(
     role_filter: str | None = None,
     include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
-    conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
-    if search:
-        conditions.append(Account.email.ilike(f"%{search}%"))
-    if role_filter:
-        conditions.append(OrgMembership.role == role_filter)
-    if not include_deactivated:
-        conditions.append(OrgMembership.deactivated_at.is_(None))
-
-    count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
-    total = (await session.execute(count_q)).scalar() or 0
-
-    query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset((page - 1) * page_size).limit(page_size)
-    result = await session.execute(query)
-    return [(row[0], row[1]) for row in result.all()], total
+    rows, total = await list_members_for_org_page(
+        session,
+        org_id,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+        search=search,
+        role=role_filter,
+        include_deactivated=include_deactivated,
+    )
+    return [(account, membership) for membership, account in rows], total
 
 
 class UpdateUserRequest(BaseModel):
@@ -1434,37 +1435,17 @@ async def _tombstone_org_membership(
     transaction means a revocation failure rolls the deactivation back with it.
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-            OrgMembership.deactivated_at.is_(None),
-        )
-        .values(deactivated_at=func.now())
-    )
     # Keep the response object usable after commit without a post-commit lazy
     # load under autobegin=False.
-    membership.deactivated_at = datetime.now(UTC)
-    revoked_at = datetime.now(UTC)
-    await session.execute(
-        sa_update(TokenFamily)
-        .where(
-            TokenFamily.account_id == user_id,
-            TokenFamily.organisation_id == org_id,
-            TokenFamily.is_blacklisted.is_(False),
-        )
-        .values(is_blacklisted=True, blacklisted_at=revoked_at)
+    now = datetime.now(UTC)
+    await deactivate_org_membership(
+        session,
+        org_id=org_id,
+        account_id=user_id,
+        now=now,
+        revocation_reason=REVOCATION_REASON_OPERATOR,
     )
-    await session.execute(
-        sa_update(OrgApiKey)
-        .where(
-            OrgApiKey.account_id == user_id,
-            OrgApiKey.organisation_id == org_id,
-            OrgApiKey.revoked_at.is_(None),
-        )
-        .values(revoked_at=revoked_at, revocation_reason=REVOCATION_REASON_OPERATOR)
-    )
+    membership.deactivated_at = now
 
 
 async def _clear_org_membership_tombstone(
@@ -1479,14 +1460,7 @@ async def _clear_org_membership_tombstone(
     families/keys are re-minted by re-login (FAR-533/FAR-537).
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(deactivated_at=None)
-    )
+    await clear_org_membership_tombstone(session, org_id=org_id, account_id=user_id)
     membership.deactivated_at = None
 
 
@@ -1498,14 +1472,7 @@ async def _set_org_membership_role(
 ) -> None:
     """Write the target's role in the caller's org."""
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(role=role)
-    )
+    await set_org_membership_role(session, org_id=org_id, account_id=user_id, role=role)
 
 
 @router.put("/users/{user_id}", dependencies=[Depends(audited("user_updated", "user", principal_dep=get_current_tenant_user))])

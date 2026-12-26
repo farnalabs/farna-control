@@ -424,7 +424,6 @@ async def test_graph_enforcement_stamps_and_profile_delivery_change_denial(facto
             stored_nodes=[],
             operation="pipeline.graph.update",
             resource_type="pipeline",
-            is_new_resource=False,
         )
         assert {b.secret_key for b in incoming} == {"API_KEY"}
         await session.commit()

@@ -5,10 +5,10 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import update
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
@@ -19,32 +19,52 @@ from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_con
 from farna.api.dependencies import (
     deny_break_glass_mint,
     get_db_session,
+    get_system_db_session,
     require_system_permission,
+    require_system_permission_any_credential,
     require_target_org_role,
     resolve_audit_principal,
+    system_engine_is_fallback,
 )
 from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
+from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_license import invalidate_license_status_cache
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import license_claims_org, resolve_effective_license
 from farna.core.license import REASON_MALFORMED, LicenseValidation, refresh_persisted_system_license
+from farna.core.principals import is_service_account
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
+from farna.db.crud.last_admin_guard import (
+    LastAdminLockoutError,
+    LastAdminLockoutUnavailableError,
+    assert_not_last_admin,
+)
 from farna.db.crud.org_membership import (
+    clear_org_membership_tombstone,
+    count_active_members_by_org,
     create_membership,
+    deactivate_org_membership,
     get_membership_by_account_and_org,
+    get_org_member,
+    list_members_for_org_page,
+    set_org_membership_role,
 )
 from farna.db.crud.organisation import (
+    count_organisations,
     create_organisation,
     delete_organisation,
     get_organisation,
     get_organisation_by_slug,
     list_organisations,
+    update_organisation,
 )
+from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -61,6 +81,15 @@ _CODE_ADMIN_ORGS_ADMIN_DELETE_ORG = "admin_orgs.admin_delete_org"
 _CODE_ADMIN_ORGS_ADMIN_GET_ORG_LICENSE = "admin_orgs.admin_get_org_license"
 _CODE_ADMIN_ORGS_ADMIN_SET_ORG_AUTHZ_ENFORCE = "admin_orgs.admin_set_org_authz_enforce"
 _CODE_ADMIN_ORGS_ADMIN_GET_ORG_GUARDRAILS_KILL_SWITCH = "admin_orgs.admin_get_org_guardrails_kill_switch"
+_CODE_ADMIN_ORGS_ADMIN_RENAME_ORG = "admin_orgs.admin_rename_org"
+_CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS = "admin_orgs.admin_list_org_members"
+_CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER = "admin_orgs.admin_update_org_member"
+_CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER = "admin_orgs.admin_delete_org_member"
+_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER = "admin_orgs.admin_restore_org_member"
+
+_MSG_ORG_MEMBER_NOT_FOUND = "User is not a member of this organisation"
+_MSG_BREAK_GLASS_MEMBER_REFUSED = "Break-glass accounts cannot be managed via the admin API"
+_MSG_SERVICE_ACCOUNT_MEMBER_REFUSED = "Service accounts are managed at /api/v1/service-accounts — the user admin surface applies to human users only"
 
 
 _ALLOWED_ORG_ROLES = ("admin", "operator", "runner", "viewer")
@@ -131,7 +160,7 @@ def _create_org_response(org: Organisation) -> "CreateOrgResponse":
     )
 
 
-def _list_org_item(org: Organisation) -> "ListOrgItem":
+def _list_org_item(org: Organisation, member_count: int) -> "ListOrgItem":
     return ListOrgItem(
         id=str(org.id),
         name=org.name,
@@ -139,6 +168,18 @@ def _list_org_item(org: Organisation) -> "ListOrgItem":
         plan_id=org.plan_id,
         status=org.status,
         created_at=org.created_at.isoformat(),
+        member_count=member_count,
+    )
+
+
+def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
+    return OrgMemberItem(
+        account_id=str(account.id),
+        email=account.email,
+        display_name=account.display_name,
+        role=membership.role,
+        is_active=bool(account.active) and membership.deactivated_at is None,
+        deactivated_at=membership.deactivated_at.isoformat() if membership.deactivated_at is not None else None,
     )
 
 
@@ -275,6 +316,14 @@ class ListOrgItem(BaseModel):
     plan_id: str | None = None
     status: str
     created_at: str
+    member_count: int = 0
+
+
+class OrgListResponse(BaseModel):
+    items: list[ListOrgItem]
+    total: int
+    page: int
+    page_size: int
 
 
 # Reserved orgs are infrastructure, never customer tenants — hide them from
@@ -286,11 +335,29 @@ RESERVED_ORG_IDS = frozenset({SYSTEM_ORG_ID, REGISTRY_ORG_ID})
 @handle_db_errors("admin.orgs.admin_list_orgs")
 async def admin_list_orgs(
     _: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
-    session: AsyncSession = Depends(get_db_session),
-) -> list[ListOrgItem]:
+    session: AsyncSession = Depends(get_system_db_session),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> OrgListResponse:
+    validate_page(page)
+    if system_engine_is_fallback():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="System database role is not configured; cannot count organisation members.",
+        )
     try:
         async with session.begin():
-            orgs = await list_organisations(session)
+            total = await count_organisations(session, exclude_ids=RESERVED_ORG_IDS)
+            orgs = await list_organisations(
+                session,
+                limit=page_size,
+                offset=(page - 1) * page_size,
+                exclude_ids=RESERVED_ORG_IDS,
+            )
+            visible = [o for o in orgs if o.id not in RESERVED_ORG_IDS]
+            member_counts = await count_active_members_by_org(session, [o.id for o in visible])
+        items = [_list_org_item(o, member_counts.get(o.id, 0)) for o in visible]
+        return OrgListResponse(items=items, total=total, page=page, page_size=page_size)
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_LIST_ORGS, MSG_FEATURE_NOT_AVAILABLE, exc)
     except SQLAlchemyError as exc:
@@ -300,9 +367,92 @@ async def admin_list_orgs(
         raise
     except Exception as exc:
         _raise_internal_error("Unexpected error in admin_list_orgs", exc)
-    # Reserved sentinel orgs (nil-UUID public-error ingest, modulo-library
-    # registry) are infrastructure, never customer orgs — hide them.
-    return [_list_org_item(o) for o in orgs if o.id not in RESERVED_ORG_IDS]
+
+
+class RenameOrgRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    slug: str | None = Field(default=None, min_length=3, max_length=63, pattern=r"^[a-z0-9-]+$")
+
+    @model_validator(mode="after")
+    def _require_at_least_one_field(self) -> "RenameOrgRequest":
+        if self.name is None and self.slug is None:
+            raise ValueError("At least one of 'name' or 'slug' must be provided")
+        return self
+
+
+async def _rename_org_updates(
+    session: AsyncSession,
+    req: RenameOrgRequest,
+    org: Organisation,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    if req.name is not None:
+        updates["name"] = req.name
+    if req.slug is not None and req.slug != org.slug:
+        existing = await get_organisation_by_slug(session, req.slug)
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An organisation with slug '{req.slug}' already exists",
+            )
+        updates["slug"] = req.slug
+    return updates
+
+
+async def _rename_org_in_session(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    req: RenameOrgRequest,
+    request: Request,
+) -> ListOrgItem:
+    async with session.begin():
+        await set_rls_org(session, org_id)
+        org = await get_organisation(session, org_id)
+        if org is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+
+        updates = await _rename_org_updates(session, req, org)
+        if updates:
+            updated = await update_organisation(session, org_id, updates)
+            if updated is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            org = updated
+        else:
+            request.state.audit_no_change = True
+
+        member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
+        return _list_org_item(org, member_count)
+
+
+@router.patch(
+    "/{org_id}",
+    dependencies=[Depends(audited("organisation_updated", "organisation", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.orgs.admin_rename_org")
+async def admin_rename_org(
+    org_id: uuid.UUID,
+    req: RenameOrgRequest,
+    request: Request,
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+) -> ListOrgItem:
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+
+    try:
+        return await _rename_org_in_session(session, org_id, req, request)
+    except IntegrityError:
+        detail = f"An organisation with slug '{req.slug}' already exists" if req.slug is not None else "Organisation update conflicted with a concurrent change"
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_RENAME_ORG, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_RENAME_ORG)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_RENAME_ORG, "Database error while renaming organisation.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_rename_org", exc)
 
 
 # --- Create User in Org ---
@@ -545,6 +695,235 @@ async def admin_delete_org(
         raise
     except Exception as exc:
         _raise_internal_error("Unexpected error in admin_delete_org", exc)
+
+
+def _reject_non_human_member(account: Any) -> None:
+    if account.is_break_glass:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_BREAK_GLASS_MEMBER_REFUSED)
+    if is_service_account(account):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_SERVICE_ACCOUNT_MEMBER_REFUSED)
+
+
+class OrgMemberItem(BaseModel):
+    account_id: str
+    email: str | None = None
+    display_name: str
+    role: str
+    is_active: bool
+    deactivated_at: str | None = None
+
+
+class OrgMemberListResponse(BaseModel):
+    items: list[OrgMemberItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class UpdateOrgMemberRoleRequest(BaseModel):
+    role: str
+
+
+def _guard_member_refusal(exc: Exception) -> NoReturn:
+    if isinstance(exc, LastAdminLockoutError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.reason,
+        ) from None
+    logger.error("admin.orgs.last_admin_guard_unavailable", exc_info=exc)
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Could not verify the last-admin invariant. Please try again.",
+    ) from None
+
+
+@router.get("/{org_id}/members")
+@handle_db_errors("admin.orgs.admin_list_org_members")
+async def admin_list_org_members(
+    org_id: uuid.UUID,
+    _principal: Annotated[AuthenticatedPrincipal, require_system_permission_any_credential(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> OrgMemberListResponse:
+    validate_page(page)
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            org = await get_organisation(session, org_id)
+            if org is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            rows, total = await list_members_for_org_page(
+                session,
+                org_id,
+                limit=page_size,
+                offset=(page - 1) * page_size,
+            )
+            items = [_member_item(membership, account) for membership, account in rows]
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS, "Database error while listing org members.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_list_org_members", exc)
+    return OrgMemberListResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.put(
+    "/{org_id}/members/{account_id}",
+    dependencies=[Depends(audited("organisation_member_role_updated", "user", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.orgs.admin_update_org_member")
+async def admin_update_org_member(
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    req: UpdateOrgMemberRoleRequest,
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+) -> OrgMemberItem:
+    _validate_org_role(req.role)
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            org = await get_organisation(session, org_id)
+            if org is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            if member is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            membership, account = member
+            if membership.deactivated_at is not None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            _reject_non_human_member(account)
+            await assert_not_last_admin(
+                session,
+                org_id=org_id,
+                target_account_id=account_id,
+                target_role_after=req.role,
+                target_active_after=None,
+            )
+            await set_org_membership_role(session, org_id=org_id, account_id=account_id, role=req.role)
+            membership.role = req.role
+            return _member_item(membership, account)
+    except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
+        _guard_member_refusal(exc)
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER, "Database error while updating org member.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_update_org_member", exc)
+
+
+@router.delete(
+    "/{org_id}/members/{account_id}",
+    dependencies=[Depends(audited("organisation_member_removed", "user", principal_dep=resolve_audit_principal))],
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@handle_db_errors("admin.orgs.admin_delete_org_member")
+async def admin_delete_org_member(
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    if account_id == current_user.account_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot remove yourself from the organisation",
+        )
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            org = await get_organisation(session, org_id)
+            if org is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            if member is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            membership, account = member
+            if membership.deactivated_at is not None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            _reject_non_human_member(account)
+            await assert_not_last_admin(
+                session,
+                org_id=org_id,
+                target_account_id=account_id,
+                target_role_after=None,
+                target_active_after=False,
+            )
+            await deactivate_org_membership(
+                session,
+                org_id=org_id,
+                account_id=account_id,
+                now=datetime.now(UTC),
+                revocation_reason=REVOCATION_REASON_OPERATOR,
+            )
+            team_memberships = await list_team_memberships_for_account(session, account_id)
+            for team_membership in team_memberships:
+                await remove_team_member(session, team_membership.id)
+            await session.flush()
+    except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
+        _guard_member_refusal(exc)
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER, "Database error while removing org member.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_delete_org_member", exc)
+
+
+@router.post(
+    "/{org_id}/members/{account_id}/restore",
+    dependencies=[Depends(audited("organisation_member_restored", "user", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.orgs.admin_restore_org_member")
+async def admin_restore_org_member(
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+) -> OrgMemberItem:
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            org = await get_organisation(session, org_id)
+            if org is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            if member is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            membership, account = member
+            _reject_non_human_member(account)
+            await clear_org_membership_tombstone(session, org_id=org_id, account_id=account_id)
+            membership.deactivated_at = None
+            return _member_item(membership, account)
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER, "Database error while restoring org member.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_restore_org_member", exc)
 
 
 # --- Org License Management ---

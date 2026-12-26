@@ -703,7 +703,7 @@ class TestSystemAdminAccess:
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-        org_ids = {o["id"] for o in resp.json()}
+        org_ids = {o["id"] for o in resp.json()["items"]}
         assert str(org_a) in org_ids, "System admin should see org A"
         assert str(org_b) in org_ids, "System admin should see org B"
 

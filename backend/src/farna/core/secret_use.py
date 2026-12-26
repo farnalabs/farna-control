@@ -93,6 +93,19 @@ class SecretBinding:
         return (self.target, self.secret_key)
 
 
+@dataclass(frozen=True)
+class SecretUsePolicy:
+    """Outcome-affecting flags for a graph secret-use enforcement call."""
+
+    is_new_resource: bool = False
+    copy_or_import: bool = False
+    never_grandfather: bool = False
+    always_required_reason: str | None = None
+
+
+_DEFAULT_SECRET_USE_POLICY = SecretUsePolicy()
+
+
 def actor_from_principal(principal: Any, *, surface: str = "rest") -> SecretUseActor:
     """Build a :class:`SecretUseActor` from a REST/MCP principal-like object."""
     via_api_key = bool(getattr(principal, "via_api_key", False))
@@ -678,10 +691,7 @@ async def enforce_graph_secret_use(
     stored_pipeline_default_profile_id: Any = _UNSET,
     operation: str,
     resource_type: str,
-    is_new_resource: bool = False,
-    copy_or_import: bool = False,
-    never_grandfather: bool = False,
-    always_required_reason: str | None = None,
+    policy: SecretUsePolicy = _DEFAULT_SECRET_USE_POLICY,
     audit_context: Mapping[str, Any] | None = None,
 ) -> set[SecretBinding]:
     """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
@@ -695,7 +705,7 @@ async def enforce_graph_secret_use(
     stored_default_profile_id = pipeline_default_profile_id if stored_pipeline_default_profile_id is _UNSET else stored_pipeline_default_profile_id
     stored = (
         set()
-        if is_new_resource or stored_nodes is None
+        if policy.is_new_resource or stored_nodes is None
         else await graph_secret_bindings(
             session,
             org_id=org_id,
@@ -713,10 +723,10 @@ async def enforce_graph_secret_use(
         resource_id=resource_id,
         incoming=incoming,
         stored=stored,
-        is_new_resource=is_new_resource,
-        copy_or_import=copy_or_import,
-        never_grandfather=never_grandfather,
-        always_required_reason=always_required_reason,
+        is_new_resource=policy.is_new_resource,
+        copy_or_import=policy.copy_or_import,
+        never_grandfather=policy.never_grandfather,
+        always_required_reason=policy.always_required_reason,
         audit_context=audit_context,
     )
     if resource_id is not None and (incoming or stored):
