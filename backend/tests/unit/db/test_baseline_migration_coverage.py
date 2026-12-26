@@ -109,8 +109,8 @@ def test_policy_decisions_migration_enables_and_forces_rls() -> None:
 
 def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
     """Migration 0393 owns RLS for ticket_to_pr_deliveries; FORCE must not be lost."""
-    migration = _load_version_module("0393_ticket_to_pr_deliveries.py")
-    source = (_VERSIONS / "0393_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
+    migration = _load_version_module("0402_ticket_to_pr_deliveries.py")
+    source = (_VERSIONS / "0402_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
     assert migration.revision == "0393_ticket_to_pr_deliveries"
     assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source
