@@ -140,12 +140,17 @@ class _TestFunctionInfo:
 def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
     parts: list[str] = []
     current: ast.AST = node
-    while isinstance(current, ast.Attribute):
-        parts.append(current.attr)
-        current = current.value
-    if not isinstance(current, ast.Name):
-        return ()
-    parts.append(current.id)
+    while True:
+        if isinstance(current, ast.Attribute):
+            parts.append(current.attr)
+            current = current.value
+        elif isinstance(current, ast.Call):
+            current = current.func
+        elif isinstance(current, ast.Name):
+            parts.append(current.id)
+            break
+        else:
+            return ()
     parts.reverse()
     return tuple(parts)
 
@@ -238,9 +243,9 @@ def _expr_skips(
     if isinstance(expr, ast.IfExp):
         return _expr_skips(expr.body, aliases, skip_names) or _expr_skips(expr.orelse, aliases, skip_names)
     if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-        return _expr_skips(expr.elt, aliases, skip_names)
+        return _expr_skips(expr.elt, aliases, skip_names) or any(_expr_skips(generator.iter, aliases, skip_names) for generator in expr.generators)
     if isinstance(expr, ast.DictComp):
-        return _expr_skips(expr.key, aliases, skip_names) or _expr_skips(expr.value, aliases, skip_names)
+        return _expr_skips(expr.key, aliases, skip_names) or _expr_skips(expr.value, aliases, skip_names) or any(_expr_skips(generator.iter, aliases, skip_names) for generator in expr.generators)
     if isinstance(expr, ast.Attribute):
         chain = _attribute_chain(expr)
         if chain and ".".join(chain) in skip_names:
@@ -545,6 +550,7 @@ def _class_skip_valued_names(
     base_names: frozenset[str],
 ) -> frozenset[str]:
     local_names: set[str] = set()
+    mutators: dict[str, str] = {}
     changed = True
     while changed:
         changed = False
@@ -558,25 +564,35 @@ def _class_skip_valued_names(
             elif isinstance(statement, ast.AnnAssign | ast.AugAssign) and statement.value is not None:
                 value = statement.value
                 targets = [statement.target]
+            if isinstance(value, ast.Attribute):
+                chain = _attribute_chain(value)
+                if len(chain) == 2 and chain[1] in {"append", "extend", "insert"} and isinstance(value.value, ast.Name):
+                    for target in targets:
+                        for name in _target_names(target):
+                            if mutators.get(name) != value.value.id:
+                                mutators[name] = value.value.id
+                                changed = True
             if value is not None and _expr_skips(value, aliases, known):
                 for target in targets:
-                    for name in _target_names(target):
+                    for name in _value_names(target):
                         if name not in local_names:
                             local_names.add(name)
                             changed = True
             for sub in ast.walk(statement):
                 if not isinstance(sub, ast.Call):
                     continue
-                chain = _attribute_chain(sub.func)
-                if len(chain) != 2 or chain[1] not in {"append", "extend", "insert"}:
+                container: str | None = None
+                if isinstance(sub.func, ast.Name) and sub.func.id in mutators:
+                    container = mutators[sub.func.id]
+                else:
+                    chain = _attribute_chain(sub.func)
+                    if len(chain) == 2 and chain[1] in {"append", "extend", "insert"} and isinstance(sub.func, ast.Attribute) and isinstance(sub.func.value, ast.Name):
+                        container = sub.func.value.id
+                if container is None:
                     continue
-                if not isinstance(sub.func, ast.Attribute) or not isinstance(sub.func.value, ast.Name):
-                    continue
-                if any(_expr_skips(argument, aliases, known) for argument in sub.args):
-                    name = sub.func.value.id
-                    if name not in local_names:
-                        local_names.add(name)
-                        changed = True
+                if any(_expr_skips(argument, aliases, known) for argument in sub.args) and container not in local_names:
+                    local_names.add(container)
+                    changed = True
     return frozenset(f"{class_def.name}.{name}" for name in local_names)
 
 
@@ -601,7 +617,7 @@ def _skip_valued_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]])
             if value is None or not _expr_skips(value, aliases, known):
                 continue
             for target in targets:
-                for name in _target_names(target):
+                for name in _value_names(target):
                     if name not in names:
                         names.add(name)
                         changed = True
@@ -641,14 +657,16 @@ def _function_local_skip_names(
             if isinstance(child, ast.Assign):
                 if _expr_skips(child.value, aliases, known):
                     for target in child.targets:
-                        for name in _target_names(target):
+                        for name in _value_names(target):
                             if name not in names:
                                 names.add(name)
                                 changed = True
             elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
-                if isinstance(child.target, ast.Name) and _expr_skips(child.value, aliases, known) and child.target.id not in names:
-                    names.add(child.target.id)
-                    changed = True
+                if _expr_skips(child.value, aliases, known):
+                    for name in _value_names(child.target):
+                        if name not in names:
+                            names.add(name)
+                            changed = True
             elif isinstance(child, ast.Call):
                 chain = _attribute_chain(child.func)
                 if len(chain) == 2 and chain[1] in {"append", "extend", "insert"} and isinstance(child.func, ast.Attribute):
@@ -679,12 +697,20 @@ def _function_pytestmark_aliases(
         for child in _body_nodes(function):
             if isinstance(child, ast.Assign):
                 value = child.value
-                target_names = [name for target in child.targets for name in _target_names(target)]
+                target_names = [name for target in child.targets for name in _value_names(target)]
             elif isinstance(child, ast.AnnAssign) and child.value is not None and isinstance(child.target, ast.Name):
                 value = child.value
                 target_names = [child.target.id]
             else:
                 continue
+            for target_el, assigned_el in _assignment_pairs(child):
+                if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Name):
+                    if assigned_el.id in containers and target_el.id not in containers:
+                        containers.add(target_el.id)
+                        changed = True
+                    if assigned_el.id in mutators and target_el.id not in mutators:
+                        mutators.add(target_el.id)
+                        changed = True
             is_container = False
             is_mutator = False
             if isinstance(value, ast.Name):
@@ -703,6 +729,42 @@ def _function_pytestmark_aliases(
     return frozenset(containers), frozenset(mutators)
 
 
+def _assignment_pairs(statement: ast.Assign | ast.AnnAssign) -> Iterator[tuple[ast.AST, ast.AST]]:
+    value = statement.value
+    if value is None:
+        return
+    targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+    for target in targets:
+        if isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List) and len(target.elts) == len(value.elts):
+            yield from zip(target.elts, value.elts, strict=True)
+        else:
+            yield target, value
+
+
+def _helper_parameter_mutation_targets(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: Mapping[str, tuple[str, ...]],
+    local_skips: frozenset[str],
+) -> frozenset[str]:
+    params = set(_function_parameter_names(function))
+    if not params:
+        return frozenset()
+    mutated: set[str] = set()
+    for child in _body_nodes(function):
+        if isinstance(child, ast.Call):
+            chain = _attribute_chain(child.func)
+            if len(chain) == 2 and chain[1] in {"append", "extend", "insert"} and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Name) and child.func.value.id in params and any(_expr_skips(argument, aliases, local_skips) for argument in child.args):
+                mutated.add(child.func.value.id)
+        elif isinstance(child, ast.Assign):
+            if not _expr_skips(child.value, aliases, local_skips):
+                continue
+            for target in child.targets:
+                mutated.update(name for name in _value_names(target) if name in params)
+        elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None and _expr_skips(child.value, aliases, local_skips):
+            mutated.update(name for name in _value_names(child.target) if name in params)
+    return frozenset(mutated)
+
+
 def _pytestmark_mutating_helpers(
     tree: ast.Module,
     aliases: Mapping[str, tuple[str, ...]],
@@ -710,8 +772,9 @@ def _pytestmark_mutating_helpers(
     mutator_aliases: frozenset[str],
     skip_names: frozenset[str],
 ) -> frozenset[str]:
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
     helpers: set[str] = set()
-    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)):
+    for function in functions:
         local_skips = _function_local_skip_names(function, aliases, skip_names)
         local_containers, local_mutators = _function_pytestmark_aliases(function, pytestmark_names, mutator_aliases)
         for child in _body_nodes(function):
@@ -726,7 +789,65 @@ def _pytestmark_mutating_helpers(
                 mutates = _is_pytestmark_target(child.target, local_containers) and _expr_skips(child.value, aliases, local_skips)
             if mutates:
                 helpers.add(function.name)
+                break
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            if function.name in helpers:
+                continue
+            for child in _body_nodes(function):
+                if not isinstance(child, ast.Call):
+                    continue
+                chain = _resolve_chain(child.func, aliases)
+                if chain and chain[-1] in helpers:
+                    helpers.add(function.name)
+                    changed = True
+                    break
     return frozenset(helpers)
+
+
+def _helper_parameter_mutates_pytestmark(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+    pytestmark_names: frozenset[str],
+    mutator_aliases: frozenset[str],
+    calls: Sequence[ast.Call],
+) -> bool:
+    specs: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {}
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        params = _function_parameter_names(function)
+        if not params:
+            continue
+        local_skips = _function_local_skip_names(function, aliases, skip_names)
+        mutated = _helper_parameter_mutation_targets(function, aliases, local_skips)
+        if mutated:
+            specs[function.name] = (params, mutated)
+    if not specs:
+        return False
+    for call in calls:
+        chain = _resolve_chain(call.func, aliases)
+        if not chain:
+            continue
+        spec = specs.get(chain[-1])
+        if spec is None:
+            continue
+        params, mutated = spec
+        bound: dict[str, ast.expr] = {}
+        for index, argument in enumerate(call.args):
+            if index < len(params):
+                bound[params[index]] = argument
+        for keyword in call.keywords:
+            if keyword.arg is not None:
+                bound[keyword.arg] = keyword.value
+        for param in mutated:
+            value = bound.get(param)
+            if isinstance(value, ast.Name) and (value.id in pytestmark_names or value.id in mutator_aliases):
+                return True
+    return False
 
 
 def _module_scope_skip(
@@ -745,6 +866,8 @@ def _module_scope_skip(
         return True
     mutation_helpers = _pytestmark_mutating_helpers(tree, aliases, pytestmark_names, mutator_aliases, skip_names)
     all_helpers = skipping_helpers | mutation_helpers
+    if _helper_parameter_mutates_pytestmark(tree, aliases, skip_names, pytestmark_names, mutator_aliases, collector.calls):
+        return True
     for call in collector.calls:
         if _call_skips(call, aliases):
             return True
@@ -940,6 +1063,20 @@ def _target_names(target: ast.AST) -> Iterator[str]:
             yield from _target_names(element)
 
 
+def _value_names(target: ast.AST) -> Iterator[str]:
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, ast.Attribute):
+        chain = _attribute_chain(target)
+        if chain:
+            yield ".".join(chain)
+    elif isinstance(target, ast.Subscript):
+        yield from _value_names(target.value)
+    elif isinstance(target, ast.Tuple | ast.List):
+        for element in target.elts:
+            yield from _value_names(element)
+
+
 def _apply_binding_mutation(
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]],
     statement: ast.stmt,
@@ -1024,6 +1161,13 @@ class _WalrusCollector(ast.NodeVisitor):
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function_header(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         return
@@ -1113,21 +1257,40 @@ def _apply_extra_binding_targets(
             bindings.pop(name, None)
 
 
+def _mutation_names_from_nodes(nodes: Sequence[ast.AST]) -> set[str]:
+    names: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                names.update(_target_names(target))
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+            names.update(_target_names(node.target))
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                names.update(_target_names(target))
+        elif isinstance(node, ast.For | ast.AsyncFor):
+            names.update(_target_names(node.target))
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    names.update(_target_names(item.optional_vars))
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name is not None:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            names.add(node.rest)
+        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
 def _global_rebound_test_names(tree: ast.Module) -> frozenset[str]:
     rebound: set[str] = set()
     for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)):
-        declared = {name for node in ast.walk(function) if isinstance(node, ast.Global) for name in node.names if name.startswith("test_")}
+        body_nodes = _body_nodes(function)
+        declared = {name for node in body_nodes if isinstance(node, ast.Global) for name in node.names if name.startswith("test_")}
         if not declared:
             continue
-        for node in ast.walk(function):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    rebound.update(name for name in _target_names(target) if name in declared)
-            elif isinstance(node, ast.AnnAssign | ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in declared:
-                rebound.add(node.target.id)
-            elif isinstance(node, ast.Delete):
-                for target in node.targets:
-                    rebound.update(name for name in _target_names(target) if name in declared)
+        rebound.update(_mutation_names_from_nodes(body_nodes) & declared)
     return frozenset(rebound)
 
 

@@ -2043,6 +2043,174 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_comprehension_over_marker_container",
+        """
+        import pytest
+
+        markers = (pytest.mark.skip(reason="later"),)
+        pytestmark = [marker for marker in markers]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_unpack_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            [pm, _x] = [pytestmark, None]
+            pm.append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_attribute_augassign",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = []
+
+
+        _Applier.markers += [pytest.mark.skip(reason="later")]
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_body_subscript_assignment",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = [None]
+            markers[0] = pytest.mark.skip(reason="later")
+
+
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_container_subscript_assignment",
+        """
+        import pytest
+
+        markers = [None]
+        markers[0] = pytest.mark.skip(reason="later")
+        pytestmark = markers
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_body_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = []
+            add = markers.append
+            add(pytest.mark.skip(reason="later"))
+
+
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_transitive_helper_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _inner() -> None:
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        def _outer() -> None:
+            _inner()
+
+
+        _outer()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_instance_method_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            def apply(self) -> None:
+                pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _Applier().apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _add(container) -> None:
+            container.append(pytest.mark.skip(reason="later"))
+
+
+        _add(pytestmark)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2481,6 +2649,41 @@ def test_supported_stack_e2e_gate_accepts_redefinition_after_skipped_definition(
         def test_fake_stack_end_to_end() -> None:
             stack = "fake-stack"
             assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_lambda_local_walrus(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        _LAMBDA = lambda: (test_fake_stack_end_to_end := None)
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_nested_function_local_assignment(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+
+        def _outer() -> None:
+            def _inner() -> None:
+                test_fake_stack_end_to_end = None
+
+            _inner()
         """,
     )
 
