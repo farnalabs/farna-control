@@ -230,6 +230,37 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
+  "failed_at": "2026-12-26T15:19:07Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160673234002,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160673284064,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160673234002,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160673284064,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51963512893
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -347,7 +378,7 @@
     "batch_size": 19,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51959529745
   ],
@@ -410,7 +441,8 @@
   ],
   "repair_commit": "45fdd539e29b27b65d181e924f99a37c58af8637",
   "run_id": 51963512893,
-  "updated_at": "2026-12-26T14:48:52Z",
+  "updated_at": "2026-12-26T15:19:07Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4783,
   "version": 1
 }
