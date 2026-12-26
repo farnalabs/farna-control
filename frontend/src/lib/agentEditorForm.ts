@@ -252,6 +252,76 @@ export function selectEditVersion(
   }
 }
 
+export interface AgentEditorAgentLike {
+  name: string
+  description?: string | null
+  slug?: string | null
+  kind?: string | null
+  prompt_template: string
+  model_backend_id?: string | null
+  input_schema_id?: string | null
+  output_schema_id?: string | null
+  template_id?: string | null
+  required_environment_capabilities?: string[] | null
+  agent_commands?: string[] | null
+  is_executable: boolean
+}
+
+export function agentFormFields(agent: AgentEditorAgentLike): Partial<AgentEditorFormState> {
+  return {
+    name: agent.name,
+    description: agent.description ?? '',
+    slug: agent.slug ?? '',
+    kind: agent.kind ?? 'inline_llm',
+    prompt_template: agent.prompt_template,
+    model_backend_id: agent.model_backend_id ?? undefined,
+    input_schema_id: agent.input_schema_id ?? undefined,
+    output_schema_id: agent.output_schema_id ?? undefined,
+    template_id: agent.template_id ?? '',
+    required_environment_capabilities: (agent.required_environment_capabilities ?? []).join(', '),
+    agent_commands: (agent.agent_commands ?? []).join('\n'),
+    is_executable: agent.is_executable,
+  }
+}
+
+export interface AgentSourceExampleLike {
+  id: string
+  name: string
+  description?: string | null
+  slug?: string | null
+  content_json?: unknown
+}
+
+export function exampleFormFields(example: AgentSourceExampleLike): Partial<AgentEditorFormState> {
+  const content = (example.content_json ?? {}) as Record<string, unknown>
+  const fields: Partial<AgentEditorFormState> = {
+    name: example.name,
+    description: example.description ?? '',
+    slug: slugify(example.slug || example.name),
+    kind: 'inline_llm',
+    harness: 'opencodev1',
+    model_class: '',
+    prompt_template: '',
+    model_backend_id: undefined,
+    input_schema_id: undefined,
+    output_schema_id: undefined,
+    template_id: '',
+    required_environment_capabilities: '',
+    agent_commands: '',
+    is_executable: true,
+  }
+  if (content.kind === 'harness') fields.kind = 'harness'
+  if (typeof content.prompt_template === 'string') fields.prompt_template = content.prompt_template
+  if (typeof content.harness === 'string') fields.harness = content.harness
+  if (typeof content.model_class === 'string') fields.model_class = content.model_class
+  if (Array.isArray(content.required_environment_capabilities)) {
+    fields.required_environment_capabilities = content.required_environment_capabilities
+      .filter((item): item is string => typeof item === 'string')
+      .join(', ')
+  }
+  return fields
+}
+
 export interface AgentEditorVersionFormFields {
   kind: string
   harness: string

@@ -502,12 +502,13 @@ import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import {
+  agentFormFields,
   buildAgentEditorFieldErrors,
+  exampleFormFields,
   initialAgentForm,
   normalizeTemplateId,
   normalizedSlug,
   selectEditVersion,
-  slugify,
   splitCapabilities,
   splitCommands,
   versionFormFields,
@@ -713,19 +714,8 @@ function clearSourceSelection(): void {
 }
 
 function applyAgent(agent: AgentResponse): void {
-  form.name = agent.name
+  Object.assign(form, agentFormFields(agent))
   editAgentName.value = agent.name
-  form.description = agent.description ?? ''
-  form.slug = agent.slug ?? ''
-  form.kind = agent.kind ?? 'inline_llm'
-  form.prompt_template = agent.prompt_template
-  form.model_backend_id = agent.model_backend_id ?? undefined
-  form.input_schema_id = agent.input_schema_id ?? undefined
-  form.output_schema_id = agent.output_schema_id ?? undefined
-  form.template_id = agent.template_id ?? ''
-  form.required_environment_capabilities = (agent.required_environment_capabilities ?? []).join(', ')
-  form.agent_commands = (agent.agent_commands ?? []).join('\n')
-  form.is_executable = agent.is_executable
   originalSchemas.input_schema_id = agent.input_schema_id
   originalSchemas.output_schema_id = agent.output_schema_id
   catalogueSource.value = agent.catalogue_source ?? null
@@ -766,30 +756,7 @@ function applySourceExample(): void {
     clearSourceSelection()
     return
   }
-  const content = (example.content_json ?? {}) as Record<string, unknown>
-  form.name = example.name
-  form.description = example.description ?? ''
-  form.slug = slugify(example.slug || example.name)
-  form.kind = 'inline_llm'
-  form.harness = 'opencodev1'
-  form.model_class = ''
-  form.prompt_template = ''
-  form.model_backend_id = undefined
-  form.input_schema_id = undefined
-  form.output_schema_id = undefined
-  form.template_id = ''
-  form.required_environment_capabilities = ''
-  form.agent_commands = ''
-  form.is_executable = true
-  if (content.kind === 'harness') form.kind = 'harness'
-  if (typeof content.prompt_template === 'string') form.prompt_template = content.prompt_template
-  if (typeof content.harness === 'string') form.harness = content.harness
-  if (typeof content.model_class === 'string') form.model_class = content.model_class
-  if (Array.isArray(content.required_environment_capabilities)) {
-    form.required_environment_capabilities = content.required_environment_capabilities
-      .filter((item): item is string => typeof item === 'string')
-      .join(', ')
-  }
+  Object.assign(form, exampleFormFields(example))
   originalSchemas.input_schema_id = null
   originalSchemas.output_schema_id = null
   parentVersionId.value = ''

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  agentFormFields,
   buildAgentEditorFieldErrors,
+  exampleFormFields,
   initialAgentForm,
   selectEditVersion,
   slugFieldError,
@@ -105,6 +107,70 @@ describe('agentEditorForm', () => {
     expect(fallback.appliedVersion).toBeNull()
     expect(fallback.parentVersionId).toBe('missing')
     expect(fallback.basedOnParentNo).toBeNull()
+  })
+
+  it('maps a loaded agent and a seeded example into form fields', () => {
+    const defaults = agentFormFields({
+      name: 'Agent',
+      prompt_template: 'Prompt',
+      is_executable: true,
+    })
+    expect(defaults).toEqual({
+      name: 'Agent',
+      description: '',
+      slug: '',
+      kind: 'inline_llm',
+      prompt_template: 'Prompt',
+      model_backend_id: undefined,
+      input_schema_id: undefined,
+      output_schema_id: undefined,
+      template_id: '',
+      required_environment_capabilities: '',
+      agent_commands: '',
+      is_executable: true,
+    })
+    const populated = agentFormFields({
+      name: 'Harness',
+      description: 'Does work',
+      slug: 'harness',
+      kind: 'harness',
+      prompt_template: 'Prompt',
+      model_backend_id: 'mb-1',
+      input_schema_id: 'in-1',
+      output_schema_id: 'out-1',
+      template_id: 'tpl-1',
+      required_environment_capabilities: ['docker', 'git'],
+      agent_commands: ['npm test', 'ls'],
+      is_executable: false,
+    })
+    expect(populated.required_environment_capabilities).toBe('docker, git')
+    expect(populated.agent_commands).toBe('npm test\nls')
+    expect(populated.kind).toBe('harness')
+
+    const exampleDefaults = exampleFormFields({ id: 'ex-1', name: 'Example' })
+    expect(exampleDefaults.kind).toBe('inline_llm')
+    expect(exampleDefaults.slug).toBe('example')
+    expect(exampleDefaults.model_backend_id).toBeUndefined()
+
+    const harnessExample = exampleFormFields({
+      id: 'ex-2',
+      name: 'Harness Example',
+      slug: 'custom-slug',
+      description: 'Seeded',
+      content_json: {
+        kind: 'harness',
+        prompt_template: 'Seeded prompt',
+        harness: 'opencodev1',
+        model_class: 'builder',
+        required_environment_capabilities: ['docker', 42],
+      },
+    })
+    expect(harnessExample.kind).toBe('harness')
+    expect(harnessExample.slug).toBe('custom-slug')
+    expect(harnessExample.prompt_template).toBe('Seeded prompt')
+    expect(harnessExample.harness).toBe('opencodev1')
+    expect(harnessExample.model_class).toBe('builder')
+    expect(harnessExample.required_environment_capabilities).toBe('docker')
   })
 
   it('maps version fields into the form shape', () => {
