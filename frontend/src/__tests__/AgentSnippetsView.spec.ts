@@ -466,6 +466,7 @@ describe('AgentSnippetsView', () => {
     await flushPromises()
     expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
     expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_created'))
+    expect(wrapper.find('[data-testid="snippet-viewer"]').exists()).toBe(false)
   })
 
   it('edits a snippet, adding a version only when the body changed, and assigns tags', async () => {
