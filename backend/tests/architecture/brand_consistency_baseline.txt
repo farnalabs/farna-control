@@ -116,6 +116,9 @@ backend/src/farna/connectors/ci_runner/github_actions.py	1
 backend/src/farna/connectors/rest/__init__.py	1
 backend/src/farna/connectors/rest/rest_metrics.py	6
 backend/src/farna/connectors/shell/__init__.py	4
+# FAR-3421: the reserved internal payload key `_modulo.work_item` is an
+# internal identifier preserved by the credential scrubber, not brand copy.
+backend/src/farna/credential_redaction.py	1
 backend/src/farna/core/__init__.py	2
 backend/src/farna/core/analytics/builder.py	2
 backend/src/farna/core/analytics/maintenance.py	1

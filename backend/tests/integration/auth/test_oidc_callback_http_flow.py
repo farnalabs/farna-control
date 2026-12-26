@@ -868,3 +868,6 @@ def test_agent_version_service_exports_shared_model_class_helper() -> None:
 
     assert app is not None
     assert _model_for_class is registry_model_for_class
+    assert _model_for_class.__module__ == "farna.core.model_class_registry"
+    registry = {"classes": {"builder": {"model": "gpt-test"}}}
+    assert _model_for_class(registry, "builder", "node-1") == "gpt-test"

@@ -17,9 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.api.mcp_tools import farna_agent_versions, farna_snippets
 from farna.api.mcp_tools.agents import create_agent, list_agents
-from farna.core import agent_version_service
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.models.audit_event import AuditEvent
+from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
@@ -41,10 +41,10 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr("farna.core.agent_validation._read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 @pytest.fixture

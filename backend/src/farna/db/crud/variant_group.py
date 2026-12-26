@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.agent import get_agent
 from farna.db.crud.check_run import non_guardrail_check_results_clause
-from farna.db.crud.run import count_active_runs_for_pipeline, create_run
+from farna.db.crud.run import _scrub_run_input_payload, count_active_runs_for_pipeline, create_run
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.pipeline import Pipeline
@@ -929,7 +929,12 @@ async def upsert_batch_state(
 
     If a row already exists (same batch_id + org), update the mutable fields.
     Otherwise create a new row. Returns the state row after flush.
+
+    *input_payload* is credential-scrubbed before it is persisted (and before
+    the re-fire path can read it back and feed it to a new batch) — the batch
+    state row is a durable record written before any run exists (OBS-02).
     """
+    scrubbed_input = _scrub_run_input_payload(input_payload) if input_payload is not None else None
     existing = await get_batch_state(session, batch_id=batch_id, org_id=org_id)
     if existing is not None:
         if name is not None:
@@ -938,8 +943,8 @@ async def upsert_batch_state(
             existing.pipeline_id = pipeline_id
         if variant_group_id is not None:
             existing.variant_group_id = variant_group_id
-        if input_payload is not None:
-            existing.input_payload = input_payload
+        if scrubbed_input is not None:
+            existing.input_payload = scrubbed_input
         await session.flush()
         return existing
 
@@ -949,7 +954,7 @@ async def upsert_batch_state(
         name=name,
         pipeline_id=pipeline_id,
         variant_group_id=variant_group_id,
-        input_payload=input_payload or {},
+        input_payload=scrubbed_input or {},
     )
     session.add(state)
     await session.flush()

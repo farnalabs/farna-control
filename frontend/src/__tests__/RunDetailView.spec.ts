@@ -2174,6 +2174,28 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
+  it('anchors the per-node execution trace and scrolls to it on the logs deep link', async () => {
+    const originalScroll = Element.prototype.scrollIntoView
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    let wrapper: Awaited<ReturnType<typeof mountWithDetail>> | null = null
+    Object.assign(testRoute, { hash: '#run-detail-logs' })
+    try {
+      wrapper = await mountWithDetail(baseDetail())
+      await flushPromises()
+      await nextTick()
+      await flushPromises()
+      await nextTick()
+
+      expect(wrapper.find('#run-detail-logs').exists()).toBe(true)
+      expect(scrollSpy).toHaveBeenCalled()
+    } finally {
+      wrapper?.unmount()
+      Object.assign(testRoute, { hash: '' })
+      Element.prototype.scrollIntoView = originalScroll
+    }
+  })
+
   it('shows a warnings strip entry for unreported cost components and scrolls to the cost section on click', async () => {
     const originalScroll = Element.prototype.scrollIntoView
     const scrollSpy = vi.fn()

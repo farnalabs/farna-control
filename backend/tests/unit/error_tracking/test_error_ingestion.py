@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.middleware.rate_limiter import RateLimitMiddleware
 from farna.api.models.error import ErrorIngestRequest
-from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore
+from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore, _create_signal_event
+from farna.credential_redaction import REDACTED_VALUE
+from farna.db.crud.error_tracking import create_error_event
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -205,17 +207,154 @@ class TestIngest:
             await svc.ingest(
                 session,
                 _ORG_ID,
-                {"level": "error", "message": "call failed with sk-abcdefghijkl1234", "source": "backend"},
+                {"level": "error", "message": "call failed with sk-abcdefghijkl1234567890", "source": "backend"},
             )
             await svc.ingest(
                 session,
                 _ORG_ID,
-                {"level": "error", "message": "call failed with sk-zzzzzzzzzzzzzzz9", "source": "backend"},
+                {"level": "error", "message": "call failed with sk-zzzzzzzzzzzzzzzzzzzz", "source": "backend"},
             )
 
         assert created[0]["fingerprint"] == created[1]["fingerprint"]
         assert created[0]["message"] == "call failed with <redacted>"
         assert created[1]["message"] == "call failed with <redacted>"
+
+    async def test_ingest_scrubs_structured_context_credentials(self) -> None:
+        """OBS-02: key-named and camelCase credentials in context_json/breadcrumbs
+        are scrubbed before the ErrorEvent durable write."""
+        svc = ErrorIngestionService()
+        session = _make_session()
+        created: list[dict] = []
+
+        async def fake_create_event(session: Any, org_id: Any, **kwargs: Any) -> MagicMock:
+            created.append(kwargs)
+            return MagicMock(id=uuid.uuid4())
+
+        seeded = "ghp_" + ("a" * 40)
+        with (
+            patch("farna.core.error_tracking.create_error_event", side_effect=fake_create_event),
+            patch("farna.core.error_tracking.get_error_group_by_fingerprint", AsyncMock(return_value=None)),
+            patch("farna.core.error_tracking.upsert_error_group") as upsert_mock,
+        ):
+            upsert_mock.return_value = MagicMock(id=uuid.uuid4())
+            await svc.ingest(
+                session,
+                _ORG_ID,
+                {
+                    "level": "error",
+                    "message": f"failed with {seeded}",
+                    "source": "frontend",
+                    "context_json": {
+                        "api_key": "opaque-api-secret",
+                        "nested": {"accessToken": "opaque-access-token"},
+                        "breadcrumbs": [{"message": f"bearer {seeded}"}],
+                    },
+                },
+            )
+
+        assert seeded not in str(created[0]["message"])
+        assert seeded not in str(created[0]["context_json"])
+        assert "opaque-api-secret" not in str(created[0]["context_json"])
+        assert "opaque-access-token" not in str(created[0]["context_json"])
+        assert created[0]["context_json"]["api_key"] == REDACTED_VALUE
+
+    async def test_ingest_scrubs_stacktrace_credentials(self) -> None:
+        svc = ErrorIngestionService()
+        session = _make_session()
+        created: list[dict] = []
+
+        async def fake_create_event(session: Any, org_id: Any, **kwargs: Any) -> MagicMock:
+            created.append(kwargs)
+            return MagicMock(id=uuid.uuid4())
+
+        seeded = "ghp_" + ("b" * 40)
+        with (
+            patch("farna.core.error_tracking.create_error_event", side_effect=fake_create_event),
+            patch("farna.core.error_tracking.get_error_group_by_fingerprint", AsyncMock(return_value=None)),
+            patch("farna.core.error_tracking.upsert_error_group") as upsert_mock,
+        ):
+            upsert_mock.return_value = MagicMock(id=uuid.uuid4())
+            await svc.ingest(
+                session,
+                _ORG_ID,
+                {
+                    "level": "error",
+                    "message": "clean message",
+                    "source": "backend",
+                    "stacktrace": f"Traceback (most recent call last):\n  token {seeded}",
+                },
+            )
+
+        assert seeded not in str(created[0]["stacktrace"])
+        assert "<redacted>" in created[0]["stacktrace"]
+
+    async def test_ingest_sanitizes_missing_stacktrace_to_none(self) -> None:
+        svc = ErrorIngestionService()
+        session = _make_session()
+        created: list[dict] = []
+
+        async def fake_create_event(session: Any, org_id: Any, **kwargs: Any) -> MagicMock:
+            created.append(kwargs)
+            return MagicMock(id=uuid.uuid4())
+
+        with (
+            patch("farna.core.error_tracking.create_error_event", side_effect=fake_create_event),
+            patch("farna.core.error_tracking.get_error_group_by_fingerprint", AsyncMock(return_value=None)),
+            patch("farna.core.error_tracking.upsert_error_group") as upsert_mock,
+        ):
+            upsert_mock.return_value = MagicMock(id=uuid.uuid4())
+            await svc.ingest(
+                session,
+                _ORG_ID,
+                {"level": "error", "message": "clean message", "source": "backend"},
+            )
+
+        assert created[0]["stacktrace"] is None
+
+
+class TestErrorWriterScrubbing:
+    async def test_create_signal_event_scrubs_message_and_context(self) -> None:
+        session = MagicMock()
+        session.flush = AsyncMock()
+        seeded = "ghp_" + ("c" * 40)
+
+        event = await _create_signal_event(
+            session,
+            org_id=uuid.uuid4(),
+            fingerprint="fp",
+            level="error",
+            message=f"signal failed with {seeded}",
+            signal="test.signal",
+            context_json={"api_key": "opaque-api-secret", "detail": f"token {seeded}"},
+            environment="prod",
+        )
+
+        assert seeded not in event.message
+        assert seeded not in str(event.context_json)
+        assert event.context_json["api_key"] == REDACTED_VALUE
+        assert session.add.call_args.args[0] is event
+
+    async def test_create_error_event_scrubs_message_stacktrace_and_context(self) -> None:
+        session = MagicMock()
+        session.flush = AsyncMock()
+        seeded = "ghp_" + ("d" * 40)
+
+        event = await create_error_event(
+            session,
+            org_id=uuid.uuid4(),
+            fingerprint="fp",
+            level="error",
+            message=f"failed with {seeded}",
+            source="backend",
+            stacktrace=f"Traceback\ntoken {seeded}",
+            context_json={"password": "opaque-password", "detail": f"token {seeded}"},
+        )
+
+        assert seeded not in event.message
+        assert seeded not in (event.stacktrace or "")
+        assert seeded not in str(event.context_json)
+        assert event.context_json["password"] == REDACTED_VALUE
+        assert session.add.call_args.args[0] is event
 
     @pytest.mark.parametrize(
         ("event_data", "missing"),

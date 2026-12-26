@@ -1035,7 +1035,7 @@ class TestInstallationBindingRefusals:
 
         error = CatalogueBundleStackMismatchError(
             bundle_identifier="runtime-repository",
-            required_stack_tuple="python-uv-pytest",
+            compatible_stack_tuples=("python-uv-pytest",),
             run_stack_tuple="typescript-pnpm-vitest",
         )
 

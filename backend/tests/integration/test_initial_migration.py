@@ -242,6 +242,13 @@ _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_checks"}),
 }
 
+# 0403 OBS-03 adds observation_captures.capture_degraded NULLABLE (expand-only
+# forbids SET NOT NULL) while the ORM declares the final NOT NULL contract; a
+# later contraction adds NOT NULL once every writer supplies the value.
+_EXPAND_ONLY_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
+    "observation_captures": frozenset({"capture_degraded"}),
+}
+
 # 0386 R1 legacy constraints and FKs retained on shared tables until R2.
 _R1_LEGACY_FKS: dict[str, frozenset[str]] = {
     "policy_gate_decisions": frozenset({"fk_policy_gate_decisions_eval_org"}),
@@ -335,7 +342,9 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
     if kind == "modify_nullable":
         # 0386 R1 adds the new Check columns nullable on existing tables; the
         # ORM declares their final NOT NULL contract (R2 contraction later).
-        return inner[3] in _R1_NULLABLE_COLUMNS.get(inner[2], frozenset())
+        # 0403 OBS-03 does the same for observation_captures.capture_degraded.
+        nullable_columns = _R1_NULLABLE_COLUMNS.get(inner[2], frozenset()) | _EXPAND_ONLY_NULLABLE_COLUMNS.get(inner[2], frozenset())
+        return inner[3] in nullable_columns
     if kind == "remove_fk":
         # The audit-chain FKs on the trigger-maintained columns — per-table.
         if inner[1].table.name in _AUDIT_CHAIN_FK_COLUMNS and bool({col.name for col in inner[1].columns} <= _AUDIT_CHAIN_FK_COLUMNS[inner[1].table.name]):
