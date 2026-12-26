@@ -11,26 +11,29 @@
       :description="$t('views.AgentVersionsView.empty_description')"
     />
     <div v-else class="mt-6 space-y-3" data-testid="agent-versions-list">
-      <article v-for="version in versions" :key="version.id" class="rounded-lg border border-border bg-card p-4" :data-testid="`agent-version-${version.id}`">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 class="font-semibold">{{ $t('views.AgentVersionsView.version_number', { version: version.version_no }) }}</h2>
-            <p class="text-sm text-muted-foreground">{{ label('status', version.status) }} · {{ label('source', version.source) }}</p>
-          </div>
-          <Button
-            v-if="version.status === 'draft' && canPublish"
-            data-testid="agent-version-publish"
-            :loading="publishing === version.id"
-            :aria-label="$t('views.AgentVersionsView.publish_version', { version: version.version_no })"
-            @click="publish(version)"
-          >
-            {{ $t('views.AgentVersionsView.publish') }}
-          </Button>
-          <span v-else-if="version.status === 'draft' && permissionsReady" class="self-center text-sm text-muted-foreground" data-testid="agent-version-read-only">
-            {{ $t('views.AgentVersionsView.publish_read_only') }}
-          </span>
-        </div>
-        <dl class="mt-3 grid gap-2 text-xs sm:grid-cols-3">
+      <BaseCard v-for="version in versions" :key="version.id" as="article" :data-testid="`agent-version-${version.id}`">
+        <CardHeader
+          heading-level="h2"
+          header-class="mb-3"
+          :title="$t('views.AgentVersionsView.version_number', { version: version.version_no })"
+          :description="`${label('status', version.status)} · ${label('source', version.source)}`"
+        >
+          <template #actions>
+            <Button
+              v-if="version.status === 'draft' && canPublish"
+              data-testid="agent-version-publish"
+              :loading="publishing === version.id"
+              :aria-label="$t('views.AgentVersionsView.publish_version', { version: version.version_no })"
+              @click="publish(version)"
+            >
+              {{ $t('views.AgentVersionsView.publish') }}
+            </Button>
+            <span v-else-if="version.status === 'draft' && permissionsReady" class="self-center text-sm text-muted-foreground" data-testid="agent-version-read-only">
+              {{ $t('views.AgentVersionsView.publish_read_only') }}
+            </span>
+          </template>
+        </CardHeader>
+        <dl class="grid gap-2 text-xs sm:grid-cols-3">
           <div>
             <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.harness') }}</dt>
             <dd>{{ version.harness || $t('common.not_available') }}</dd>
@@ -47,7 +50,7 @@
           </div>
         </dl>
         <pre v-if="version.prompt_template" class="mt-3 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(version.prompt_template) }}</pre>
-      </article>
+      </BaseCard>
     </div>
     <div v-if="hasMore && !loading" class="mt-4 flex justify-center">
       <Button
@@ -85,7 +88,9 @@ import EmptyState from '../../components/shared/EmptyState.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import Notice from '../../components/shared/Notice.vue'
 import PageHeader from '../../components/shared/PageHeader.vue'
+import BaseCard from '../../components/ui/BaseCard.vue'
 import Button from '../../components/ui/Button.vue'
+import CardHeader from '../../components/ui/CardHeader.vue'
 
 type Version = components['schemas']['AgentVersionResponse']
 const route = useRoute()

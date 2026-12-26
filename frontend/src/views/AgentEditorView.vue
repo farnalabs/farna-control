@@ -37,11 +37,7 @@
       </div>
 
       <form v-else class="space-y-5" novalidate @submit.prevent="submit">
-        <div
-          v-if="catalogueSource"
-          class="rounded-lg border border-border bg-muted/30 px-4 py-3"
-          data-testid="agent-editor-catalogue-source"
-        >
+        <BaseCard v-if="catalogueSource" variant="muted" padding="md" data-testid="agent-editor-catalogue-source">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 class="text-sm font-semibold">
               {{ $t('views.AgentEditorView.catalogue_provenance_label') }}
@@ -62,7 +58,7 @@
           <p class="mt-1 text-xs text-muted-foreground">
             {{ $t('views.AgentEditorView.catalogue_provenance_note') }}
           </p>
-        </div>
+        </BaseCard>
 
         <fieldset class="space-y-4">
           <legend class="text-base font-semibold">{{ $t('views.AgentEditorView.basics') }}</legend>
@@ -520,6 +516,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
