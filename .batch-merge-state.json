@@ -22,6 +22,23 @@
       "pr_number": 4624
     }
   ],
+  "conflict_retries": {
+    "1798251153-b5f9c9c2::4725": {
+      "agent_returncode": -9,
+      "attempts": 1,
+      "batch_id": "1798251153-b5f9c9c2",
+      "diagnostics": {
+        "agent_stderr": "",
+        "agent_stdout": ""
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-26T03:59:53Z",
+      "last_reason": "conflict_agent_exit",
+      "pr_number": 4725,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "eca8413e-ad3c-4576-a96d-30789c76ed69",
   "created_at": "2026-12-26T02:12:33Z",
   "dispatched_at": null,
@@ -273,6 +290,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T03:47:24Z",
+  "updated_at": "2026-12-26T03:59:53Z",
   "version": 1
 }
