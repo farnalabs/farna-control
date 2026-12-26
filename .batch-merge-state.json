@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "e6ced12fd423c2ddc8a2797f152151c5f7d85d2c",
+  "batch_head_sha": "d98a82d00a27ffb5fb97c63057165b162a79d5c4",
   "batch_id": "1798265255-62f83bdf",
   "branch": "batch/1798265255-62f83bdf",
   "checkpointed_at": "2026-12-26T06:08:00Z",
@@ -258,13 +258,7 @@
       ],
       "number": 4770,
       "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
-    }
-  ],
-  "options": {
-    "batch_size": 19,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "f8adf7305d0db14185f3b9ea8c32f78b37d47791",
@@ -273,7 +267,13 @@
       ],
       "number": 4776,
       "title": "chore(deps): update javascript dependencies"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 19,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/ci-tooling",
       "head_sha": "c97e9e80a9f47b4adc72a33bef077dd691a99d19",
@@ -288,6 +288,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T09:29:01Z",
+  "updated_at": "2026-12-26T09:29:26Z",
   "version": 1
 }
