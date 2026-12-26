@@ -30,8 +30,9 @@ import json
 import logging
 import secrets
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from jwt import ExpiredSignatureError
 from jwt import InvalidTokenError as JWTError
@@ -53,6 +54,7 @@ from farna.core.hitl_manager.evidence import (
     resolve_actor_display_name,
 )
 from farna.core.hitl_manager.sweep_alarm import maybe_alarm_approve_sweep
+from farna.credential_redaction import scrub_credentials
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import unpark_parked_run
 from farna.db.crud.team_scope import account_team_scope_clause
@@ -207,6 +209,10 @@ _APPROVAL_EQUIVALENT_DECISIONS = frozenset({_DECISION_APPROVED, _DECISION_DELIVE
 # Bounded decision payload at write (B1): refuse payloads over this size with a
 # clear 422 instead of silently truncating a human's manual output.
 _DECISION_PAYLOAD_MAX_BYTES = 256 * 1024
+# OBS-02: sentinel for credentials scrubbed out of durable HITL JSONB columns
+# (gate briefing + persisted decision payload). Matches the HITL context
+# redaction sentinel so an already-scrubbed briefing is idempotent.
+_HITL_DURABLE_REDACTED = "<redacted>"
 
 
 class HITLManager:
@@ -287,6 +293,14 @@ class HITLManager:
         if existing is not None:
             return existing
         revision = await self._resolve_gate_revision(session, run_id=run_id, org_id=org_id, explicit=revision)
+        # OBS-02: both JSONB briefing columns are durable sinks. The executor
+        # build path scrubs its fields, but ``create_gate`` accepts raw dicts
+        # from other callers, so scrub again at the write boundary (idempotent:
+        # already-masked values are left untouched). The same scrubbed values
+        # feed the email-alert dispatch below so a raw briefing/label cannot
+        # leak through the outbound notification either.
+        scrubbed_context = self._scrub_durable_json(context_json)
+        scrubbed_config = self._scrub_durable_json(gate_config_json)
         gate = HitlClaim(
             organisation_id=org_id,
             run_id=run_id,
@@ -295,8 +309,8 @@ class HITLManager:
             required_team_id=required_team_id,
             expires_at=datetime.now(UTC) + timedelta(minutes=_DEFAULT_EXPIRY_MINUTES),
             terminalize_at=terminalize_at,
-            context_json=context_json,
-            gate_config_json=gate_config_json,
+            context_json=scrubbed_context,
+            gate_config_json=scrubbed_config,
             revision=revision,
         )
         session.add(gate)
@@ -323,8 +337,8 @@ class HITLManager:
                 org_id=org_id,
                 pipeline_id=pipeline_id,
                 run_id=run_id,
-                gate_label=(gate_config_json or {}).get("label") or review_id,
-                briefing=context_json,
+                gate_label=(scrubbed_config or {}).get("label") or review_id,
+                briefing=scrubbed_context,
             )
         except Exception as exc:
             # schedule_hitl_email_dispatch is no-throw by contract; this guard
@@ -1338,6 +1352,15 @@ class HITLManager:
         # silently truncated or auto-approved as an empty dict on recovery.
         self._validate_decision_payload(decision_payload, review_id=review_id)
 
+        # OBS-02: the decision payload is a durable JSONB sink on hitl_claims.
+        # Scrub caller-supplied credential-named values and secret-shaped text
+        # (modified_output / output / answer / notes / reason) AFTER validation
+        # (the validator rejects cycles and non-dicts) and re-validate the
+        # persisted shape/size. The caller's dict is untouched — it still feeds
+        # the direct executor.resume injection in the same request.
+        decision_payload = self._scrub_durable_json(decision_payload)
+        self._validate_decision_payload(decision_payload, review_id=review_id)
+
         self._validate_claim_jwt(claim_token, run_id=run_id, review_id=review_id)
 
         stmt = self._build_decision_stmt(
@@ -1387,6 +1410,19 @@ class HITLManager:
             record_hitl_review_time(pipeline_name=metric_name, seconds=max((now - fired_utc).total_seconds(), 0.0))
         await self.sync_active_gauge(session, org_id=org_id, pipeline_id=gate.pipeline_id, pipeline_name=metric_name)
         return gate
+
+    @staticmethod
+    def _scrub_durable_json(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Return a copy of *value* with credentials replaced (OBS-02).
+
+        Fresh (unscrubbed) payloads are deep-copied by ``scrub_credentials``;
+        a clean payload is returned unchanged, so the caller's dict is never
+        mutated in either case. A pre-masked value stays as-is (idempotent).
+        """
+        if value is None:
+            return None
+        scrubbed, _changed = scrub_credentials(value, sentinel=_HITL_DURABLE_REDACTED, scrub_keys=True)
+        return cast(dict[str, Any], scrubbed)
 
     @staticmethod
     def _stamp_decision_payload(

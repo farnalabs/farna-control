@@ -1229,7 +1229,8 @@ class TriggerEntity(BaseModel):
 
 # The API mask's sensitive-KEY pattern set (api.middleware.sensitive_mask),
 # mirrored LOCALLY and pinned byte-identical to the canonical set in
-# ``farna.core.secret_patterns`` by tests/unit/cli/test_apply_models.py — the
+# ``farna.credential_redaction`` (re-exported by ``farna.core.secret_patterns``)
+# by tests/unit/cli/test_apply_models.py — the
 # drift alarm. The classifier below delegates to that canonical helper, so the
 # exact credential-field tier and the substring tier cannot drift;
 # this frozen set stays local only to keep the alarm's byte-identical pin.
@@ -1253,9 +1254,11 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
 def is_sensitive_key(key: str) -> bool:
     """Local twin of api.middleware.sensitive_mask.is_sensitive_key.
 
-    Delegates to the canonical classifier in :mod:`farna.core.secret_patterns`,
-    a leaf module with no ``farna.*`` imports, so importing it here does NOT
-    pull in the FastAPI/DB-heavy mask middleware the apply CLI must avoid. Both
+    Delegates to the canonical classifier defined in
+    :mod:`farna.credential_redaction` and re-exported by
+    :mod:`farna.core.secret_patterns` (a re-export shim over that dependency-free
+    leaf, so importing it here does NOT pull in the FastAPI/DB-heavy mask
+    middleware the apply CLI must avoid). Both
     tiers — the exact credential-field names the connector registry declares
     (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`, FAR-3207) and the substring
     pattern set — are applied by that one helper, so the twin cannot drift from
@@ -2033,15 +2036,16 @@ def _mask_graph_context_files_for_hash(context_files: dict[str, Any]) -> dict[st
 def _mask_graph_deep_config_for_hash(values: dict[str, Any], key: str | None = None) -> Any:
     """Deep-dict masking for the CLI drift-hash view via the shared core masker.
 
-    Delegates to :func:`farna.core.secret_patterns.mask_config_value` — the one
+    Delegates to :func:`farna.credential_redaction.mask_config_value`
+    (re-exported by :mod:`farna.core.secret_patterns`) — the one
     implementation the server's :func:`mask_config_json` and
     ``mask_binding_snapshot_payload`` also use — instead of keeping a local
     copy: a string leaf whose key is sensitive (:func:`is_sensitive_key`) gets
     the whole-value mask with falsy values left unmasked, and every other
     string leaf is value-redacted with :func:`mask_secret_values_in_text`. The
-    helper lives in the ``farna.core`` leaf module (no FastAPI/DB imports), so
-    the CLI can call it directly without pulling in the API middleware. The
-    pairing is pinned by tests/unit/cli/test_apply_models.py.
+    helper lives in the dependency-free ``farna.credential_redaction`` leaf (no
+    FastAPI/DB imports), so the CLI can call it directly without pulling in the
+    API middleware. The pairing is pinned by tests/unit/cli/test_apply_models.py.
     """
     from farna.core.secret_patterns import mask_config_value
 

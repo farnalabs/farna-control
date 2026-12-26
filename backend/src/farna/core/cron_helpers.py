@@ -93,6 +93,7 @@ from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.trigger_streak import (
     enforce_no_delivery_streaks,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import apply_background_grant
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
@@ -6353,7 +6354,7 @@ async def _fail_nodeless_run(
     completed_at = datetime.now(UTC)
     run.status = "failed"
     run.error_code = _NODELESS_ZOMBIE_ERROR_CODE
-    run.error_detail = _build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count)
+    run.error_detail = scrub_text_credentials(_build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count))
     run.completed_at = completed_at
 
     if node_started:
@@ -6453,7 +6454,7 @@ async def _terminalize_node_deadline_run(
     run.status = "failed"
     run.error_code = _NODE_DEADLINE_EXCEEDED_ERROR_CODE
     run.node_deadline_watchdog_fired_count = int(run.node_deadline_watchdog_fired_count or 0) + 1
-    run.error_detail = _build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text)
+    run.error_detail = scrub_text_credentials(_build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text))
     run.completed_at = now
     await session.flush()
 

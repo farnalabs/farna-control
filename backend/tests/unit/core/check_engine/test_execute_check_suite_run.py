@@ -30,6 +30,7 @@ from farna.core.check_engine.execute_suite_run import (
     CHECK_WATCH_EVENT_FAMILIES,
     CheckSuiteRunEmptyDatasetError,
     CheckSuiteRunExecutionError,
+    _case_result_row,
     _case_results,
     _case_results_async,
     _discovery_result_json,
@@ -43,8 +44,9 @@ from farna.core.check_engine.execute_suite_run import (
     suite_run_daily_spend_used,
     suite_run_daily_spend_used_for_trigger,
 )
-from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError, JudgeOutcome
 from farna.core.system_maps_discovery import DiscoverySource, discover_draft
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.models import Base
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.check import Check
@@ -1098,3 +1100,63 @@ async def test_async_case_results_runs_discovery_adapter() -> None:
     assert errored == 0
     assert results[0].outcome == "pass"
     assert results[0].judge_result_json["passed"] is True
+
+
+def test_case_result_row_scrubs_detail_and_judge_result_json() -> None:
+    """OBS-02: check result detail and judge_result_json are scrubbed before
+    persistence, and truncation happens AFTER masking so a straddling token
+    cannot survive as a prefix."""
+    from types import SimpleNamespace
+
+    seeded = "ghp_" + ("a" * 40)
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    definition = SimpleNamespace(id=uuid.uuid4())
+    verdict = SimpleNamespace(
+        to_json=lambda: {"detail": f"judge saw {seeded}", "api_key": "opaque-judge-secret"},
+        confidence_kind=SimpleNamespace(value="unavailable"),
+        error_code=None,
+    )
+    result = SimpleNamespace(
+        outcome=JudgeOutcome.PASS,
+        passed=True,
+        score=1.0,
+        detail=("x" * 1995) + seeded,
+        judge_verdict=verdict,
+    )
+    row = _case_result_row(run, definition, result, check_definition_version=1)
+    assert row.detail is not None
+    assert seeded not in row.detail
+    assert row.judge_result_json is not None
+    assert seeded not in str(row.judge_result_json)
+    assert "opaque-judge-secret" not in str(row.judge_result_json)
+    assert row.judge_result_json["api_key"] == REDACTED_VALUE
+
+
+async def test_fail_run_scrubs_error_detail_before_truncation(monkeypatch) -> None:
+    """OBS-02: SuiteRun failure detail is scrubbed before the 2000-char cut."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.execute_suite_run import _fail_run
+
+    seeded = "ghp_" + ("c" * 40)
+    run = SimpleNamespace(
+        id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        suite_id=uuid.uuid4(),
+        dataset_id=uuid.uuid4(),
+        state=CheckSuiteRunState.FAILED.value,
+        error_detail=None,
+    )
+    session = MagicMock()
+    session.flush = AsyncMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=None)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin_nested = MagicMock(return_value=cm)
+    monkeypatch.setattr(suite_mod, "_suite_run_transition", AsyncMock())
+    monkeypatch.setattr("farna.core.error_tracking.ErrorIngestionService.ingest", AsyncMock())
+    await _fail_run(session, run, ("x" * 1990) + seeded)
+    assert run.error_detail is not None
+    assert "ghp_" not in run.error_detail

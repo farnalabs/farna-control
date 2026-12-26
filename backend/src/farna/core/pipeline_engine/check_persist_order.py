@@ -44,6 +44,7 @@ from farna.core.check_engine.policy_gate import (
     build_decision_row,
     resolve_policy_gate,
 )
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.check_result import CheckResult as CheckResultModel
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -367,6 +368,10 @@ async def _persist_check_outcome(
             await set_rls_execution_context(session)
             node_uuid: uuid.UUID | None = uuid.UUID(check_def.node_id) if check_def.node_id else None
             verdict = check_result.judge_verdict
+            judge_result_json: dict[str, Any] | None = None
+            if verdict is not None:
+                scrubbed_judge, _changed = scrub_credentials(verdict.to_json(), sentinel=REDACTED_VALUE, scrub_keys=True)
+                judge_result_json = scrubbed_judge
             check_result_row = CheckResultModel(
                 organisation_id=org_id,
                 run_id=run_id,
@@ -378,10 +383,10 @@ async def _persist_check_outcome(
                 outcome=check_result.outcome.value,
                 passed=check_result.passed,
                 score=check_result.score,
-                judge_result_json=verdict.to_json() if verdict is not None else None,
+                judge_result_json=judge_result_json,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
-                detail=check_result.detail,
+                detail=scrub_text_credentials(check_result.detail) or "",
             )
             session.add(check_result_row)
             await session.flush()
