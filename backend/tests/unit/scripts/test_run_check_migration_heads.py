@@ -372,6 +372,7 @@ class TestMainMergeCommit:
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
 
         git("init", "-b", "main")
@@ -395,6 +396,7 @@ class TestMainMergeCommit:
             capture_output=True,
             text=True,
             check=False,
+            timeout=60,
         )
         assert completed.returncode == 1
         assert "duplicate migration number '0393'" in completed.stderr
