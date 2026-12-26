@@ -93,6 +93,44 @@ export function normalizeTemplateId(raw: string): string | null {
   return value.length > 0 ? value : null
 }
 
+export interface AgentSourceExampleLike {
+  id: string
+  name: string
+  description?: string | null
+  slug?: string | null
+  content_json?: unknown
+}
+
+export function exampleFormFields(example: AgentSourceExampleLike): Partial<AgentEditorFormState> {
+  const content = (example.content_json ?? {}) as Record<string, unknown>
+  const fields: Partial<AgentEditorFormState> = {
+    name: example.name,
+    description: example.description ?? '',
+    slug: slugify(example.slug || example.name),
+    kind: 'inline_llm',
+    harness: 'opencodev1',
+    model_class: '',
+    prompt_template: '',
+    model_backend_id: undefined,
+    input_schema_id: undefined,
+    output_schema_id: undefined,
+    template_id: '',
+    required_environment_capabilities: '',
+    agent_commands: '',
+    is_executable: true,
+  }
+  if (content.kind === 'harness') fields.kind = 'harness'
+  if (typeof content.prompt_template === 'string') fields.prompt_template = content.prompt_template
+  if (typeof content.harness === 'string') fields.harness = content.harness
+  if (typeof content.model_class === 'string') fields.model_class = content.model_class
+  if (Array.isArray(content.required_environment_capabilities)) {
+    fields.required_environment_capabilities = content.required_environment_capabilities
+      .filter((item): item is string => typeof item === 'string')
+      .join(', ')
+  }
+  return fields
+}
+
 export interface AgentFieldErrors {
   name: string
   description: string
