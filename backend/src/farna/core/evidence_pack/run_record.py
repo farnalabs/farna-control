@@ -32,6 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import scrub_run_record_credentials
 from farna.core.run_field_provenance import serialize_run_field_provenance
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
@@ -150,10 +151,11 @@ def build_run_record(
         "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
         "run_classification": _json_or_none(getattr(run, "run_classification", None)),
     }
+    scrubbed, _changed = scrub_run_record_credentials(record)
     rendered_snapshot = _json_or_none(binding_snapshot)
     if rendered_snapshot is not None:
-        record["binding_snapshot"] = rendered_snapshot
-    return record
+        scrubbed["binding_snapshot"] = rendered_snapshot
+    return scrubbed
 
 
 def encode_run_record(

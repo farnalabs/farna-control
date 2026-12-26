@@ -46,7 +46,7 @@ from farna.core.node_output_split import (
 )
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
-from farna.core.pipeline_engine.hitl_context import serialize_value, slice_with_marker
+from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_result
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
 from farna.core.pipeline_engine.node_runner_common import _log
@@ -63,6 +63,7 @@ from farna.core.run_context.autonomy_telemetry import (
     emit_autonomy_clamp_telemetry,
     emit_autonomy_telemetry,
 )
+from farna.credential_redaction import scrub_credentials
 from farna.db.crud.hitl_review_config import human_only_effective
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -964,7 +965,8 @@ def _serialize_condition_value(value: Any) -> str:
     serializer (:func:`farna.core.pipeline_engine.hitl_context.serialize_value`)
     instead of re-implementing it; the slice carries the marker WITHIN the cap.
     """
-    return slice_with_marker(sanitize_error_text(serialize_value(value)), _CONDITION_RESULT_FIELD_MAX_CHARS)
+    scrubbed_value, _changed = scrub_credentials(value, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+    return slice_with_marker(sanitize_error_text(serialize_value(scrubbed_value)), _CONDITION_RESULT_FIELD_MAX_CHARS)
 
 
 def _bound_condition_expression(expression: str) -> str:
@@ -1282,8 +1284,15 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
         compiled_subject = compile_jmespath(subject_path)
         subject_value = compiled_subject.search(state)
         if subject_value is not None:
-            resolved_subject = serialize_value(subject_value)
-            resolved_subject_parent, resolved_subject_leaf_key = _resolve_subject_parent_and_key(subject_path, state)
+            # The interrupt payload is checkpointed durably, so scrub the
+            # structured subject (key-named and secret-shaped values) BEFORE
+            # serialising and persisting it (OBS-02).
+            scrubbed_subject, _changed = scrub_credentials(subject_value, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+            resolved_subject = serialize_value(scrubbed_subject)
+            raw_parent, resolved_subject_leaf_key = _resolve_subject_parent_and_key(subject_path, state)
+            if raw_parent is not None:
+                scrubbed_parent, _parent_changed = scrub_credentials(raw_parent, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+                resolved_subject_parent = scrubbed_parent
     except Exception:
         _log.debug(
             "hitl_review.subject_path_resolution_failed",

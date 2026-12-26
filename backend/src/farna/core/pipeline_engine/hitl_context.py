@@ -63,6 +63,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
+from farna.credential_redaction import scrub_credentials, scrub_text_credentials
 from farna.db.crud.hitl_review_config import (
     config_from_graph,
     config_from_hitl_nodes,
@@ -96,6 +97,7 @@ _NAME_FIELD_MAX_CHARS = 255
 TRUNCATION_MARKER = "…(truncated)"
 #: ``reason`` fallback when a node gate's raising output carries no reasoning.
 REASON_ABSENT = "no reasoning provided"
+_REDACTED_SENTINEL = "<redacted>"
 
 #: Node ids referenced by a condition expression. Covers the conventional
 #: authoring shapes — a comparison like ``node_id=='<uuid>'`` (the UUID sits
@@ -313,7 +315,8 @@ def _artifact_entry(node_id: str, output: Any) -> dict[str, str]:
     never enter persistence unmasked). A sliced summary carries
     :data:`TRUNCATION_MARKER` WITHIN the per-entry cap.
     """
-    summary = slice_with_marker(sanitize_error_text(serialize_value(output)), _ARTIFACT_ENTRY_MAX_CHARS)
+    scrubbed_output, _changed = scrub_credentials(output, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+    summary = slice_with_marker(sanitize_error_text(serialize_value(scrubbed_output)), _ARTIFACT_ENTRY_MAX_CHARS)
     return {
         "node_id": node_id,
         "summary": summary,
@@ -333,7 +336,7 @@ def _output_reason(output: Any) -> str:
             if isinstance(candidate, dict):
                 reason = candidate.get("reason")
                 if isinstance(reason, str) and reason.strip():
-                    return sanitize_error_text(reason)
+                    return sanitize_error_text(scrub_text_credentials(reason) or "")
     return REASON_ABSENT
 
 
@@ -685,6 +688,24 @@ def _condition_evidence(frame: ReviewFrame, actor: ActorFrame) -> HitlReviewCond
     }
 
 
+def _scrub_serialized_subject(raw: str) -> str:
+    """Best-effort structured scrub for a pre-serialised subject string.
+
+    The subject was resolved from node output/run state and serialised by the
+    caller; if it parses as a JSON container, credential-named keys inside it
+    must be scrubbed too (value-pattern sanitisation alone would miss an opaque
+    credential under ``api_key``). Non-JSON strings are returned unchanged.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if not isinstance(parsed, (dict, list)):
+        return raw
+    scrubbed, changed = scrub_credentials(parsed, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+    return serialize_value(scrubbed) if changed else raw
+
+
 def _bound_subject(actor: ActorFrame) -> str | None:
     """The bounded, redacted subject (FAR-859).
 
@@ -693,7 +714,8 @@ def _bound_subject(actor: ActorFrame) -> str | None:
     """
     if actor.subject is None:
         return None
-    return _bound_text(sanitize_error_text(actor.subject))
+    scrubbed_subject = scrub_text_credentials(_scrub_serialized_subject(actor.subject)) or ""
+    return _bound_text(sanitize_error_text(scrubbed_subject))
 
 
 def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str | None]:
@@ -709,7 +731,8 @@ def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str
     if not isinstance(subject_parent, dict) or subject_leaf_key is None:
         return None, None
     try:
-        raw_parent = serialize_value(subject_parent)
+        scrubbed_parent, _changed = scrub_credentials(subject_parent, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
+        raw_parent = serialize_value(scrubbed_parent)
         redacted_parent = sanitize_error_text(raw_parent)
         bounded_parent_str = slice_with_marker(redacted_parent, ARTIFACTS_BUDGET_CHARS)
         bounded_parent = json.loads(bounded_parent_str) if bounded_parent_str else None

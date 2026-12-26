@@ -363,8 +363,8 @@ def test_sanitize_is_noop_for_clean_strings():
 def test_sanitize_redacts_secret_patterns():
     assert "<redacted>" in sanitize_error_text("Bearer tok1234567890")
     assert "Bearer" not in sanitize_error_text("Bearer tok1234567890")
-    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234 here")
-    assert "sk-abcdefghijkl1234" not in sanitize_error_text("key sk-abcdefghijkl1234 here")
+    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
+    assert "sk-abcdefghijkl1234567890" not in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
     assert "<redacted>" in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "ghp_abcdefghijklmnopqrstuvwxyz12" not in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "<redacted>" in sanitize_error_text("AKIAABCDEFGHIJKLMNOP")
@@ -391,14 +391,142 @@ def test_sanitize_redacts_hyphenated_sk_key_shapes():
 
 def test_sanitize_sk_pattern_keeps_short_innocuous_strings():
     """The hyphenated body class does not widen the match surface onto short
-    innocuous strings — the 8-char minimum still applies to the whole body."""
+    innocuous strings — the canonical 20-char minimum still applies to the
+    whole body."""
     assert sanitize_error_text("sk-1.5-turbo mode") == "sk-1.5-turbo mode"
     assert sanitize_error_text("sk-or v1 short") == "sk-or v1 short"
+    assert sanitize_error_text("sk-abcdefghijkl1234") == "sk-abcdefghijkl1234"
+
+
+def test_sanitize_redacts_anthropic_underscore_key_tail():
+    """The canonical Anthropic ``sk-ant-`` shape consumes an underscore body in
+    full — no ``_SECRETTAIL`` suffix survives the redaction."""
+    secret = "sk-ant-api03-" + ("a" * 30) + "_SECRETTAIL"
+    sanitized = sanitize_error_text(f"key {secret} here")
+    assert "<redacted>" in sanitized
+    assert "_SECRETTAIL" not in sanitized
+    assert "sk-ant-api03" not in sanitized
+
+
+def test_sanitize_redacts_basic_auth_and_keeps_benign_basic_prose():
+    """The sanitizer now derives from the canonical list, so Basic-auth
+    credentials are masked while benign ``Basic <word>`` prose is preserved."""
+    sanitized = sanitize_error_text("Authorization: Basic Zm9vOmJhcg==")
+    assert "<redacted>" in sanitized
+    assert "Zm9vOmJhcg==" not in sanitized
+    assert sanitize_error_text("HTTP Basic Authentication required") == "HTTP Basic Authentication required"
+    assert sanitize_error_text("Basic Settings") == "Basic Settings"
+
+
+def test_sanitize_long_benign_url_and_email_text_is_not_over_redacted():
+    """A long text with a plain URL, prose and an email must not collapse to a
+    mask before the email domain (contiguous credential token only)."""
+    text = "https://example.com " + ("prose " * 900) + "user@example.com"
+    assert sanitize_error_text(text, limit=None) == text
+
+
+def test_sanitize_does_not_over_redact_hyphenated_prose():
+    """The token-start boundary keeps ordinary hyphenated words whose letters
+    contain ``sk-`` (task-orchestration, risk-assessment, Ask-the-...) intact."""
+    for text in (
+        "The task-orchestration-pipeline handles retries.",
+        "Run the risk-assessment-and-mitigation plan.",
+        "Ask-the-orchestrator-to-continue with the rollout.",
+    ):
+        assert sanitize_error_text(text) == text
+
+
+def test_sanitize_still_redacts_real_sk_and_rk_shapes_at_token_start():
+    for key in (
+        "sk-abcdefghijkl1234567890",
+        "sk-proj-abcdefghij1234567890",
+        "sk-or-v1-abcdefghij1234567890",
+        "sk_live_abcdefghij1234567890",
+        "rk_live_abcdefghij1234567890",
+    ):
+        sanitized = sanitize_error_text(f"key {key} here")
+        assert "<redacted>" in sanitized, key
+        assert key not in sanitized, key
+
+
+def test_sanitize_still_redacts_secrets_after_identifier_separators_and_prefixed_labels():
+    cases = (
+        ("prefix_sk-proj-abcdefghij1234567890", "sk-proj-abcdefghij1234567890"),
+        ("MY_N8N_API_KEY=" + ("H" * 24), "H" * 24),
+        ("APP_SENTRY_AUTH_TOKEN=" + ("J" * 34), "J" * 34),
+        ("MY_DD-API-KEY: " + ("a1" * 16), "a1" * 16),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, text
+        assert secret not in sanitized, text
+
+
+def test_sanitize_redacts_filler_adjacent_secrets():
+    """FAR-3421: a token immediately preceded by an alphanumeric filler char
+    must still be redacted — the token-start boundary applies only to the
+    hyphenated ``sk-`` family, never to non-hyphenating prefixes."""
+    cases = (
+        ("x" * 10 + "github_pat_" + ("A" * 60), "github_pat_" + ("A" * 60)),
+        ("x" * 10 + "AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("x" * 10 + "AIza" + ("B" * 35), "AIza" + ("B" * 35)),
+        ("x" * 10 + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature"),
+        ("x" * 10 + "glpat-" + ("c" * 20), "glpat-" + ("c" * 20)),
+        ("x" * 10 + "lin_api_" + ("d" * 24), "lin_api_" + ("d" * 24)),
+        ("x" * 10 + "npm_" + ("e" * 24), "npm_" + ("e" * 24)),
+        ("x" * 10 + "secret_" + ("f" * 20), "secret_" + ("f" * 20)),
+        ("x" * 10 + "xapp-" + ("g" * 14), "xapp-" + ("g" * 14)),
+        ("x" * 10 + "xoxb-1234567890-abcdefghij", "xoxb-1234567890-abcdefghij"),
+        ("x" * 10 + "sk_live_" + ("a" * 24), "sk_live_" + ("a" * 24)),
+        ("x" * 10 + "rk_live_" + ("a" * 24), "rk_live_" + ("a" * 24)),
+        ("x" * 10 + "u+" + ("1" * 24), "u+" + ("1" * 24)),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, secret
+        assert secret not in sanitized, secret
+
+
+def test_sanitize_redacts_filler_adjacent_github_pat_on_uncapped_error_detail_path():
+    """The durable error-detail write path passes ``limit=None`` so a token
+    starting after 4990 filler chars is still seen and redacted in full."""
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret, limit=None)
+    assert "<redacted>" in sanitized
+    assert secret not in sanitized
+
+
+def test_sanitize_default_cap_truncates_before_matching_filler_adjacent_token():
+    """The default cap runs BEFORE the regexes (ReDoS bound), so a token that
+    begins at offset 4990 is clipped to its 10-char prefix by truncation — the
+    full secret never survives and the partial prefix does not match."""
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret)
+    assert sanitized == ("x" * 4990) + "github_pat"
+    assert "<redacted>" not in sanitized
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "risk_live_assessment failed",
+        "desk_live_configuration missing",
+        "risk_live_dashboardsettings",
+        "AttributeError: monkeyJson.value.items missing",
+        "failed while reading apiKeyJson.field.name",
+        "surveyJson.data.items unavailable",
+    ],
+)
+def test_sanitize_does_not_over_redact_clean_identifiers(text: str):
+    """Unbounded masking for non-``sk-`` prefixes must still leave ordinary
+    snake_case and camelCase dotted identifiers intact."""
+    assert sanitize_error_text(text) == text
 
 
 def test_sanitize_redacts_slack_rotateable_token_shape():
     """The ``xox`` Slack pattern is aligned with the canonical shared list in
-    ``farna.core.secret_patterns`` (``xox[baprs]-``) — the ``r`` (rotateable)
+    ``farna.credential_redaction`` (re-exported by ``farna.core.secret_patterns``)
+    (``xox[baprs]-``) — the ``r`` (rotateable)
     shape had drifted out of the sanitizer's char class."""
     sanitized = sanitize_error_text("token xoxr-abcdefghij1234 here")
     assert "<redacted>" in sanitized
@@ -424,6 +552,75 @@ def test_sanitize_redacts_n8n_and_sentry_token_shapes():
         assert "<redacted>" in sanitized, text
         assert secret not in sanitized, text
     assert sanitize_error_text("n8n key short") == "n8n key short"
+
+
+def test_sanitize_redacts_full_private_key_block_body():
+    """FAR-3421: a full PEM private key must not leave its body or END footer.
+
+    The header-only pattern masked ``-----BEGIN ...PRIVATE KEY-----`` and left
+    the base64 body and END marker in place; the HITL briefing/condition paths
+    delegated value masking to this sanitizer (``mask_values=False``), so the
+    key body became durable. The canonical full-block pattern must run first
+    and remove the whole block for every real armor label.
+    """
+    body = "MIIBWVB" * 16
+    for label in (
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ):
+        block = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+        sanitized = sanitize_error_text(f"key: {block} tail")
+        assert body not in sanitized, label
+        assert "PRIVATE KEY" not in sanitized, label
+        assert "BLOCK-----" not in sanitized, label
+        assert "<redacted>" in sanitized, label
+
+
+def test_sanitize_redacts_truncated_and_over_cap_private_key_blocks():
+    """FAR-3421: a key with no END marker, or one cut by the input cap, must
+    not leave its body behind either — a bare BEGIN masks through end of text."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        truncated = f"-----BEGIN {label}-----\n{body}"
+        assert body not in sanitize_error_text(truncated), label
+
+    long_body = "MIIBWVB" * 1000
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        long_block = f"-----BEGIN {label}-----\n{long_body}\n-----END {label}-----"
+        sanitized = sanitize_error_text(f"prefix {long_block}")
+        assert "MIIBWVB" not in sanitized, label
+        assert f"-----END {label}-----" not in sanitized, label
+
+
+def test_sanitize_malformed_private_key_end_preserves_trailing_prose():
+    """FAR-3421: an END label missing its trailing dashes still ends the mask
+    instead of swallowing unrelated text after the key."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+        sanitized = sanitize_error_text(f"before\n{pem}\nafter")
+        assert body not in sanitized, label
+        assert "before" in sanitized, label
+        assert "after" in sanitized, label
+
+
+def test_sanitize_masks_canonical_value_formats():
+    """FAR-3421: the sanitizer's value patterns stay aligned with the canonical
+    scrubber (rk_live, password-only connection strings, short JWTs)."""
+    secrets = (
+        "rk_live_" + "A" * 24,
+        "redis://:s3cretpass@redis.internal:6379/0",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+    )
+    for secret in secrets:
+        sanitized = sanitize_error_text(f"value {secret} tail")
+        assert secret not in sanitized, secret
+        assert "<redacted>" in sanitized, secret
 
 
 def test_sanitize_is_idempotent():
@@ -486,8 +683,8 @@ def test_present_error_truncates_codepoint_safely_with_ellipsis():
 
 
 def test_present_error_sanitizes_before_truncate():
-    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234 " + "y" * 300, 200)
-    assert "sk-abcdefghijkl1234" not in detail
+    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234567890 " + "y" * 300, 200)
+    assert "sk-abcdefghijkl1234567890" not in detail
     assert "<redacted>" in detail
     assert detail.endswith("…")
 

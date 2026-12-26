@@ -38,6 +38,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.evidence import Evidence
 
 # ---------------------------------------------------------------------------
@@ -129,13 +130,16 @@ def append_evidence(
         namespace *producer_type* owns in ``KEY_NAMESPACE_OWNERSHIP``.
     """
     assert_write_authorisation(producer_type, key)
+    # OBS-02: Evidence.value is a durable JSONB column with a free-form payload;
+    # scrub credentials at the single write path before persistence.
+    scrubbed_value, _changed = scrub_credentials(value, sentinel=REDACTED_VALUE, scrub_keys=True)
     row = Evidence(
         organisation_id=organisation_id,
         key=key,
         subject_type=subject_type,
         subject_id=subject_id,
         owner_team_id=owner_team_id,
-        value=value,
+        value=scrubbed_value,
         producer_type=producer_type,
         producer_id=producer_id,
     )

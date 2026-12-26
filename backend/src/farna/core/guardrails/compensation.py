@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +37,7 @@ from farna.connectors.base import (
 )
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 
@@ -369,6 +370,12 @@ async def compensate_blocked_run(
             )
 
     summary = _build_summary(run, guardrail_block, blocking_check_name, executed, per_node)
+    # OBS-02: the guardrail block message can echo an evaluated output/reason;
+    # scrub credentials before the summary JSONB column is persisted.
+    scrubbed_summary = cast(
+        dict[str, Any],
+        scrub_credentials(summary, sentinel=REDACTED_VALUE, scrub_keys=True)[0],
+    )
     try:
         # SAVEPOINT-scoped write (guard-the-guard): a failed summary flush rolls
         # back only the summary write and leaves the terminalization
@@ -378,7 +385,7 @@ async def compensate_blocked_run(
         # was caught here — defeating the "never crashes terminalization"
         # contract.
         async with session.begin_nested():
-            run.blocked_partial_summary = summary
+            run.blocked_partial_summary = scrubbed_summary
             await session.flush()
     except asyncio.CancelledError:
         raise
@@ -392,4 +399,4 @@ async def compensate_blocked_run(
         blocking_check_name=blocking_check_name,
         executed=executed,
     )
-    return summary
+    return scrubbed_summary

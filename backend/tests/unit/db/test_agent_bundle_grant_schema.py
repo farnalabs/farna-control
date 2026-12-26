@@ -62,7 +62,7 @@ def test_migration_passes_the_expand_only_gate() -> None:
 
 def test_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
-    assert head == "0404_bundled_runner_capabilities"
+    assert head == "0404_observation_capture_redaction"
 
 
 def test_migration_carries_claims_fks_rls_and_lookup_function() -> None:
