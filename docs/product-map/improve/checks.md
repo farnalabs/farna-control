@@ -241,11 +241,12 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       operator (`function: "set_relation"` with `function_config`
       `left_field` / `right_field` / `relation` of `subset` / `equal` /
       `disjoint`): evaluated in `core/check_engine/builtin_operators.py` with
-      canonical-JSON set semantics, failing closed with an `error` outcome on
-      malformed config, unresolvable fields, non-list values, empty lists or
-      non-JSON elements, and blocking through a `block` gate; malformed
-      operator configs are rejected with 422 at the write chokepoint
-      <!-- behaviour: evals-19 | tests: backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_subset_passes_through_custom_function_check, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_equal_passes_and_rejects_a_difference, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_disjoint_passes_and_rejects_an_overlap, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_malformed_config_fails_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_bad_runtime_values_fail_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_block_gate_blocks_a_failing_relation, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_invalid_set_relation_config_raises_422, backend/tests/unit/api/test_checks_endpoint.py::test_create_set_relation_operator_round_trips_frontend_payload, backend/tests/unit/api/test_checks_endpoint.py::test_create_malformed_set_relation_config_returns_422 -->
+      canonical-JSON set semantics (empty lists evaluated as sets), failing
+      closed with an `error` outcome on malformed config, unresolvable fields,
+      non-list values or non-JSON elements, and blocking through a `block`
+      gate; malformed operator configs are rejected at the write chokepoint
+      (HTTP 422 over REST, `validation_failed` over MCP)
+      <!-- behaviour: evals-19 | tests: backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_subset_passes_through_custom_function_check, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_equal_passes_and_rejects_a_difference, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_disjoint_passes_and_rejects_an_overlap, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_evaluates_empty_lists_as_valid_sets, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_malformed_config_fails_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_bad_runtime_values_fail_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_deeply_nested_element_fails_closed_as_an_error, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_block_gate_blocks_a_failing_relation, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_invalid_set_relation_config_raises_422, backend/tests/unit/api/test_checks_endpoint.py::test_create_set_relation_operator_round_trips_frontend_payload, backend/tests/unit/api/test_checks_endpoint.py::test_create_malformed_set_relation_config_returns_422 -->
 
 ## Known Gaps
 

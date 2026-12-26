@@ -112,7 +112,8 @@ def evaluate_set_relation(output: Mapping[str, Any], raw_config: Any) -> dict[st
 
     Returns a judge-callable legacy verdict dict for a defined relation and a
     typed ``error`` verdict for malformed config, an unresolvable field, a
-    non-list value, an empty list or a non-JSON element (all fail closed).
+    non-list value or a non-JSON element (all fail closed). Empty lists are
+    valid sets and are evaluated by the relation.
     """
     try:
         config = parse_set_relation_config(raw_config)
@@ -129,8 +130,6 @@ def evaluate_set_relation(output: Mapping[str, Any], raw_config: Any) -> dict[st
     for name, value in ((config.left_field, left_raw), (config.right_field, right_raw)):
         if not isinstance(value, list):
             return _error_payload(f"set_relation field {name!r} must resolve to a list (got {type(value).__name__})")
-        if not value:
-            return _error_payload(f"set_relation field {name!r} is an empty list; empty lists fail closed")
 
     try:
         left_keys = {_canonical_element_key(item) for item in left_raw}

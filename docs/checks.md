@@ -145,21 +145,22 @@ values.
   * `equal` – A and B contain exactly the same distinct elements;
   * `disjoint` – A and B share no element.
 * Unknown `function_config` keys are rejected. A malformed `set_relation`
-  config is rejected with HTTP 422 at the shared check-definition write
-  chokepoint (`core/check_engine/check_definition_write.py`) when a definition is written through
-  the REST, MCP or feedback-publish surface. A check pin installed or upgraded
-  through a library collection writes the row directly and does not pass
-  through that chokepoint; a pinned check carries no node binding, so pipeline
-  node check loading skips it, and a malformed operator config still fails
-  closed when the operator is evaluated.
+  config is rejected at the shared check-definition write chokepoint
+  (`core/check_engine/check_definition_write.py`): HTTP 422 on the REST and
+  feedback-publish surfaces, and a `validation_failed` result over MCP. A check
+  pin installed or upgraded through a library collection writes the row
+  directly and does not pass through that chokepoint; a pinned check carries no
+  node binding, so pipeline node check loading skips it, and a malformed
+  operator config still fails closed when the operator is evaluated.
 
 The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
-`right_field`, a value that is not a list, an empty list on either side, or a
-non-JSON element produces an `error` outcome (no verdict, `passed=false`). A
-well-defined relation that does not hold produces a normal `fail` verdict
-(`score=0.0`). When the check's `failure_behaviour` (equivalently, its policy
-gate action) is `block`, either outcome raises `CheckBlockedError` and blocks
-the run.
+`right_field`, a value that is not a list, or a non-JSON element produces an
+`error` outcome (no verdict, `passed=false`). Empty lists are valid sets: an
+empty left list is a subset of any list and disjoint with any list, and equals
+only an empty right list. A well-defined relation that does not hold produces a
+normal `fail` verdict (`score=0.0`). When the check's `failure_behaviour`
+(equivalently, its policy gate action) is `block`, either outcome raises
+`CheckBlockedError` and blocks the run.
 
 ## Authoring a new human check set
 

@@ -1,11 +1,3 @@
-"""Deterministic ``set_relation`` built-in operator for ``custom_function`` checks.
-
-Covers the deterministic set-relationship operator over two runtime lists
-(subset / equal / disjoint), its fail-closed behaviour on malformed config or
-values, CheckEngine dispatch, block-gate semantics, and the authoring-time
-config validator at the shared write chokepoint.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -125,6 +117,25 @@ class TestSetRelationCheckEngine:
         assert result.passed is True
         assert "2 distinct" in result.detail
 
+    def test_set_relation_evaluates_empty_lists_as_valid_sets(self) -> None:
+        engine = CheckEngine()
+        equal_config = {"left_field": "expected", "right_field": "actual", "relation": "equal"}
+        disjoint_config = {"left_field": "expected", "right_field": "actual", "relation": "disjoint"}
+
+        empty_left_subset = engine.evaluate({"expected": [], "actual": ["a"]}, _make_check_def(_SUBSET_CONFIG))
+        empty_right_subset = engine.evaluate({"expected": ["a"], "actual": []}, _make_check_def(_SUBSET_CONFIG))
+        both_empty_equal = engine.evaluate({"expected": [], "actual": []}, _make_check_def(equal_config))
+        one_empty_equal = engine.evaluate({"expected": [], "actual": ["a"]}, _make_check_def(equal_config))
+        empty_disjoint = engine.evaluate({"expected": [], "actual": ["a"]}, _make_check_def(disjoint_config))
+        overlap_disjoint = engine.evaluate({"expected": ["a"], "actual": ["a"]}, _make_check_def(disjoint_config))
+
+        assert empty_left_subset.outcome is JudgeOutcome.PASS
+        assert empty_right_subset.outcome is JudgeOutcome.FAIL
+        assert both_empty_equal.outcome is JudgeOutcome.PASS
+        assert one_empty_equal.outcome is JudgeOutcome.FAIL
+        assert empty_disjoint.outcome is JudgeOutcome.PASS
+        assert overlap_disjoint.outcome is JudgeOutcome.FAIL
+
     def test_set_relation_compares_canonical_json_values(self) -> None:
         engine = CheckEngine()
         unsupported = engine.evaluate({"expected": [True], "actual": [1]}, _make_check_def(_SUBSET_CONFIG))
@@ -225,8 +236,6 @@ class TestSetRelationFailClosed:
             ({"expected": ["a"]}, "right_field 'actual' was not found"),
             ({"expected": "a", "actual": ["a"]}, "must resolve to a list (got str)"),
             ({"expected": ["a"], "actual": {"a": True}}, "must resolve to a list (got dict)"),
-            ({"expected": [], "actual": ["a"]}, "empty list; empty lists fail closed"),
-            ({"expected": ["a"], "actual": []}, "empty list; empty lists fail closed"),
             ({"expected": [object()], "actual": ["a"]}, "non-JSON element"),
         ],
     )
