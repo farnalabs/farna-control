@@ -10,9 +10,10 @@ in drift and apply). Without this backfill the first harness agent fails at
 snapshot mint against that pre-existing default profile.
 
 The backfill unions the two shipped capability tokens into every live seeded
-Bundled Runner (Docker) row and every live seeded Kubernetes Runner row,
-preserving existing operator-configured tokens and their order, deduplicating
-any token the operator already declared.
+runner profile row (``runner_docker`` identifies the seeded Docker template and
+the ``kubernetes`` row is seeded when it carries the ``Kubernetes Runner``
+name), preserving existing operator-configured tokens and their order,
+deduplicating any token the operator already declared.
 
 Migration numbering note: this backfill was authored on top of
 ``0393_snapshot_agent_pins``. On merge with main's concurrent migration chain
@@ -55,7 +56,7 @@ FROM (
         ) WITH ORDINALITY AS tokens(token, position)
         WHERE existing.deleted_at IS NULL
           AND (
-              (existing.provider_type = 'runner_docker' AND existing.name = 'Bundled Runner (Docker)')
+              existing.provider_type = 'runner_docker'
               OR (existing.provider_type = 'kubernetes' AND existing.name = 'Kubernetes Runner')
           )
         GROUP BY existing.id, tokens.token
