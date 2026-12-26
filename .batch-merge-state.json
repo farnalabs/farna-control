@@ -536,8 +536,61 @@
     ],
     "run_id": 51996625829
   },
+  "repair_retries": {
+    "51996625829::job:Validation: integration shard 2/4": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "009406001rUA2IVhKtO6bGw\",\"messageID\":\"msg_2b4007a900016wwjuLRDWyYcHM\",\"sessionID\":\"ses_d4c01713fffe5hkAFmvhw7cGmP\",\"type\":\"text\",\"text\":\"Fixed both failures in the working tree:\\n\\n- `backend/tests/integration/test_contract_roundtrip.py`: removed the duplicate contract-only `GET /api/v1/agents` sample (it is already a live `SAMPLED_ROUTES` entry with `catalogue_only=true`).\\n- `backend/tests/integration/test_secret_use_grandfather.py`: inserted pre-migration `org_api_keys` rows via raw SQL using only columns present at revision `0403_agent_version_remove_modes`, avoiding ORM drift from the newer `rotation_interval_days` columns; removed the now-unused `OrgApiKey` import.\\n\\nQuick gates passed: `git diff --check`, `py_compile`. Ruff unavailable in environment.\",\"time\":{\"start\":1798316266502,\"end\":1798316267274}}}\n{\"type\":\"step_finish\",\"timestamp\":1798316267317,\"sessionID\":\"ses_d4c01713fffe5hkAFmvhw7cGmP\",\"part\":{\"id\":\"prt_2b400970d0019DypnmOrVWPV04\",\"reason\":\"stop\",\"messageID\":\"msg_2b4007a900016wwjuLRDWyYcHM\",\"sessionID\":\"ses_d4c01713fffe5hkAFmvhw7cGmP\",\"type\":\"step-finish\",\"tokens\":{\"total\":68507,\"input\":439,\"output\":159,\"reasoning\":325,\"cache\":{\"write\":0,\"read\":67584}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/tests/integration/test_secret_use_grandfather.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: integration shard 2/4",
+      "last_failure_at": "2026-12-26T20:17:47Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/tests/integration/test_contract_roundtrip.py",
+          "backend/tests/integration/test_secret_use_grandfather.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/tests/integration/test_secret_use_grandfather.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/tests/integration/test_secret_use_grandfather.py\n1 file would be reformatted, 1 file already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 51996625829,
+      "timed_out": false,
+      "timeout_seconds": 1388.1
+    }
+  },
   "run_id": 51996625829,
-  "updated_at": "2026-12-26T20:15:30Z",
+  "updated_at": "2026-12-26T20:17:47Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4785,
   "version": 1
