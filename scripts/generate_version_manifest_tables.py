@@ -1435,11 +1435,23 @@ def _module_e2e_functions(
     return tuple(infos)
 
 
-def _e2e_modules(root: Path) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
+def _stack_token_substring(stack_id: str) -> str:
+    return "_".join(_stack_token_sequence(stack_id))
+
+
+def _e2e_modules(root: Path, stack_ids: Sequence[str]) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
+    normalized_ids = tuple(_stack_token_substring(stack_id) for stack_id in stack_ids)
     modules: list[tuple[Path, tuple[_TestFunctionInfo, ...]]] = []
     conftest_cache: dict[Path, tuple[frozenset[str], bool]] = {}
     for path in sorted(root.rglob("test_*.py")):
         if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        lowered = text.lower()
+        if not any(normalized in lowered for normalized in normalized_ids):
             continue
         extra_fixtures, extra_module_skip = _conftest_context(path, root, conftest_cache)
         infos = _module_e2e_functions(path, extra_fixtures, extra_module_skip)
@@ -1479,8 +1491,8 @@ def supported_stack_e2e_test_problems(manifest: VersionManifest, tests_root: Pat
     supported = [stack for stack in manifest.supported_stacks if stack.status == "supported"]
     if not supported:
         return []
-    modules = _e2e_modules(root)
     stack_tokens = {stack.id: _stack_token_sequence(stack.id) for stack in supported}
+    modules = _e2e_modules(root, tuple(stack.id for stack in supported))
     problems: list[str] = []
     for stack in supported:
         proof = proofs.get(stack.proof_cell or "")
