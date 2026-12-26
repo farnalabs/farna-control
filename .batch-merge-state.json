@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "ce91e9e62fdeb58da2c8c7f12b731583740724e3",
+  "batch_head_sha": "3b97bbe6626b54ef5c665844a09a286dd6827d80",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -15,23 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798300647-c88e17e7::4650": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798300647-c88e17e7",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T16:26:52Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4650,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "aa885850-6436-4527-aef3-4bac106a4d21",
   "created_at": "2026-12-26T15:57:27Z",
   "dispatched_at": null,
@@ -82,13 +65,7 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3520-capability-validation",
       "head_sha": "0692394e859ef840781bc01886f0d04599eba22e",
@@ -104,7 +81,13 @@
       ],
       "number": 4650,
       "title": "feat(FAR-3520): harness, model and runner capability validation"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3526-snippet-library",
       "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
@@ -267,6 +250,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T16:27:25Z",
+  "updated_at": "2026-12-26T16:33:15Z",
   "version": 1
 }
