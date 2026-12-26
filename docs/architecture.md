@@ -1606,9 +1606,12 @@ one assertion or a non-print call), and belongs to exactly one supported stack.
 The test is rejected when it is skipped or xfailed by a decorator (including
 `unittest.skip`, `skipif`, `skipIf`, `skipUnless`, `xfail` or `expectedFailure`),
 a module-level `pytestmark` assignment or mutation (append/extend/insert,
-subscript assignment, `+=` and comprehension/`list(...)` marker containers,
-class-attribute marker containers, module-level and helper-local
-name/list/tuple-unpacking aliases, and bound-method aliases), a module-level
+subscript assignment, `+=`, tuple/list-unpacking assignment into `pytestmark`,
+named-expression values, immediately invoked lambda chains (including passed or
+returned lambdas) whose result is or contains a skip or xfail marker,
+comprehension/`list(...)` marker containers, class-attribute marker containers,
+module-level and helper-local name/list/tuple-unpacking aliases (including
+starred tuple targets), and bound-method aliases), a module-level
 `skip`/`importorskip` call or raised skip exception, or a runtime `skip`,
 `xfail`, `importorskip` or raised skip exception in the test body, a
 module-level or function-local alias to a skip call or helper (including
@@ -1621,9 +1624,11 @@ same-module or ancestor-conftest fixture it uses (including autouse, fixture
 dependency chains across conftest levels and `getfixturevalue` with a literal or
 constant-propagated fixture name; conflicting or conditional string-constant
 assignments are merged conservatively), or a module helper or module-level
-lambda helper it calls (including a helper that mutates `pytestmark` directly,
-transitively, or through a container parameter, or returns a skip marker list or skip
-decorator). A test module is also rejected
+lambda helper it calls (including a helper that mutates `pytestmark` directly
+by assignment, including tuple/list-unpacking assignment or a value supplied
+through a parameter, transitively, or through a container parameter, or returns
+a skip marker list, a parameter-supplied value or a skip decorator). A test
+module is also rejected
 when it is hidden from collection by a module-level falsy `test_name.__test__`
 assignment (including empty container values and `set()`), a falsy assignment
 through an alias of the test function, or `setattr(test_name, "__test__", False)`,
@@ -1640,8 +1645,10 @@ skipped sibling in the same module is ignored. Constructs beyond the forms above
 (for example computed or non-constant `getattr` attribute names, non-literal
 `collect_ignore` values, a fixture name computed by a non-constant expression or
 function call, a skip callable stored inside a container or mapping element such
-as `fs[0]()` or `d["s"]()`, `functools.partial`, starred unpacking whose arity cannot be matched statically, or a skip
-helper defined in a non-conftest external module) are outside this static check. Together with
+as `fs[0]()` or `d["s"]()`, `functools.partial`, starred unpacking whose arity
+cannot be matched statically and whose right-hand side is not statically
+skip-marked, or a skip helper defined in a non-conftest external module) are
+outside this static check. Together with
 manifest validation and the supported-stack row check, generation also rejects
 any entry marked supported that lacks a tuple version, the support window, the
 probe or declined outcome, or the proof cell, so an unproven tuple is never

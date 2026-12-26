@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fnmatch
 import re
 import sys
@@ -330,6 +331,8 @@ def _expr_skips(
 ) -> bool:
     if isinstance(expr, ast.Name) and expr.id in skip_names:
         return True
+    if isinstance(expr, ast.NamedExpr):
+        return _expr_skips(expr.value, aliases, skip_names)
     if isinstance(expr, ast.List | ast.Tuple | ast.Set):
         return any(_expr_skips(item, aliases, skip_names) for item in expr.elts)
     if isinstance(expr, ast.Subscript):
@@ -338,6 +341,10 @@ def _expr_skips(
         return _expr_skips(expr.value, aliases, skip_names)
     if isinstance(expr, ast.BinOp):
         return _expr_skips(expr.left, aliases, skip_names) or _expr_skips(expr.right, aliases, skip_names)
+    if isinstance(expr, ast.BoolOp):
+        return any(_expr_skips(value, aliases, skip_names) for value in expr.values)
+    if isinstance(expr, ast.Dict):
+        return any(key is not None and _expr_skips(key, aliases, skip_names) for key in expr.keys) or any(_expr_skips(value, aliases, skip_names) for value in expr.values)
     if isinstance(expr, ast.IfExp):
         return _expr_skips(expr.body, aliases, skip_names) or _expr_skips(expr.orelse, aliases, skip_names)
     if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
@@ -351,6 +358,12 @@ def _expr_skips(
     if isinstance(expr, ast.Call):
         if _is_skip_marker_reference(expr.func, aliases):
             return True
+        if isinstance(expr.func, ast.Name) and expr.func.id in skip_names:
+            return True
+        lambda_node = _reduce_immediate_lambda_callee(expr.func, aliases, skip_names)
+        if lambda_node is not None:
+            body = _substitute_lambda_body(lambda_node, expr, aliases, skip_names)
+            return _expr_skips(body, aliases, skip_names | {_LAMBDA_SKIP_SENTINEL})
         chain = _resolve_chain(expr.func, aliases)
         if chain and chain[-1] in {"list", "set", "tuple", "frozenset"} and (len(chain) == 1 or chain[0] == "builtins"):
             return any(_expr_skips(argument, aliases, skip_names) for argument in expr.args)
@@ -412,6 +425,203 @@ def _lambda_parameter_names(node: ast.Lambda) -> tuple[str, ...]:
     if arguments.kwarg is not None:
         names.append(arguments.kwarg.arg)
     return tuple(names)
+
+
+_LAMBDA_SKIP_SENTINEL = "__pytestmark_lambda_skip__"
+
+
+class _LambdaSubstituter(ast.NodeTransformer):
+    def __init__(self, bindings: Mapping[str, ast.expr]) -> None:
+        self._bindings = dict(bindings)
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        replacement = self._bindings.get(node.id)
+        if replacement is not None:
+            return copy.deepcopy(replacement)
+        return node
+
+    def _visit_with(self, node: ast.AST, bindings: Mapping[str, ast.expr]) -> ast.AST:
+        saved = self._bindings
+        self._bindings = dict(bindings)
+        try:
+            return self.visit(node)
+        finally:
+            self._bindings = saved
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        saved = self._bindings
+        bound_names = set(_lambda_parameter_names(node))
+        try:
+            new_args = copy.deepcopy(node.args)
+            new_defaults = [self._visit_with(copy.deepcopy(default), saved) for default in node.args.defaults]
+            new_kw_defaults = [None if default is None else self._visit_with(copy.deepcopy(default), saved) for default in node.args.kw_defaults]
+            new_args.defaults = [default if isinstance(default, ast.expr) else node.args.defaults[index] for index, default in enumerate(new_defaults)]
+            new_args.kw_defaults = [None if default is None else (default if isinstance(default, ast.expr) else node.args.kw_defaults[index]) for index, default in enumerate(new_kw_defaults)]
+            self._bindings = {name: expression for name, expression in saved.items() if name not in bound_names}
+            new_body = self.visit(copy.deepcopy(node.body))
+            if not isinstance(new_body, ast.expr):
+                new_body = node.body
+            return ast.Lambda(args=new_args, body=new_body)
+        finally:
+            self._bindings = saved
+
+
+def _lambda_skip_sentinel() -> ast.expr:
+    return ast.Name(id=_LAMBDA_SKIP_SENTINEL, ctx=ast.Load())
+
+
+def _lambda_parameter_defaults(lambda_node: ast.Lambda) -> dict[str, ast.expr]:
+    positional = [argument.arg for argument in (*lambda_node.args.posonlyargs, *lambda_node.args.args)]
+    defaults = lambda_node.args.defaults
+    offset = len(positional) - len(defaults)
+    result: dict[str, ast.expr] = {}
+    for index, default in enumerate(defaults):
+        result[positional[offset + index]] = default
+    for argument, default in zip(lambda_node.args.kwonlyargs, lambda_node.args.kw_defaults, strict=True):
+        if default is not None:
+            result[argument.arg] = default
+    return result
+
+
+def _free_name_references(node: ast.AST) -> frozenset[str]:
+    names: set[str] = set()
+
+    def visit(current: ast.AST, bound: frozenset[str]) -> None:
+        if isinstance(current, ast.Name):
+            if current.id not in bound:
+                names.add(current.id)
+            return
+        if isinstance(current, ast.Lambda):
+            for default in current.args.defaults:
+                visit(default, bound)
+            for default in current.args.kw_defaults:
+                if default is not None:
+                    visit(default, bound)
+            visit(current.body, bound | frozenset(_lambda_parameter_names(current)))
+            return
+        if isinstance(current, ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp):
+            inner_bound = set(bound)
+            for generator in current.generators:
+                visit(generator.iter, bound)
+                inner_bound.update(_target_names(generator.target))
+                for condition in generator.ifs:
+                    visit(condition, frozenset(inner_bound))
+            for child in ast.iter_child_nodes(current):
+                if isinstance(child, ast.comprehension):
+                    continue
+                visit(child, frozenset(inner_bound))
+            return
+        for child in ast.iter_child_nodes(current):
+            visit(child, bound)
+
+    visit(node, frozenset())
+    return frozenset(names)
+
+
+def _lambda_parameter_bindings(
+    lambda_node: ast.Lambda,
+    call: ast.Call,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+) -> dict[str, ast.expr]:
+    positional_params = [argument.arg for argument in (*lambda_node.args.posonlyargs, *lambda_node.args.args)]
+    defaults = lambda_node.args.defaults
+    default_offset = len(positional_params) - len(defaults)
+    expanded_args: list[ast.expr] = []
+    unresolved_starred: ast.expr | None = None
+    for argument in call.args:
+        if isinstance(argument, ast.Starred):
+            if isinstance(argument.value, ast.List | ast.Tuple):
+                expanded_args.extend(argument.value.elts)
+                continue
+            unresolved_starred = argument.value
+            break
+        expanded_args.append(argument)
+    keyword_entries: list[tuple[str | None, ast.expr]] = []
+    unresolved_double_star: list[ast.expr] = []
+    for keyword in call.keywords:
+        if keyword.arg is not None:
+            keyword_entries.append((keyword.arg, keyword.value))
+        elif isinstance(keyword.value, ast.Dict):
+            for key, value in zip(keyword.value.keys, keyword.value.values, strict=True):
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    keyword_entries.append((key.value, value))
+        else:
+            unresolved_double_star.append(keyword.value)
+    keyword_map = {name: value for name, value in keyword_entries if name is not None}
+    mapping_skips = any(_expr_skips(expression, aliases, skip_names) for expression in unresolved_double_star)
+    bindings: dict[str, ast.expr] = {}
+    for index, name in enumerate(positional_params):
+        if index < len(expanded_args):
+            bindings[name] = expanded_args[index]
+            continue
+        if unresolved_starred is not None:
+            bindings[name] = _lambda_skip_sentinel() if _expr_skips(unresolved_starred, aliases, skip_names) else ast.Constant(None)
+            continue
+        if name in keyword_map:
+            bindings[name] = keyword_map[name]
+            continue
+        if index >= default_offset:
+            bindings[name] = defaults[index - default_offset]
+            continue
+        if unresolved_double_star:
+            bindings[name] = _lambda_skip_sentinel() if mapping_skips else ast.Constant(None)
+            continue
+        bindings[name] = ast.Constant(None)
+    vararg = lambda_node.args.vararg
+    if vararg is not None:
+        if unresolved_starred is not None:
+            bindings[vararg.arg] = _lambda_skip_sentinel() if _expr_skips(unresolved_starred, aliases, skip_names) else ast.Constant(None)
+        else:
+            bindings[vararg.arg] = ast.Tuple(elts=list(expanded_args[len(positional_params) :]), ctx=ast.Load())
+    for argument, default in zip(lambda_node.args.kwonlyargs, lambda_node.args.kw_defaults, strict=True):
+        if argument.arg in keyword_map:
+            bindings[argument.arg] = keyword_map[argument.arg]
+        elif default is not None:
+            bindings[argument.arg] = default
+        elif unresolved_double_star:
+            bindings[argument.arg] = _lambda_skip_sentinel() if mapping_skips else ast.Constant(None)
+        else:
+            bindings[argument.arg] = ast.Constant(None)
+    kwarg = lambda_node.args.kwarg
+    if kwarg is not None:
+        named_params = set(positional_params) | {argument.arg for argument in lambda_node.args.kwonlyargs}
+        extra_keywords = [value for name, value in keyword_entries if name is None or name not in named_params]
+        extra_keywords.extend(unresolved_double_star)
+        bindings[kwarg.arg] = ast.List(elts=extra_keywords, ctx=ast.Load())
+    return bindings
+
+
+def _substitute_lambda_body(
+    lambda_node: ast.Lambda,
+    call: ast.Call,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+) -> ast.expr:
+    bindings = _lambda_parameter_bindings(lambda_node, call, aliases, skip_names)
+    body = copy.deepcopy(lambda_node.body)
+    result = _LambdaSubstituter(bindings).visit(body)
+    return result if isinstance(result, ast.expr) else body
+
+
+def _reduce_immediate_lambda_callee(
+    node: ast.expr,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+    depth: int = 0,
+) -> ast.Lambda | None:
+    if depth > 20:
+        return None
+    if isinstance(node, ast.Lambda):
+        return node
+    if isinstance(node, ast.Call):
+        inner = _reduce_immediate_lambda_callee(node.func, aliases, skip_names, depth + 1)
+        if inner is None:
+            return None
+        body = _substitute_lambda_body(inner, node, aliases, skip_names)
+        if isinstance(body, ast.Lambda):
+            return body
+    return None
 
 
 def _lambda_body_skips(
@@ -590,8 +800,8 @@ class _ModuleScopeCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if self._class_depth == 0 and any(_is_pytestmark_target(target, self._pytestmark_names) for target in node.targets):
-            self.pytestmark_values.append(node.value)
+        if self._class_depth == 0:
+            self.pytestmark_values.extend(_pytestmark_assignment_values(node, self._pytestmark_names))
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -840,8 +1050,10 @@ def _function_pytestmark_aliases(
     pytestmark_names: frozenset[str],
     mutator_aliases: frozenset[str],
 ) -> tuple[frozenset[str], frozenset[str]]:
-    containers: set[str] = set(pytestmark_names)
-    mutators: set[str] = set(mutator_aliases)
+    global_names = _function_global_names(function)
+    shadowed = _function_local_shadow_names(function, pytestmark_names | mutator_aliases, global_names)
+    containers: set[str] = set(pytestmark_names) - shadowed
+    mutators: set[str] = set(mutator_aliases) - shadowed
     changed = True
     while changed:
         changed = False
@@ -882,10 +1094,23 @@ def _function_pytestmark_aliases(
 
 
 def _iter_unpacked_pairs(target: ast.AST, value: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
-    if isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List) and len(target.elts) == len(value.elts):
-        for element, assigned in zip(target.elts, value.elts, strict=True):
-            yield from _iter_unpacked_pairs(element, assigned)
-        return
+    if isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List):
+        star_indices = [index for index, element in enumerate(target.elts) if isinstance(element, ast.Starred)]
+        if not star_indices and len(target.elts) == len(value.elts):
+            for element, assigned in zip(target.elts, value.elts, strict=True):
+                yield from _iter_unpacked_pairs(element, assigned)
+            return
+        if len(star_indices) == 1 and len(value.elts) >= len(target.elts) - 1:
+            star_index = star_indices[0]
+            after_count = len(target.elts) - star_index - 1
+            for element, assigned in zip(target.elts[:star_index], value.elts[:star_index], strict=True):
+                yield from _iter_unpacked_pairs(element, assigned)
+            end = len(value.elts) - after_count
+            middle = ast.List(elts=list(value.elts[star_index:end]), ctx=ast.Load())
+            yield from _iter_unpacked_pairs(target.elts[star_index].value, middle)
+            for element, assigned in zip(target.elts[star_index + 1 :], value.elts[end:], strict=True):
+                yield from _iter_unpacked_pairs(element, assigned)
+            return
     yield target, value
 
 
@@ -898,39 +1123,275 @@ def _assignment_pairs(statement: ast.Assign | ast.AnnAssign) -> Iterator[tuple[a
         yield from _iter_unpacked_pairs(target, value)
 
 
+def _is_effective_pytestmark_target(
+    target: ast.AST,
+    pytestmark_names: frozenset[str],
+    global_names: frozenset[str] | None = None,
+) -> bool:
+    if isinstance(target, ast.Name):
+        return target.id in pytestmark_names and (global_names is None or target.id in global_names)
+    if isinstance(target, ast.Subscript):
+        return isinstance(target.value, ast.Name) and target.value.id in pytestmark_names
+    return False
+
+
+def _target_contains_pytestmark(
+    target: ast.AST,
+    pytestmark_names: frozenset[str],
+    global_names: frozenset[str] | None = None,
+) -> bool:
+    if _is_effective_pytestmark_target(target, pytestmark_names, global_names):
+        return True
+    if isinstance(target, ast.Tuple | ast.List):
+        return any(_target_contains_pytestmark(element, pytestmark_names, global_names) for element in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_contains_pytestmark(target.value, pytestmark_names, global_names)
+    return False
+
+
+def _pytestmark_target_values(
+    target: ast.AST,
+    value: ast.expr,
+    pytestmark_names: frozenset[str],
+    global_names: frozenset[str] | None = None,
+) -> Iterator[ast.expr]:
+    for pair_target, pair_value in _iter_unpacked_pairs(target, value):
+        if _target_contains_pytestmark(pair_target, pytestmark_names, global_names) and isinstance(pair_value, ast.expr):
+            yield pair_value
+
+
+def _pytestmark_assignment_values(
+    statement: ast.Assign,
+    pytestmark_names: frozenset[str],
+    global_names: frozenset[str] | None = None,
+) -> list[ast.expr]:
+    values: list[ast.expr] = []
+    for target in statement.targets:
+        values.extend(_pytestmark_target_values(target, statement.value, pytestmark_names, global_names))
+    return values
+
+
+def _function_global_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    names: set[str] = set()
+    for child in _body_nodes(node):
+        if isinstance(child, ast.Global):
+            names.update(child.names)
+    return frozenset(names)
+
+
+def _function_local_shadow_names(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    candidates: frozenset[str],
+    global_names: frozenset[str],
+) -> frozenset[str]:
+    local: set[str] = set(_function_parameter_names(node))
+    for child in _body_nodes(node):
+        if isinstance(child, ast.Assign):
+            for target in child.targets:
+                local.update(_target_names(target))
+        elif isinstance(child, ast.AnnAssign | ast.AugAssign):
+            local.update(_target_names(child.target))
+        elif isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+            local.add(child.target.id)
+        elif isinstance(child, ast.For | ast.AsyncFor):
+            local.update(_target_names(child.target))
+        elif isinstance(child, ast.With | ast.AsyncWith):
+            for item in child.items:
+                if item.optional_vars is not None:
+                    local.update(_target_names(item.optional_vars))
+        elif isinstance(child, ast.ExceptHandler) and child.name is not None:
+            local.add(child.name)
+        elif isinstance(child, ast.Import):
+            for alias in child.names:
+                local.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(child, ast.ImportFrom):
+            for alias in child.names:
+                if alias.name != "*":
+                    local.add(alias.asname or alias.name)
+        elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            local.add(child.name)
+    return frozenset(name for name in local - set(global_names) if name in candidates)
+
+
+def _function_parameter_defaults(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
+    positional = [argument.arg for argument in (*node.args.posonlyargs, *node.args.args)]
+    defaults = node.args.defaults
+    offset = len(positional) - len(defaults)
+    result: dict[str, ast.expr] = {}
+    for index, default in enumerate(defaults):
+        result[positional[offset + index]] = default
+    for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True):
+        if default is not None:
+            result[argument.arg] = default
+    return result
+
+
+def _function_parameter_origins(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, frozenset[str]]:
+    params = _function_parameter_names(node)
+    if not params:
+        return {}
+    origins: dict[str, set[str]] = {name: {name} for name in params}
+
+    def origins_for(value: ast.AST) -> set[str]:
+        found: set[str] = set()
+        for name in _free_name_references(value):
+            found.update(origins.get(name, set()))
+        return found
+
+    def apply_assignment(target: ast.AST, value: ast.expr, *, replace: bool) -> bool:
+        if not isinstance(target, ast.Name):
+            return False
+        found = origins_for(value)
+        if replace:
+            if found:
+                origins[target.id] = found
+            else:
+                origins.pop(target.id, None)
+            return True
+        if found and not found <= origins.get(target.id, set()):
+            origins.setdefault(target.id, set()).update(found)
+            return True
+        return False
+
+    def apply_mutation_calls(statement: ast.AST) -> bool:
+        changed_here = False
+        for child in ast.walk(statement):
+            if not isinstance(child, ast.Call):
+                continue
+            chain = _attribute_chain(child.func)
+            container: str | None = None
+            arguments: Sequence[ast.expr] = ()
+            if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Name):
+                container = child.func.value.id
+                arguments = child.args
+            elif chain and chain[0] in {"list", "set"} and len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and child.args and isinstance(child.args[0], ast.Name):
+                container = child.args[0].id
+                arguments = child.args[1:]
+            if container is None:
+                continue
+            found: set[str] = set()
+            for argument in arguments:
+                found.update(origins_for(argument))
+            if found and not found <= origins.get(container, set()):
+                origins.setdefault(container, set()).update(found)
+                changed_here = True
+        return changed_here
+
+    for statement in node.body:
+        if isinstance(statement, ast.Assign):
+            for target, value in _assignment_pairs(statement):
+                apply_assignment(target, value, replace=True)
+        elif isinstance(statement, ast.AnnAssign | ast.AugAssign) and statement.value is not None:
+            apply_assignment(statement.target, statement.value, replace=True)
+        elif isinstance(statement, ast.Expr | ast.Call):
+            apply_mutation_calls(statement)
+    changed = True
+    while changed:
+        changed = False
+        for child in _body_nodes(node):
+            pairs: list[tuple[ast.AST, ast.expr]] = []
+            if isinstance(child, ast.Assign):
+                pairs = list(_assignment_pairs(child))
+            elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
+                pairs = [(child.target, child.value)]
+            for target, value in pairs:
+                if apply_assignment(target, value, replace=False):
+                    changed = True
+            if isinstance(child, ast.Call) and apply_mutation_calls(child):
+                changed = True
+    return {name: frozenset(values) for name, values in origins.items()}
+
+
 def _helper_parameter_mutation_targets(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: Mapping[str, tuple[str, ...]],
     local_skips: frozenset[str],
-) -> frozenset[str]:
+) -> dict[str, frozenset[str] | None]:
     params = set(_function_parameter_names(function))
     if not params:
-        return frozenset()
+        return {}
     local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
-    mutated: set[str] = set()
+    origins = _function_parameter_origins(function)
+    mutated: dict[str, frozenset[str] | None] = {}
+
+    def record(container: str, expression: ast.expr) -> None:
+        if _expr_skips(expression, aliases, local_skips):
+            mutated[container] = None
+            return
+        found: set[str] = set()
+        for name in _free_name_references(expression):
+            found.update(origins.get(name, frozenset()))
+        found &= params
+        found.discard(container)
+        if not found:
+            return
+        existing = mutated.get(container, frozenset())
+        if existing is not None:
+            mutated[container] = existing | found
+
     for child in _body_nodes(function):
         if isinstance(child, ast.Call):
             for chain in _resolve_chain_candidates(child.func, local_aliases):
-                if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and chain[0] in params and any(_expr_skips(argument, aliases, local_skips) for argument in child.args):
-                    mutated.add(chain[0])
+                if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and chain[0] in params:
+                    for argument in child.args:
+                        record(chain[0], argument)
+                elif chain and chain[0] in {"list", "set"} and len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and child.args and isinstance(child.args[0], ast.Name) and child.args[0].id in params:
+                    for argument in child.args[1:]:
+                        record(child.args[0].id, argument)
         elif isinstance(child, ast.Assign):
-            if not _expr_skips(child.value, aliases, local_skips):
-                continue
             for target in child.targets:
-                mutated.update(name for name in _value_names(target) if name in params)
-        elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None and _expr_skips(child.value, aliases, local_skips):
-            mutated.update(name for name in _value_names(child.target) if name in params)
-    return frozenset(mutated)
+                for name in _value_names(target):
+                    if name in params:
+                        record(name, child.value)
+        elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
+            for name in _value_names(child.target):
+                if name in params:
+                    record(name, child.value)
+    return mutated
 
 
-def _bound_call_arguments(call: ast.Call, params: Sequence[str]) -> dict[str, ast.expr]:
+def _function_kwarg_name(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    kwarg = node.args.kwarg
+    return kwarg.arg if kwarg is not None else None
+
+
+def _bound_call_arguments(
+    call: ast.Call,
+    params: Sequence[str],
+    defaults: Mapping[str, ast.expr] | None = None,
+    kwarg_param: str | None = None,
+) -> dict[str, ast.expr]:
     bound: dict[str, ast.expr] = {}
-    for index, argument in enumerate(call.args):
+    named_params = set(params)
+    extra_keyword_values: list[ast.expr] = []
+    expanded_args: list[ast.expr] = []
+    for argument in call.args:
+        if isinstance(argument, ast.Starred) and isinstance(argument.value, ast.List | ast.Tuple):
+            expanded_args.extend(argument.value.elts)
+        else:
+            expanded_args.append(argument)
+    for index, argument in enumerate(expanded_args):
         if index < len(params):
             bound[params[index]] = argument
     for keyword in call.keywords:
         if keyword.arg is not None:
             bound[keyword.arg] = keyword.value
+            if keyword.arg not in named_params:
+                extra_keyword_values.append(keyword.value)
+        elif isinstance(keyword.value, ast.Dict):
+            for key, value in zip(keyword.value.keys, keyword.value.values, strict=True):
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    bound[key.value] = value
+                    if key.value not in named_params:
+                        extra_keyword_values.append(value)
+        else:
+            extra_keyword_values.append(keyword.value)
+    if kwarg_param is not None:
+        bound[kwarg_param] = ast.List(elts=extra_keyword_values, ctx=ast.Load())
+    if defaults is not None:
+        for param in params:
+            if param not in bound and param in defaults:
+                bound[param] = defaults[param]
     return bound
 
 
@@ -938,9 +1399,9 @@ def _parameter_mutating_helper_specs(
     tree: ast.Module,
     aliases: Mapping[str, tuple[str, ...]],
     skip_names: frozenset[str],
-) -> dict[str, tuple[tuple[str, ...], frozenset[str]]]:
+) -> dict[str, tuple[tuple[str, ...], dict[str, frozenset[str] | None], dict[str, ast.expr], str | None]]:
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
-    specs: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {}
+    specs: dict[str, tuple[tuple[str, ...], dict[str, frozenset[str] | None], dict[str, ast.expr], str | None]] = {}
     for function in functions:
         params = _function_parameter_names(function)
         if not params:
@@ -948,7 +1409,7 @@ def _parameter_mutating_helper_specs(
         local_skips = _function_local_skip_names(function, aliases, skip_names)
         mutated = _helper_parameter_mutation_targets(function, aliases, local_skips)
         if mutated:
-            specs[function.name] = (params, mutated)
+            specs[function.name] = (params, mutated, _function_parameter_defaults(function), _function_kwarg_name(function))
     changed = True
     while changed:
         changed = False
@@ -956,31 +1417,237 @@ def _parameter_mutating_helper_specs(
             params = _function_parameter_names(function)
             if not params:
                 continue
+            param_set = set(params)
             existing = specs.get(function.name)
-            mutated = set(existing[1]) if existing is not None else set()
+            mutated: dict[str, frozenset[str] | None] = dict(existing[1]) if existing is not None else {}
+            origins = _function_parameter_origins(function)
             local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
+            defaults = _function_parameter_defaults(function)
+            kwarg_name = _function_kwarg_name(function)
             for child in _body_nodes(function):
                 if not isinstance(child, ast.Call):
                     continue
-                chain = _resolve_chain(child.func, aliases)
+                chains = _resolve_chain_candidates(child.func, local_aliases)
+                for chain in chains:
+                    if not chain:
+                        continue
+                    spec = specs.get(chain[-1])
+                    if spec is None:
+                        continue
+                    callee_params, callee_mutated, callee_defaults, callee_kwarg = spec
+                    bound = _bound_call_arguments(child, callee_params, callee_defaults, callee_kwarg)
+                    for callee_container, callee_sources in callee_mutated.items():
+                        container_value = bound.get(callee_container)
+                        if container_value is None:
+                            continue
+                        caller_containers: set[str] = set()
+                        for name in _free_name_references(container_value):
+                            caller_containers.update(origins.get(name, frozenset()))
+                        caller_containers &= param_set
+                        for caller_container in caller_containers:
+                            if callee_sources is None:
+                                mutated[caller_container] = None
+                                continue
+                            caller_sources: set[str] = set()
+                            for source_param in callee_sources:
+                                source_value = bound.get(source_param)
+                                if source_value is None:
+                                    continue
+                                for name in _free_name_references(source_value):
+                                    caller_sources.update(origins.get(name, frozenset()))
+                            caller_sources &= param_set
+                            caller_sources.discard(caller_container)
+                            if not caller_sources:
+                                continue
+                            existing_sources = mutated.get(caller_container, frozenset())
+                            if existing_sources is not None:
+                                mutated[caller_container] = existing_sources | caller_sources
+            if mutated and (existing is None or mutated != existing[1]):
+                specs[function.name] = (params, mutated, defaults, kwarg_name)
+                changed = True
+    return specs
+
+
+def _pytestmark_parameter_source_specs(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    pytestmark_names: frozenset[str],
+    mutator_aliases: frozenset[str],
+) -> dict[str, tuple[tuple[str, ...], frozenset[str], dict[str, ast.expr], str | None]]:
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    specs: dict[str, tuple[tuple[str, ...], frozenset[str], dict[str, ast.expr], str | None]] = {}
+    for function in functions:
+        params = _function_parameter_names(function)
+        if not params:
+            continue
+        origins = _function_parameter_origins(function)
+        defaults = _function_parameter_defaults(function)
+        kwarg_name = _function_kwarg_name(function)
+        local_containers, local_mutators = _function_pytestmark_aliases(function, pytestmark_names, mutator_aliases)
+        global_names = _function_global_names(function)
+        sources: set[str] = set()
+        for child in _body_nodes(function):
+            values: list[ast.expr] = []
+            if isinstance(child, ast.Assign):
+                values = _pytestmark_assignment_values(child, local_containers, global_names)
+            elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None and _is_effective_pytestmark_target(child.target, local_containers, global_names):
+                values = [child.value]
+            elif isinstance(child, ast.Call):
+                arguments = _pytestmark_mutation_arguments(child, local_containers, local_mutators)
+                if arguments is not None:
+                    values = list(arguments)
+            for value in values:
+                for name in _free_name_references(value):
+                    sources.update(origins.get(name, frozenset()))
+        if sources:
+            specs[function.name] = (params, frozenset(sources), defaults, kwarg_name)
+    for statement in _iter_module_scope_statements(tree.body):
+        if not isinstance(statement, ast.Assign | ast.AnnAssign):
+            continue
+        for target, value in _assignment_pairs(statement):
+            if not isinstance(target, ast.Name) or not isinstance(value, ast.Lambda):
+                continue
+            params = _lambda_parameter_names(value)
+            if not params:
+                continue
+            param_set = set(params)
+            sources = set()
+            if isinstance(value.body, ast.Call):
+                arguments = _pytestmark_mutation_arguments(value.body, pytestmark_names, mutator_aliases)
+                if arguments is not None:
+                    for argument in arguments:
+                        sources.update(name for name in _free_name_references(argument) if name in param_set)
+            if sources:
+                kwarg = value.args.kwarg
+                specs[target.id] = (params, frozenset(sources), _lambda_parameter_defaults(value), kwarg.arg if kwarg is not None else None)
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            params = _function_parameter_names(function)
+            if not params:
+                continue
+            origins = _function_parameter_origins(function)
+            defaults = _function_parameter_defaults(function)
+            kwarg_name = _function_kwarg_name(function)
+            local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
+            existing = specs.get(function.name)
+            sources = set(existing[1]) if existing is not None else set()
+            for child in _body_nodes(function):
+                if not isinstance(child, ast.Call):
+                    continue
+                chains = _resolve_chain_candidates(child.func, local_aliases)
+                for chain in chains:
+                    if not chain:
+                        continue
+                    spec = specs.get(chain[-1])
+                    if spec is None:
+                        continue
+                    callee_params, callee_sources, callee_defaults, callee_kwarg = spec
+                    bound = _bound_call_arguments(child, callee_params, callee_defaults, callee_kwarg)
+                    for param in callee_sources:
+                        value = bound.get(param)
+                        if value is None:
+                            continue
+                        for name in _free_name_references(value):
+                            sources.update(origins.get(name, frozenset()))
+            if sources and (existing is None or frozenset(sources) != existing[1]):
+                specs[function.name] = (params, frozenset(sources), defaults, kwarg_name)
+                changed = True
+    return specs
+
+
+def _helper_return_parameter_specs(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+) -> dict[str, tuple[tuple[str, ...], frozenset[str], dict[str, ast.expr], str | None]]:
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    specs: dict[str, tuple[tuple[str, ...], frozenset[str], dict[str, ast.expr], str | None]] = {}
+    for function in functions:
+        params = _function_parameter_names(function)
+        if not params:
+            continue
+        origins = _function_parameter_origins(function)
+        sources: set[str] = set()
+        for child in _body_nodes(function):
+            if not isinstance(child, ast.Return) or child.value is None:
+                continue
+            for name in _free_name_references(child.value):
+                sources.update(origins.get(name, frozenset()))
+        sources &= set(params)
+        if sources:
+            specs[function.name] = (params, frozenset(sources), _function_parameter_defaults(function), _function_kwarg_name(function))
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            params = _function_parameter_names(function)
+            if not params:
+                continue
+            origins = _function_parameter_origins(function)
+            param_set = set(params)
+            local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
+            existing = specs.get(function.name)
+            sources = set(existing[1]) if existing is not None else set()
+            defaults = _function_parameter_defaults(function)
+            kwarg_name = _function_kwarg_name(function)
+            for child in _body_nodes(function):
+                if not isinstance(child, ast.Return) or child.value is None:
+                    continue
+                for sub in ast.walk(child.value):
+                    if not isinstance(sub, ast.Call):
+                        continue
+                    for chain in _resolve_chain_candidates(sub.func, local_aliases):
+                        if not chain:
+                            continue
+                        spec = specs.get(chain[-1])
+                        if spec is None:
+                            continue
+                        callee_params, callee_sources, callee_defaults, callee_kwarg = spec
+                        bound = _bound_call_arguments(sub, callee_params, callee_defaults, callee_kwarg)
+                        for param in callee_sources:
+                            value = bound.get(param)
+                            if value is None:
+                                continue
+                            for name in _free_name_references(value):
+                                sources.update(origins.get(name, frozenset()))
+            sources &= param_set
+            if sources and (existing is None or frozenset(sources) != existing[1]):
+                specs[function.name] = (params, frozenset(sources), defaults, kwarg_name)
+                changed = True
+    return specs
+
+
+def _helper_parameter_returns_skip(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+    skip_return_helpers: frozenset[str],
+    module_aliases: Mapping[str, frozenset[tuple[str, ...]]],
+    expressions: Sequence[ast.expr],
+) -> bool:
+    specs = _helper_return_parameter_specs(tree, aliases)
+    if not specs:
+        return False
+    for expression in expressions:
+        for sub in ast.walk(expression):
+            if not isinstance(sub, ast.Call):
+                continue
+            for chain in _resolve_chain_candidates(sub.func, module_aliases):
                 if not chain:
                     continue
                 spec = specs.get(chain[-1])
                 if spec is None:
                     continue
-                callee_params, callee_mutated = spec
-                bound = _bound_call_arguments(child, callee_params)
-                for param in callee_mutated:
+                params, source_params, defaults, kwarg_name = spec
+                bound = _bound_call_arguments(sub, params, defaults, kwarg_name)
+                for param in source_params:
                     value = bound.get(param)
-                    if not isinstance(value, ast.Name):
+                    if value is None:
                         continue
-                    for resolved in _resolve_chain_candidates(value, local_aliases):
-                        if len(resolved) == 1 and resolved[0] in params:
-                            mutated.add(resolved[0])
-            if mutated and (existing is None or frozenset(mutated) != existing[1]):
-                specs[function.name] = (params, frozenset(mutated))
-                changed = True
-    return specs
+                    if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases):
+                        return True
+    return False
 
 
 def _pytestmark_mutating_helpers(
@@ -995,6 +1662,7 @@ def _pytestmark_mutating_helpers(
     for function in functions:
         local_skips = _function_local_skip_names(function, aliases, skip_names)
         local_containers, local_mutators = _function_pytestmark_aliases(function, pytestmark_names, mutator_aliases)
+        global_names = _function_global_names(function)
         for child in _body_nodes(function):
             mutates = False
             if isinstance(child, ast.Call):
@@ -1002,13 +1670,30 @@ def _pytestmark_mutating_helpers(
                 if arguments is not None:
                     mutates = any(_expr_skips(argument, aliases, local_skips) for argument in arguments)
             elif isinstance(child, ast.Assign):
-                mutates = any(_is_pytestmark_target(target, local_containers) for target in child.targets) and _expr_skips(child.value, aliases, local_skips)
+                mutates = any(_expr_skips(value, aliases, local_skips) for value in _pytestmark_assignment_values(child, local_containers, global_names))
             elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
-                mutates = _is_pytestmark_target(child.target, local_containers) and _expr_skips(child.value, aliases, local_skips)
+                mutates = _is_effective_pytestmark_target(child.target, local_containers, global_names) and _expr_skips(child.value, aliases, local_skips)
             if mutates:
                 helpers.add(function.name)
                 break
+    for statement in _iter_module_scope_statements(tree.body):
+        if not isinstance(statement, ast.Assign | ast.AnnAssign):
+            continue
+        for target, value in _assignment_pairs(statement):
+            if not isinstance(target, ast.Name) or not isinstance(value, ast.Lambda):
+                continue
+            mutates = False
+            for sub in ast.walk(value.body):
+                if not isinstance(sub, ast.Call):
+                    continue
+                arguments = _pytestmark_mutation_arguments(sub, pytestmark_names, mutator_aliases)
+                if arguments is not None and any(_expr_skips(argument, aliases, skip_names) for argument in arguments):
+                    mutates = True
+                    break
+            if mutates:
+                helpers.add(target.id)
     param_specs = _parameter_mutating_helper_specs(tree, aliases, skip_names)
+    source_specs = _pytestmark_parameter_source_specs(tree, aliases, pytestmark_names, mutator_aliases)
     changed = True
     while changed:
         changed = False
@@ -1017,29 +1702,49 @@ def _pytestmark_mutating_helpers(
                 continue
             local_containers, local_mutators = _function_pytestmark_aliases(function, pytestmark_names, mutator_aliases)
             local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
+            local_skips = _function_local_skip_names(function, aliases, skip_names)
             for child in _body_nodes(function):
                 if not isinstance(child, ast.Call):
                     continue
-                chain = _resolve_chain(child.func, aliases)
-                if not chain:
-                    continue
-                if chain[-1] in helpers:
-                    helpers.add(function.name)
-                    changed = True
-                    break
-                spec = param_specs.get(chain[-1])
-                if spec is None:
-                    continue
-                callee_params, callee_mutated = spec
-                bound = _bound_call_arguments(child, callee_params)
-                for param in callee_mutated:
-                    value = bound.get(param)
-                    if not isinstance(value, ast.Name):
+                chains = _resolve_chain_candidates(child.func, local_aliases)
+                for chain in chains:
+                    if not chain:
                         continue
-                    for resolved in _resolve_chain_candidates(value, local_aliases):
-                        if len(resolved) == 1 and (resolved[0] in local_containers or resolved[0] in local_mutators):
+                    if chain[-1] in helpers:
+                        helpers.add(function.name)
+                        changed = True
+                        break
+                    source_spec = source_specs.get(chain[-1])
+                    if source_spec is not None:
+                        callee_params, callee_sources, callee_defaults, callee_kwarg = source_spec
+                        bound = _bound_call_arguments(child, callee_params, callee_defaults, callee_kwarg)
+                        if any(param in bound and _expr_skips(bound[param], aliases, local_skips) for param in callee_sources):
                             helpers.add(function.name)
                             changed = True
+                            break
+                    spec = param_specs.get(chain[-1])
+                    if spec is None:
+                        continue
+                    callee_params, callee_mutated, callee_defaults, callee_kwarg = spec
+                    bound = _bound_call_arguments(child, callee_params, callee_defaults, callee_kwarg)
+                    for container_param, source_params in callee_mutated.items():
+                        container_value = bound.get(container_param)
+                        if container_value is None:
+                            continue
+                        resolves_pytestmark = any(len(resolved) == 1 and (resolved[0] in local_containers or resolved[0] in local_mutators) for resolved in _resolve_chain_candidates(container_value, local_aliases))
+                        if not resolves_pytestmark:
+                            continue
+                        if source_params is None:
+                            helpers.add(function.name)
+                            changed = True
+                            break
+                        for source_param in source_params:
+                            source_value = bound.get(source_param)
+                            if source_value is not None and _expr_skips(source_value, aliases, local_skips):
+                                helpers.add(function.name)
+                                changed = True
+                                break
+                        if function.name in helpers:
                             break
                     if function.name in helpers:
                         break
@@ -1052,6 +1757,7 @@ def _helper_parameter_mutates_pytestmark(
     tree: ast.Module,
     aliases: Mapping[str, tuple[str, ...]],
     skip_names: frozenset[str],
+    skip_return_helpers: frozenset[str],
     pytestmark_names: frozenset[str],
     mutator_aliases: frozenset[str],
     calls: Sequence[ast.Call],
@@ -1061,21 +1767,61 @@ def _helper_parameter_mutates_pytestmark(
         return False
     module_aliases = _module_alias_candidates(tree)
     for call in calls:
+        chains = _resolve_chain_candidates(call.func, module_aliases)
+        for chain in chains:
+            if not chain:
+                continue
+            spec = specs.get(chain[-1])
+            if spec is None:
+                continue
+            params, mutated, defaults, kwarg_name = spec
+            bound = _bound_call_arguments(call, params, defaults, kwarg_name)
+            for container_param, source_params in mutated.items():
+                value = bound.get(container_param)
+                if value is None:
+                    continue
+                resolves_pytestmark = any(len(resolved) == 1 and (resolved[0] in pytestmark_names or resolved[0] in mutator_aliases) for resolved in _resolve_chain_candidates(value, module_aliases))
+                if not resolves_pytestmark:
+                    continue
+                if source_params is None:
+                    return True
+                for source_param in source_params:
+                    source_value = bound.get(source_param)
+                    if source_value is None:
+                        continue
+                    if _expr_skips(source_value, aliases, skip_names) or _expr_calls_helpers(source_value, skip_return_helpers, module_aliases):
+                        return True
+    return False
+
+
+def _helper_parameter_sets_pytestmark(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+    skip_return_helpers: frozenset[str],
+    module_aliases: Mapping[str, frozenset[tuple[str, ...]]],
+    pytestmark_names: frozenset[str],
+    mutator_aliases: frozenset[str],
+    calls: Sequence[ast.Call],
+) -> bool:
+    specs = _pytestmark_parameter_source_specs(tree, aliases, pytestmark_names, mutator_aliases)
+    if not specs:
+        return False
+    for call in calls:
         chain = _resolve_chain(call.func, aliases)
         if not chain:
             continue
         spec = specs.get(chain[-1])
         if spec is None:
             continue
-        params, mutated = spec
-        bound = _bound_call_arguments(call, params)
-        for param in mutated:
+        params, source_params, defaults, kwarg_name = spec
+        bound = _bound_call_arguments(call, params, defaults, kwarg_name)
+        for param in source_params:
             value = bound.get(param)
-            if not isinstance(value, ast.Name):
+            if value is None:
                 continue
-            for resolved in _resolve_chain_candidates(value, module_aliases):
-                if len(resolved) == 1 and (resolved[0] in pytestmark_names or resolved[0] in mutator_aliases):
-                    return True
+            if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases):
+                return True
     return False
 
 
@@ -1088,16 +1834,20 @@ def _module_scope_skip(
     mutator_aliases = _pytestmark_mutator_aliases(tree, pytestmark_names)
     module_aliases = _module_alias_candidates(tree)
     skip_return_helpers = _skip_returning_helper_names(tree, aliases, module_aliases)
-    skip_names = _skip_valued_names(tree, aliases, module_aliases, skip_return_helpers)
+    skip_names = _skip_valued_names(tree, aliases, module_aliases, skip_return_helpers) | skip_return_helpers
     collector = _ModuleScopeCollector(pytestmark_names, mutator_aliases)
     collector.visit(tree)
     if any(_expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases) for value in collector.pytestmark_values):
+        return True
+    if _helper_parameter_returns_skip(tree, aliases, skip_names, skip_return_helpers, module_aliases, collector.pytestmark_values):
         return True
     if any(_usefixtures_names([value], aliases) & skipping_helpers for value in collector.pytestmark_values):
         return True
     mutation_helpers = _pytestmark_mutating_helpers(tree, aliases, pytestmark_names, mutator_aliases, skip_names)
     all_helpers = skipping_helpers | mutation_helpers
-    if _helper_parameter_mutates_pytestmark(tree, aliases, skip_names, pytestmark_names, mutator_aliases, collector.calls):
+    if _helper_parameter_mutates_pytestmark(tree, aliases, skip_names, skip_return_helpers, pytestmark_names, mutator_aliases, collector.calls):
+        return True
+    if _helper_parameter_sets_pytestmark(tree, aliases, skip_names, skip_return_helpers, module_aliases, pytestmark_names, mutator_aliases, collector.calls):
         return True
     for call in collector.calls:
         if _call_skips_with_candidates(call, aliases, module_aliases):
