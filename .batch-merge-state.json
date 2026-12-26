@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_head_sha": "5e8e038c11a06ae024ddd2b612cc1c3a7a4190e5",
   "batch_id": "1798300647-c88e17e7",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "8a1b755b-a0b3-4a34-b519-85a2d3574f24",
   "created_at": "2026-12-26T15:57:27Z",
-  "dispatched_at": "2026-12-26T19:24:05Z",
+  "dispatched_at": "2026-12-26T20:27:42Z",
   "excluded": [
     {
       "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
@@ -155,107 +154,6 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "failed_at": "2026-12-26T19:47:03Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160766888529,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160766888554,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077558,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077574,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077602,
-      "name": "Validation: integration shard 4/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077611,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077637,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160767077644,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160775397847,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160766888529,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160766888554,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077558,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077574,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077602,
-        "name": "Validation: integration shard 4/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077611,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077637,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160767077644,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160775397847,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51996625829
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -390,8 +288,10 @@
     "batch_size": 13,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51996625829
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -477,88 +377,8 @@
     }
   ],
   "repair_commit": "5e8e038c11a06ae024ddd2b612cc1c3a7a4190e5",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 4/4"
-        ],
-        "key": "job:Validation: integration shard 4/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 6/6)",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 4/4"
-    ],
-    "run_id": 51996625829
-  },
-  "run_id": 51996625829,
-  "updated_at": "2026-12-26T20:27:38Z",
-  "validation_conclusion": "failure",
+  "run_id": 52004156485,
+  "updated_at": "2026-12-26T20:28:13Z",
   "validation_pr_number": 4785,
   "version": 1
 }
