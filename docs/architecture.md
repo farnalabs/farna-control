@@ -1607,9 +1607,11 @@ The test is rejected when it is skipped or xfailed by a decorator (including
 `unittest.skip`, `skipif`, `skipIf`, `skipUnless`, `xfail` or `expectedFailure`),
 a module-level `pytestmark` assignment, a module-level `skip`/`importorskip`
 call or raised skip exception, or a runtime `skip`, `xfail`, `importorskip` or
-raised skip exception in the test body, a fixture it uses, or a module helper
-it calls. Together with manifest validation and the supported-stack row check,
-generation also
+raised skip exception in the test body, a same-module or ancestor-conftest
+fixture it uses, or a module helper it calls. Detection is static and
+conservative: a conditional module-level skip or a skipped sibling in the same
+module rejects the module rather than risking a false pass. Together with
+manifest validation and the supported-stack row check, generation also
 rejects any entry marked supported that lacks a tuple version, the support
 window, the probe or declined outcome, or the proof cell, so an unproven tuple
 is never rendered as supported.

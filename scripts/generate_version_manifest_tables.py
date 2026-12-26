@@ -123,10 +123,10 @@ _SKIP_MARKER_NAMES: frozenset[str] = frozenset(
         "xfail",
         "expectedFailure",
         "importorskip",
-        "SkipTest",
-        "Skipped",
     }
 )
+_SKIP_EXCEPTION_NAMES: frozenset[str] = frozenset({"SkipTest", "Skipped"})
+_PYTEST_NAMESPACES: frozenset[str] = frozenset({"pytest", "_pytest", "unittest"})
 _E2E_MIN_TOKENS: tuple[str, ...] = ("end", "to", "end")
 
 
@@ -151,7 +151,9 @@ def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
 
 
 def _resolve_chain(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-    unwrapped = node.func if isinstance(node, ast.Call) else node
+    unwrapped = node
+    while isinstance(unwrapped, ast.Call):
+        unwrapped = unwrapped.func
     chain = _attribute_chain(unwrapped)
     if not chain:
         return ()
@@ -201,42 +203,98 @@ def _import_aliases(tree: ast.Module) -> dict[str, tuple[str, ...]]:
     return aliases
 
 
-def _is_skip_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
-    return any(part in _SKIP_MARKER_NAMES for part in _resolve_chain(node, aliases))
+def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    """True for a skip/xfail marker or marker factory in a pytest/unittest context.
+
+    A plain method called ``obj.skip()`` is not a pytest skip and returns False.
+    """
+    chain = _resolve_chain(node, aliases)
+    if not chain:
+        return False
+    terminal = chain[-1]
+    allowed_api = chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+    if not allowed_api:
+        return False
+    if terminal in {"skipif", "skipIf", "skipUnless", "expectedFailure", "importorskip"}:
+        return True
+    return terminal in {"skip", "xfail"}
 
 
-def _expr_contains_skip(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+def _marks_expression_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
+        return any(_marks_expression_skips(item, aliases) for item in expr.elts)
+    if isinstance(expr, ast.Starred):
+        return _marks_expression_skips(expr.value, aliases)
+    if isinstance(expr, ast.Call):
+        if _is_skip_marker_reference(expr.func, aliases):
+            return True
+        return _param_marks_contain_skip(expr, aliases)
+    return _is_skip_marker_reference(expr, aliases)
+
+
+def _param_marks_contain_skip(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     for sub in ast.walk(expr):
-        if isinstance(sub, ast.Call) and _is_skip_reference(sub.func, aliases):
-            return True
-        if isinstance(sub, ast.Attribute | ast.Name) and _is_skip_reference(sub, aliases):
-            return True
+        if not isinstance(sub, ast.Call):
+            continue
+        chain = _resolve_chain(sub.func, aliases)
+        if not chain or chain[-1] != "param":
+            continue
+        for keyword in sub.keywords:
+            if keyword.arg == "marks" and _marks_expression_skips(keyword.value, aliases):
+                return True
     return False
 
 
-def _is_skip_raise(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> bool:
-    if node.exc is None:
+def _decorator_or_mark_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if _marks_expression_skips(expr, aliases):
+        return True
+    return _param_marks_contain_skip(expr, aliases)
+
+
+def _getattr_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if not isinstance(node.func, ast.Call) or len(node.func.args) < 2:
         return False
-    return _is_skip_reference(node.exc, aliases)
+    getattr_chain = _resolve_chain(node.func.func, aliases)
+    if not getattr_chain or getattr_chain[-1] != "getattr":
+        return False
+    target_chain = _resolve_chain(node.func.args[0], aliases)
+    if not target_chain or target_chain[0] not in _PYTEST_NAMESPACES:
+        return False
+    attribute = node.func.args[1]
+    return isinstance(attribute, ast.Constant) and attribute.value in {"skip", "xfail", "importorskip"}
 
 
-def _is_executing_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
-    """True only for a call that raises/records a skip at execution time.
+def _call_skips(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    """True for a call that raises/records a skip at execution time.
 
     Marker factories (``pytest.mark.skip(...)``, ``unittest.skip(...)``) return
     decorators and do not skip by themselves, so they are excluded here; they
     are detected from the decorator or ``pytestmark`` they are attached to.
     """
     chain = _resolve_chain(node.func, aliases)
+    if chain:
+        terminal = chain[-1]
+        allowed_api = chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+        if terminal == "importorskip" and allowed_api:
+            return True
+        if terminal in {"skip", "xfail"} and allowed_api and "mark" not in chain and chain[0] != "unittest":
+            return True
+    return _getattr_skip_call(node, aliases)
+
+
+def _raise_skips(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if node.exc is None:
+        return False
+    target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    chain = _resolve_chain(target, aliases)
     if not chain:
         return False
-    if chain[-1] == "importorskip":
-        return True
-    if chain[-1] not in {"skip", "xfail"}:
-        return False
-    if "mark" in chain:
-        return False
-    return chain[0] != "unittest"
+    terminal = chain[-1]
+    if terminal in _SKIP_EXCEPTION_NAMES:
+        return chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+    if terminal == "Exception" and "skip" in chain:
+        return chain[0] in {"pytest", "_pytest"}
+    return False
 
 
 def _usefixtures_names(nodes: Sequence[ast.AST]) -> frozenset[str]:
@@ -298,6 +356,14 @@ class _ModuleScopeCollector(ast.NodeVisitor):
         self.generic_visit(node)
         self._class_depth -= 1
 
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        arguments = node.args
+        for default in arguments.defaults:
+            self.visit(default)
+        for kw_default in arguments.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
     def visit_Call(self, node: ast.Call) -> None:
         self.calls.append(node)
         self.generic_visit(node)
@@ -331,17 +397,17 @@ def _module_scope_skip(
 ) -> bool:
     collector = _ModuleScopeCollector()
     collector.visit(tree)
-    if any(_expr_contains_skip(value, aliases) for value in collector.pytestmark_values):
+    if any(_decorator_or_mark_skips(value, aliases) for value in collector.pytestmark_values):
         return True
     if any(_usefixtures_names([value]) & skipping_helpers for value in collector.pytestmark_values):
         return True
     for call in collector.calls:
-        if _is_executing_skip_call(call, aliases):
+        if _call_skips(call, aliases):
             return True
         chain = _resolve_chain(call.func, aliases)
         if len(chain) == 1 and chain[0] in skipping_helpers:
             return True
-    return any(_is_skip_raise(raise_node, aliases) for raise_node in collector.raises)
+    return any(_raise_skips(raise_node, aliases) for raise_node in collector.raises)
 
 
 class _FunctionBodyCollector(ast.NodeVisitor):
@@ -371,14 +437,6 @@ class _FunctionBodyCollector(ast.NodeVisitor):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_nested_function(node)
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.nodes.append(node)
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default is not None:
-                self.visit(kw_default)
-
 
 def _body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, ...]:
     collector = _FunctionBodyCollector()
@@ -394,26 +452,36 @@ def _body_has_skip(
 ) -> bool:
     for child in _body_nodes(node):
         if isinstance(child, ast.Call):
-            if _is_skip_reference(child.func, aliases):
+            if _call_skips(child, aliases):
                 return True
             chain = _resolve_chain(child.func, aliases)
             if len(chain) == 1 and chain[0] in skipping_helpers:
                 return True
-        if isinstance(child, ast.Raise) and _is_skip_raise(child, aliases):
+            if chain and chain[-1] == "getfixturevalue":
+                for argument in child.args:
+                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value in skipping_helpers:
+                        return True
+        if isinstance(child, ast.Raise) and _raise_skips(child, aliases):
             return True
     return False
 
 
-def _skipping_helper_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+def _skipping_helper_names(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    extra_helpers: frozenset[str] = frozenset(),
+) -> frozenset[str]:
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
     skipping: set[str] = set()
     changed = True
     while changed:
         changed = False
+        active = frozenset(skipping) | extra_helpers
         for function in functions:
             if function.name in skipping:
                 continue
-            if _body_has_skip(function, aliases, frozenset(skipping)):
+            parameter_depends = any(name in active for name in _function_parameter_names(function))
+            if parameter_depends or _body_has_skip(function, aliases, active):
                 skipping.add(function.name)
                 changed = True
     return frozenset(skipping)
@@ -427,10 +495,10 @@ def _function_has_meaningful_body(
         if isinstance(child, ast.Assert):
             return True
         if isinstance(child, ast.Call):
-            if _is_skip_reference(child.func, aliases):
+            if _call_skips(child, aliases):
                 continue
             chain = _resolve_chain(child.func, aliases)
-            if chain == ("print",):
+            if chain and chain[-1] == "print":
                 continue
             return True
     return False
@@ -455,26 +523,137 @@ def _is_e2e_test_name(name: str) -> bool:
     return "e2e" in tokens or _contains_token_run(tokens, _E2E_MIN_TOKENS)
 
 
-def _module_e2e_functions(path: Path) -> tuple[_TestFunctionInfo, ...]:
+def _is_fixture_decorator(decorator: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    chain = _resolve_chain(decorator, aliases)
+    return bool(chain) and chain[-1] == "fixture"
+
+
+def _fixture_is_autouse(decorator: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if not isinstance(decorator, ast.Call):
+        return False
+    chain = _resolve_chain(decorator.func, aliases)
+    if not chain or chain[-1] != "fixture":
+        return False
+    return any(keyword.arg == "autouse" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True for keyword in decorator.keywords)
+
+
+def _fixture_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    names: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if any(_is_fixture_decorator(decorator, aliases) for decorator in node.decorator_list):
+            names.add(node.name)
+    return frozenset(names)
+
+
+def _autouse_skipping_fixture(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    skipping_helpers: frozenset[str],
+) -> bool:
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if node.name not in skipping_helpers:
+            continue
+        if any(_fixture_is_autouse(decorator, aliases) for decorator in node.decorator_list):
+            return True
+    return False
+
+
+def _module_reassigned_skip_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    names: set[str] = set()
+    for node in tree.body:
+        value: ast.expr | None = None
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            value = node.value
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            value = node.value
+            targets = [node.target]
+        if value is None or not _decorator_or_mark_skips(value, aliases):
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id.startswith("test_"):
+                names.add(target.id)
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class _ConftestAnalysis:
+    skipping_fixtures: frozenset[str]
+    module_skip: bool
+
+
+def _analyze_conftest(path: Path) -> _ConftestAnalysis:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return _ConftestAnalysis(frozenset(), False)
+    aliases = _import_aliases(tree)
+    skipping_helpers = _skipping_helper_names(tree, aliases)
+    fixture_names = _fixture_names(tree, aliases)
+    skipping_fixtures = frozenset(name for name in skipping_helpers if name in fixture_names)
+    module_skip = _module_scope_skip(tree, aliases, skipping_helpers)
+    if not module_skip and _autouse_skipping_fixture(tree, aliases, skipping_helpers):
+        module_skip = True
+    return _ConftestAnalysis(skipping_fixtures, module_skip)
+
+
+def _conftest_context(
+    path: Path,
+    root: Path,
+    cache: dict[Path, _ConftestAnalysis],
+) -> tuple[frozenset[str], bool]:
+    skipping_fixtures: set[str] = set()
+    module_skip = False
+    directory = path.parent
+    while directory.is_relative_to(root):
+        conftest = directory / "conftest.py"
+        if conftest.is_file():
+            analysis = cache.get(conftest)
+            if analysis is None:
+                analysis = _analyze_conftest(conftest)
+                cache[conftest] = analysis
+            skipping_fixtures.update(analysis.skipping_fixtures)
+            module_skip = module_skip or analysis.module_skip
+        if directory == root:
+            break
+        directory = directory.parent
+    return frozenset(skipping_fixtures), module_skip
+
+
+def _module_e2e_functions(
+    path: Path,
+    extra_skipping_fixtures: frozenset[str] = frozenset(),
+    extra_module_skip: bool = False,
+) -> tuple[_TestFunctionInfo, ...]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return ()
     aliases = _import_aliases(tree)
-    skipping_helpers = _skipping_helper_names(tree, aliases)
-    if _module_scope_skip(tree, aliases, skipping_helpers):
+    skipping_helpers = _skipping_helper_names(tree, aliases, extra_skipping_fixtures)
+    all_skipping = skipping_helpers | extra_skipping_fixtures
+    if extra_module_skip or _module_scope_skip(tree, aliases, all_skipping):
         return ()
+    if _autouse_skipping_fixture(tree, aliases, all_skipping):
+        return ()
+    reassigned_skips = _module_reassigned_skip_names(tree, aliases)
     infos: list[_TestFunctionInfo] = []
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         if not node.name.startswith("test_") or not _is_e2e_test_name(node.name):
             continue
-        decorator_skip = any(_expr_contains_skip(decorator, aliases) for decorator in node.decorator_list)
-        if _usefixtures_names(node.decorator_list) & skipping_helpers:
+        decorator_skip = any(_decorator_or_mark_skips(decorator, aliases) for decorator in node.decorator_list)
+        if _usefixtures_names(node.decorator_list) & all_skipping:
             decorator_skip = True
-        parameter_skip = any(name in skipping_helpers for name in _function_parameter_names(node))
-        skipped = decorator_skip or parameter_skip or _body_has_skip(node, aliases, skipping_helpers)
+        parameter_skip = any(name in all_skipping for name in _function_parameter_names(node))
+        body_skip = _body_has_skip(node, aliases, all_skipping)
+        skipped = decorator_skip or parameter_skip or body_skip or node.name in reassigned_skips
         infos.append(
             _TestFunctionInfo(
                 name=node.name,
@@ -487,10 +666,12 @@ def _module_e2e_functions(path: Path) -> tuple[_TestFunctionInfo, ...]:
 
 def _e2e_modules(root: Path) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
     modules: list[tuple[Path, tuple[_TestFunctionInfo, ...]]] = []
+    conftest_cache: dict[Path, _ConftestAnalysis] = {}
     for path in sorted(root.rglob("test_*.py")):
         if not path.is_file():
             continue
-        infos = _module_e2e_functions(path)
+        extra_fixtures, extra_module_skip = _conftest_context(path, root, conftest_cache)
+        infos = _module_e2e_functions(path, extra_fixtures, extra_module_skip)
         if infos:
             modules.append((path, infos))
     return tuple(modules)
@@ -522,6 +703,8 @@ def supported_stack_e2e_test_problems(manifest: VersionManifest, tests_root: Pat
     root = TESTS_ROOT if tests_root is None else tests_root
     proofs = {cell.id: cell for cell in manifest.proof_cells}
     supported = [stack for stack in manifest.supported_stacks if stack.status == "supported"]
+    if not supported:
+        return []
     modules = _e2e_modules(root)
     stack_tokens = {stack.id: _stack_token_sequence(stack.id) for stack in supported}
     problems: list[str] = []
