@@ -665,13 +665,14 @@ async def record_secret_ref_stamps(
     await session.flush()
 
 
-class GraphSecretUseOptions(TypedDict, total=False):
-    """Optional keyword-only options accepted by :func:`enforce_graph_secret_use` (python:S107).
+class EnforceGraphSecretUseOptions(TypedDict, total=False):
+    """Keyword-only options accepted by :func:`enforce_graph_secret_use` (python:S107).
 
-    Grouped behind ``**options: Unpack[GraphSecretUseOptions]`` so the function
-    stays inside the S107 parameter budget without changing a single caller:
-    every option keeps its exact name, type and default, and mypy still
-    type-checks each keyword at the call site.
+    Grouped behind ``**options: Unpack[EnforceGraphSecretUseOptions]`` so the
+    function stays inside the S107 parameter budget without changing a single
+    caller: every option keeps its exact name, type and default, and mypy still
+    type-checks each keyword at the call site. ``total=False`` models the
+    defaults; the body applies them via ``options.get(name, default)``.
     """
 
     pipeline_default_profile_id: Any
@@ -694,7 +695,7 @@ async def enforce_graph_secret_use(
     stored_nodes: Sequence[Any] | None,
     operation: str,
     resource_type: str,
-    **options: Unpack[GraphSecretUseOptions],
+    **options: Unpack[EnforceGraphSecretUseOptions],
 ) -> set[SecretBinding]:
     """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
     pipeline_default_profile_id = options.get("pipeline_default_profile_id")
@@ -704,7 +705,7 @@ async def enforce_graph_secret_use(
     never_grandfather = options.get("never_grandfather", False)
     always_required_reason = options.get("always_required_reason")
     audit_context = options.get("audit_context")
-    unknown_options = set(options) - set(GraphSecretUseOptions.__annotations__)
+    unknown_options = set(options) - set(EnforceGraphSecretUseOptions.__annotations__)
     if unknown_options:
         raise TypeError(f"unexpected enforce_graph_secret_use options: {sorted(unknown_options)}")
     incoming = await graph_secret_bindings(
