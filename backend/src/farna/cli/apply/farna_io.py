@@ -377,10 +377,10 @@ def export_agent_tree(
         if not isinstance(version_id, str) or not version_id:
             msg = "export response carries no agent_version_id for MCP tools_hash pinning"
             raise FarnaIOError(msg)
-        detail = executor._get(f"/agents/{agent_id}/versions/{version_id}")
+        detail = executor._get(f"/agents/{agent_id}/versions/{version_id}/preview")
         resolved = detail.get("resolved_json")
         if not isinstance(resolved, Mapping):
-            msg = "agent version detail carries no resolved_json for MCP tools_hash pinning"
+            msg = "agent version preview carries no resolved_json for MCP tools_hash pinning"
             raise FarnaIOError(msg)
         servers = resolved.get("mcpServers")
         if not isinstance(servers, list):

@@ -64,6 +64,9 @@ describe('AgentVersionView', () => {
     expect(wrapper.get('[data-testid="agent-version-view-resolved-digest"]').text()).toContain('a'.repeat(64))
     expect(wrapper.get('[data-testid="agent-version-view-bundle-digest"]').text()).toContain('b'.repeat(64))
     expect(wrapper.get('[data-testid="agent-version-view-capabilities"]').text()).toContain('harness:opencodev1')
+    const published = wrapper.get('[data-testid="agent-version-view-published"]').text()
+    expect(published).toContain('Dec 1, 2026')
+    expect(published).not.toContain('2026-12-01T10:00:00Z')
   })
 
   it('shows a loading status until the version resolves', async () => {

@@ -36,13 +36,3 @@ export function shortDigest(digest: string | null | undefined, length = 12): str
 export function isKnownBootstrapStage(stage: string | null | undefined): boolean {
   return typeof stage === 'string' && KNOWN_BOOTSTRAP_STAGES.has(stage)
 }
-
-export function isSafeHttpUrl(value: string | null | undefined): boolean {
-  if (!value) return false
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch {
-    return false
-  }
-}

@@ -12,6 +12,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
+from farna.api.routes.agent_versions import AgentVersionPreviewResponse
 from farna.cli.apply import farna_io, register_apply
 from farna.cli.apply.executor import ApplyExecutor
 from farna.cli.apply.farna_io import (
@@ -25,6 +26,9 @@ from farna.cli.apply.farna_io import (
     validate_safe_relative_path,
     write_farna_export,
 )
+from farna.core.agent_composition import AgentIdentity, AgentVersionInput, McpOperation, McpServerInput
+from farna.core.agent_resolution import resolve_agent_version
+from farna.settings import get_settings
 from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
 from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
@@ -80,6 +84,51 @@ def _export_payload() -> dict[str, Any]:
             {"path": "resources/skills/review-skill/SKILL.md", "content": _SKILL_MD},
         ],
     }
+
+
+def _preview_payload(resolved_json: dict[str, Any]) -> dict[str, Any]:
+    return AgentVersionPreviewResponse(
+        resolved_json=resolved_json,
+        resolved_digest=_DIGEST,
+        bundle_digest=_DIGEST,
+        provenance={},
+    ).model_dump(mode="json")
+
+
+def _resolved_json_with_mcp() -> dict[str, Any]:
+    version = AgentVersionInput(
+        id=_AGENT_VERSION_ID,
+        agent_id=_AGENT_ID,
+        organisation_id="org-1",
+        version_no=1,
+        status="published",
+        kind="harness",
+        harness="opencodev1",
+        model_class="builder",
+        mcp_servers=(
+            McpOperation(
+                mode="include",
+                mcp_server_id="mcp-docs",
+                server=McpServerInput(
+                    mcp_server_id="mcp-docs",
+                    bundle_id="docs-mcp",
+                    transport="http",
+                    approval_status="approved",
+                    observed_tools_hash=_MCP_TOOLS_HASH,
+                    endpoint="https://mcp.example.test",
+                ),
+                tools_hash=_MCP_TOOLS_HASH,
+            ),
+        ),
+    )
+    identity = AgentIdentity(
+        agent_id=_AGENT_ID,
+        agent_version_id=_AGENT_VERSION_ID,
+        persona_id="reviewer",
+        display_name="Reviewer",
+        purpose="Reviews changes.",
+    )
+    return resolve_agent_version(version, {}, snippets={}, identity=identity, resolved_model_id="gpt-test").resolved_json
 
 
 def _write_files(root: Path, files: dict[str, str]) -> None:
@@ -259,12 +308,27 @@ class TestExportValidationAndWrite:
             f"{_BASE}/api/v1/agents/{_AGENT_ID}/export",
             params={"format": "farna", "version": "1"},
         ).respond(json=_export_payload())
-        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}").respond(json={"resolved_json": {"mcpServers": [{"bundleId": "docs-mcp", "toolsHash": _MCP_TOOLS_HASH}]}})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json=_preview_payload({"mcpServers": [{"bundleId": "docs-mcp", "toolsHash": _MCP_TOOLS_HASH}]}))
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             written = export_agent_tree(executor, slug="reviewer", version="1", output_dir=tmp_path)
         assert export_route.called
         assert "config.jsonc" in written
+        manifest = json.loads((tmp_path / EXPORT_MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert manifest["mcp_tools_hashes"] == {"docs-mcp": _MCP_TOOLS_HASH}
+
+    @respx.mock
+    def test_export_agent_tree_consumes_real_preview_contract(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        registry = tmp_path / "model-management.json"
+        registry.write_text(json.dumps({"classes": {"builder": {"model": "gpt-test"}}}), encoding="utf-8")
+        monkeypatch.setattr(get_settings(), "model_class_registry_path", str(registry))
+        respx.get(f"{_BASE}/api/v1/agents", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [{"id": _AGENT_ID, "slug": "reviewer"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/export", params={"format": "farna"}).respond(json=_export_payload())
+        preview_route = respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json=_preview_payload(_resolved_json_with_mcp()))
+        with httpx.Client() as client:
+            executor = ApplyExecutor(_BASE, "key", client=client)
+            export_agent_tree(executor, slug="reviewer", version=None, output_dir=tmp_path)
+        assert preview_route.called
         manifest = json.loads((tmp_path / EXPORT_MANIFEST_NAME).read_text(encoding="utf-8"))
         assert manifest["mcp_tools_hashes"] == {"docs-mcp": _MCP_TOOLS_HASH}
 
@@ -636,7 +700,7 @@ class TestCliCommands:
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         respx.get(f"{_BASE}/api/v1/agents", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [{"id": _AGENT_ID, "slug": "reviewer"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/export", params={"format": "farna"}).respond(json=_export_payload())
-        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}").respond(json={"resolved_json": {"mcpServers": [{"bundleId": "docs-mcp", "toolsHash": _MCP_TOOLS_HASH}]}})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json=_preview_payload({"mcpServers": [{"bundleId": "docs-mcp", "toolsHash": _MCP_TOOLS_HASH}]}))
         runner = CliRunner()
         result = runner.invoke(self._group, ["agents", "export", "reviewer", "--output", str(tmp_path)])
         assert result.exit_code == 0
@@ -943,12 +1007,12 @@ class TestFarnaImportExportPinAndLayoutFixes:
     def test_export_agent_tree_fails_without_version_pin_detail(self, tmp_path: Path) -> None:
         respx.get(f"{_BASE}/api/v1/agents", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [{"id": _AGENT_ID, "slug": "reviewer"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/export", params={"format": "farna"}).respond(json=_export_payload())
-        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}").respond(json={})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json={})
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             with pytest.raises(FarnaIOError, match="no resolved_json"):
                 export_agent_tree(executor, slug="reviewer", version=None, output_dir=tmp_path / "out1")
-        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}").respond(json={"resolved_json": {"mcpServers": []}})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json={"resolved_json": {"mcpServers": []}})
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             with pytest.raises(FarnaIOError, match="cannot preserve MCP tools_hash"):
@@ -997,7 +1061,7 @@ class TestExportImportCoverageBranches:
             with pytest.raises(FarnaIOError, match="no agent_version_id"):
                 export_agent_tree(executor, slug="reviewer", version=None, output_dir=tmp_path / "out1")
         respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/export", params={"format": "farna"}).respond(json=_export_payload())
-        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}").respond(json={"resolved_json": {"mcpServers": "bad"}})
+        respx.get(f"{_BASE}/api/v1/agents/{_AGENT_ID}/versions/{_AGENT_VERSION_ID}/preview").respond(json={"resolved_json": {"mcpServers": "bad"}})
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             with pytest.raises(FarnaIOError, match="no mcpServers list"):

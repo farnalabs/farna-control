@@ -6,7 +6,6 @@ import {
   agentVersionLabel,
   agentVersionLink,
   isKnownBootstrapStage,
-  isSafeHttpUrl,
   shortDigest,
   type AgentPinProvenance,
   type RunAgentProvenance as RunAgentProvenanceData,
@@ -325,7 +324,7 @@ describe('agentProvenance helpers (FAR-3530)', () => {
     expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/versions?version=${VERSION_ID}`)
   })
 
-  it('shortens digests and validates bootstrap stages and HTTP URLs', () => {
+  it('shortens digests and validates bootstrap stages', () => {
     expect(shortDigest(null)).toBe('—')
     expect(shortDigest('abc')).toBe('abc')
     expect(shortDigest('a'.repeat(64), 8)).toBe('aaaaaaaa…')
@@ -333,10 +332,5 @@ describe('agentProvenance helpers (FAR-3530)', () => {
     expect(isKnownBootstrapStage('bootstrap')).toBe(true)
     expect(isKnownBootstrapStage('other')).toBe(false)
     expect(isKnownBootstrapStage(null)).toBe(false)
-    expect(isSafeHttpUrl('https://example.com/pr/1')).toBe(true)
-    expect(isSafeHttpUrl('http://example.com/pr/1')).toBe(true)
-    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false)
-    expect(isSafeHttpUrl('not a url')).toBe(false)
-    expect(isSafeHttpUrl(null)).toBe(false)
   })
 })
