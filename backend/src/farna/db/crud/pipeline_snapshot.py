@@ -33,6 +33,7 @@ from farna.core.composite_engine.expander import (
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.model_class_registry import ModelClassResolutionError, resolve_graph_model_classes
+from farna.db.crud.agent_version import load_agent_versions
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
@@ -709,8 +710,6 @@ async def _load_pinned_agent_versions(
     version_ids: set[uuid.UUID],
     organisation_id: uuid.UUID | None,
 ) -> dict[uuid.UUID, AgentVersion]:
-    from farna.core.agent_resolution import load_agent_versions
-
     return await load_agent_versions(session, organisation_id, version_ids)
 
 
