@@ -8506,6 +8506,9 @@ elements:
       - testid: agents-tab-snippets
         type: button
         dynamic_testid: false
+      - testid: page-header-right
+        type: element
+        dynamic_testid: false
       - testid: snippet-library
         type: element
         dynamic_testid: false
@@ -8597,7 +8600,7 @@ elements:
         type: input
         dynamic_testid: false
       - testid: snippet-editor-body
-        type: input
+        type: textarea
         dynamic_testid: false
       - testid: snippet-editor-cancel
         type: button
