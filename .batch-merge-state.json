@@ -22,23 +22,6 @@
       "pr_number": 4624
     }
   ],
-  "conflict_retries": {
-    "1798251153-b5f9c9c2::4771": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798251153-b5f9c9c2",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 05:06:28 GMT\",\"fly-request-id\":\"01MARBWG24FN2VNDSJH6GQ5TKQ-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"97115186-bc1b-4782-b5cd-4afc7d3c4dd9\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/bc79d16b-2dad-48ee-b6c0-453131f742d5/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T05:06:29Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4771,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "6321bf33-1509-470f-b8da-002c088576a7",
   "created_at": "2026-12-26T02:12:33Z",
   "dispatched_at": null,
@@ -156,6 +139,18 @@
       "number": 4769,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3380): add catalogue bundle lifecycle and compatibility declarations"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 05:10:43 GMT\",\"fly-request-id\":\"01MARC48W8P5W2SW93Y2VRKPDE-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"b5a8009d-f8d3-4e30-9e71-884ddd000372\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/6321bf33-1509-470f-b8da-002c088576a7/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
+      "number": 4771,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3422): add key lifecycle automation and offboarding reconciliation"
     }
   ],
   "included": [
@@ -231,21 +226,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "dist/far-3422-key-lifecycle-automation",
-      "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4771,
-      "title": "feat(FAR-3422): add key lifecycle automation and offboarding reconciliation"
-    },
-    {
       "head_ref": "fix/deploy-1798227273",
       "head_sha": "c12d8b58b63db2c821995ef98fcf0726d3968c59",
       "labels": [
@@ -281,6 +261,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T05:07:23Z",
+  "updated_at": "2026-12-26T05:10:44Z",
   "version": 1
 }
