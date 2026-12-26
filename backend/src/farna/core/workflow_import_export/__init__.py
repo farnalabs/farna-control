@@ -44,6 +44,7 @@ from farna.core.secret_patterns import is_sensitive_env_key, is_sensitive_key, m
 from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
     SecretUseActor,
+    SecretUsePolicy,
     enforce_graph_secret_use,
     extract_secret_reference_key,
     record_graph_secret_ref_stamps,
@@ -1497,8 +1498,7 @@ async def materialize_import(
         stored_nodes=None,
         operation="workflow_import",
         resource_type="pipeline",
-        is_new_resource=True,
-        copy_or_import=True,
+        policy=SecretUsePolicy(is_new_resource=True, copy_or_import=True),
         audit_context={"source": "workflow_import"},
     )
     await validate_node_agent_version_bindings(session, graph_nodes, org_id)
