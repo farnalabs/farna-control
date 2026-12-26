@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "479b56cd391b337229671315930672cef4bb1add",
+  "batch_head_sha": "7fb33edda08a0b132b67c3e66280fd22166602f1",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -15,25 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798300647-c88e17e7::4781": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798300647-c88e17e7",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ning\":128,\"cache\":{\"write\":0,\"read\":37120}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798311351684,\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"part\":{\"id\":\"prt_2b3b5957e001KBlCKWhW3jsQKV\",\"messageID\":\"msg_2b3b57c980016fje4FKnL8Nhfw\",\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798311352560,\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"part\":{\"id\":\"prt_2b3b5972a001bZueyjqqsMmOC1\",\"messageID\":\"msg_2b3b57c980016fje4FKnL8Nhfw\",\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"type\":\"text\",\"text\":\"Resolved both conflicts by merging the comment wording for the existing `python:S107` exclusion of `secret_use.py`; rule/resource entries (`e29`, `e81`) unchanged. `git diff --check` passes and no conflict markers remain.\",\"time\":{\"start\":1798311352106,\"end\":1798311352516}}}\n{\"type\":\"step_finish\",\"timestamp\":1798311352561,\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"part\":{\"id\":\"prt_2b3b598c7001jLISLGY4tS7ZDh\",\"reason\":\"stop\",\"messageID\":\"msg_2b3b57c980016fje4FKnL8Nhfw\",\"sessionID\":\"ses_d4c4b00bcffeI5qYH8m23YFC15\",\"type\":\"step-finish\",\"tokens\":{\"total\":39849,\"input\":1099,\"output\":54,\"reasoning\":40,\"cache\":{\"write\":0,\"read\":38656}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [
-        ".sonarcloud.properties"
-      ],
-      "last_failure_at": "2026-12-26T18:55:52Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4781,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "e2e8478c-d15f-425a-b3e0-3f37bb9077a6",
   "created_at": "2026-12-26T15:57:27Z",
   "dispatched_at": null,
@@ -278,13 +259,7 @@
       ],
       "number": 4780,
       "title": "docs(FAR-3595): correct the stale Python version comment in verifier-container.yml"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/deb-mxc-libmxc-ffi-elf",
       "head_sha": "d078aab58023ac1c468517511c6649944e1e130a",
@@ -295,7 +270,13 @@
       ],
       "number": 4781,
       "title": "fix(FAR-3594): install binutils so the .deb MXC ELF scan uses readelf"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3569-onboarding-result-next-steps",
       "head_sha": "22908194be7cfe05cf9c8d45ac796b89c4bbec6c",
@@ -312,6 +293,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T19:12:21Z",
+  "updated_at": "2026-12-26T19:18:13Z",
   "version": 1
 }
