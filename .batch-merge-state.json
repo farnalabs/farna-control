@@ -155,6 +155,37 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
+  "failed_at": "2026-12-26T22:02:02Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160823957987,
+      "name": "Validation: coverage + changed lines"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160826148423,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 4,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160823957987,
+        "name": "Validation: coverage + changed lines"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160826148423,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52012514886
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -289,7 +320,7 @@
     "batch_size": 13,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51996625829,
     52004156485,
@@ -408,7 +439,8 @@
   ],
   "repair_commit": "3151c4a8329d913564dc24c48d8e25c6a35dc334",
   "run_id": 52012514886,
-  "updated_at": "2026-12-26T21:39:53Z",
+  "updated_at": "2026-12-26T22:02:02Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4785,
   "version": 1
 }
