@@ -506,6 +506,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "## Model backends\nFailover is automatic.",
         "> Model backends\nFailover is automatic.",
         "| Model backends | configured |\nFailover is automatic.",
+        "High availability deployment is supported (deferred).",
+        "High availability is available (deferred).",
+        "HA deployment is supported (deferred).",
+        "Two replicas are supported (deferred).",
+        "Scale the backend to two replicas for resilience.",
+        "Horizontal scaling across hosts is supported.",
     ],
     ids=[
         "high-availability",
@@ -583,6 +589,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "model-context-tight-heading",
         "model-context-tight-blockquote",
         "model-context-tight-table",
+        "parenthetical-deferred-positive-availability",
+        "parenthetical-deferred-available",
+        "parenthetical-deferred-ha-supported",
+        "parenthetical-deferred-two-replicas-supported",
+        "scale-backend-to-two-replicas",
+        "horizontal-scaling-across-hosts",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -627,6 +639,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Providers are tried in order; failover occurs on a rate limit.",
         "Provider failover is built in.",
         "The LLM backend failover is automatic.",
+        "On Fly the app and DB run on separate machines with no mounted volume.",
+        "Higher-availability and multi-replica topologies are deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "High availability is not supported (deferred).",
+        "Two replicas are not supported (deferred).",
+        "Horizontal scaling is deferred design work (PKG-10), not a Beta or v1 supported topology.",
     ],
     ids=[
         "empty",
@@ -664,6 +681,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "provider-failover-after-semicolon",
         "provider-failover-built-in",
         "llm-backend-failover-automatic",
+        "factual-separate-machines",
+        "deferred-ha-and-multi-replica",
+        "negated-availability-deferred",
+        "negated-two-replicas-deferred",
+        "deferred-horizontal-scaling",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:

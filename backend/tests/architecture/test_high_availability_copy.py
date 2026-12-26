@@ -2,9 +2,10 @@
 
 Higher-availability and multi-host topologies are deferred design work at the
 Later milestone, not implied by the single-host Beta shape. This suite scans the
-documentation, buyer-facing frontend copy, Helm chart, operational scripts and
-CI workflows for high-availability claims, proves the claim detector catches a
-range of claims and allows explicit deferral or negation wording, and checks the
+documentation, buyer-facing frontend copy, the deployment tree (Helm, Compose
+and kind entrypoints), operational scripts, CI configuration and the shipped
+plugin for high-availability claims, proves the claim detector catches a range
+of claims and allows explicit deferral or negation wording, and checks the
 product-map deferred register matches the machine-readable register in
 :mod:`farna.topology_support`.
 """
@@ -26,15 +27,22 @@ from farna.topology_support import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_ROOT = REPO_ROOT / "docs"
 FRONTEND_SRC_ROOT = REPO_ROOT / "frontend" / "src"
-HELM_ROOT = REPO_ROOT / "deploy" / "helm"
+DEPLOY_ROOT = REPO_ROOT / "deploy"
+PLUGINS_ROOT = REPO_ROOT / "plugins"
+GITHUB_ROOT = REPO_ROOT / ".github"
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
-WORKFLOWS_ROOT = REPO_ROOT / ".github" / "workflows"
 DEFERRED_REGISTER_DOC = REPO_ROOT / "docs" / "product-map" / "infra" / "deferred-topologies.md"
 FRONTEND_COPY_SUFFIXES = frozenset({".vue", ".ts", ".js", ".json", ".yaml", ".yml"})
-HELM_SURFACE_SUFFIXES = frozenset({".yaml", ".yml", ".md", ".txt", ".tpl"})
 SCRIPT_SURFACE_SUFFIXES = frozenset({".py", ".sh", ".ps1", ".mjs", ".md", ".json", ".env", ".txt"})
-WORKFLOW_SURFACE_SUFFIXES = frozenset({".yml", ".yaml", ".md"})
 _INJECTED_CLAIM = "\n\nHigh availability deployment is supported.\n"
+#: Shipped Beta/v1 surfaces previously outside the scan: the plugin skills,
+#: the full deploy tree (Compose, kind entrypoints, Helm) and .github config.
+PREVIOUSLY_UNSCANNED_SHIPPED_SURFACES = (
+    "plugins/modulo/skills/install/SKILL.md",
+    "deploy/compose/docker-compose.coexistence.yml",
+    "deploy/kind/verify_helm_runner_replicas.py",
+    ".github/pipeline-heartbeat.json",
+)
 
 
 def _add_surfaces(surfaces: dict[str, str], root: Path, suffixes: frozenset[str], *, skip_parts: frozenset[str] = frozenset()) -> None:
@@ -48,14 +56,32 @@ def _add_surfaces(surfaces: dict[str, str], root: Path, suffixes: frozenset[str]
         surfaces[path.relative_to(REPO_ROOT).as_posix()] = path.read_text(encoding="utf-8")
 
 
+def _add_text_surfaces(surfaces: dict[str, str], root: Path, *, skip_parts: frozenset[str] = frozenset()) -> None:
+    """Add every UTF-8 text file under *root*, so file-name and suffix variants are scanned too."""
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in skip_parts for part in path.parts):
+            continue
+        data = path.read_bytes()
+        if b"\x00" in data:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        surfaces[path.relative_to(REPO_ROOT).as_posix()] = text
+
+
 def _copy_surfaces() -> dict[str, str]:
     """Return every shipped Beta/v1 surface that carries user- or operator-facing wording."""
     surfaces: dict[str, str] = {}
     _add_surfaces(surfaces, DOCS_ROOT, frozenset({".md"}))
     _add_surfaces(surfaces, FRONTEND_SRC_ROOT, FRONTEND_COPY_SUFFIXES, skip_parts=frozenset({"__tests__"}))
-    _add_surfaces(surfaces, HELM_ROOT, HELM_SURFACE_SUFFIXES)
     _add_surfaces(surfaces, SCRIPTS_ROOT, SCRIPT_SURFACE_SUFFIXES, skip_parts=frozenset({"__pycache__"}))
-    _add_surfaces(surfaces, WORKFLOWS_ROOT, WORKFLOW_SURFACE_SUFFIXES)
+    _add_text_surfaces(surfaces, DEPLOY_ROOT, skip_parts=frozenset({"__pycache__"}))
+    _add_text_surfaces(surfaces, PLUGINS_ROOT)
+    _add_text_surfaces(surfaces, GITHUB_ROOT, skip_parts=frozenset({"__pycache__"}))
     return surfaces
 
 
@@ -94,9 +120,18 @@ def test_copy_surfaces_include_the_shipped_chart_scripts_and_workflows() -> None
         ".github/workflows/real-roll-rehearsal.yml",
         "docs/deployment.md",
         "docs/operations/topology.md",
+        *PREVIOUSLY_UNSCANNED_SHIPPED_SURFACES,
     )
     missing = [name for name in expected if name not in surfaces]
     assert not missing, "shipped surfaces missing from the high-availability claim scan: " + ", ".join(missing)
+
+
+@pytest.mark.parametrize("surface", PREVIOUSLY_UNSCANNED_SHIPPED_SURFACES)
+def test_a_claim_injected_into_a_previously_unscanned_shipped_surface_is_caught(surface: str) -> None:
+    text = (REPO_ROOT / surface).read_text(encoding="utf-8")
+
+    assert not find_high_availability_claims(text)
+    assert find_high_availability_claims(text + _INJECTED_CLAIM)
 
 
 def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> None:
@@ -169,6 +204,12 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "Two saq-runner replicas across nodes.",
         "The live kind proof exercises this path.",
         "All observed live proofs run on one host.",
+        "High availability deployment is supported (deferred).",
+        "High availability is available (deferred).",
+        "HA deployment is supported (deferred).",
+        "Two replicas are supported (deferred).",
+        "Scale the backend to two replicas for resilience.",
+        "Horizontal scaling across hosts is supported.",
     ],
     ids=[
         "high-availability",
@@ -232,6 +273,12 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "two-saq-runner-replicas-across-nodes",
         "live-kind-proof",
         "observed-live-proofs",
+        "parenthetical-deferred-positive-availability",
+        "parenthetical-deferred-available",
+        "parenthetical-deferred-ha-supported",
+        "parenthetical-deferred-two-replicas-supported",
+        "scale-backend-to-two-replicas",
+        "horizontal-scaling-across-hosts",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -264,6 +311,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Automatic failover between model backends is supported.",
         "Failover between model backends is automatic.",
         "Automatic failover between model backends is supported on the server.",
+        "On Fly the app and DB run on separate machines with no mounted volume.",
+        "Higher-availability and multi-replica topologies are deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "High availability is not supported (deferred).",
+        "Two replicas are not supported (deferred).",
+        "Horizontal scaling is deferred design work (PKG-10), not a Beta or v1 supported topology.",
     ],
     ids=[
         "single-host-shape",
@@ -289,6 +341,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "model-backend-failover-between-backends",
         "failover-between-model-backends-automatic",
         "model-backend-failover-on-server",
+        "factual-separate-machines",
+        "deferred-ha-and-multi-replica",
+        "negated-availability-deferred",
+        "negated-two-replicas-deferred",
+        "deferred-horizontal-scaling",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:

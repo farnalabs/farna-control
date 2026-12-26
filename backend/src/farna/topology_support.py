@@ -233,8 +233,31 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("multi-node", re.compile(r"\bmulti[- ]node(?:s)?\b", re.IGNORECASE)),
     ("multi-replica", re.compile(r"\bmulti[- ]replicas?\b", re.IGNORECASE)),
     ("multi-availability-zone", re.compile(r"\bmulti[- ]az\b", re.IGNORECASE)),
-    ("across hosts", re.compile(r"\b(?:across|on|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
-    ("deploy across hosts", re.compile(r"\b(?:supports?|runs?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
+    (
+        "across hosts",
+        re.compile(
+            r"\b(?:across|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b"
+            r"|\bon\s+(?:multiple|several|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "deploy across hosts",
+        re.compile(
+            r"\b(?:supports?|runs?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\b(?:multiple|several|two|three)\s+(?:hosts?|nodes?|machines?)\b"
+            r"|\b(?:supports?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\bseparate\s+(?:hosts?|nodes?|machines?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("scale to replicas", re.compile(r"\b(?:scale|scales|scaling)\b[^.;:\n]{0,50}\bto\s+(?:two|three|four|multiple|several|\d+)[- ]replicas?\b", re.IGNORECASE)),
+    (
+        "horizontal scaling",
+        re.compile(
+            r"\bhorizontal(?:ly)?\s+scal(?:e|es|ing|ed)\b[^.;:\n]{0,60}\b(?:is|are|was|were|remains?|stays?)\s+"
+            r"(?:now\s+|still\s+|explicitly\s+)?(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
+            re.IGNORECASE,
+        ),
+    ),
     ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b[^.;:\n]{0,30}\b(?:(?:are|is)\s+)?(?:supported|available|recommended)\b", re.IGNORECASE)),
     ("load balancer", re.compile(r"\b(?:behind|with)\s+(?:a\s+|an\s+)?(?:reverse\s+proxy\s*/\s*)?load\s+balancer\b", re.IGNORECASE)),
     ("replica loss", re.compile(r"\bsurviv(?:e|es|ing)\b[^.;:\n]{0,40}\b(?:replica|node|host|machine)\s+(?:loss|failure)\b", re.IGNORECASE)),
@@ -581,9 +604,12 @@ def _is_model_backend_failover(clause: str, match: re.Match[str], context: str, 
 def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     before = _plain_part(clause[: match.start()])
     after = _plain_part(clause[match.end() :])
+    tail = _plain_part(clause[match.start() :])
+    if _POSITIVE_AVAILABILITY_PREDICATE.search(tail) is not None:
+        return False
     if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
         return True
-    if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(_plain_part(clause[match.start() :])) is not None and _POSITIVE_AVAILABILITY_PREDICATE.search(after) is None:
+    if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(tail) is not None:
         return True
     return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None
 
