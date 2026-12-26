@@ -1222,18 +1222,6 @@ async function publishCurrent(): Promise<void> {
       version: data.version_no,
       digest: data.bundle_digest || data.resolved_digest || t('common.not_available'),
     })
-    if (isCreate.value) {
-      const digest = data.bundle_digest || data.resolved_digest || ''
-      await router.replace({
-        name: 'agent-versions',
-        params: { id },
-        query: {
-          published: String(data.version_no),
-          ...(digest ? { digest } : {}),
-        },
-      })
-      return
-    }
     publishedNotice.value = notice
   } catch (err) {
     submitError.value = formatApiError(err)

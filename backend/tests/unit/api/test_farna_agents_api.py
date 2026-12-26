@@ -674,6 +674,12 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                         archived_at=datetime(2026, 1, 1, tzinfo=UTC),
                         graph_nodes_json=[{"agent_id": agent_id}],
                     ),
+                    Pipeline(
+                        organisation_id=ORG_ID,
+                        account_id=ACCOUNT_ID,
+                        name="empty-graph",
+                        graph_nodes_json=[],
+                    ),
                 ]
             )
             stale = await session.get(Agent, uuid.UUID(other["id"]))

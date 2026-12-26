@@ -941,7 +941,7 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
-  it('creates and publishes from the create page, then opens version history', async () => {
+  it('creates and publishes from the create page and announces the version and digest', async () => {
     apiPOST.mockImplementation((url: string) => {
       if (url === '/api/v1/agents/{agent_id}/versions') {
         return Promise.resolve({ data: { id: 'draft-1' }, error: undefined })
@@ -957,14 +957,12 @@ describe('AgentEditorView', () => {
     await wrapper.find('[data-testid="agent-editor-model-class"]').setValue('builder')
     await nextTick()
     await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
-    await vi.waitFor(() => expect(routerMock.replace).toHaveBeenCalled())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-published"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="agent-editor-published"]').text()).toContain('Published version 1')
+    expect(wrapper.find('[data-testid="agent-editor-published"]').text()).toContain('sha256:created')
     expect(apiPOST).toHaveBeenCalledTimes(3)
     expect(apiPOST.mock.calls[2][0]).toBe('/api/v1/agents/{agent_id}/versions/{version_id}/publish')
-    expect(routerMock.replace).toHaveBeenCalledWith({
-      name: 'agent-versions',
-      params: { id: 'agent-new' },
-      query: { published: '1', digest: 'sha256:created' },
-    })
+    expect(routerMock.replace).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -1409,12 +1407,11 @@ describe('AgentEditorView', () => {
     await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain('publish failed once'))
     await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
-    await vi.waitFor(() => expect(routerMock.replace).toHaveBeenCalledWith({
-      name: 'agent-versions',
-      params: { id: 'agent-r' },
-      query: { published: '1', digest: 'sha256:resolved' },
-    }))
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-published"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="agent-editor-published"]').text()).toContain('Published version 1')
+    expect(wrapper.find('[data-testid="agent-editor-published"]').text()).toContain('sha256:resolved')
     expect(apiPATCH).toHaveBeenCalled()
+    expect(routerMock.replace).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

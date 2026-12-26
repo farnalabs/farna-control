@@ -147,6 +147,13 @@ class TestChangedNames:
         assert mod._changed_names("main...HEAD") == ["0062_add_widget.py"]
         assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "main...HEAD"]
 
+    def test_subprocess_os_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*_a, **_k):
+            raise OSError("git unavailable")
+
+        monkeypatch.setattr(mod.subprocess, "run", _boom)
+        assert mod._staged_migration_names() == []
+
     def test_invalid_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         def _forbidden_run(*_args, **_kwargs):
             raise AssertionError("git must not run for an invalid --diff-range")

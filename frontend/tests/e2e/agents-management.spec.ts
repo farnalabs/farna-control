@@ -179,7 +179,6 @@ test.describe('Agent management UI', { tag: '@regression' }, () => {
     }
 
     await page.getByTestId('agent-editor-publish').click()
-    await expect(page).toHaveURL(/\/agents\/agent-new\/versions$/)
-    await expect(page.getByTestId('agent-versions-list')).toContainText('sha256:published')
+    await expect(page.getByTestId('agent-editor-published')).toContainText('sha256:published')
   })
 })

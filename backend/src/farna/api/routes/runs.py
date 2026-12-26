@@ -2333,7 +2333,7 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
-    # nosemgrep: inline-import-route-files - lazy import avoids a route/teardown import cycle
+    # nosemgrep: inline-import-route-files - lazy import keeps the teardown seam patchable at call time
     from farna.core.run_teardown import revoke_run_credentials_in_session
 
     await revoke_run_credentials_in_session(
