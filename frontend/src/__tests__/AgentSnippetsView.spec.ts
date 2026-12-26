@@ -266,6 +266,8 @@ describe('AgentSnippetsView', () => {
     expect(folderSelect).toBeTruthy()
     const folderOptions = (folderSelect!.props('options') as Array<{ value: string }>).map((option) => option.value)
     expect(folderOptions).toContain('folder-1')
+    expect(wrapper.findAllComponents(AppSelect)).toHaveLength(2)
+    expect(document.querySelectorAll('select')).toHaveLength(0)
   })
 
   it('renders defaults for a snippet without a version, tags or folder and updates role snippets', async () => {
