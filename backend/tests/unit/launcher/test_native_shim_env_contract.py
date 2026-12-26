@@ -353,6 +353,7 @@ def test_shim_extractors_find_the_shipped_names() -> None:
         "FARNA_CONTROL_BIN_DIR",
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_INSTALL_ROOT",
+        "FARNA_CONTROL_LOCAL_WORKSPACE_DIR",
     }
 
 

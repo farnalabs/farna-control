@@ -77,7 +77,7 @@ _LOCK_ATTR = "with_for_update"
 _LOCK_KWARG = "with_for_update"
 
 # Every category-C site's row-lock call count, by file. The sum is the §3
-# category-C total (27 SQLAlchemy sites). A count drift is a sweep failure:
+# category-C total (28 SQLAlchemy sites). A count drift is a sweep failure:
 # either a new lock needs a bound (and an inventory row) or a lock was removed.
 _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "db/crud/model_backend.py": 1,  # C4 get_model_backend_by_name_for_update (route _create_backend_in_transaction bounds it)
@@ -97,6 +97,7 @@ _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "core/lifecycle_map/service.py": 1,  # C20 get_lifecycle_map_for_update
     "core/workflow_import_export/__init__.py": 1,  # C21 _get_existing_names (opt-in, unused)
     "core/assistant/context_source_service.py": 2,  # C22/C23 _upsert_context_source
+    "core/workspace_allowlist.py": 1,  # C31 _lock_org_settings (FAR-3546; unbounded)
 }
 
 # EVERY file under src/farna that takes a row lock (AST-detected: a
@@ -131,6 +132,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "core/reports/scheduler.py",
         "core/secrets_backend/fernet.py",
         "core/workflow_import_export/__init__.py",
+        "core/workspace_allowlist.py",
         "db/crud/account.py",
         "db/crud/agent.py",
         "db/crud/agent_version.py",
@@ -729,7 +731,7 @@ def _mapping_failure(
 
 
 def test_category_c_site_counts_match_the_inventory() -> None:
-    """The §3 category-C row-lock set is exactly 27 SQLAlchemy sites."""
+    """The §3 category-C row-lock set is exactly 28 SQLAlchemy sites."""
     measured: dict[str, int] = {}
     for rel in _C_SITE_LOCK_COUNTS:
         count = len(_row_lock_calls(_parse(rel)))
@@ -737,7 +739,7 @@ def test_category_c_site_counts_match_the_inventory() -> None:
             measured[rel] = count
 
     assert measured == _C_SITE_LOCK_COUNTS
-    assert sum(measured.values()) == 27  # §3 category C total
+    assert sum(measured.values()) == 28  # §3 category C total
 
 
 def test_every_file_taking_a_row_lock_is_in_the_inventory_allowlist() -> None:
