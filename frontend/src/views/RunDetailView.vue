@@ -569,7 +569,7 @@
       <RunDetectionOnlyOutputs :run-id="run.run_id" />
 
       <!-- Per-Node Execution Trace -->
-      <BaseCard padding="lg">
+      <BaseCard id="run-detail-logs" padding="lg">
         <CardHeader heading-level="h2" :title="$t('views.RunDetailView.execution_trace')">
           <template #actions>
             <p class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.per_node_model_cost_caveat') }}</p>
@@ -2396,6 +2396,28 @@ watch(
       }
     }
     hasScrolledToWarnings = true
+  },
+  { immediate: true, flush: 'post' },
+)
+
+const shouldScrollToLogs = computed(
+  () => route.hash === '#run-detail-logs' || (typeof window !== 'undefined' && window.location.hash === '#run-detail-logs'),
+)
+let hasScrolledToLogs = false
+
+watch(
+  () => run.value?.run_id,
+  async (runId) => {
+    if (!runId || hasScrolledToLogs || !shouldScrollToLogs.value) return
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await nextTick()
+      const logsEl = document.getElementById('run-detail-logs')
+      if (logsEl) {
+        logsEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        break
+      }
+    }
+    hasScrolledToLogs = true
   },
   { immediate: true, flush: 'post' },
 )
