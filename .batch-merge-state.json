@@ -18,14 +18,14 @@
   "conflict_retries": {
     "1798300647-c88e17e7::4774": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1798300647-c88e17e7",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "8793effeJefl2m0dqizL2b\",\"type\":\"text\",\"text\":\"Resolved all 4 conflicted paths with no conflict markers remaining:\\n\\n- `backend/src/farna/db/crud/pipeline_snapshot.py`: kept module-level `load_agent_versions` import, removed duplicate local import.\\n- `backend/tests/unit/core/test_housekeeping_scanners.py`: kept the PR's clearer `test_agent_version_secret_ref_without_key_does_not_shield_secret` test.\\n- `docs/product-map/unbound-behaviours.md`: merged counts to 894/1098 (515 node), reflecting both branches' additions.\\n- `sonar-project.properties`: combined both explanatory comment updates, preserving the e81 exclusion.\\n\\nQuick gates passed: `py_compile`, `git diff --check`, and `ruff check`/`format --check` on changed Python files. No git state changes made.\",\"time\":{\"start\":1798309484656,\"end\":1798309485596}}}\n{\"type\":\"step_finish\",\"timestamp\":1798309485643,\"sessionID\":\"ses_d4c68793effeJefl2m0dqizL2b\",\"part\":{\"id\":\"prt_2b3991c1f001btfOPPoieXDXW5\",\"reason\":\"stop\",\"messageID\":\"msg_2b39909c7001zTU9UlsKGDUbM7\",\"sessionID\":\"ses_d4c68793effeJefl2m0dqizL2b\",\"type\":\"step-finish\",\"tokens\":{\"total\":47358,\"input\":541,\"output\":178,\"reasoning\":47,\"cache\":{\"write\":0,\"read\":46592}},\"cost\":0}}\n"
+        "agent_stdout": "d generated counts to 894/1098 (515 node), reflecting both branches' 4 + 3 node additions.\\n- `sonar-project.properties`: merged the e81 S107 explanatory comment, preserving the single e81 exclusion.\\n- `backend/src/farna/db/crud/agent_version.py`: removed the merge-induced duplicate `load_agent_versions` definition that caused ruff F811 (staged the file so the fix is included).\\n\\nQuick gates on changed Python files: `git diff --check` passed, `py_compile` passed, `uvx ruff check` passed (0 errors), `ruff format --check` passed (12 files formatted). No git commits or branch changes made. Note: `pnpm-lock.yaml` is a valid two-document pnpm lockfile (matching `frontend/pnpm-lock.yaml`); left untouched because its bytes are covered by the proof receipt digest.\",\"time\":{\"start\":1798309998899,\"end\":1798310000425}}}\n{\"type\":\"step_finish\",\"timestamp\":1798310000515,\"sessionID\":\"ses_d4c62cb29ffe2ekHb8GZ0T0E25\",\"part\":{\"id\":\"prt_2b3a0f72c001nJFMwIgWEAJOxG\",\"reason\":\"stop\",\"messageID\":\"msg_2b3a0d954001oLVOr42AsPsJpd\",\"sessionID\":\"ses_d4c62cb29ffe2ekHb8GZ0T0E25\",\"type\":\"step-finish\",\"tokens\":{\"total\":101548,\"input\":291,\"output\":301,\"reasoning\":92,\"cache\":{\"write\":0,\"read\":100864}},\"cost\":0}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T18:24:46Z",
+      "last_failure_at": "2026-12-26T18:33:21Z",
       "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4774,
       "quick_gate": {
@@ -70,9 +70,8 @@
             "status": "passed"
           },
           {
-            "detail": "F811 Redefinition of unused `load_agent_versions` from line 469\n   --> backend/src/farna/db/crud/agent_version.py:734:11\n    |\n734 | async def load_agent_versions(\n    |           ^^^^^^^^^^^^^^^^^^^ `load_agent_versions` redefined here\n735 |     session: AsyncSession,\n736 |     org_id: uuid.UUID | None,\n    |\n   ::: backend/src/farna/db/crud/agent_version.py:469:11\n    |\n469 | async def load_agent_versions(\n    |           ------------------- previous definition of `load_agent_versions` here\n470 |     session: Any,\n471 |     org_id: uuid.UUID | None,\n    |\nhelp: Remove definition: `load_agent_versions`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
             "name": "ruff_check",
-            "status": "failed"
+            "status": "passed"
           },
           {
             "name": "ruff_format",
@@ -89,10 +88,6 @@
           }
         ],
         "failures": [
-          {
-            "detail": "F811 Redefinition of unused `load_agent_versions` from line 469\n   --> backend/src/farna/db/crud/agent_version.py:734:11\n    |\n734 | async def load_agent_versions(\n    |           ^^^^^^^^^^^^^^^^^^^ `load_agent_versions` redefined here\n735 |     session: AsyncSession,\n736 |     org_id: uuid.UUID | None,\n    |\n   ::: backend/src/farna/db/crud/agent_version.py:469:11\n    |\n469 | async def load_agent_versions(\n    |           ------------------- previous definition of `load_agent_versions` here\n470 |     session: Any,\n471 |     org_id: uuid.UUID | None,\n    |\nhelp: Remove definition: `load_agent_versions`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          },
           {
             "detail": "backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml: expected a single document in the stream\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 2, column 1\nbut found another document\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 177, column 1",
             "name": "yaml_parse"
@@ -317,6 +312,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T18:25:19Z",
+  "updated_at": "2026-12-26T18:33:21Z",
   "version": 1
 }
