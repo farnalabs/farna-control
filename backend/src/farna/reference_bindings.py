@@ -31,10 +31,15 @@ STRUCTURAL_PROBE_CREDENTIAL: Final[str] = "structural-probe-no-credentials"
 REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT, Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
 TRACKER_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_TRACKER_BINDING, JIRA_TRACKER_BINDING)
 SOURCE_HOST_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_SOURCE_HOST_BINDING, GITLAB_SOURCE_HOST_BINDING)
+LOW_RISK_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.RULES_PROJECTION, Port.TRACKER, Port.SOURCE_HOST)
 
 
 class ReferenceBindingError(ValueError):
     """A reference binding was requested for a port without a named Beta binding."""
+
+
+def low_risk_binding_identifiers() -> dict[str, tuple[str, ...]]:
+    return {port.value: named_binding_identifiers(port) for port in LOW_RISK_BINDING_PORTS}
 
 
 def named_binding_identifiers(port: Port) -> tuple[str, ...]:
@@ -224,6 +229,7 @@ __all__ = [
     "JIRA_TRACKER_BINDING",
     "LOCAL_AGENT_RUNTIME_BINDING",
     "LOOPBACK_GATEWAY_BINDING",
+    "LOW_RISK_BINDING_PORTS",
     "REFERENCE_ADAPTER_VERSION",
     "REFERENCE_BINDING_PORTS",
     "REFERENCE_LICENCE",
@@ -234,6 +240,7 @@ __all__ = [
     "ReferenceBindingError",
     "binding_adapter_digest",
     "binding_manifest_payload",
+    "low_risk_binding_identifiers",
     "named_binding_adapter_digest",
     "named_binding_capability_declarations",
     "named_binding_degraded_modes",

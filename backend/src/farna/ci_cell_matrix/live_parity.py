@@ -57,13 +57,9 @@ from farna.ports import (
 )
 from farna.ports import CapabilityManifest as PortCapabilityManifest
 from farna.reference_bindings import (
-    BETA_RULES_PROJECTION_BINDING,
-    BETA_SOURCE_HOST_BINDING,
-    BETA_TRACKER_BINDING,
-    GITLAB_SOURCE_HOST_BINDING,
-    JIRA_TRACKER_BINDING,
     LOCAL_AGENT_RUNTIME_BINDING,
     LOOPBACK_GATEWAY_BINDING,
+    low_risk_binding_identifiers,
     named_binding_adapter_digest,
 )
 
@@ -71,11 +67,7 @@ SECOND_BINDING_IDENTITIES: Final[dict[str, str]] = {
     RUNTIME_SEAM: LOCAL_AGENT_RUNTIME_BINDING,
     GATEWAY_SEAM: LOOPBACK_GATEWAY_BINDING,
 }
-CAPTURED_WIRE_BINDINGS: Final[dict[str, tuple[str, ...]]] = {
-    "rules_projection": (BETA_RULES_PROJECTION_BINDING,),
-    "tracker": (BETA_TRACKER_BINDING, JIRA_TRACKER_BINDING),
-    "source_host": (BETA_SOURCE_HOST_BINDING, GITLAB_SOURCE_HOST_BINDING),
-}
+CAPTURED_WIRE_BINDINGS: Final[dict[str, tuple[str, ...]]] = low_risk_binding_identifiers()
 LOW_RISK_CAPTURED_WIRE_PORTS: Final[tuple[str, ...]] = tuple(CAPTURED_WIRE_BINDINGS)
 LIVE_PARITY_EVIDENCE_BEGIN: Final[str] = "<!-- ci-cell-matrix-live-parity:begin -->"
 LIVE_PARITY_EVIDENCE_END: Final[str] = "<!-- ci-cell-matrix-live-parity:end -->"

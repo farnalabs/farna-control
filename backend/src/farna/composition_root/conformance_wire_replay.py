@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any, Final
@@ -24,13 +23,12 @@ from farna.canonical_json import canonical_json_bytes
 from farna.composition_root.rules_projection import build_rules_projection_adapter
 from farna.composition_root.source_host import build_gitlab_source_host_adapter, build_source_host_adapter
 from farna.composition_root.tracker import build_jira_tracker_adapter, build_tracker_adapter
-from farna.connectors._egress import override_egress_ssl_context
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
 from farna.core.conformance_kit import WireReplayResult
-from farna.core.ssrf import mock_async_client_sync, overridden_pinned_async_client
+from farna.core.ssrf import mock_async_client_sync
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
     BETA_SOURCE_HOST_BINDING,
@@ -38,6 +36,7 @@ from farna.reference_bindings import (
     GITLAB_SOURCE_HOST_BINDING,
     JIRA_TRACKER_BINDING,
     RULES_PROJECTION_SUPPORTED_STACK_TUPLE,
+    low_risk_binding_identifiers,
 )
 
 SYNTHETIC_FIXTURE_PROVENANCE_KIND: Final[str] = "synthetic_reference_wire_fixture"
@@ -189,12 +188,6 @@ def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> 
     return _factory
 
 
-@contextmanager
-def _replay_http_transport(handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
-    with overridden_pinned_async_client(_mock_client_factory(handler)), override_egress_ssl_context():
-        yield
-
-
 def _run_async(coro: Any) -> Any:
     return asyncio.run(coro)
 
@@ -234,11 +227,23 @@ async def _dispatch_tracker_operation(adapter: Any, record: Mapping[str, Any]) -
     raise WireReplayError(f"unsupported tracker fixture operation {operation!r}")
 
 
-def _tracker_adapter(binding: str) -> Any:
+def _tracker_adapter(binding: str, handler: Callable[[httpx.Request], httpx.Response] | None = None) -> Any:
     if binding == BETA_TRACKER_BINDING:
-        return build_tracker_adapter(LinearConnector(token=_TRACKER_FIXTURE_TOKEN))
+        connector: Any = LinearConnector(token=_TRACKER_FIXTURE_TOKEN)
+        if handler is not None:
+            factory = _mock_client_factory(handler)
+            connector._client = lambda: factory(headers=connector._headers())
+        return build_tracker_adapter(connector)
     if binding == JIRA_TRACKER_BINDING:
-        return build_jira_tracker_adapter(JiraConnector(instance="fixture.atlassian.net", creds={"token": _JIRA_FIXTURE_TOKEN}))
+        jira_connector: Any = JiraConnector(instance="fixture.atlassian.net", creds={"token": _JIRA_FIXTURE_TOKEN})
+        if handler is not None:
+            jira_factory = _mock_client_factory(handler)
+            jira_connector._client = lambda: jira_factory(
+                base_url=jira_connector._base_url,
+                headers=jira_connector._headers(),
+                auth=jira_connector._auth,
+            )
+        return build_jira_tracker_adapter(jira_connector)
     raise WireReplayError(f"unknown tracker fixture binding {binding!r}")
 
 
@@ -248,11 +253,10 @@ def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRAC
     handler = _fixture_handler(record, captured, failures)
     dispatch_error: Exception | None = None
     result: Any = None
-    with _replay_http_transport(handler):
-        try:
-            result = _run_async(_dispatch_tracker_operation(_tracker_adapter(binding), record))
-        except Exception as exc:
-            dispatch_error = exc
+    try:
+        result = _run_async(_dispatch_tracker_operation(_tracker_adapter(binding, handler), record))
+    except Exception as exc:
+        dispatch_error = exc
     if failures:
         raise WireReplayError(failures[0]) from dispatch_error
     if dispatch_error is not None:
@@ -310,11 +314,25 @@ async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any
     raise WireReplayError(f"unsupported source-host fixture operation {operation!r}")
 
 
-def _source_host_adapter(binding: str) -> Any:
+def _source_host_adapter(binding: str, handler: Callable[[httpx.Request], httpx.Response] | None = None) -> Any:
     if binding == BETA_SOURCE_HOST_BINDING:
-        return build_source_host_adapter(GitHubConnector(token=_SOURCE_HOST_FIXTURE_TOKEN))
+        github_connector: Any = GitHubConnector(token=_SOURCE_HOST_FIXTURE_TOKEN)
+        if handler is not None:
+            github_factory = _mock_client_factory(handler)
+            github_connector._client = lambda: github_factory(
+                base_url=github_connector._base_url,
+                headers=github_connector._headers(),
+            )
+        return build_source_host_adapter(github_connector)
     if binding == GITLAB_SOURCE_HOST_BINDING:
-        return build_gitlab_source_host_adapter(GitLabConnector(token=_GITLAB_FIXTURE_TOKEN))
+        gitlab_connector: Any = GitLabConnector(token=_GITLAB_FIXTURE_TOKEN)
+        if handler is not None:
+            gitlab_factory = _mock_client_factory(handler)
+            gitlab_connector._client = lambda: gitlab_factory(
+                base_url=gitlab_connector._base_url,
+                headers=gitlab_connector._headers(),
+            )
+        return build_gitlab_source_host_adapter(gitlab_connector)
     raise WireReplayError(f"unknown source-host fixture binding {binding!r}")
 
 
@@ -324,11 +342,10 @@ def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_
     handler = _fixture_handler(record, captured, failures)
     dispatch_error: Exception | None = None
     result: Any = None
-    with _replay_http_transport(handler):
-        try:
-            result = _run_async(_dispatch_source_host_operation(_source_host_adapter(binding), record))
-        except Exception as exc:
-            dispatch_error = exc
+    try:
+        result = _run_async(_dispatch_source_host_operation(_source_host_adapter(binding, handler), record))
+    except Exception as exc:
+        dispatch_error = exc
     if failures:
         raise WireReplayError(failures[0]) from dispatch_error
     if dispatch_error is not None:
@@ -476,44 +493,25 @@ def _replay_fixture_set(
     )
 
 
+_REPLAY_SPECS: dict[tuple[str, str], tuple[str, str, Callable[[Mapping[str, Any]], WireReplayResult]]] = {
+    ("rules_projection", BETA_RULES_PROJECTION_BINDING): (RULES_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE, replay_rules_record),
+    ("tracker", BETA_TRACKER_BINDING): (TRACKER_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE, replay_tracker_record),
+    ("tracker", JIRA_TRACKER_BINDING): (TRACKER_FIXTURE_PACKAGE, JIRA_FIXTURE_FILE, lambda record: replay_tracker_record(record, binding=JIRA_TRACKER_BINDING)),
+    ("source_host", BETA_SOURCE_HOST_BINDING): (SOURCE_HOST_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE, replay_source_host_record),
+    ("source_host", GITLAB_SOURCE_HOST_BINDING): (SOURCE_HOST_FIXTURE_PACKAGE, GITLAB_FIXTURE_FILE, lambda record: replay_source_host_record(record, binding=GITLAB_SOURCE_HOST_BINDING)),
+}
+
+
 def replay_low_risk_bindings() -> tuple[BindingFixtureReplay, ...]:
-    return (
-        _replay_fixture_set(
-            port="rules_projection",
-            binding=BETA_RULES_PROJECTION_BINDING,
-            package=RULES_FIXTURE_PACKAGE,
-            filename=REFERENCE_WIRE_FILE,
-            replay=replay_rules_record,
-        ),
-        _replay_fixture_set(
-            port="tracker",
-            binding=BETA_TRACKER_BINDING,
-            package=TRACKER_FIXTURE_PACKAGE,
-            filename=REFERENCE_WIRE_FILE,
-            replay=replay_tracker_record,
-        ),
-        _replay_fixture_set(
-            port="tracker",
-            binding=JIRA_TRACKER_BINDING,
-            package=TRACKER_FIXTURE_PACKAGE,
-            filename=JIRA_FIXTURE_FILE,
-            replay=lambda record: replay_tracker_record(record, binding=JIRA_TRACKER_BINDING),
-        ),
-        _replay_fixture_set(
-            port="source_host",
-            binding=BETA_SOURCE_HOST_BINDING,
-            package=SOURCE_HOST_FIXTURE_PACKAGE,
-            filename=REFERENCE_WIRE_FILE,
-            replay=replay_source_host_record,
-        ),
-        _replay_fixture_set(
-            port="source_host",
-            binding=GITLAB_SOURCE_HOST_BINDING,
-            package=SOURCE_HOST_FIXTURE_PACKAGE,
-            filename=GITLAB_FIXTURE_FILE,
-            replay=lambda record: replay_source_host_record(record, binding=GITLAB_SOURCE_HOST_BINDING),
-        ),
-    )
+    results: list[BindingFixtureReplay] = []
+    for port, bindings in low_risk_binding_identifiers().items():
+        for binding in bindings:
+            spec = _REPLAY_SPECS.get((port, binding))
+            if spec is None:
+                raise WireReplayError(f"no replay fixture spec declared for low-risk binding {port!r}/{binding!r}")
+            package, filename, replay = spec
+            results.append(_replay_fixture_set(port=port, binding=binding, package=package, filename=filename, replay=replay))
+    return tuple(results)
 
 
 __all__ = [

@@ -33,11 +33,17 @@ def _finite_number(value: Any) -> bool:
     return True if isinstance(value, int) else math.isfinite(value)
 
 
-def _resolve_timeout(value: float | None, default: float) -> float:
+def _resolve_timeout(value: object, default: float) -> float:
     timeout = default if value is None else value
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0 or not math.isfinite(timeout):
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
         raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive and finite")
-    return float(timeout)
+    try:
+        numeric = float(timeout)
+    except OverflowError as exc:
+        raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive and finite") from exc
+    if numeric <= 0 or not math.isfinite(numeric):
+        raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive and finite")
+    return numeric
 
 
 def _error_code_from_payload(payload: Any) -> str:

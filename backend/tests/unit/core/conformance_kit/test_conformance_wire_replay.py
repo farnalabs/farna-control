@@ -9,8 +9,6 @@ from typing import Any
 import httpx
 import pytest
 
-import farna.connectors.github as github_module
-import farna.connectors.linear as linear_module
 from farna.composition_root import conformance_wire_replay as replay_module
 from farna.composition_root.conformance_wire_replay import (
     REFERENCE_WIRE_FILE,
@@ -25,9 +23,7 @@ from farna.composition_root.conformance_wire_replay import (
     replay_source_host_record,
     replay_tracker_record,
 )
-from farna.connectors._egress import egress_ssl_context
 from farna.core.conformance_kit import WireReplayResult
-from farna.core.ssrf import overridden_pinned_async_client, pinned_async_client_sync
 
 
 def _tracker_record(name: str, operation: str, *, arguments: Any = None) -> dict[str, Any]:
@@ -216,10 +212,11 @@ def test_replay_tracker_record_fails_when_connector_swallows_drift_failure(monke
     _provenance, records = load_fixture_set(TRACKER_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
     record = dict(records[0])
 
-    async def _swallowing_dispatch(_adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
-        async with linear_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+    async def _swallowing_dispatch(adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
+        client = adapter._connector._client()
+        async with client as active_client:
             with contextlib.suppress(Exception):
-                await client.post("http://fixture.invalid/drifted", json={})
+                await active_client.post("http://fixture.invalid/drifted", json={})
         return {"data": {"swallowed": True}}
 
     monkeypatch.setattr(replay_module, "_dispatch_tracker_operation", _swallowing_dispatch)
@@ -257,23 +254,29 @@ def test_replay_records_reject_non_mapping_adapter_results(monkeypatch: pytest.M
     tracker_record = _tracker_record("fixture", "read_ticket", arguments={"issue_ref": "FAR-1"})
 
     class _NoneTracker:
+        def __init__(self, handler: Any) -> None:
+            self._factory = replay_module._mock_client_factory(handler)
+
         async def read_ticket(self, _issue_ref: str) -> Any:
-            async with linear_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+            async with self._factory() as client:
                 await client.post("http://fixture.invalid/graphql")
             return None
 
-    monkeypatch.setattr(replay_module, "_tracker_adapter", lambda _binding: _NoneTracker())
+    monkeypatch.setattr(replay_module, "_tracker_adapter", lambda _binding, handler=None: _NoneTracker(handler))
     with pytest.raises(WireReplayError, match="expected a mapping"):
         replay_tracker_record(tracker_record)
 
     class _NoneSourceHost:
+        def __init__(self, handler: Any) -> None:
+            self._factory = replay_module._mock_client_factory(handler)
+
         async def read_repository(self, _repo: str) -> Any:
-            async with github_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+            async with self._factory() as client:
                 await client.post("http://fixture.invalid/graphql")
             return None
 
     source_record = _tracker_record("fixture", "read_repository", arguments={"repo": "farnalabs/farna-control"})
-    monkeypatch.setattr(replay_module, "_source_host_adapter", lambda _binding: _NoneSourceHost())
+    monkeypatch.setattr(replay_module, "_source_host_adapter", lambda _binding, handler=None: _NoneSourceHost(handler))
     with pytest.raises(WireReplayError, match="expected a mapping"):
         replay_source_host_record(source_record)
 
@@ -312,12 +315,6 @@ def test_canonical_request_and_client_factory_cover_body_and_header_branches() -
     response = replay_module._run_async(factory(base_url="http://example.test").get("http://example.test/path"))
     assert response.status_code == 200
     assert response.json() == {"ok": True}
-
-    with replay_module._replay_http_transport(_handler):
-        override_client = pinned_async_client_sync("http://example.test")
-        assert isinstance(override_client, httpx.AsyncClient)
-        assert egress_ssl_context(SimpleNamespace(_egress_ssl_context="prebuilt")) is True
-    assert egress_ssl_context(SimpleNamespace(_egress_ssl_context="prebuilt")) == "prebuilt"
 
 
 def test_fixture_handler_rejects_extra_requests_and_request_drift() -> None:
@@ -416,10 +413,11 @@ def test_source_host_replay_fails_when_connector_swallows_drift_failure(monkeypa
     _provenance, records = load_fixture_set(SOURCE_HOST_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
     record = dict(next(entry for entry in records if entry["operation"] == "read_repository"))
 
-    async def _swallowing_dispatch(_adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
-        async with github_module.pinned_async_client_sync("http://fixture.invalid/") as client:
+    async def _swallowing_dispatch(adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
+        client = adapter._connector._client()
+        async with client as active_client:
             with contextlib.suppress(Exception):
-                await client.post("http://fixture.invalid/drifted", json={})
+                await active_client.post("http://fixture.invalid/drifted", json={})
         return {"ok": True}
 
     monkeypatch.setattr(replay_module, "_dispatch_source_host_operation", _swallowing_dispatch)
@@ -430,17 +428,6 @@ def test_source_host_replay_fails_when_connector_swallows_drift_failure(monkeypa
 def test_rules_drift_rejects_non_mapping_arguments() -> None:
     with pytest.raises(WireReplayError, match="must declare arguments"):
         replay_module._replay_rules_drift({"name": "bad", "arguments": "not-a-mapping"}, "python-pytest")
-
-
-def test_overridden_client_context_still_rejects_a_supplied_transport() -> None:
-    def _factory(*_args: Any, **_kwargs: Any) -> Any:
-        return "factory"
-
-    def _handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
-
-    with overridden_pinned_async_client(_factory), pytest.raises(ValueError, match="must not be passed"):
-        pinned_async_client_sync("http://example.test", transport=httpx.MockTransport(_handler))
 
 
 def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -459,18 +446,7 @@ def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch
         replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=lambda record: WireReplayResult(request=record["request"], response=record["response"]))
 
 
-def test_overridden_client_contexts_nest_and_restore() -> None:
-    first = SimpleNamespace(transport="first")
-    second = SimpleNamespace(transport="second")
-
-    def _factory_first(*_args: Any, **_kwargs: Any) -> Any:
-        return first
-
-    def _factory_second(*_args: Any, **_kwargs: Any) -> Any:
-        return second
-
-    with overridden_pinned_async_client(_factory_first):
-        assert pinned_async_client_sync("http://example.test") is first
-        with overridden_pinned_async_client(_factory_second):
-            assert pinned_async_client_sync("http://example.test") is second
-        assert pinned_async_client_sync("http://example.test") is first
+def test_replay_low_risk_bindings_rejects_an_unregistered_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(replay_module, "low_risk_binding_identifiers", lambda: {"tracker": ("new-binding",)})
+    with pytest.raises(WireReplayError, match="no replay fixture spec declared for low-risk binding 'tracker'/'new-binding'"):
+        replay_module.replay_low_risk_bindings()

@@ -64,6 +64,18 @@ def session_id_for(workload_key: str) -> str:
     return _SESSION_PREFIX + hashlib.sha256(workload_key.encode("utf-8")).hexdigest()[:12]
 
 
+def _resolve_timeout(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite") from exc
+    if numeric <= 0 or not math.isfinite(numeric):
+        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
+    return numeric
+
+
 def _subprocess_env() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name in _ENV_ALLOWLIST}
 
@@ -129,8 +141,7 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.invalid_input", "execute requires a non-empty task without NUL bytes")
         if len(task) > MAX_TASK_CHARS:
             raise AgentRuntimeError("runtime.task_too_long", f"execute task exceeds {MAX_TASK_CHARS} characters")
-        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-            raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
+        resolved_timeout = _resolve_timeout(timeout_seconds)
         session.output = None
         session.exit_code = None
         session.artifacts = {}
@@ -152,7 +163,7 @@ class LocalProcessAgentRuntimeAdapter:
                 [self._executable, "-c", _TASK_PROGRAM, task],
                 capture_output=True,
                 text=True,
-                timeout=timeout_seconds,
+                timeout=resolved_timeout,
                 cwd=workspace,
                 env=_subprocess_env(),
                 check=False,

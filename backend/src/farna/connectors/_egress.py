@@ -30,29 +30,15 @@ class.
 
 from __future__ import annotations
 
-import contextlib
 import ssl
-from collections.abc import Iterator
-from contextvars import ContextVar
 
 import httpx
 
 from farna.connectors.base import ConnectorBase
 from farna.core.ssrf import default_trust_env as _egress_trust_env
 
-_SSL_OVERRIDE: ContextVar[bool] = ContextVar("farna_egress_ssl_override", default=False)
 
-
-@contextlib.contextmanager
-def override_egress_ssl_context() -> Iterator[None]:
-    token = _SSL_OVERRIDE.set(True)
-    try:
-        yield
-    finally:
-        _SSL_OVERRIDE.reset(token)
-
-
-def egress_ssl_context(connector: ConnectorBase) -> ssl.SSLContext | bool:
+def egress_ssl_context(connector: ConnectorBase) -> ssl.SSLContext:
     """Return ``connector``'s egress TLS context, building it at most once.
 
     The context is built exactly as httpx would build it for ``verify=True``
@@ -63,8 +49,6 @@ def egress_ssl_context(connector: ConnectorBase) -> ssl.SSLContext | bool:
     one changes only the construction count. Callers pass the result as
     ``verify=`` to ``pinned_async_client_sync`` / ``pinned_async_transport_sync``.
     """
-    if _SSL_OVERRIDE.get():
-        return True
     ctx = connector._egress_ssl_context
     if ctx is None:
         ctx = httpx.create_ssl_context(verify=True, trust_env=_egress_trust_env())

@@ -111,6 +111,12 @@ def test_runtime_adapter_rejects_invalid_inputs_and_closed_sessions() -> None:
         adapter.execute(session_id, "task", timeout_seconds=float("nan"))
     with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
         adapter.execute(session_id, "task", timeout_seconds=float("inf"))
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "task", timeout_seconds="5")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "task", timeout_seconds=True)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "task", timeout_seconds=10**400)
     with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
         adapter.execute(session_id, "timeout-task", timeout_seconds=0.000001)
     with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
@@ -235,9 +241,11 @@ def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
     for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://", "http://[::1"):
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
             HttpModelEndpointAdapter(base_url)
-    for timeout in (float("nan"), float("inf"), float("-inf")):
+    for timeout in (float("nan"), float("inf"), float("-inf"), 10**400, True):
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             HttpModelEndpointAdapter("http://example.test", timeout_seconds=timeout)
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
+        HttpModelEndpointAdapter("http://example.test", timeout_seconds="5")
     assert HttpModelEndpointAdapter("http://example.test/", headers={"X-Test": "1"}).adapter_identity == "loopback-http-model-endpoint"
 
 
