@@ -1057,9 +1057,8 @@ class TestOrphanSecrets:
         await session.commit()
         assert not await _scan_orphan_secrets(session, _ORG_A)
 
-    async def test_agent_version_secret_ref_remove_mode_is_ignored(self, session: AsyncSession) -> None:
-        # FAR-3596 pre-existing-main repair regression test (not PKG-10).
-        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="orphan_remove_mode", encrypted_value=b"x"))
+    async def test_agent_version_secret_ref_with_null_secret_key_is_ignored(self, session: AsyncSession) -> None:
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="orphan", encrypted_value=b"x"))
         session.add(
             AgentVersionSecretRef(
                 id=uuid.uuid4(),
@@ -1071,10 +1070,8 @@ class TestOrphanSecrets:
             )
         )
         await session.commit()
-
         candidates = await _scan_orphan_secrets(session, _ORG_A)
-
-        assert _candidate_names(candidates) == ["orphan_remove_mode"]
+        assert _candidate_names(candidates) == ["orphan"]
 
     async def test_soft_deleted_agent_still_shields_secret(self, session: AsyncSession) -> None:
         register_soft_delete_filter()

@@ -64,6 +64,7 @@ def _patched_rls() -> Generator[None, None, None]:
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr("farna.core.agent_validation._read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
     monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
 
 

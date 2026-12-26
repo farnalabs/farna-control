@@ -1204,7 +1204,6 @@ async def enforce_agent_row_secret_use(  # NOSONAR S3776 - one agent-row deliver
     for template_id, graph in templates:
         if not isinstance(graph, Mapping):
             continue
-        # FAR-3596 pre-existing-main repair (not PKG-10): avoid shadowing the outer nodes variable.
         template_nodes = graph.get("nodes")
         if not isinstance(template_nodes, list):
             continue

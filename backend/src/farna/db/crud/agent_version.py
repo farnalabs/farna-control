@@ -460,21 +460,6 @@ async def lock_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid
     return result.scalar_one_or_none()
 
 
-async def load_agent_versions(session: AsyncSession, org_id: uuid.UUID | None, version_ids: set[uuid.UUID]) -> dict[uuid.UUID, AgentVersion]:
-    """Load exact agent versions keyed by id (never a latest lookup).
-
-    FAR-3596 pre-existing-main import-linter repair (not PKG-10): moved here from
-    farna.core.agent_resolution so the db layer never imports core.
-    """
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if org_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == org_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
-
-
 async def get_agent_version(session: AsyncSession, version_id: uuid.UUID, *, org_id: uuid.UUID) -> AgentVersion | None:
     """Return an agent version owned by the organisation."""
     result = await session.execute(select(AgentVersion).where(AgentVersion.id == version_id, AgentVersion.organisation_id == org_id))
@@ -529,7 +514,7 @@ async def create_agent_version(
     return version
 
 
-async def update_agent_version_fields(version: AgentVersion, updates: dict[str, Any]) -> AgentVersion:
+def update_agent_version_fields(version: AgentVersion, updates: dict[str, Any]) -> AgentVersion:
     """Apply scalar field updates to an agent version row."""
     apply_updates(version, updates)
     return version
@@ -729,3 +714,18 @@ async def latest_published_version_id(
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def load_agent_versions(
+    session: AsyncSession,
+    org_id: uuid.UUID | None,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, AgentVersion]:
+    """Load exact agent versions keyed by id (never a latest lookup)."""
+    if not version_ids:
+        return {}
+    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
+    if org_id is not None:
+        stmt = stmt.where(AgentVersion.organisation_id == org_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return {row.id: row for row in rows if getattr(row, "id", None) is not None}

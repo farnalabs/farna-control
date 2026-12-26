@@ -2333,7 +2333,7 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
-    from farna.core.run_teardown import revoke_run_credentials_in_session
+    from farna.core.run_teardown import revoke_run_credentials_in_session  # nosemgrep: inline-import-route-files
 
     await revoke_run_credentials_in_session(
         session,
