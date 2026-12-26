@@ -60,7 +60,8 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
-def _changed_names(diff_range: str | None) -> list[str]:
+def _changed_names(diff_range: str | None) -> list[str] | None:
+    prefix = "backend/src/farna/db/migrations/versions/"
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
             print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
@@ -78,7 +79,6 @@ def _changed_names(diff_range: str | None) -> list[str]:
             text=True,
             check=False,
         )
-    prefix = "backend/src/farna/db/migrations/versions/"
     names: list[str] = []
     for raw_line in result.stdout.splitlines():
         line = raw_line.strip()
@@ -93,14 +93,14 @@ def _changed_names(diff_range: str | None) -> list[str]:
         )
         if merge_head.returncode == 0:
             vs_merge = subprocess.run(
-                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", prefix],
+                ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             if vs_merge.returncode == 0:
-                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
-                names = [name for name in names if name in merge_changed]
+                merge_changed = sorted({Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")})
+                return merge_changed or None
     return names
 
 
@@ -315,6 +315,12 @@ def _main(argv: list[str] | None = None) -> int:
     files = sorted(p.name for p in Path(versions_dir).iterdir() if p.name.endswith(".py") and p.name != "__init__.py")
 
     changed_names = _changed_names(args.diff_range)
+    if changed_names is None:
+        print(
+            "check-migration-heads: merge introduces no migration changes - OK",
+            file=sys.stderr,
+        )
+        return 0
     if not changed_names:
         if args.diff_range:
             print(
