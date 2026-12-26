@@ -209,11 +209,6 @@
       "count": 28
     }
   },
-  "src/__tests__/SettingsMcpView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 34
-    }
-  },
   "src/__tests__/SettingsRuntimeConfigView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
