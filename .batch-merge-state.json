@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
-  "batch_head_sha": "ae89ce0ac859b5be72fa654eb43280c63a3f86ff",
+  "batch_head_sha": "fc8b81deed3d429e8e336d7311e1a2cc58e7f3de",
   "batch_id": "1798326872-1ae8f0d0",
   "branch": "batch/1798326872-1ae8f0d0",
   "checkpointed_at": "2026-12-26T23:14:46Z",
@@ -98,13 +98,7 @@
       ],
       "number": 4739,
       "title": "feat(FAR-3578): functional System > Organisations management screen"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3373-typescript-stack",
       "head_sha": "89eff65936e4508fa3c7e4d5e1b20753b27f5a42",
@@ -117,7 +111,13 @@
       ],
       "number": 4774,
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fly-railway-snapshot-gate",
       "head_sha": "c989f86fed6ce2ecf0c4e386fe48304e33651648",
@@ -161,6 +161,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T23:41:19Z",
+  "updated_at": "2026-12-26T23:50:05Z",
   "version": 1
 }
