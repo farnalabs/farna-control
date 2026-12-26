@@ -273,6 +273,7 @@ async def _scan_orphan_secrets(session: AsyncSession, org_id: uuid.UUID) -> list
     version_secret_keys = (await session.execute(select(AgentVersionSecretRef.secret_key).where(AgentVersionSecretRef.organisation_id == org_id))).scalars().all()
 
     referenced_keys = _connector_secret_keys(connectors) | _agent_secret_keys(agents)
+    # FAR-3596 pre-existing-main repair (not PKG-10): secret_key is None for a remove-mode ref.
     referenced_keys.update(stored.removeprefix(_SECRET_REF_PREFIX) for stored in version_secret_keys if stored is not None)
 
     return [

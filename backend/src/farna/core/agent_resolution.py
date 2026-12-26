@@ -23,6 +23,9 @@ from farna.core.agent_composition import (
     resolve_composition,
 )
 from farna.core.environment_profile_pinning import AgentVersionBindingError
+
+# FAR-3596 pre-existing-main import-linter repair (not PKG-10): the loader lives in db.crud
+# so pipeline_snapshot (db) never imports core; re-exported here for existing importers.
 from farna.db.crud.agent_version import load_agent_versions
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (

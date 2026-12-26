@@ -461,7 +461,11 @@ async def lock_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid
 
 
 async def load_agent_versions(session: AsyncSession, org_id: uuid.UUID | None, version_ids: set[uuid.UUID]) -> dict[uuid.UUID, AgentVersion]:
-    """Load exact agent versions keyed by id (never a latest lookup)."""
+    """Load exact agent versions keyed by id (never a latest lookup).
+
+    FAR-3596 pre-existing-main import-linter repair (not PKG-10): moved here from
+    farna.core.agent_resolution so the db layer never imports core.
+    """
     if not version_ids:
         return {}
     stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))

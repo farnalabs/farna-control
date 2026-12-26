@@ -709,6 +709,7 @@ async def _load_pinned_agent_versions(
     version_ids: set[uuid.UUID],
     organisation_id: uuid.UUID | None,
 ) -> dict[uuid.UUID, AgentVersion]:
+    # FAR-3596 pre-existing-main import-linter repair (not PKG-10): db layer stays off core.
     from farna.db.crud.agent_version import load_agent_versions
 
     return await load_agent_versions(session, organisation_id, version_ids)
