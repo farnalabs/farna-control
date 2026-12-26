@@ -29,6 +29,7 @@ from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
+    AGENT_VERSION_MODEL_CLASS_MISMATCH,
     AGENT_VERSION_MODEL_CLASS_MISSING,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
@@ -161,6 +162,9 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
             raise _binding_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"harness version '{version_id}' has no harness target")
         if getattr(version, "model_class", None) is None:
             raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"harness version '{version_id}' has no model class")
+        declared_model_class = _node_field(node, "model_class")
+        if declared_model_class is not None and str(declared_model_class) != str(getattr(version, "model_class", None)):
+            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{getattr(version, 'model_class', None)}'")
 
 
 async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph binding validation sweep over node kinds

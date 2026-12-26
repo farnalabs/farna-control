@@ -197,6 +197,14 @@ ignore_imports =
     # seam) — same narrow cross-boundary category as the guardrail/policy-pin
     # exemptions above.
     farna.db.crud.pipeline_snapshot -> farna.core.model_class_registry
+    # FAR-3519 — snapshot mint loads the pinned agent versions for a snapshot
+    # through the shared core.agent_resolution loader (one loader for the
+    # snapshot mint and the save-time validator, so org scoping and row
+    # filtering cannot drift between the two). The lazy import inside
+    # _load_pinned_agent_versions only invokes that loader; version resolution
+    # and pin validation stay in core — same narrow cross-boundary category as
+    # the model_class_registry exemption above.
+    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-189 — the shared fenced terminal write (update_run_status / the fenced
     # variant / transition_run / request_cancellation) invokes the run-outcome
     # classifier inline, so every terminalizer that funnels through db.crud.run
