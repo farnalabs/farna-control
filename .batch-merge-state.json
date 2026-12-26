@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "c4f10a15ae4b55ef948860eeda606cf3bece20b3",
+  "batch_head_sha": "9cc05c6daa326be61d6140cf7b90ecf2e275f5a1",
   "batch_id": "1798281038-723531f2",
   "branch": "batch/1798281038-723531f2",
   "checkpointed_at": "2026-12-26T10:31:03Z",
@@ -172,13 +172,7 @@
       ],
       "number": 4650,
       "title": "feat(FAR-3520): harness, model and runner capability validation"
-    }
-  ],
-  "options": {
-    "batch_size": 19,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-mcp-view-spec",
       "head_sha": "71c36247c7d18863e82fff77ceaf8ce04f91ace1",
@@ -202,7 +196,13 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 19,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3380-catalogue-lifecycle",
       "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
@@ -291,6 +291,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T12:26:28Z",
+  "updated_at": "2026-12-26T12:27:23Z",
   "version": 1
 }
