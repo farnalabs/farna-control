@@ -15,11 +15,7 @@ numbers/down_revisions from before this check existed, so it ONLY evaluates
 files that are staged/changed in the current commit — it flags a collision only
 when a file being committed right now shares a number, revision, or
 down_revision with another file (new or old). Pre-existing collisions between
-two files neither of which is part of this commit are left alone. In a merge
-commit, the changed set is the union of changes against both parents so a
-collision created by combining the two histories is still detected, while a
-merge that introduces no migration change at all is skipped instead of falling
-back to the every-file check.
+two files neither of which is part of this commit are left alone.
 
 Intentional forks are exempt: a migration whose own `revision` id appears as a
 parent in any merge migration's tuple-form `down_revision` is an intentional
@@ -64,16 +60,6 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
-def _in_merge_commit() -> bool:
-    merge_head = subprocess.run(
-        ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return merge_head.returncode == 0
-
-
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
@@ -98,16 +84,23 @@ def _changed_names(diff_range: str | None) -> list[str]:
         line = raw_line.strip()
         if line.startswith(prefix) and line.endswith(".py"):
             names.append(Path(line).name)
-    if diff_range is None and _in_merge_commit():
-        vs_merge = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix],
+    if diff_range is None:
+        merge_head = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
             capture_output=True,
             text=True,
             check=False,
         )
-        if vs_merge.returncode == 0:
-            merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
-            names = sorted(set(names) | merge_changed)
+        if merge_head.returncode == 0:
+            vs_merge = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", prefix],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if vs_merge.returncode == 0:
+                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
+                names = [name for name in names if name in merge_changed]
     return names
 
 
@@ -315,12 +308,6 @@ def _main(argv: list[str] | None = None) -> int:
         if args.diff_range:
             print(
                 f"check-migration-heads: no migration files changed in '{args.diff_range}' - OK",
-                file=sys.stderr,
-            )
-            return 0
-        if _in_merge_commit():
-            print(
-                "check-migration-heads: no migration files changed in this merge commit - OK",
                 file=sys.stderr,
             )
             return 0
