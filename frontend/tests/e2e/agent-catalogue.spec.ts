@@ -5,6 +5,11 @@ import { getTestEnv } from './setup/env'
 const PIPELINE_ID = 'pipe-1'
 const DIGEST = 'sha256:' + '1'.repeat(64)
 
+const COMPATIBILITY = {
+  compatible_stack_tuples: ['python-uv-pytest'],
+  compatible_stack_names: ['Python with uv and pytest'],
+}
+
 const BUNDLE = {
   identifier: 'persona-pull-request-reviewer',
   name: 'Pull Request Reviewer',
@@ -17,6 +22,23 @@ const BUNDLE = {
   agent_commands: null,
   required_environment_capabilities: [],
   connector_type_refs: [],
+  ...COMPATIBILITY,
+  required_capabilities: ['workspace.exec', 'workspace.file.read', 'pull_request.read'],
+  deprecated: false,
+  deprecation_notice: null,
+  replaced_by_version: null,
+  available_versions: [
+    {
+      version: '1.0.0',
+      digest: DIGEST,
+      description: 'Reviews a pull request and returns a decision.',
+      required_environment_capabilities: [],
+      ...COMPATIBILITY,
+      deprecated: false,
+      deprecation_notice: null,
+      replaced_by_version: null,
+    },
+  ],
 }
 
 const SOURCE = {
@@ -30,7 +52,7 @@ const ADDED_AGENT = {
   id: 'agent-1',
   organisation_id: '1',
   name: 'Pull Request Reviewer',
-  description: BUNDLE.description,
+  description: 'Reviews a pull request and returns a decision.',
   is_executable: true,
   input_schema_id: null,
   input_schema_version: null,

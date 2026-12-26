@@ -8681,6 +8681,15 @@ elements:
       - testid: agent-catalogue-digest
         type: element
         dynamic_testid: false
+      - testid: agent-catalogue-version-select
+        type: select
+        dynamic_testid: false
+      - testid: agent-catalogue-compatibility
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-deprecation-notice
+        type: element
+        dynamic_testid: false
       - testid: agent-catalogue-copy-button
         type: button
         dynamic_testid: false
@@ -9285,12 +9294,14 @@ features:
         deferrals:
             - "Collections authoring is gated behind the default-off library_collection feature flag per org (FAR-760); collection install/uninstall + registry trust gates are tracked under feat-library-collections"
     feat-agents-catalogue:
-        description: Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline
+        description: Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance, add-to-pipeline and version lifecycle declarations
         status: covered
         behaviours:
             - "[x] AGT-01: the Agents catalogue lists prebuilt runtime and persona bundles with no ratings, purchasing, listing or commerce affordance; copy and navigation labels use Agents only for the catalogue (backend/tests/architecture/test_agents_catalogue_copy.py, frontend/src/__tests__/AgentCatalogueView.spec.ts)"
             - "[x] AGT-02: copy-to-edit creates an editable Agent copy that records the based-on source bundle identifier, version and digest, starts matching its source, diverges on the first edit, and keeps the source provenance after editing (backend/tests/unit/api/test_agent_catalogue_routes.py, backend/tests/unit/api/test_agent_catalogue_roundtrip.py, frontend/src/__tests__/AgentCatalogueView.spec.ts, frontend/src/__tests__/AgentEditorView.spec.ts)"
             - "[x] AGT-03: adding a catalogue agent to a pipeline creates the existing Agent entity and agent node; interface copy keeps catalogue Agents distinct from the existing Agent definition on every surface (backend/tests/unit/api/test_agent_catalogue_roundtrip.py, frontend/tests/e2e/agent-catalogue.spec.ts, backend/tests/architecture/test_agents_catalogue_copy.py)"
+            - "[x] AGT-04: every catalogue bundle version declares the named stack tuple compatibility and the closed-manifest required capabilities it needs; at mint a catalogue-sourced Agent is refused with a named error when the run's stack tuple is outside its pinned version's compatibility declaration or a declared capability is absent, and a satisfied bundle mints normally (backend/tests/unit/core/test_catalogue_bundle_requirements.py, backend/tests/integration/test_catalogue_bundle_mint.py)"
+            - "[x] AGT-05: catalogue bundle lifecycle supports version pinning, deprecation notices and compatibility declarations across named stack tuples; the compatibility declaration is rendered and enforced at selection, and a pinned historical run resolves its pinned bundle version after deprecation (backend/tests/unit/core/test_catalogue_bundle_lifecycle.py, backend/tests/integration/test_catalogue_bundle_mint.py, backend/tests/unit/api/test_agent_catalogue_routes.py, frontend/src/__tests__/AgentCatalogueView.spec.ts)"
     feat-library-collections:
         description: Install, uninstall, and manage library collection installs
         status: covered

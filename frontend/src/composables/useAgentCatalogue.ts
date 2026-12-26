@@ -8,6 +8,7 @@ import { useDataFetch } from './useDataFetch'
 import type { RadioOption } from '../components/ui/RadioGroup.vue'
 
 export type AgentCatalogueBundle = components['schemas']['AgentCatalogueBundleResponse']
+export type AgentCatalogueBundleVersion = components['schemas']['AgentCatalogueBundleVersionResponse']
 type AgentCatalogueListResponse = components['schemas']['AgentCatalogueListResponse']
 type AgentResponse = components['schemas']['AgentResponse']
 type PipelineListResponse = components['schemas']['PipelineListResponse']
@@ -32,6 +33,7 @@ export function useAgentCatalogue() {
 
   const bundles = computed<AgentCatalogueBundle[]>(() => catalogueData.value.items)
 
+  const selectedVersions = ref<Record<string, string>>({})
   const copyingIdentifier = ref<string | null>(null)
   const copyError = ref<string | null>(null)
   const lastFailedCopyBundle = ref<AgentCatalogueBundle | null>(null)
@@ -62,6 +64,80 @@ export function useAgentCatalogue() {
       ? t('views.AgentCatalogueView.add_dialog_title', { name: selectedBundle.value.name })
       : t('views.AgentCatalogueView.add_to_pipeline'),
   )
+
+  function versionOptions(bundle: AgentCatalogueBundle): AgentCatalogueBundleVersion[] {
+    if (bundle.available_versions.length > 0) return bundle.available_versions
+    return [
+      {
+        version: bundle.version,
+        digest: bundle.digest,
+        description: bundle.description,
+        required_environment_capabilities: bundle.required_environment_capabilities,
+        compatible_stack_tuples: bundle.compatible_stack_tuples,
+        compatible_stack_names: bundle.compatible_stack_names,
+        deprecated: bundle.deprecated,
+        deprecation_notice: bundle.deprecation_notice,
+        replaced_by_version: bundle.replaced_by_version,
+      },
+    ]
+  }
+
+  function selectedVersionRecord(bundle: AgentCatalogueBundle): AgentCatalogueBundleVersion {
+    const options = versionOptions(bundle)
+    const selected = selectedVersions.value[bundle.identifier]
+    return options.find((option) => option.version === selected) ?? options[0]
+  }
+
+  function selectedVersionFor(bundle: AgentCatalogueBundle): string {
+    return selectedVersionRecord(bundle).version
+  }
+
+  function selectVersion(bundle: AgentCatalogueBundle, version: string): void {
+    selectedVersions.value = { ...selectedVersions.value, [bundle.identifier]: version }
+  }
+
+  function selectedDigest(bundle: AgentCatalogueBundle): string {
+    return selectedVersionRecord(bundle).digest
+  }
+
+  function selectedDescription(bundle: AgentCatalogueBundle): string {
+    return selectedVersionRecord(bundle).description
+  }
+
+  function selectedRequiredEnvironmentCapabilities(bundle: AgentCatalogueBundle): string[] {
+    return selectedVersionRecord(bundle).required_environment_capabilities
+  }
+
+  function compatibleStackNames(bundle: AgentCatalogueBundle): string[] {
+    const record = selectedVersionRecord(bundle)
+    return record.compatible_stack_names.length > 0 ? record.compatible_stack_names : record.compatible_stack_tuples
+  }
+
+  function compatibleText(names: string[]): string {
+    return t('views.AgentCatalogueView.compatible_stacks', { stacks: names.join(', ') })
+  }
+
+  function selectedDeprecated(bundle: AgentCatalogueBundle): boolean {
+    return selectedVersionRecord(bundle).deprecated
+  }
+
+  function selectedDeprecationNotice(bundle: AgentCatalogueBundle): string | null {
+    return selectedVersionRecord(bundle).deprecation_notice
+  }
+
+  function selectedReplacedByVersion(bundle: AgentCatalogueBundle): string | null {
+    return selectedVersionRecord(bundle).replaced_by_version
+  }
+
+  function versionOptionLabel(option: AgentCatalogueBundleVersion): string {
+    return option.deprecated
+      ? t('views.AgentCatalogueView.deprecated_option', { version: option.version })
+      : option.version
+  }
+
+  function versionSelectOptions(bundle: AgentCatalogueBundle): Array<{ value: string; label: string }> {
+    return versionOptions(bundle).map((option) => ({ value: option.version, label: versionOptionLabel(option) }))
+  }
 
   function kindLabel(kind: string): string {
     return kind === 'runtime'
@@ -114,7 +190,10 @@ export function useAgentCatalogue() {
     copyingIdentifier.value = bundle.identifier
     try {
       const { data, error: err } = await api.POST('/api/v1/agents/catalogue/{identifier}/copy', {
-        params: { path: { identifier: bundle.identifier } },
+        params: {
+          path: { identifier: bundle.identifier },
+          query: { version: selectedVersionFor(bundle) },
+        },
       })
       if (err || !data) {
         lastFailedCopyBundle.value = bundle
@@ -193,6 +272,7 @@ export function useAgentCatalogue() {
               pipeline_id: selectedPipelineId.value,
               identifier: selectedBundle.value.identifier,
             },
+            query: { version: selectedVersionFor(selectedBundle.value) },
           },
         },
       )
@@ -219,6 +299,19 @@ export function useAgentCatalogue() {
     error,
     loadCatalogue,
     bundles,
+    versionOptions,
+    selectedVersionFor,
+    selectVersion,
+    selectedDigest,
+    selectedDescription,
+    selectedRequiredEnvironmentCapabilities,
+    compatibleStackNames,
+    compatibleText,
+    selectedDeprecated,
+    selectedDeprecationNotice,
+    selectedReplacedByVersion,
+    versionOptionLabel,
+    versionSelectOptions,
     copyingIdentifier,
     copyError,
     copies,
