@@ -180,6 +180,8 @@ def _provenance_table(manifest: CapabilityManifest, observed: frozenset[str]) ->
 
 
 def _binding_refusal_outcome(manifest: CapabilityManifest) -> FaultOutcome:
+    if not manifest.supported_capabilities:
+        return FaultOutcome(failed_closed=True, error_code=REFUSAL_MISSING_REQUIRED_CAPABILITY, detail="binding declares no supported capabilities")
     dropped = min(manifest.supported_capabilities)
     payload = manifest.model_dump(mode="json")
     payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != dropped]
@@ -517,26 +519,10 @@ def _execute_gateway_seam() -> LiveParityResult:
 
 
 def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult, ...]:
-    if not definition.live_parity:
-        raise LiveParityError("live parity definition must declare the runtime and gateway seams")
-    results: list[LiveParityResult] = []
-    seen: set[str] = set()
-    for entry in definition.live_parity:
-        if entry.seam not in LIVE_PARITY_SEAMS:
-            raise LiveParityError(f"live parity seam {entry.seam!r} is not a load-bearing seam")
-        if entry.seam in seen:
-            raise LiveParityError(f"live parity seam {entry.seam!r} is declared more than once")
-        expected_port = LIVE_PARITY_SEAMS[entry.seam]
-        if entry.port != expected_port:
-            if entry.port not in LIVE_PARITY_SEAMS.values():
-                raise LiveParityError(f"live parity is not allowed for low-risk port {entry.port!r}")
-            raise LiveParityError(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
-        seen.add(entry.seam)
-        results.append(_execute_runtime_seam() if entry.seam == RUNTIME_SEAM else _execute_gateway_seam())
-    missing = [seam for seam in LIVE_PARITY_SEAMS if seam not in seen]
-    if missing:
-        raise LiveParityError(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
-    return tuple(results)
+    problems = live_parity_definition_problems(definition.live_parity)
+    if problems:
+        raise LiveParityError(problems[0])
+    return tuple(_execute_runtime_seam() if entry.seam == RUNTIME_SEAM else _execute_gateway_seam() for entry in definition.live_parity)
 
 
 def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:

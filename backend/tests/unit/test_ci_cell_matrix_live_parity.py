@@ -136,7 +136,7 @@ def test_execute_live_parity_rejects_a_low_risk_live_parity_claim(definition) ->
     duplicate = LiveParityEntry(port="agent_runtime", seam="runtime", description="duplicate seam")
     with pytest.raises(LiveParityError, match="declared more than once"):
         execute_live_parity(_definition_with((duplicate, duplicate)))
-    with pytest.raises(LiveParityError, match="must declare the runtime and gateway seams"):
+    with pytest.raises(LiveParityError, match="must declare live parity checks"):
         execute_live_parity(_definition_with(()))
     runtime_only = LiveParityEntry(port="agent_runtime", seam="runtime", description="runtime only")
     with pytest.raises(LiveParityError, match="missing: gateway"):
@@ -504,7 +504,6 @@ def test_gateway_workload_output_executes_the_live_http_adapter() -> None:
 
 def test_contract_reference_bindings_execute_canonical_workloads(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.core.conformance_kit.workloads import (
-        RUNTIME_SEAM,
         ContractReferenceGatewayBinding,
         ContractReferenceRuntimeBinding,
         ReferenceWorkloadError,
@@ -513,12 +512,32 @@ def test_contract_reference_bindings_execute_canonical_workloads(monkeypatch: py
     runtime_binding = ContractReferenceRuntimeBinding()
     session_id = str(runtime_binding.create_session("probe")["session_id"])
     assert runtime_binding.stream(session_id) == []
-    assert runtime_binding.execute_canonical_workload() == reference_workload_output(RUNTIME_SEAM)
+    assert runtime_binding.execute_canonical_workload() == {
+        "workload": "runtime-governed-step-v1",
+        "exit": 0,
+        "output": "parity-task",
+        "artifact": "parity-task",
+        "log_tail": "parity-task",
+        "usage": {"calls": 1, "tokens": 0},
+        "state": "torn_down",
+    }
     monkeypatch.setattr(runtime_binding, "stream", lambda _session_id: [{"data": "wrong"}])
     with pytest.raises(ReferenceWorkloadError, match="stream did not match its execution"):
         runtime_binding.execute_canonical_workload()
     gateway_binding = ContractReferenceGatewayBinding()
-    assert gateway_binding.execute_canonical_workload() == reference_workload_output(GATEWAY_SEAM)
+    import hashlib
+
+    expected_content = f"local-completion:{hashlib.sha256(f'{LOCAL_GATEWAY_MODEL}:parity prompt'.encode()).hexdigest()[:16]}"
+    assert gateway_binding.execute_canonical_workload() == {
+        "workload": "gateway-completion-v1",
+        "completion": {
+            "model": LOCAL_GATEWAY_MODEL,
+            "content": expected_content,
+            "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
+        },
+        "health": {"status": "ok", "model": LOCAL_GATEWAY_MODEL},
+        "models": {"models": [LOCAL_GATEWAY_MODEL]},
+    }
     assert gateway_binding.health() == {"status": "ok", "model": LOCAL_GATEWAY_MODEL}
     assert gateway_binding.models() == {"models": [LOCAL_GATEWAY_MODEL]}
 
@@ -533,3 +552,19 @@ def test_live_parity_definition_problems_requires_entry_description(definition, 
     )
     problems = live_parity_problems(live_results, no_description)
     assert any("must record a description" in problem for problem in problems)
+
+
+def test_runtime_seam_executes_a_real_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.adapters.agent_runtime as runtime_module
+
+    real_run = runtime_module.subprocess.run
+    calls: list[list[str]] = []
+
+    def _recording_run(argv: list[str], **kwargs: object) -> object:
+        calls.append(list(argv))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(runtime_module.subprocess, "run", _recording_run)
+    result = live_parity_module._execute_runtime_seam()
+    assert calls
+    assert result.parity_matched is True

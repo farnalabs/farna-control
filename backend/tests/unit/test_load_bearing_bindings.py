@@ -228,7 +228,7 @@ def test_gateway_adapter_real_http_operations() -> None:
 
 
 def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
-    for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://"):
+    for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://", "http://[::1"):
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
             HttpModelEndpointAdapter(base_url)
     assert HttpModelEndpointAdapter("http://example.test/", headers={"X-Test": "1"}).adapter_identity == "loopback-http-model-endpoint"

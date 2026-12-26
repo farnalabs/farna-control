@@ -68,7 +68,10 @@ class HttpModelEndpointAdapter:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         headers: Mapping[str, str] | None = None,
     ) -> None:
-        parsed = urlparse(base_url)
+        try:
+            parsed = urlparse(base_url)
+        except ValueError as exc:
+            raise ModelEndpointError("gateway.invalid_endpoint", f"gateway base URL {base_url!r} is invalid: {exc}") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
             raise ModelEndpointError("gateway.invalid_endpoint", f"gateway base URL {base_url!r} is not a plain HTTP(S) endpoint")
         if timeout_seconds <= 0:

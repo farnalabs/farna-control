@@ -191,8 +191,8 @@ Limitations:
 | rules_projection | python-workspace-rules | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:e63e39662a508e71d0f305b572b0f599d251e265e693b49a11a2518e2fa5447e |
 | tracker | linear | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:2851bb8d953fdbeb1be7470b5377bf7dd5cf9aecbdc74842e25bb44443e7a6b8 |
 | tracker | jira | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:9052148fb51ebedff53080d2a562273196a6ef3966bb48ecee8767e19fb4c320 |
-| source_host | github | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:eaad0fbe69a468b0ee34c3ca756753b2608784ac8e08d93795c06910b1f7ee47 |
-| source_host | gitlab | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:70a9fd69c226bc4a7950ab2424b5930d7081766f609608f0a22c906c5e5afac0 |
+| source_host | github | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:b7ab367e28d65f7684952a920fe98dc3cf6c5aed98b9e3d98bcdbcfbfb34111d |
+| source_host | gitlab | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:dd7ac945fdb013a2a0ade5c6315a15ebf99148e946a2df164259e2d6033fe5e7 |
 
 The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.
 

@@ -7,8 +7,8 @@ and the base end-to-end cell is named in the pinned version manifest at
 pipeline definition at
 ``backend/src/farna/ci_cell_matrix/pipeline_definition.yaml`` is executed in the
 base cell and in every single-seam-swap cell so the generated block records both
-cells and the ARCH-05 execution proof. This script renders the generated cells
-into the generated block in ``docs/ci-cell-matrix.md``.
+cells and the ARCH-05 execution proof. This script also executes and records the
+live parity and captured-wire evidence block in ``docs/ci-cell-matrix.md``.
 
 Usage::
 
@@ -344,7 +344,7 @@ def _cell_execution_check_problems(matrix: CellMatrix) -> tuple[tuple[CellExecut
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Generate and drift-check the conformance CI cell matrix.")
-    parser.add_argument("--write", action="store_true", help="Rewrite the generated cells in the docs page instead of checking them.")
+    parser.add_argument("--write", action="store_true", help="Rewrite the generated cells and live evidence blocks in the docs page instead of checking them.")
     parser.add_argument("--manifest", type=Path, default=None, help="Version manifest path; defaults to the packaged manifest.")
     parser.add_argument("--definition", type=Path, default=None, help="Matrix definition path; defaults to the packaged definition.")
     parser.add_argument("--docs", type=Path, default=DOCS_PATH, help="Documentation page holding the generated block.")

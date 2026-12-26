@@ -161,7 +161,7 @@ def _fixture_handler(
             raise WireReplayError(message)
         actual = _canonical_request(request)
         expected = exchanges[index]
-        if actual != expected:
+        if canonical_json_bytes(actual) != canonical_json_bytes(expected):
             message = f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}"
             failures.append(message)
             raise WireReplayError(message)
@@ -306,6 +306,7 @@ async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any
                 head=arguments["head"],
                 base=arguments["base"],
                 body=arguments.get("body"),
+                draft=arguments.get("draft"),
             )
         if operation == "create_branch":
             return await adapter.create_branch(arguments["repo"], arguments["branch"], from_ref=arguments.get("from_ref", "main"))

@@ -130,6 +130,10 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.task_too_long", f"execute task exceeds {MAX_TASK_CHARS} characters")
         if timeout_seconds <= 0:
             raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive")
+        session.output = None
+        session.exit_code = None
+        session.artifacts = {}
+        session.logs = []
         try:
             workspace = self._workspace(session)
         except AgentRuntimeError:
