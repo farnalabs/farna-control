@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from farna.canonical_json import canonical_json_bytes
-from farna.core.model_endpoint_contract import LOCAL_GATEWAY_MODEL, completion_content
+from farna.core.model_endpoint_contract import LOCAL_GATEWAY_MODEL
 
 RUNTIME_SEAM: Final[str] = "runtime"
 GATEWAY_SEAM: Final[str] = "gateway"
@@ -100,12 +100,17 @@ class ContractReferenceRuntimeBinding:
         }
 
 
+def _reference_completion_content(model: str, prompt: str) -> str:
+    digest = hashlib.sha256(f"{model}:{prompt}".encode()).hexdigest()[:16]
+    return f"local-completion:{digest}"
+
+
 class ContractReferenceGatewayBinding:
     def complete(self, prompt: str, *, model: str = LOCAL_GATEWAY_MODEL) -> dict[str, Any]:
         tokens = len(prompt.split())
         return {
             "model": model,
-            "content": completion_content(model, prompt),
+            "content": _reference_completion_content(model, prompt),
             "usage": {"prompt_tokens": tokens, "completion_tokens": 2, "total_tokens": tokens + 2},
         }
 

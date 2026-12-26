@@ -254,18 +254,28 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "calls": session.calls, "tokens": 0}
 
     def exercise_capabilities(self) -> frozenset[str]:
+        observed: set[str] = set()
         probe_session = str(self.create_session("capability-probe")["session_id"])
+        observed.add("session.create")
         try:
             self.execute(probe_session, "probe-task")
+            observed.add("session.execute")
             self.stream(probe_session)
+            observed.add("session.stream")
             self.tool_call(probe_session, "echo", {"value": "probe"})
+            observed.add("tool.call")
             self.artifact_read(probe_session, ARTIFACT_PATH)
+            observed.add("artifact.read")
             self.log_tail(probe_session)
+            observed.add("log.tail")
             self.usage_report(probe_session)
+            observed.add("usage.report")
             self.cancel(probe_session)
+            observed.add("session.cancel")
         finally:
             self.teardown(probe_session)
-        return frozenset(self.manifest().supported_capabilities)
+        observed.add("session.teardown")
+        return frozenset(observed)
 
     def replay_wire_fixture(self) -> WireReplayResult:
         session_id = str(self.create_session("fixture-workload")["session_id"])

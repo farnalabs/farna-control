@@ -11,12 +11,17 @@ from typing import Any, Final, Self, cast
 from urllib.parse import parse_qs, urlparse
 
 from farna.canonical_json import canonical_json_bytes
-from farna.core.model_endpoint_contract import DEFAULT_MODEL, MAX_INPUT_CHARS, MAX_PROMPT_CHARS, completion_content
+from farna.core.model_endpoint_contract import DEFAULT_MODEL, MAX_INPUT_CHARS, MAX_PROMPT_CHARS
 
 MAX_BODY_BYTES: Final[int] = 65536
 MAX_DELAY_MS: Final[int] = 5000
 
 _log = logging.getLogger(__name__)
+
+
+def _gateway_completion_content(model: str, prompt: str) -> str:
+    digest = hashlib.sha256(f"{model}:{prompt}".encode()).hexdigest()[:16]
+    return f"local-completion:{digest}"
 
 
 def _error_payload(code: str) -> dict[str, Any]:
@@ -142,7 +147,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         if len(prompt) > MAX_PROMPT_CHARS:
             self._send_json(400, _error_payload("gateway.prompt_too_long"))
             return
-        content = completion_content(model, prompt)
+        content = _gateway_completion_content(model, prompt)
         if body.get("response_format") is not None:
             content = canonical_json_bytes({"echo": prompt}).decode("utf-8")
         tokens = len(prompt.split())

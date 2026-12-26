@@ -32,6 +32,12 @@ DOCS_PATH = REPO_ROOT / "docs" / "version-manifest.md"
 if str(BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(BACKEND_SRC))
 
+from farna.ci_cell_matrix.markdown import (
+    apply_marked_block,
+    extract_marked_block,
+    markdown_cell,
+    markdown_table,
+)
 from farna.reference_stack import install_reference_stack
 from farna.version_manifest import (
     TUPLE_VERSION_KEYS,
@@ -51,21 +57,9 @@ PROOF_CELL_HEADER = "Proof cell"
 CONTRACT_VERSION_HEADER = "Contract version"
 
 
-def _cell(value: str | None, fallback: str) -> str:
-    if value is None or not value.strip():
-        return fallback
-    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
-
-
 def _detail(parts: Sequence[str | None]) -> str:
     kept = [part.strip() for part in parts if part is not None and part.strip()]
     return "; ".join(kept) if kept else "-"
-
-
-def _render_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
-    lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
-    lines.extend("| " + " | ".join(row) + " |" for row in rows)
-    return lines
 
 
 def supported_stack_rows(manifest: VersionManifest) -> tuple[tuple[StackTuple, ProofCell], ...]:
@@ -96,21 +90,21 @@ def _render_reference_stack(manifest: VersionManifest) -> list[str]:
     ]
     rows = [
         [
-            _cell(installation.name, installation.id),
-            _cell(installation.version, "-"),
-            _cell(installation.stack_tuple, "-"),
-            _cell(binding.port, "-"),
-            _cell(binding.adapter, "-"),
-            _cell(binding.adapter_version, "-"),
-            _cell(binding.contract_version, "-"),
-            _cell(binding.manifest_digest, "-"),
-            _cell(", ".join(binding.required_capabilities), "-"),
-            _cell(", ".join(binding.optional_capabilities), "-"),
-            _cell(binding.conformance_proof, "no conformance proof"),
+            markdown_cell(installation.name, installation.id),
+            markdown_cell(installation.version, "-"),
+            markdown_cell(installation.stack_tuple, "-"),
+            markdown_cell(binding.port, "-"),
+            markdown_cell(binding.adapter, "-"),
+            markdown_cell(binding.adapter_version, "-"),
+            markdown_cell(binding.contract_version, "-"),
+            markdown_cell(binding.manifest_digest, "-"),
+            markdown_cell(", ".join(binding.required_capabilities), "-"),
+            markdown_cell(", ".join(binding.optional_capabilities), "-"),
+            markdown_cell(binding.conformance_proof, "no conformance proof"),
         ]
         for binding in installation.bindings
     ]
-    return lines + _render_table(
+    return lines + markdown_table(
         [
             "Reference stack",
             "Version",
@@ -136,17 +130,17 @@ def _render_supported_stacks(manifest: VersionManifest) -> list[str]:
         return lines
     rows = [
         [
-            _cell(stack.name, stack.id),
-            _cell(stack.id, "-"),
+            markdown_cell(stack.name, stack.id),
+            markdown_cell(stack.id, "-"),
             stack.milestone,
-            _cell(stack.support_window, "missing"),
-            _cell(stack.repository_probe, "missing"),
-            _cell(stack.declined_outcome, "missing"),
-            _cell(proof.id, "missing"),
+            markdown_cell(stack.support_window, "missing"),
+            markdown_cell(stack.repository_probe, "missing"),
+            markdown_cell(stack.declined_outcome, "missing"),
+            markdown_cell(proof.id, "missing"),
         ]
         for stack, proof in supported
     ]
-    return lines + _render_table(
+    return lines + markdown_table(
         ["Stack", "ID", "Milestone", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER],
         rows,
     )
@@ -167,18 +161,18 @@ def _render_supported_tuple_table(manifest: VersionManifest) -> list[str]:
             raise VersionManifestError(f"supported stack {stack.id!r} must record a support window")
         rows.append(
             [
-                _cell(stack.name, stack.id),
-                _cell(stack.id, "-"),
-                _cell(stack.versions.get("language"), "missing"),
-                _cell(stack.versions.get("toolchain"), "missing"),
-                _cell(stack.versions.get("package_manager"), "missing"),
-                _cell(stack.versions.get("test"), "missing"),
-                _cell(stack.versions.get("lint"), "missing"),
-                _cell(stack.support_window, "missing"),
-                _cell(proof.id, "missing"),
+                markdown_cell(stack.name, stack.id),
+                markdown_cell(stack.id, "-"),
+                markdown_cell(stack.versions.get("language"), "missing"),
+                markdown_cell(stack.versions.get("toolchain"), "missing"),
+                markdown_cell(stack.versions.get("package_manager"), "missing"),
+                markdown_cell(stack.versions.get("test"), "missing"),
+                markdown_cell(stack.versions.get("lint"), "missing"),
+                markdown_cell(stack.support_window, "missing"),
+                markdown_cell(proof.id, "missing"),
             ]
         )
-    return lines + _render_table(
+    return lines + markdown_table(
         ["Stack", "ID", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, PROOF_CELL_HEADER],
         rows,
     )
@@ -191,16 +185,16 @@ def _render_proof_cells(manifest: VersionManifest) -> list[str]:
         return lines
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(cell.kind, "-"),
-            _cell(cell.stack, "-"),
-            _cell(cell.status, "-"),
-            _cell(cell.evidence, "not recorded"),
-            _cell(cell.note, "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(cell.kind, "-"),
+            markdown_cell(cell.stack, "-"),
+            markdown_cell(cell.status, "-"),
+            markdown_cell(cell.evidence, "not recorded"),
+            markdown_cell(cell.note, "-"),
         ]
         for cell in manifest.proof_cells
     ]
-    return lines + _render_table([PROOF_CELL_HEADER, "Kind", "Stack", "Status", "Evidence", "Note"], rows)
+    return lines + markdown_table([PROOF_CELL_HEADER, "Kind", "Stack", "Status", "Evidence", "Note"], rows)
 
 
 def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
@@ -211,24 +205,24 @@ def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
         return lines
     rows = [
         [
-            _cell(stack.name, stack.id),
-            _cell(stack.id, "-"),
+            markdown_cell(stack.name, stack.id),
+            markdown_cell(stack.id, "-"),
             stack.milestone,
-            _cell(stack.status, "-"),
-            _cell(stack.versions.get("language"), "pending"),
-            _cell(stack.versions.get("toolchain"), "pending"),
-            _cell(stack.versions.get("package_manager"), "pending"),
-            _cell(stack.versions.get("test"), "pending"),
-            _cell(stack.versions.get("lint"), "pending"),
-            _cell(stack.support_window, "pending"),
-            _cell(stack.repository_probe, "pending"),
-            _cell(stack.declined_outcome, "pending"),
-            _cell(stack.proof_cell, "pending"),
-            _cell(stack.pending_reason, "-"),
+            markdown_cell(stack.status, "-"),
+            markdown_cell(stack.versions.get("language"), "pending"),
+            markdown_cell(stack.versions.get("toolchain"), "pending"),
+            markdown_cell(stack.versions.get("package_manager"), "pending"),
+            markdown_cell(stack.versions.get("test"), "pending"),
+            markdown_cell(stack.versions.get("lint"), "pending"),
+            markdown_cell(stack.support_window, "pending"),
+            markdown_cell(stack.repository_probe, "pending"),
+            markdown_cell(stack.declined_outcome, "pending"),
+            markdown_cell(stack.proof_cell, "pending"),
+            markdown_cell(stack.pending_reason, "-"),
         ]
         for stack in declared
     ]
-    return lines + _render_table(
+    return lines + markdown_table(
         ["Stack", "ID", "Milestone", "Status", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER, "Reason not supported"],
         rows,
     )
@@ -247,29 +241,29 @@ def _render_components(manifest: VersionManifest) -> list[str]:
             version_text = NOT_RECORDED
         rows.append(
             [
-                _cell(component.name, component.id),
-                _cell(component.id, "-"),
-                _cell(version_text, NOT_RECORDED),
-                _cell(component.digest, "not pinned"),
-                _cell(component.licence, NOT_RECORDED),
-                _cell(component.status, "-"),
-                _cell(detail, "-"),
+                markdown_cell(component.name, component.id),
+                markdown_cell(component.id, "-"),
+                markdown_cell(version_text, NOT_RECORDED),
+                markdown_cell(component.digest, "not pinned"),
+                markdown_cell(component.licence, NOT_RECORDED),
+                markdown_cell(component.status, "-"),
+                markdown_cell(detail, "-"),
             ]
         )
     router = manifest.farna_router
     router_licence = f"{router.wrapped_gateway_licence} (wrapped gateway); {router.wrapper_licence} (wrapper)"
     rows.append(
         [
-            _cell(router.name, router.id),
-            _cell(router.id, "-"),
-            _cell(router.version, NOT_RECORDED),
-            _cell(router.digest, "not pinned"),
-            _cell(router_licence, NOT_RECORDED),
-            _cell(router.status, "-"),
-            _cell(_detail([router.pin_source, router.note, router.pending_reason]), "-"),
+            markdown_cell(router.name, router.id),
+            markdown_cell(router.id, "-"),
+            markdown_cell(router.version, NOT_RECORDED),
+            markdown_cell(router.digest, "not pinned"),
+            markdown_cell(router_licence, NOT_RECORDED),
+            markdown_cell(router.status, "-"),
+            markdown_cell(_detail([router.pin_source, router.note, router.pending_reason]), "-"),
         ]
     )
-    return lines + _render_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
+    return lines + markdown_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
 
 
 def _render_bindings(manifest: VersionManifest) -> list[str]:
@@ -279,14 +273,14 @@ def _render_bindings(manifest: VersionManifest) -> list[str]:
         return lines
     rows = [
         [
-            _cell(binding.role, "-"),
-            _cell(binding.port, "-"),
-            _cell(binding.adapter, "-"),
-            _cell(binding.contract_version, "-"),
+            markdown_cell(binding.role, "-"),
+            markdown_cell(binding.port, "-"),
+            markdown_cell(binding.adapter, "-"),
+            markdown_cell(binding.contract_version, "-"),
         ]
         for binding in manifest.bindings
     ]
-    return lines + _render_table(["Role", "Port", "Named binding", CONTRACT_VERSION_HEADER], rows)
+    return lines + markdown_table(["Role", "Port", "Named binding", CONTRACT_VERSION_HEADER], rows)
 
 
 def _render_capabilities(manifest: VersionManifest) -> list[str]:
@@ -296,33 +290,33 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
     else:
         rows = [
             [
-                _cell(entry.port, "-"),
-                _cell(entry.adapter, "-"),
-                _cell(entry.contract_version, "-"),
-                _cell(", ".join(entry.required), "-"),
-                _cell(", ".join(entry.optional), "-"),
-                _cell(entry.status, "-"),
-                _cell(entry.proof if entry.status == "supported" else entry.pending_reason, "-"),
+                markdown_cell(entry.port, "-"),
+                markdown_cell(entry.adapter, "-"),
+                markdown_cell(entry.contract_version, "-"),
+                markdown_cell(", ".join(entry.required), "-"),
+                markdown_cell(", ".join(entry.optional), "-"),
+                markdown_cell(entry.status, "-"),
+                markdown_cell(entry.proof if entry.status == "supported" else entry.pending_reason, "-"),
             ]
             for entry in manifest.capabilities
         ]
-        lines.extend(_render_table(["Port", "Adapter", CONTRACT_VERSION_HEADER, "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
+        lines.extend(markdown_table(["Port", "Adapter", CONTRACT_VERSION_HEADER, "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
     lines.extend(["", "### Capability deltas", ""])
     if not manifest.capability_deltas:
         lines.append("No capability deltas are recorded yet.")
     else:
         rows = [
             [
-                _cell(delta.port, "-"),
-                _cell(delta.adapter, "-"),
-                _cell(delta.capability, "-"),
-                _cell(delta.requirement, "-"),
-                _cell(delta.reason, "-"),
-                _cell(delta.effect, "-"),
+                markdown_cell(delta.port, "-"),
+                markdown_cell(delta.adapter, "-"),
+                markdown_cell(delta.capability, "-"),
+                markdown_cell(delta.requirement, "-"),
+                markdown_cell(delta.reason, "-"),
+                markdown_cell(delta.effect, "-"),
             ]
             for delta in manifest.capability_deltas
         ]
-        lines.extend(_render_table(["Port", "Adapter", "Capability", "Requirement", "Reason", "Effect"], rows))
+        lines.extend(markdown_table(["Port", "Adapter", "Capability", "Requirement", "Reason", "Effect"], rows))
     return lines
 
 
@@ -331,13 +325,13 @@ def _render_ci_matrix(manifest: VersionManifest) -> list[str]:
     cell = manifest.ci_matrix.base_cell
     rows = [
         [
-            _cell(cell.name, cell.id),
-            _cell(cell.id, "-"),
-            _cell(cell.stack, "-"),
-            _cell(cell.packaging_shape, "-"),
+            markdown_cell(cell.name, cell.id),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(cell.stack, "-"),
+            markdown_cell(cell.packaging_shape, "-"),
         ]
     ]
-    return lines + _render_table(["Cell", "ID", "Stack", "Packaging shape"], rows)
+    return lines + markdown_table(["Cell", "ID", "Stack", "Packaging shape"], rows)
 
 
 def render_generated_block(manifest: VersionManifest) -> str:
@@ -366,15 +360,7 @@ def render_generated_block(manifest: VersionManifest) -> str:
 
 def extract_generated_block(docs_text: str) -> str:
     """Return the text from the begin marker through the end marker inclusive."""
-    begin_count = docs_text.count(GENERATED_BEGIN)
-    end_count = docs_text.count(GENERATED_END)
-    if begin_count != 1 or end_count != 1:
-        raise VersionManifestError(f"expected exactly one {GENERATED_BEGIN} and one {GENERATED_END} marker, found {begin_count} begin and {end_count} end")
-    start = docs_text.index(GENERATED_BEGIN)
-    end = docs_text.index(GENERATED_END)
-    if end <= start:
-        raise VersionManifestError(f"{GENERATED_END} must appear after {GENERATED_BEGIN}")
-    return docs_text[start : end + len(GENERATED_END)]
+    return extract_marked_block(docs_text, GENERATED_BEGIN, GENERATED_END, VersionManifestError)
 
 
 def generated_block_problems(docs_text: str, manifest: VersionManifest) -> list[str]:
@@ -391,8 +377,13 @@ def generated_block_problems(docs_text: str, manifest: VersionManifest) -> list[
 
 def apply_generated_block(docs_text: str, manifest: VersionManifest) -> str:
     """Replace the generated block in *docs_text* with freshly rendered tables."""
-    current = extract_generated_block(docs_text)
-    return docs_text.replace(current, render_generated_block(manifest), 1)
+    return apply_marked_block(
+        docs_text,
+        GENERATED_BEGIN,
+        GENERATED_END,
+        render_generated_block(manifest),
+        VersionManifestError,
+    )
 
 
 def check_document(docs_path: Path, manifest: VersionManifest) -> list[str]:

@@ -181,6 +181,42 @@ def test_composition_root_runtime_builder_reports_missing_executable() -> None:
     adapter.teardown(session_id)
 
 
+def test_adapters_derive_exercised_capabilities_from_operations(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime_adapter = LocalProcessAgentRuntimeAdapter()
+    runtime_claimed = frozenset({"session.create", "unobserved.runtime"})
+    monkeypatch.setattr(runtime_adapter, "manifest", lambda: SimpleNamespace(supported_capabilities=runtime_claimed))
+    observed_runtime = runtime_adapter.exercise_capabilities()
+    assert observed_runtime == frozenset(
+        {
+            "artifact.read",
+            "log.tail",
+            "session.cancel",
+            "session.create",
+            "session.execute",
+            "session.stream",
+            "session.teardown",
+            "tool.call",
+            "usage.report",
+        }
+    )
+    with LocalModelEndpointTarget() as target:
+        gateway_adapter = build_model_endpoint_adapter(target.base_url)
+        gateway_claimed = frozenset({"health.probe", "unobserved.gateway"})
+        monkeypatch.setattr(gateway_adapter, "manifest", lambda: SimpleNamespace(supported_capabilities=gateway_claimed))
+        observed_gateway = gateway_adapter.exercise_capabilities()
+    assert observed_gateway == frozenset(
+        {
+            "completion.invoke",
+            "completion.stream",
+            "completion.structured",
+            "embeddings.create",
+            "health.probe",
+            "model.list",
+            "usage.report",
+        }
+    )
+
+
 def test_gateway_adapter_real_http_operations() -> None:
     with LocalModelEndpointTarget() as target:
         adapter = build_model_endpoint_adapter(target.base_url)

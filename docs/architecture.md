@@ -1577,8 +1577,9 @@ fixture and does not claim an independently implemented alternate adapter. The
 live parity evidence is recorded in `docs/ci-cell-matrix.md` by
 `backend/src/farna/ci_cell_matrix/live_parity.py` and executed and checked by
 `scripts/generate_ci_cell_matrix.py` and the architecture suite: one real second
-binding per load-bearing seam is named in `farna.reference_bindings` and
-assembled by the composition root. The runtime seam uses the local-process
+binding per load-bearing seam is named in `farna.reference_bindings`, recorded
+as an additional named binding in `backend/src/farna/version_manifest/manifest.yaml`,
+and assembled by the composition root. The runtime seam uses the local-process
 agent-runtime adapter (`farna.adapters.agent_runtime`), which creates sessions
 and executes each task in a real local subprocess; the gateway seam uses the
 HTTP model-endpoint adapter (`farna.adapters.model_endpoint`), which issues real
@@ -1586,11 +1587,13 @@ HTTP requests to an in-process loopback OpenAI-compatible model-endpoint target.
 Each binding passes the conformance kit, executes a canonical workload defined by
 the contract-reference canonical workload specification
 (`farna.core.conformance_kit.workloads`), and its observed output is compared
-with the contract-reference canonical workload output. These targets are local
-(the runtime executes a local subprocess and the gateway target is an in-process
-loopback HTTP service); no external sandbox, external model provider, external
-network or credential is exercised, and each recorded result states that
-limitation. A
+with the contract-reference canonical workload output. The loopback target
+computes its deterministic completion independently of the contract-reference
+implementation, so the parity comparison detects drift between the two. These
+targets are local (the runtime executes a local subprocess and the gateway
+target is an in-process loopback HTTP service); no external sandbox, external
+model provider, external network or credential is exercised, and each recorded
+result states that limitation. A
 recorded result is validated against the contract-reference binding identifier,
 digest and canonical workload output digest. Captured-wire fixture replay
 results for the low-risk rules-projection, tracker and source-host bindings are

@@ -356,14 +356,22 @@ class HttpModelEndpointAdapter:
         return dict(payload)
 
     def exercise_capabilities(self) -> frozenset[str]:
+        observed: set[str] = set()
         self.health()
+        observed.add("health.probe")
         self.models()
+        observed.add("model.list")
         self.complete("probe prompt")
+        observed.add("completion.invoke")
         self.stream("probe prompt")
+        observed.add("completion.stream")
         self.structured("probe prompt")
+        observed.add("completion.structured")
         self.embeddings("probe text")
+        observed.add("embeddings.create")
         self.usage()
-        return frozenset(self.manifest().supported_capabilities)
+        observed.add("usage.report")
+        return frozenset(observed)
 
     def replay_wire_fixture(self) -> WireReplayResult:
         body = self._chat_body(_FIXTURE_PROMPT, model=DEFAULT_MODEL)
