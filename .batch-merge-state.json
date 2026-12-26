@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
+  "batch_head_sha": "ce91e9e62fdeb58da2c8c7f12b731583740724e3",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
-  "checkpointed_at": "2026-12-26T15:57:40Z",
+  "checkpointed_at": "2026-12-26T15:57:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-26T15:57:45Z",
+      "head_sha": "ce91e9e62fdeb58da2c8c7f12b731583740724e3",
+      "included_count": 1,
+      "pending_count": 12,
+      "pr_number": 4604
+    }
+  ],
   "created_at": "2026-12-26T15:57:27Z",
   "dispatched_at": null,
   "excluded": [
@@ -41,12 +49,7 @@
       "title": "feat(FAR-3272): gate Fly and Railway migrations on an explicit backup acknowledgement and close the Fly boot fallback"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
       "head_sha": "53c2eb53e9a107caeb858abe4897984294cf3cbc",
@@ -61,7 +64,13 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3520-capability-validation",
       "head_sha": "0692394e859ef840781bc01886f0d04599eba22e",
@@ -240,6 +249,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-26T15:57:40Z",
+  "updated_at": "2026-12-26T15:57:45Z",
   "version": 1
 }
