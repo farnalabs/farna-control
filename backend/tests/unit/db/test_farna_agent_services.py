@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -84,6 +85,7 @@ from farna.db.crud.tag import (
 from farna.db.crud.tag import create_tag as crud_create_tag
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.snippet import Snippet
+from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
@@ -127,9 +129,10 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 def _version_payload(**overrides: object) -> dict[str, object]:

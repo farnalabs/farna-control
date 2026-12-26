@@ -21,7 +21,6 @@ from farna.auth.dependencies import (
     get_current_user,
 )
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core import agent_version_service
 from farna.db.models.audit_event import AuditEvent
 from farna.settings import Settings, get_settings
 from tests.unit.api.farna_agents_db import (
@@ -62,9 +61,10 @@ def _patched_rls() -> Generator[None, None, None]:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 @pytest.fixture
