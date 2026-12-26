@@ -731,9 +731,25 @@ describe('FirstRunWizardResultScreen - FAR-3569 outcome-first result and next st
     await withReview.find('[data-testid="first-run-wizard-next-job-review-pr"]').trigger('click')
     await withReview.find('[data-testid="first-run-wizard-next-explore"]').trigger('click')
 
-    expect(withReview.emitted('fix-review')).toHaveLength(1)
+    expect(withReview.emitted('fix-review')).toEqual([[
+      { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review', status: null },
+    ]])
     expect(withReview.emitted('start-job')).toEqual([['find_bug'], ['review_pr']])
     expect(withReview.emitted('dismiss')).toHaveLength(1)
+  })
+
+  it('treats every terminal failure status as a failed outcome with the run reason', () => {
+    for (const status of ['check_failed', 'stalled', 'budget_exceeded', 'cost_ceiling_exceeded', 'router_no_match', 'compensation_failed']) {
+      const wrapper = mountScreen({
+        phase: 'done',
+        runId: 'run-1',
+        runRecord: { ...completedRun, status, error_detail: `reason: ${status}` },
+      })
+      expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe(`reason: ${status}`)
+      expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="first-run-wizard-next-run-again"]').exists()).toBe(false)
+    }
   })
 
   it('opens the evidence receipt from the view-evidence next step and focuses a local change', async () => {

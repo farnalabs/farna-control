@@ -157,6 +157,8 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   non-http(s) URLs are dropped. Observed change facts come only from
   `changeEvidence` and render only the present fields (changed files, branch,
   commit, worktree path, observed PR/MR URLs, posted review status/ID/URL).
+  Every `:href` sink is filtered through the shared `safeExternalUrl` guard
+  (`frontend/src/lib/safeUrl.ts`): only trimmed http(s) URLs render as links.
 - Failure shows the observed reason, the last successful step derived from the
   run's recorded node outputs in snapshot graph order (`node_labels` +
   `outputs_json`), a logs link to `/runs/:id#run-detail-logs` (the execution
@@ -176,18 +178,31 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   soon"), run the same task again (non-failure terminal runs), view this run's
   evidence (opens and focuses the receipt expander), browse template pipelines
   (`/library`), System Maps only when the published-read feature
-  (`system_maps_read`) is enabled AND the unreleased route is available (plan
-  loaded, developer mode, non-demo session and `system_maps.read`), and Leave me
-  to explore (the existing per-account `POST /api/v1/onboarding/dismiss`). A
-  failed dismissal surfaces its error on the result surface and disables the
-  action while in flight. The runner prerequisite gate stays inside the panel.
-  No MCP-token, persona or knowledge-surface items are rendered.
+  (`system_maps_read`) is enabled, the plan is loaded, the caller holds
+  `system_maps.read` and the shared release gate permits the route
+  (`resolveSystemMapsReleased` in `stores/systemMaps.ts`, derived from the
+  manifest `/system-maps` route visibility and shared with the sidebar/router),
+  and Leave me to explore (the existing per-account
+  `POST /api/v1/onboarding/dismiss`). A failed dismissal surfaces its error on
+  the result surface and disables the action while in flight. The runner
+  prerequisite gate stays inside the panel. No MCP-token, persona or
+  knowledge-surface items are rendered.
+- Every terminal failure status (`failed`, `check_failed`, `stalled`,
+  `budget_exceeded`, `cost_ceiling_exceeded`, `router_no_match`,
+  `compensation_failed`) derives the `failed` outcome and shares one failure
+  reason (`resolveFailureReason`) between the rendered failure notice and the
+  modal's assertive error live region.
 - `FirstRunWizardModal.vue` passes `availableJobs` (normalized runnable goals
   from its existing prop, empty until the full flow lands in FAR-3588),
-  `systemMapsAvailable` (from the plan store's `system_maps_read` flag and
-  caller visibility) and the dismissal state, and handles the result component's
-  `change-setup`, `dismiss`, `start-job` and `fix-review` events. The existing
-  operator/admin eligibility and per-user dismissal semantics are unchanged.
+  `systemMapsAvailable` (from the plan store's `system_maps_read` flag, caller
+  visibility and the shared release gate) and the dismissal state, and handles
+  the result component's `change-setup`, `dismiss`, `start-job` and `fix-review`
+  events. The review-fix next step keeps its intent distinct at the boundary:
+  it emits a dedicated `fix-review` event carrying
+  `{ intent: 'fix_review', goal: 'deliver_ticket', review }` (and does not emit
+  `goal-continue`), so a consumer can distinguish it from a fresh deliver-ticket
+  goal choice. The existing operator/admin eligibility and per-user dismissal
+  semantics are unchanged.
 - Wired by `frontend/src/__tests__/components/OnboardingOutcomeResult.spec.ts`,
   `frontend/src/__tests__/components/OnboardingNextSteps.spec.ts`,
   `frontend/src/__tests__/components/onboardingOutcome.spec.ts`,

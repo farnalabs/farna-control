@@ -115,8 +115,15 @@ import {
   type FirstRunGoal,
 } from '../../stores/onboardingFirstRun'
 import { usePlanStore } from '../../stores/planStore'
+import { resolveSystemMapsReleased } from '../../stores/systemMaps'
 import { isDemoSession } from '../../lib/api/auth'
-import { isSystemMapsAvailable } from './onboardingOutcome'
+import {
+  deriveResultState,
+  isSystemMapsAvailable,
+  resolveFailureReason,
+  type OnboardingFixReviewRequest,
+  type ResolvedPostedReview,
+} from './onboardingOutcome'
 
 const props = withDefaults(defineProps<{
   /**
@@ -137,6 +144,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'goal-continue', goal: FirstRunGoal): void
+  (e: 'fix-review', request: OnboardingFixReviewRequest): void
 }>()
 
 const dialogId = useId()
@@ -209,8 +217,10 @@ const systemMapsReadFeatureEnabled = computed(
 const systemMapsAvailable = computed(() => isSystemMapsAvailable({
   planLoaded: planStore.loaded,
   featureEnabled: planStore.featureEnabled('system_maps_read'),
-  devMode: planStore.devMode,
-  demoSession: isDemoSession(),
+  released: resolveSystemMapsReleased({
+    devMode: planStore.devMode,
+    demoSession: isDemoSession(),
+  }),
   permissions: planStore.userPermissions,
 }))
 
@@ -299,8 +309,15 @@ function handleStartJob(goal: FirstRunGoal): void {
   emit('goal-continue', goal)
 }
 
-function handleFixReview(): void {
-  handleStartJob('deliver_ticket')
+function handleFixReview(review: ResolvedPostedReview | null = null): void {
+  started.value = false
+  goalChosen.value = true
+  store.setSelectedGoal('deliver_ticket')
+  emit('fix-review', {
+    intent: 'fix_review',
+    goal: 'deliver_ticket',
+    review: review ?? null,
+  })
 }
 
 function handleRecheckRunner(): void {
@@ -336,25 +353,30 @@ function computePoliteStatus(): string {
   }
 }
 
+const outcomeState = computed(() => deriveResultState(phase.value, runRecord.value?.status))
+
+function resolveOutcomeFailureReason(): string {
+  const readinessUnmet = readiness.value?.unmet ?? []
+  return resolveFailureReason({
+    phase: phase.value,
+    error: runError.value,
+    missingWorkflow: missingWorkflow.value,
+    readinessMessage: readinessUnmet.length > 0
+      ? t('components.onboarding.FirstRunWizard.readiness_blocked', {
+        requirements: readinessUnmet.map(requirement => requirement.detail).join('; '),
+      })
+      : null,
+    run: runRecord.value,
+    workflowMissingText: t('views.OnboardingWizard.first_run_workflow_missing'),
+    phaseFailureText: t('views.OnboardingWizard.first_run_failed'),
+    genericFailureText: t('components.onboarding.FirstRunWizard.failure_generic'),
+  })
+}
+
 function computeAssertiveError(): string {
   if (screen.value === 'goal') return store.error ?? ''
   if (screen.value === 'action') return store.error ?? actionError.value ?? ''
-  if (phase.value === 'error') {
-    if (missingWorkflow.value) return t('views.OnboardingWizard.first_run_workflow_missing')
-    if ((readiness.value?.unmet ?? []).length > 0) {
-      return t('components.onboarding.FirstRunWizard.readiness_blocked', {
-        requirements: (readiness.value?.unmet ?? []).map(requirement => requirement.detail).join('; '),
-      })
-    }
-    return runError.value ?? t('views.OnboardingWizard.first_run_failed')
-  }
-  if (phase.value === 'done' && runRecord.value?.status === 'failed') {
-    return (
-      runRecord.value.error_detail
-      || runRecord.value.error_code
-      || t('components.onboarding.FirstRunWizard.failure_generic')
-    )
-  }
+  if (outcomeState.value === 'failed') return resolveOutcomeFailureReason()
   return store.error ?? ''
 }
 
@@ -401,10 +423,13 @@ watch(
     screen.value,
     phase.value,
     runRecord.value?.status,
+    runRecord.value?.error_detail,
+    runRecord.value?.error_code,
     store.error,
     actionError.value,
     runError.value,
     missingWorkflow.value,
+    readiness.value,
   ] as const,
   async () => {
     if (!store.open) {

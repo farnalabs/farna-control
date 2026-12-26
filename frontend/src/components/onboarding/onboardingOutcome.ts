@@ -1,4 +1,5 @@
 import type { components } from '@/lib/api/client'
+import { safeExternalUrl } from '@/lib/safeUrl'
 import { isHitlActionableStatus, isTerminalStatus } from '@/constants/runStatuses'
 import type { FirstRunPhase } from '@/composables/useFirstRun'
 import { isAnalyzableFailure } from '../runs/analyzeRun'
@@ -79,17 +80,40 @@ function trimmedString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-export function normalizeHttpUrl(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    return trimmed
-  } catch {
-    return null
+export interface FailureReasonInput {
+  phase: FirstRunPhase
+  error?: string | null
+  missingWorkflow?: boolean
+  /** Already-built readiness-blocked message when requirements are unmet. */
+  readinessMessage?: string | null
+  run?: { error_detail?: string | null; error_code?: string | null } | null
+  workflowMissingText: string
+  phaseFailureText: string
+  genericFailureText: string
+}
+
+/**
+ * Resolve the failure reason shown and announced for a failed onboarding
+ * outcome. Shared by the result surface's rendered notice and the modal's
+ * assertive live region so every failed outcome - including terminal failure
+ * statuses (check_failed, stalled, budget_exceeded, ...) that finish in the
+ * `done` phase - speaks the same reason.
+ */
+export function resolveFailureReason(input: FailureReasonInput): string {
+  if (input.phase === 'error') {
+    if (input.missingWorkflow) return input.workflowMissingText
+    if (input.readinessMessage) return input.readinessMessage
+    return input.error ?? input.phaseFailureText
   }
+  return input.run?.error_detail || input.run?.error_code || input.genericFailureText
+}
+
+/** Boundary payload for the result's review-fix next step. */
+export interface OnboardingFixReviewRequest {
+  /** Keeps a review-fix request distinct from a fresh deliver-ticket goal. */
+  intent: 'fix_review'
+  goal: 'deliver_ticket'
+  review: ResolvedPostedReview | null
 }
 
 function uniqueStrings(values: readonly unknown[] | null | undefined): string[] {
@@ -108,7 +132,7 @@ function uniqueHttpUrls(values: readonly unknown[] | null | undefined): string[]
   const seen = new Set<string>()
   const result: string[] = []
   for (const value of values ?? []) {
-    const url = normalizeHttpUrl(value)
+    const url = safeExternalUrl(value)
     if (url === null || seen.has(url)) continue
     seen.add(url)
     result.push(url)
@@ -119,7 +143,7 @@ function uniqueHttpUrls(values: readonly unknown[] | null | undefined): string[]
 function resolvePostedReview(review: OnboardingPostedReview | null | undefined): ResolvedPostedReview | null {
   if (!review) return null
   const id = trimmedString(review.id)
-  const url = normalizeHttpUrl(review.url)
+  const url = safeExternalUrl(review.url)
   const status = trimmedString(review.status)
   if (id === null && url === null && status === null) return null
   return { id, url, status }
@@ -221,16 +245,15 @@ export function resolvePrimaryAction(
 export interface SystemMapsAvailability {
   planLoaded: boolean
   featureEnabled: boolean
-  devMode: boolean
-  demoSession: boolean
+  /** Shared release gate fed from `stores/systemMaps` (manifest route visibility). */
+  released: boolean
   permissions: readonly string[]
 }
 
 export function isSystemMapsAvailable(input: SystemMapsAvailability): boolean {
   return input.planLoaded
     && input.featureEnabled
-    && input.devMode
-    && !input.demoSession
+    && input.released
     && input.permissions.includes('system_maps.read')
 }
 

@@ -680,7 +680,26 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     wrapper.unmount()
   })
 
-  it('starts the deliver-ticket job when the result asks to turn review findings into a fix', async () => {
+  it('emits a distinct review-fix request carrying the review evidence', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const review = { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review', status: 'approved' }
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('fix-review', review)
+    await settle(4)
+
+    expect(wrapper.emitted('fix-review')).toEqual([[
+      { intent: 'fix_review', goal: 'deliver_ticket', review },
+    ]])
+    expect(wrapper.emitted('goal-continue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps a fresh deliver-ticket choice distinct from a review-fix request', async () => {
     mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
     const wrapper = mountShell()
     await settle(5)
@@ -688,10 +707,11 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     await settle(8)
 
     const result = wrapper.findComponent(FirstRunWizardResultScreen)
-    result.vm.$emit('fix-review')
+    result.vm.$emit('start-job', 'deliver_ticket')
     await settle(4)
 
     expect(wrapper.emitted('goal-continue')).toEqual([['deliver_ticket']])
+    expect(wrapper.emitted('fix-review')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -716,6 +736,28 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     await settle(8)
 
     expect(el('[data-testid="first-run-wizard-next-system-maps"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('hides System Maps when the shared release rule is closed even if the feature is enabled', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.loaded = true
+    planStore.devMode = false
+    planStore.userPermissions = ['system_maps.read']
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+    vi.spyOn(planStore, 'fetchPermissions').mockResolvedValue(undefined)
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(maybeEl('[data-testid="first-run-wizard-next-system-maps"]')).toBeNull()
     wrapper.unmount()
   })
 

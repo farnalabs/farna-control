@@ -3,8 +3,8 @@ import {
   deriveResultState,
   isAwaitingHumanStatus,
   isSystemMapsAvailable,
-  normalizeHttpUrl,
   resolveChangeFacts,
+  resolveFailureReason,
   resolveLastSuccessfulStep,
   resolvePrimaryAction,
   summarizeChecks,
@@ -70,6 +70,9 @@ describe('deriveResultState', () => {
     expect(deriveResultState('done', 'check_failed')).toBe('failed')
     expect(deriveResultState('done', 'stalled')).toBe('failed')
     expect(deriveResultState('done', 'budget_exceeded')).toBe('failed')
+    expect(deriveResultState('done', 'cost_ceiling_exceeded')).toBe('failed')
+    expect(deriveResultState('done', 'router_no_match')).toBe('failed')
+    expect(deriveResultState('done', 'compensation_failed')).toBe('failed')
     expect(deriveResultState('done', 'cancelled')).toBe('cancelled')
     expect(deriveResultState('done', 'rejected')).toBe('other')
     expect(deriveResultState('done', 'paused')).toBe('other')
@@ -82,15 +85,89 @@ describe('deriveResultState', () => {
   })
 })
 
-describe('normalizeHttpUrl', () => {
-  it('keeps http and https urls only', () => {
-    expect(normalizeHttpUrl(' https://github.com/acme/repo/pull/7 ')).toBe('https://github.com/acme/repo/pull/7')
-    expect(normalizeHttpUrl('http://localhost:8080/pr/1')).toBe('http://localhost:8080/pr/1')
-    expect(normalizeHttpUrl('javascript:alert(1)')).toBeNull()
-    expect(normalizeHttpUrl('ftp://example.com/x')).toBeNull()
-    expect(normalizeHttpUrl('not-a-url')).toBeNull()
-    expect(normalizeHttpUrl('   ')).toBeNull()
-    expect(normalizeHttpUrl(42)).toBeNull()
+describe('safe href sinks through resolveChangeFacts', () => {
+  it('keeps trimmed http and https urls only for observed PR links', () => {
+    const facts = resolveChangeFacts(null, {
+      prUrls: [
+        ' https://github.com/acme/repo/pull/7 ',
+        'http://localhost:8080/pr/1',
+        'javascript:alert(1)',
+        'ftp://example.com/x',
+        'not-a-url',
+        '   ',
+        42 as unknown as string,
+      ],
+    })
+    expect(facts.observedPrUrls).toEqual([
+      'https://github.com/acme/repo/pull/7',
+      'http://localhost:8080/pr/1',
+    ])
+    expect(facts.hasObservedChange).toBe(true)
+  })
+
+  it('drops unsafe posted review links while preserving safe ones', () => {
+    const unsafe = resolveChangeFacts(null, {
+      postedReview: { id: 'review-1', url: 'ftp://example.com/x', status: 'approved' },
+    })
+    expect(unsafe.postedReview).toEqual({ id: 'review-1', url: null, status: 'approved' })
+
+    const malformed = resolveChangeFacts(null, {
+      postedReview: { url: 'not-a-url' },
+    })
+    expect(malformed.postedReview).toBeNull()
+
+    const safe = resolveChangeFacts(null, {
+      postedReview: { url: ' http://localhost:8080/pr/1#review ' },
+    })
+    expect(safe.postedReview).toEqual({
+      id: null,
+      url: 'http://localhost:8080/pr/1#review',
+      status: null,
+    })
+  })
+})
+
+describe('resolveFailureReason', () => {
+  const base = {
+    workflowMissingText: 'missing workflow',
+    phaseFailureText: 'could not start',
+    genericFailureText: 'run failed',
+  }
+
+  it('prefers the workflow and readiness messages for a start error', () => {
+    expect(resolveFailureReason({
+      ...base,
+      phase: 'error',
+      missingWorkflow: true,
+      readinessMessage: 'requirements unmet',
+      error: 'boom',
+    })).toBe('missing workflow')
+    expect(resolveFailureReason({
+      ...base,
+      phase: 'error',
+      readinessMessage: 'requirements unmet',
+      error: 'boom',
+    })).toBe('requirements unmet')
+  })
+
+  it('falls back from the error message to the phase failure copy', () => {
+    expect(resolveFailureReason({ ...base, phase: 'error', error: 'boom' })).toBe('boom')
+    expect(resolveFailureReason({ ...base, phase: 'error', error: null })).toBe('could not start')
+  })
+
+  it('uses the run error detail, then code, then generic copy for terminal failures', () => {
+    expect(resolveFailureReason({
+      ...base,
+      phase: 'done',
+      run: { error_detail: 'model exploded', error_code: 'provider.error' },
+    })).toBe('model exploded')
+    expect(resolveFailureReason({
+      ...base,
+      phase: 'done',
+      run: { error_detail: null, error_code: 'provider.error' },
+    })).toBe('provider.error')
+    expect(resolveFailureReason({ ...base, phase: 'done', run: { error_detail: '', error_code: null } }))
+      .toBe('run failed')
   })
 })
 
@@ -274,8 +351,7 @@ describe('isSystemMapsAvailable', () => {
   const available = {
     planLoaded: true,
     featureEnabled: true,
-    devMode: true,
-    demoSession: false,
+    released: true,
     permissions: ['system_maps.read'],
   }
 
@@ -283,8 +359,7 @@ describe('isSystemMapsAvailable', () => {
     expect(isSystemMapsAvailable(available)).toBe(true)
     expect(isSystemMapsAvailable({ ...available, planLoaded: false })).toBe(false)
     expect(isSystemMapsAvailable({ ...available, featureEnabled: false })).toBe(false)
-    expect(isSystemMapsAvailable({ ...available, devMode: false })).toBe(false)
-    expect(isSystemMapsAvailable({ ...available, demoSession: true })).toBe(false)
+    expect(isSystemMapsAvailable({ ...available, released: false })).toBe(false)
     expect(isSystemMapsAvailable({ ...available, permissions: [] })).toBe(false)
   })
 })

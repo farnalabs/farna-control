@@ -111,7 +111,7 @@
       @run-again="emit('retry')"
       @inspect-change="handleInspectChange"
       @view-evidence="handleViewEvidence"
-      @fix-review="emit('fix-review')"
+      @fix-review="handleFixReview"
       @start-job="emit('start-job', $event)"
       @dismiss="emit('dismiss')"
       @navigate="emit('navigate')"
@@ -142,7 +142,9 @@ import type { FirstRunPhase } from '../../composables/useFirstRun'
 import type { FirstRunGoal } from '../../stores/onboardingFirstRun'
 import {
   deriveResultState,
+  resolveFailureReason,
   type OnboardingChangeEvidence,
+  type ResolvedPostedReview,
 } from './onboardingOutcome'
 
 type RunRecord = components['schemas']['RunResponse']
@@ -190,7 +192,7 @@ const emit = defineEmits<{
   (e: 'change-setup'): void
   (e: 'dismiss'): void
   (e: 'start-job', goal: FirstRunGoal): void
-  (e: 'fix-review'): void
+  (e: 'fix-review', review: ResolvedPostedReview | null): void
 }>()
 
 const { t } = useI18n()
@@ -202,24 +204,20 @@ const showNextSteps = computed(() => !isLive.value)
 
 const outcomeState = computed(() => deriveResultState(props.phase, props.runRecord?.status))
 
-const failureReason = computed(() => {
-  if (props.phase === 'error') {
-    if (props.missingWorkflow) {
-      return t('views.OnboardingWizard.first_run_workflow_missing')
-    }
-    if (props.readinessUnmet.length > 0) {
-      return t('components.onboarding.FirstRunWizard.readiness_blocked', {
-        requirements: props.readinessUnmet.map(requirement => requirement.detail).join('; '),
-      })
-    }
-    return props.error ?? t('views.OnboardingWizard.first_run_failed')
-  }
-  return (
-    props.runRecord?.error_detail
-    || props.runRecord?.error_code
-    || t('components.onboarding.FirstRunWizard.failure_generic')
-  )
-})
+const failureReason = computed(() => resolveFailureReason({
+  phase: props.phase,
+  error: props.error,
+  missingWorkflow: props.missingWorkflow,
+  readinessMessage: props.readinessUnmet.length > 0
+    ? t('components.onboarding.FirstRunWizard.readiness_blocked', {
+      requirements: props.readinessUnmet.map(requirement => requirement.detail).join('; '),
+    })
+    : null,
+  run: props.runRecord,
+  workflowMissingText: t('views.OnboardingWizard.first_run_workflow_missing'),
+  phaseFailureText: t('views.OnboardingWizard.first_run_failed'),
+  genericFailureText: t('components.onboarding.FirstRunWizard.failure_generic'),
+}))
 
 const {
   auditEntries,
@@ -261,6 +259,10 @@ const runnerNote = computed(() => {
   }
   return t('components.onboarding.FirstRunWizard.note_runner_in_process')
 })
+
+function handleFixReview(review: ResolvedPostedReview | null): void {
+  emit('fix-review', review)
+}
 
 function handleInspectChange(): void {
   outcomeRef.value?.focusChange()

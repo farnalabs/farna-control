@@ -82,7 +82,9 @@ describe('OnboardingNextSteps - primary concrete outcome', () => {
     const fix = wrapper.find('[data-testid="first-run-wizard-next-fix-review"]')
     expect(fix.exists()).toBe(true)
     await fix.trigger('click')
-    expect(wrapper.emitted('fix-review')).toHaveLength(1)
+    expect(wrapper.emitted('fix-review')).toEqual([[
+      { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review', status: 'approved' },
+    ]])
   })
 
   it('keeps the fix action when a review has no url and falls back to the run', async () => {
@@ -90,7 +92,7 @@ describe('OnboardingNextSteps - primary concrete outcome', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-next-open-review"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-next-open-run"]').exists()).toBe(true)
     await wrapper.find('[data-testid="first-run-wizard-next-fix-review"]').trigger('click')
-    expect(wrapper.emitted('fix-review')).toHaveLength(1)
+    expect(wrapper.emitted('fix-review')).toEqual([[{ id: 'review-1', url: null, status: null }]])
   })
 
   it('offers inspect-local-change when there is only a local change and emits inspect-change', async () => {

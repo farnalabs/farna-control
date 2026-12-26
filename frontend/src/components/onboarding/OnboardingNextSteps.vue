@@ -58,7 +58,7 @@
         variant="secondary"
         class="justify-center sm:col-span-2"
         data-testid="first-run-wizard-next-fix-review"
-        @click="emit('fix-review')"
+        @click="emitFixReview"
       >
         {{ $t('components.onboarding.FirstRunWizard.next_fix_review') }}
       </Button>
@@ -160,6 +160,7 @@ import {
   resolvePrimaryAction,
   type OnboardingChangeEvidence,
   type OnboardingResultState,
+  type ResolvedPostedReview,
 } from './onboardingOutcome'
 import type { FirstRunGoal } from '../../stores/onboardingFirstRun'
 
@@ -194,7 +195,7 @@ const emit = defineEmits<{
   (e: 'run-again'): void
   (e: 'inspect-change'): void
   (e: 'view-evidence'): void
-  (e: 'fix-review'): void
+  (e: 'fix-review', review: ResolvedPostedReview): void
   (e: 'start-job', goal: FirstRunGoal): void
   (e: 'dismiss'): void
   (e: 'navigate'): void
@@ -206,5 +207,10 @@ const primary = computed(() => resolvePrimaryAction(props.state, props.runId, ch
 
 function hasJob(goal: FirstRunGoal): boolean {
   return props.availableJobs.includes(goal)
+}
+
+function emitFixReview(): void {
+  const review = changeFacts.value.postedReview
+  if (review) emit('fix-review', review)
 }
 </script>

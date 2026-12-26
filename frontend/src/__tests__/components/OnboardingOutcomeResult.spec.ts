@@ -165,6 +165,16 @@ describe('OnboardingOutcomeResult - failure', () => {
     const wrapper = mountOutcome({ state: 'failed', failureReason: null })
     expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toContain('The run ended in failure.')
   })
+
+  it('renders a terminal failure status such as check_failed as the failed outcome with its reason', () => {
+    const wrapper = mountOutcome({
+      state: 'failed',
+      run: { ...completedRun, status: 'check_failed', error_detail: 'Check blocked the change' },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe('Check blocked the change')
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
+  })
 })
 
 describe('OnboardingOutcomeResult - success and change facts', () => {
