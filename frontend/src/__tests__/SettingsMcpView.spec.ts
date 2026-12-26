@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick as vueNextTick } from 'vue'
+import type { components } from '../lib/api/schema'
 
 async function nextTick() {
   await vueNextTick()
@@ -14,35 +15,22 @@ const mockMcpConfig = {
 }
 
 /** Wire shape of one row from `GET /api/v1/api-keys` (`_serialize_key`). */
-type MockApiKey = {
-  id: string
-  lookup_prefix: string
-  name: string
-  role: string
-  is_active: boolean
-  expires_at: string | null
-  revoked_at: string | null
-  last_used_at: string | null
-  created_at: string
-  account_kind: 'human' | 'service'
-  account_display_name: string
-  account_email: string | null
-}
+type MockApiKey = components['schemas']['ApiKeyListResponse']
 
 const mockApiKeys: MockApiKey[] = [
-  { id: 'key-1', lookup_prefix: 'mod_mk_abc', name: 'Claude Key', role: 'operator', is_active: true, expires_at: null, revoked_at: null, last_used_at: '2026-06-28T12:00:00Z', created_at: '2026-06-01T00:00:00Z', account_kind: 'human', account_display_name: 'Duncan Tait', account_email: 'duncan@example.com' },
+  { id: 'key-1', lookup_prefix: 'mod_mk_abc', name: 'Claude Key', role: 'operator', scope: 'org', is_active: true, expires_at: null, revoked_at: null, last_used_at: '2026-06-28T12:00:00Z', created_at: '2026-06-01T00:00:00Z', account_kind: 'human', account_display_name: 'Duncan Tait', account_email: 'duncan@example.com' },
   // An operator revoked this key: `revoked_at` is the observed fact.
-  { id: 'key-2', lookup_prefix: 'mod_mk_def', name: 'Cursor Key', role: 'runner', is_active: false, expires_at: null, revoked_at: '2026-06-20T09:00:00Z', last_used_at: null, created_at: '2026-06-15T00:00:00Z', account_kind: 'service', account_display_name: 'CI Service', account_email: null },
+  { id: 'key-2', lookup_prefix: 'mod_mk_def', name: 'Cursor Key', role: 'runner', scope: 'org', is_active: false, expires_at: null, revoked_at: '2026-06-20T09:00:00Z', last_used_at: null, created_at: '2026-06-15T00:00:00Z', account_kind: 'service', account_display_name: 'CI Service', account_email: null },
 ]
 
 const mockMcpConfigEmpty = { mcp_url: '', config_snippet: '' }
 const mockApiKeysNoActive: MockApiKey[] = [
-  { id: 'key-3', lookup_prefix: 'mod_mk_ghi', name: 'Revoked Key', role: 'operator', is_active: false, expires_at: null, revoked_at: '2026-06-18T09:00:00Z', last_used_at: null, created_at: '2026-06-10T00:00:00Z', account_kind: 'human', account_display_name: 'Duncan Tait', account_email: 'duncan@example.com' },
+  { id: 'key-3', lookup_prefix: 'mod_mk_ghi', name: 'Revoked Key', role: 'operator', scope: 'org', is_active: false, expires_at: null, revoked_at: '2026-06-18T09:00:00Z', last_used_at: null, created_at: '2026-06-10T00:00:00Z', account_kind: 'human', account_display_name: 'Duncan Tait', account_email: 'duncan@example.com' },
 ]
 // GET /api/v1/mcp/oauth/clients returns a BARE array (not an envelope) - the
 // fixtures below mirror the real wire shape so the default mount exercises the
 // "there is a client" branch instead of silently falling into the empty state.
-const mockOAuthClients = [
+const mockOAuthClients: components['schemas']['OAuthClientItem'][] = [
   { id: 'client-1', client_id: 'mod_oauth_xyz', name: 'CLI Client', scopes: ['trigger:run', 'hitl:review'], redirect_uris: ['https://example.com/callback'], created_at: '2026-06-20T00:00:00Z' },
 ]
 const mockNoOAuthClients: unknown[] = []
@@ -53,26 +41,52 @@ const mockNoOAuthClients: unknown[] = []
  * never hardcoded, so the fixture mirrors the canonical keys the backend
  * serves (not the legacy `trigger:run` aliases).
  */
-const mockOauthScopes = [
+const mockOauthScopes: components['schemas']['OAuthScopeItem'][] = [
   { key: 'run.trigger', min_role: 'runner' },
   { key: 'hitl.review', min_role: 'operator' },
   { key: 'hitl.approve', min_role: 'operator' },
   { key: 'resource.read_only', min_role: 'viewer' },
   { key: 'pipeline.create', min_role: 'operator' },
 ]
-const mockCreatedOauthClient = {
+const mockCreatedOauthClient: components['schemas']['CreateOAuthClientResponse'] = {
   id: 'client-2',
   client_id: 'mod_oauth_new_client',
   client_secret: 'mod_oauth_secret_value_123',
   name: 'CLI Tool',
 }
 
+interface ApiRequestInit {
+  body?: Record<string, unknown>
+}
+
+interface ApiMockEnvelope {
+  data?: unknown
+  error?: unknown
+  response?: { status?: number }
+}
+
+type ApiMockResult = ApiMockEnvelope | null
+
+type ApiMockCall = (url: string, init?: ApiRequestInit) => Promise<ApiMockResult>
+
+const clipboardWriteTextMock = vi.fn<(text: string) => Promise<void>>()
+
+const { getMock, postMock, putMock, deleteMock, decodeJwtPayloadMock } = vi.hoisted(() => ({
+  getMock: vi.fn<ApiMockCall>(),
+  postMock: vi.fn<ApiMockCall>(),
+  putMock: vi.fn<ApiMockCall>(),
+  deleteMock: vi.fn<ApiMockCall>(),
+  decodeJwtPayloadMock: vi.fn<(token: string | null | undefined) => Record<string, unknown> | null>(
+    () => ({ org_role: 'admin' }),
+  ),
+}))
+
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: { id: 'key-new', key_value: 'mod_mk_new_secret_1234', name: 'New Key', role: 'operator' }, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: getMock,
+    POST: postMock,
+    PUT: putMock,
+    DELETE: deleteMock,
   },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
@@ -81,12 +95,10 @@ vi.mock('../lib/api/client', () => ({
 // so the view reads the org role off the JWT. Default every test to admin and
 // let individual tests override it.
 vi.mock('../lib/jwt', () => ({
-  decodeJwtPayload: vi.fn(() => ({ org_role: 'admin' })),
+  decodeJwtPayload: decodeJwtPayloadMock,
   principalSubject: () => null,
 }))
 
-import { api } from '../lib/api/client'
-import { decodeJwtPayload } from '../lib/jwt'
 import { usePlanStore } from '../stores/planStore'
 import SettingsMcpView from '../views/SettingsMcpView.vue'
 import Badge from '../components/ui/Badge.vue'
@@ -94,11 +106,12 @@ import McpOauthClientsCard from '../components/settings/McpOauthClientsCard.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 
-const getMock = api.GET as unknown as Mock
-const postMock = api.POST as unknown as Mock
-const putMock = api.PUT as unknown as Mock
-const deleteMock = api.DELETE as unknown as Mock
-const decodeJwtPayloadMock = decodeJwtPayload as unknown as Mock
+postMock.mockResolvedValue({
+  data: { id: 'key-new', key_value: 'mod_mk_new_secret_1234', name: 'New Key', role: 'operator' },
+  error: undefined,
+})
+putMock.mockResolvedValue({ data: null, error: undefined })
+deleteMock.mockResolvedValue({ data: null, error: undefined })
 
 const dialogStub = { template: '<div><slot /></div>' }
 // Same passthrough, but also renders the named header/footer slots so the
@@ -106,16 +119,122 @@ const dialogStub = { template: '<div><slot /></div>' }
 const dialogAllSlotsStub = { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' }
 const stubs = { Dialog: dialogStub, DialogContent: dialogStub, DialogDescription: dialogStub, DialogFooter: dialogStub, DialogHeader: dialogStub, DialogTitle: dialogStub, FeatureGate: dialogStub }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+interface SettingsMcpVm {
+  accountFilter: 'all' | 'human' | 'service'
+  selectedMcpClient: string
+  createKey: () => Promise<void>
+  revokeKey: () => Promise<void>
+  openCreateKeyDialog: () => void
+  dismissKeyCreatedDialog: () => void
+  revokeKeyDialogOpen: boolean
+  revokeKeyError: string | null
+  refetchError: string | null
+  keyCreatedDialogOpen: boolean
+  createdKeyName: string
+  createdKeyValue: string
+  copyFailedField: string | null
+  createKeyScope: 'org' | 'user'
+  createKeyRole: string
+  createKeyScopeOptions: Array<{ value: string; label: string }>
+  createKeyRoleOptions: Array<{ value: string; label: string }>
+}
+
+function isSettingsMcpVm(value: unknown): value is SettingsMcpVm {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.createKey === 'function' &&
+    typeof value.revokeKey === 'function' &&
+    typeof value.openCreateKeyDialog === 'function' &&
+    typeof value.dismissKeyCreatedDialog === 'function' &&
+    (value.accountFilter === 'all' || value.accountFilter === 'human' || value.accountFilter === 'service') &&
+    typeof value.selectedMcpClient === 'string' &&
+    typeof value.revokeKeyDialogOpen === 'boolean' &&
+    (value.revokeKeyError === null || typeof value.revokeKeyError === 'string') &&
+    (value.refetchError === null || typeof value.refetchError === 'string') &&
+    typeof value.keyCreatedDialogOpen === 'boolean' &&
+    typeof value.createdKeyName === 'string' &&
+    typeof value.createdKeyValue === 'string' &&
+    (value.copyFailedField === null || typeof value.copyFailedField === 'string') &&
+    (value.createKeyScope === 'org' || value.createKeyScope === 'user') &&
+    typeof value.createKeyRole === 'string' &&
+    Array.isArray(value.createKeyScopeOptions) &&
+    Array.isArray(value.createKeyRoleOptions)
+  )
+}
+
+function settingsVm(wrapper: { vm: unknown }): SettingsMcpVm {
+  const vm = wrapper.vm
+  if (!isSettingsMcpVm(vm)) {
+    throw new Error('mounted SettingsMcpView instance does not expose the expected setup bindings')
+  }
+  return vm
+}
+
+interface McpOauthVm {
+  registerOauthClient: () => Promise<void>
+  revokeOauthClient: () => Promise<void>
+  loadOauthScopes: () => Promise<void>
+  openRegisterOauthDialog: () => void
+  dismissOauthCreatedDialog: () => void
+  onOauthCreatedDialogClose: () => void
+  copyToClipboard: (text: string, field: string) => Promise<void>
+  scopesLoading: boolean
+  registerOauthDialogOpen: boolean
+  oauthCreatedDialogOpen: boolean
+  revokeOauthDialogOpen: boolean
+  oauthRedirectList: string[]
+  oauthSecretMasked: boolean
+  oauthSecretCountdown: number
+  createdOauthClientSecret: string
+  createdOauthClientId: string
+  createdOauthClientName: string
+  copiedField: string | null
+  copyFailedField: string | null
+}
+
+function isMcpOauthVm(value: unknown): value is McpOauthVm {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.registerOauthClient === 'function' &&
+    typeof value.revokeOauthClient === 'function' &&
+    typeof value.loadOauthScopes === 'function' &&
+    typeof value.openRegisterOauthDialog === 'function' &&
+    typeof value.dismissOauthCreatedDialog === 'function' &&
+    typeof value.onOauthCreatedDialogClose === 'function' &&
+    typeof value.copyToClipboard === 'function' &&
+    typeof value.scopesLoading === 'boolean' &&
+    typeof value.registerOauthDialogOpen === 'boolean' &&
+    typeof value.oauthCreatedDialogOpen === 'boolean' &&
+    typeof value.revokeOauthDialogOpen === 'boolean' &&
+    Array.isArray(value.oauthRedirectList) &&
+    typeof value.oauthSecretMasked === 'boolean' &&
+    typeof value.oauthSecretCountdown === 'number' &&
+    typeof value.createdOauthClientSecret === 'string' &&
+    typeof value.createdOauthClientId === 'string' &&
+    typeof value.createdOauthClientName === 'string' &&
+    (value.copiedField === null || typeof value.copiedField === 'string') &&
+    (value.copyFailedField === null || typeof value.copyFailedField === 'string')
+  )
+}
+
 /**
  * The OAuth surface was extracted into `McpOauthClientsCard`, so its state
  * and handlers live on the child. Every OAuth case below still drives the
  * REAL child through the mounted parent (props in, `refresh` emit out) -
  * only the handle it reaches for moved.
  */
-function oauthVm(wrapper: ReturnType<typeof mountView>) {
+function oauthVm(wrapper: ReturnType<typeof mountView>): McpOauthVm {
   const card = wrapper.findComponent(McpOauthClientsCard)
   expect(card.exists()).toBe(true)
-  return card.vm as any
+  const vm: unknown = card.vm
+  if (!isMcpOauthVm(vm)) {
+    throw new Error('mounted McpOauthClientsCard instance does not expose the expected setup bindings')
+  }
+  return vm
 }
 
 /**
@@ -137,7 +256,7 @@ async function registerValidOauthClient(wrapper: ReturnType<typeof mountView>) {
   return vm
 }
 
-function mockApiResponses(mcpConfig = mockMcpConfig, apiKeysData = mockApiKeys, oauth: unknown = mockOAuthClients) {
+function mockApiResponses(mcpConfig = mockMcpConfig, apiKeysData: unknown = mockApiKeys, oauth: unknown = mockOAuthClients) {
   getMock.mockImplementation((path: string) => {
     if (path === '/api/v1/api-keys/mcp-config') return Promise.resolve({ data: mcpConfig, error: undefined })
     if (path === '/api/v1/api-keys') return Promise.resolve({ data: apiKeysData, error: undefined })
@@ -150,7 +269,7 @@ function mockApiResponses(mcpConfig = mockMcpConfig, apiKeysData = mockApiKeys, 
   })
 }
 
-function mountView(mcpConfig = mockMcpConfig, apiKeysData = mockApiKeys, oauth: unknown = mockOAuthClients) {
+function mountView(mcpConfig = mockMcpConfig, apiKeysData: unknown = mockApiKeys, oauth: unknown = mockOAuthClients) {
   mockApiResponses(mcpConfig, apiKeysData, oauth)
   return mount(SettingsMcpView, { global: { stubs } })
 }
@@ -158,7 +277,7 @@ function mountView(mcpConfig = mockMcpConfig, apiKeysData = mockApiKeys, oauth: 
 /** Like `mountView`, but with dialog header/footer slots rendered. */
 function mountViewAllSlots(
   mcpConfig = mockMcpConfig,
-  apiKeysData = mockApiKeys,
+  apiKeysData: unknown = mockApiKeys,
   oauth: unknown = mockOAuthClients,
 ) {
   mockApiResponses(mcpConfig, apiKeysData, oauth)
@@ -173,7 +292,7 @@ describe('SettingsMcpView', () => {
     decodeJwtPayloadMock.mockReturnValue({ org_role: 'admin' })
     deleteMock.mockResolvedValue({ data: { deleted: true }, error: undefined })
     Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+      value: { writeText: clipboardWriteTextMock.mockResolvedValue(undefined) },
       writable: true,
       configurable: true,
     })
@@ -202,7 +321,7 @@ describe('SettingsMcpView', () => {
   })
 
   it('shows loading spinner initially', async () => {
-    getMock.mockReturnValue(new Promise(() => {}))
+    getMock.mockReturnValue(new Promise<ApiMockResult>(() => {}))
     const wrapper = mount(SettingsMcpView, { global: { stubs } })
     await nextTick()
     expect(wrapper.find('.animate-spin').exists()).toBe(true)
@@ -237,7 +356,7 @@ describe('SettingsMcpView', () => {
   })
 
   it('shows an explicit error when API key list succeeds with a non-array body', async () => {
-    const wrapper = mountView(mockMcpConfig, { unexpected: true } as unknown as MockApiKey[], mockNoOAuthClients)
+    const wrapper = mountView(mockMcpConfig, { unexpected: true }, mockNoOAuthClients)
     await nextTick()
     await nextTick()
     await nextTick()
@@ -278,7 +397,7 @@ describe('SettingsMcpView', () => {
       await nextTick()
       const select = wrapper.find('[data-testid="settings-mcp-account-filter"]')
       expect(select.exists()).toBe(true)
-      const vm = wrapper.vm as any
+      const vm = settingsVm(wrapper)
       vm.accountFilter = 'human'
       await nextTick()
       expect(wrapper.text()).toContain('Claude Key')
@@ -298,7 +417,7 @@ describe('SettingsMcpView', () => {
       await nextTick()
       await nextTick()
       await nextTick()
-      const vm = wrapper.vm as any
+      const vm = settingsVm(wrapper)
       vm.accountFilter = 'service'
       await nextTick()
       expect(wrapper.text()).toContain('Cursor Key')
@@ -311,7 +430,7 @@ describe('SettingsMcpView', () => {
       await nextTick()
       await nextTick()
       await nextTick()
-      const humanOnlyVm = humanOnlyWrapper.vm as any
+      const humanOnlyVm = settingsVm(humanOnlyWrapper)
       humanOnlyVm.accountFilter = 'service'
       await nextTick()
       expect(humanOnlyWrapper.text()).toContain('No API keys match the selected filter.')
@@ -344,6 +463,7 @@ describe('SettingsMcpView', () => {
       lookup_prefix: 'mod_mk_act',
       name: 'Active Key',
       role: 'operator',
+      scope: 'org',
       is_active: true,
       expires_at: '2099-01-01T00:00:00Z',
       revoked_at: null,
@@ -359,6 +479,7 @@ describe('SettingsMcpView', () => {
       lookup_prefix: 'mod_mk_exp',
       name: 'Expired Key',
       role: 'runner',
+      scope: 'org',
       is_active: false,
       expires_at: '2020-01-01T00:00:00Z',
       revoked_at: null,
@@ -377,6 +498,7 @@ describe('SettingsMcpView', () => {
       lookup_prefix: 'mod_mk_rev',
       name: 'Revoked Key',
       role: 'operator',
+      scope: 'org',
       is_active: false,
       expires_at: '2099-06-01T00:00:00Z',
       revoked_at: '2026-06-05T12:00:00Z',
@@ -566,7 +688,7 @@ describe('SettingsMcpView', () => {
 
   it('logs warning when clipboard write fails', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    ;(navigator.clipboard.writeText as Mock).mockRejectedValueOnce(new Error('no permission'))
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('no permission'))
     const wrapper = mountView()
     await nextTick()
     await nextTick()
@@ -596,7 +718,7 @@ describe('SettingsMcpView', () => {
     // Default: opencode format
     expect(wrapper.text()).toContain('mcp {')
     // Access the component instance and change the selectedMcpClient
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     vm.selectedMcpClient = 'claude'
     await nextTick()
     expect(wrapper.text()).toContain('mcpServers')
@@ -650,7 +772,7 @@ describe('SettingsMcpView', () => {
     // Simulate the createKey function by finding the component and calling it
     // The FormDialog is stubbed, so we can't click the confirm button.
     // Instead, test the error path by calling the createKey function directly.
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.createKey()
     await flushPromises()
     expect(postMock).toHaveBeenCalled()
@@ -667,7 +789,7 @@ describe('SettingsMcpView', () => {
     const nameInput = wrapper.find('[data-testid="settings-mcp-create-key-name"]')
     await nameInput.setValue('Fail Key')
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.createKey()
     await flushPromises()
     expect(postMock).toHaveBeenCalled()
@@ -706,7 +828,7 @@ describe('SettingsMcpView', () => {
       mockOAuthClients,
     )
 
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.revokeKey()
     await flushPromises()
 
@@ -744,7 +866,7 @@ describe('SettingsMcpView', () => {
     await wrapper.find('[data-testid="settings-mcp-revoke-key"]').trigger('click')
     await nextTick()
     // Call revokeKey directly since FormDialog is stubbed
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.revokeKey()
     await flushPromises()
     expect(deleteMock).toHaveBeenCalledWith('/api/v1/api-keys/{key_id}', {
@@ -764,7 +886,7 @@ describe('SettingsMcpView', () => {
     await nextTick()
     await wrapper.find('[data-testid="settings-mcp-revoke-key"]').trigger('click')
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.revokeKey()
     await flushPromises()
     expect(deleteMock).toHaveBeenCalled()
@@ -794,7 +916,7 @@ describe('SettingsMcpView', () => {
       mockOAuthClients,
     )
 
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.revokeKey()
     await flushPromises()
 
@@ -1139,7 +1261,7 @@ describe('SettingsMcpView', () => {
     // duplicate request (the re-entrancy guard at the top of loadOauthScopes).
     getMock.mockImplementation((path: string) =>
       path === '/api/v1/mcp/oauth/scopes'
-        ? new Promise(() => {})
+        ? new Promise<ApiMockResult>(() => {})
         : Promise.resolve({ data: null, error: undefined }),
     )
 
@@ -1651,7 +1773,7 @@ describe('SettingsMcpView', () => {
   // ─── M5: a failed one-time credential copy is visible, not console-only ─
 
   it('surfaces a visible failure when the one-time credential copy is rejected', async () => {
-    ;(navigator.clipboard.writeText as Mock).mockRejectedValueOnce(new Error('insecure context'))
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('insecure context'))
     const wrapper = mountView()
     await nextTick()
     await nextTick()
@@ -1724,7 +1846,7 @@ describe('SettingsMcpView', () => {
     await wrapper.find('[data-testid="settings-mcp-create-key"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.createKey()
     await flushPromises()
     expect(vm.createdKeyValue).toBe('mod_mk_new_secret_1234')
@@ -1798,7 +1920,7 @@ describe('SettingsMcpView', () => {
     expect(wrapper.find('.animate-spin').exists()).toBe(false)
 
     // The refetch never settles, so we inspect the page WHILE it is in flight.
-    getMock.mockReturnValue(new Promise(() => {}))
+    getMock.mockReturnValue(new Promise<ApiMockResult>(() => {}))
     wrapper.findComponent(McpOauthClientsCard).vm.$emit('refresh')
     await nextTick()
     await flushPromises()
@@ -1902,7 +2024,7 @@ describe('SettingsMcpView', () => {
     await nextTick()
     const vm = await registerValidOauthClient(wrapper)
 
-    ;(navigator.clipboard.writeText as Mock).mockRejectedValueOnce(new Error('insecure context'))
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('insecure context'))
     await wrapper.find('[data-testid="settings-mcp-copy-oauth-client-id"]').trigger('click')
     await flushPromises()
 
@@ -1980,7 +2102,7 @@ describe('SettingsMcpView', () => {
   it('falls back to the raw timestamp when a client date cannot be parsed', async () => {
     // `new Date(BigInt)` throws; the card's formatDate must catch and return
     // the raw value rather than crash the whole list render.
-    const badClient = [{ ...mockOAuthClients[0], created_at: 10n as unknown as string }]
+    const badClient = [{ ...mockOAuthClients[0], created_at: 10n }]
     const wrapper = mountView(mockMcpConfig, mockApiKeys, badClient)
     await nextTick()
     await nextTick()
@@ -1996,7 +2118,7 @@ describe('SettingsMcpView', () => {
     await wrapper.find('[data-testid="settings-mcp-create-key"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.createKey()
     await flushPromises()
     expect(vm.keyCreatedDialogOpen).toBe(true)
@@ -2096,10 +2218,10 @@ describe('SettingsMcpView', () => {
   })
 
   it('refetchError is null before the first successful load', async () => {
-    getMock.mockReturnValue(new Promise(() => {}))
+    getMock.mockReturnValue(new Promise<ApiMockResult>(() => {}))
     const wrapper = mount(SettingsMcpView, { global: { stubs } })
     await nextTick()
-    expect((wrapper.vm as any).refetchError).toBeNull()
+    expect(settingsVm(wrapper).refetchError).toBeNull()
     wrapper.unmount()
   })
 
@@ -2111,10 +2233,10 @@ describe('SettingsMcpView', () => {
     await wrapper.find('[data-testid="settings-mcp-create-key"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     await vm.createKey()
     await flushPromises()
-    ;(navigator.clipboard.writeText as Mock).mockRejectedValueOnce(new Error('insecure context'))
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('insecure context'))
     await wrapper.find('[data-testid="settings-mcp-copy-key-value"]').trigger('click')
     await flushPromises()
     expect(vm.copyFailedField).toBe('key-value')
@@ -2124,7 +2246,7 @@ describe('SettingsMcpView', () => {
 
   // ─── FAR-1477: optional API key grant-set at creation ─────────────────
 
-  const grantablePayload = {
+  const grantablePayload: components['schemas']['GrantablePermissionsResponse'] = {
     enabled: true,
     permissions: [
       { name: 'run.list', min_role: 'runner' },
@@ -2174,20 +2296,20 @@ describe('SettingsMcpView', () => {
 
   it('hides the personal key scope when user-scoped keys are disabled', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, false)
-    const options = (wrapper.vm as any).createKeyScopeOptions
+    const options = settingsVm(wrapper).createKeyScopeOptions
     expect(options).toEqual([{ value: 'org', label: 'Organization (machine identity)' }])
   })
 
   it('offers the personal key scope when user-scoped keys are enabled', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, true)
-    const options = (wrapper.vm as any).createKeyScopeOptions
+    const options = settingsVm(wrapper).createKeyScopeOptions
     expect(options).toHaveLength(2)
     expect(options[1].value).toBe('user')
   })
 
   it('offers the admin role only for a user-scoped key', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, true)
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     expect(vm.createKeyRoleOptions.map((option: { value: string }) => option.value)).toEqual([
       'operator',
       'runner',
@@ -2203,7 +2325,7 @@ describe('SettingsMcpView', () => {
 
   it('demotes an admin role when the scope switches back to the organisation', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, true)
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     vm.createKeyScope = 'user'
     await nextTick()
     vm.createKeyRole = 'admin'
@@ -2215,7 +2337,7 @@ describe('SettingsMcpView', () => {
 
   it('falls back to the organisation scope when user-scoped keys are disabled', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, true)
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     vm.createKeyScope = 'user'
     await nextTick()
     usePlanStore().features['user_scoped_mcp_keys'] = false
@@ -2225,36 +2347,36 @@ describe('SettingsMcpView', () => {
 
   it('sends an explicit user scope and shows the personal-key hint', async () => {
     const wrapper = await openCreateDialogWith({ enabled: false, permissions: [] }, true)
-    const vm = wrapper.vm as any
+    const vm = settingsVm(wrapper)
     vm.createKeyScope = 'user'
     await nextTick()
     expect(wrapper.text()).toContain('A user-scoped key acts as your account')
     await vm.createKey()
     await flushPromises()
-    expect(postMock.mock.calls[0][1].body).toEqual({ name: 'New Key', role: 'operator', scope: 'user' })
+    expect(postMock.mock.calls[0][1]?.body).toEqual({ name: 'New Key', role: 'operator', scope: 'user' })
   })
 
   it('omits grants from the create body by default (role bundle)', async () => {
     const wrapper = await openCreateDialogWith(grantablePayload)
     expect(wrapper.find('[data-testid="api-key-grants-selector"]').exists()).toBe(true)
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
-    expect(postMock.mock.calls[0][1].body).toEqual({ name: 'New Key', role: 'operator' })
+    expect(postMock.mock.calls[0][1]?.body).toEqual({ name: 'New Key', role: 'operator' })
   })
 
   it('sends the ticked permissions as grants when restricted', async () => {
     const wrapper = await openCreateDialogWith(grantablePayload)
     await wrapper.find('[data-testid="api-key-grants-restrict"]').setValue(true)
     await wrapper.find('[data-testid="api-key-grant-run.list"]').setValue(true)
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
-    expect(postMock.mock.calls[0][1].body.grants).toEqual(['run.list'])
+    expect(postMock.mock.calls[0][1]?.body?.grants).toEqual(['run.list'])
   })
 
   it('never sends an empty grants list: restricted with nothing ticked does not submit', async () => {
     const wrapper = await openCreateDialogWith(grantablePayload)
     await wrapper.find('[data-testid="api-key-grants-restrict"]').setValue(true)
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
     expect(postMock).not.toHaveBeenCalled()
   })
@@ -2265,28 +2387,28 @@ describe('SettingsMcpView', () => {
 
     // Reopen with a fetch that never resolves: previous picker state must be gone.
     getMock.mockImplementation((path: string) => {
-      if (path === '/api/v1/api-keys/grantable-permissions') return new Promise(() => {})
+      if (path === '/api/v1/api-keys/grantable-permissions') return new Promise<ApiMockResult>(() => {})
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await nextTick()
     expect(wrapper.find('[data-testid="api-key-grants-selector"]').exists()).toBe(false)
 
     // A slow first fetch must not overwrite a newer one.
-    let resolveSlow: (v: unknown) => void = () => {}
-    const slow = new Promise((r) => { resolveSlow = r })
+    let resolveSlow: (v: ApiMockResult) => void = () => {}
+    const slow = new Promise<ApiMockResult>((r) => { resolveSlow = r })
     getMock.mockImplementation((path: string) => {
       if (path === '/api/v1/api-keys/grantable-permissions') return slow
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     getMock.mockImplementation((path: string) => {
       if (path === '/api/v1/api-keys/grantable-permissions') {
         return Promise.resolve({ data: { enabled: false, permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await flushPromises()
     resolveSlow({ data: grantablePayload, error: undefined })
     await flushPromises()
@@ -2296,14 +2418,14 @@ describe('SettingsMcpView', () => {
   it('blocks key creation while the grantable-permissions fetch is loading', async () => {
     const wrapper = await openCreateDialogWith(grantablePayload)
     getMock.mockImplementation((path: string) => {
-      if (path === '/api/v1/api-keys/grantable-permissions') return new Promise(() => {})
+      if (path === '/api/v1/api-keys/grantable-permissions') return new Promise<ApiMockResult>(() => {})
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await nextTick()
     expect(wrapper.find('[data-testid="settings-mcp-grants-loading"]').exists()).toBe(true)
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
     expect(postMock).not.toHaveBeenCalled()
   })
@@ -2316,11 +2438,11 @@ describe('SettingsMcpView', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await flushPromises()
     expect(wrapper.find('[data-testid="settings-mcp-grants-load-error"]').exists()).toBe(true)
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
     expect(postMock).not.toHaveBeenCalled()
 
@@ -2340,11 +2462,11 @@ describe('SettingsMcpView', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await flushPromises()
     expect(wrapper.find('[data-testid="settings-mcp-grants-load-error"]').exists()).toBe(true)
     await wrapper.find('[data-testid="settings-mcp-create-key-name"]').setValue('New Key')
-    await (wrapper.vm as any).createKey()
+    await settingsVm(wrapper).createKey()
     await flushPromises()
     expect(postMock).not.toHaveBeenCalled()
   })
@@ -2355,7 +2477,7 @@ describe('SettingsMcpView', () => {
       if (path === '/api/v1/api-keys/grantable-permissions') return Promise.reject(new Error('network down'))
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(wrapper.vm as any).openCreateKeyDialog()
+    settingsVm(wrapper).openCreateKeyDialog()
     await flushPromises()
     expect(wrapper.find('[data-testid="settings-mcp-grants-load-error"]').exists()).toBe(true)
   })
