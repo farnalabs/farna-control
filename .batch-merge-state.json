@@ -29,23 +29,6 @@
       "pr_number": 4650
     }
   ],
-  "conflict_retries": {
-    "1798281038-723531f2::4717": {
-      "agent_returncode": -9,
-      "attempts": 2,
-      "batch_id": "1798281038-723531f2",
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T11:32:32Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4717,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "91453a81-afaa-4ccf-80d9-c66448a35af5",
   "created_at": "2026-12-26T10:30:39Z",
   "dispatched_at": null,
@@ -83,6 +66,18 @@
       "number": 4677,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 11:36:58 GMT\",\"fly-request-id\":\"01MAS27GZGFWWMFZ7WH8M6F48S-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"3084f4ec-451c-4ec4-847a-9abe468e3558\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/bf59d3d8-3fa6-4f67-a589-9aceba788b49/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
+      "number": 4717,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
     }
   ],
   "included": [
@@ -136,21 +131,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3528-agent-ui-b",
-      "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "cant-autofix",
-        "changelog: feature",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4717,
-      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
-    },
     {
       "head_ref": "dist/far-3531-library-integration",
       "head_sha": "e90599e5d053cdc833b1c59b735a1ef9dac0ff12",
@@ -321,6 +301,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T11:33:24Z",
+  "updated_at": "2026-12-26T11:36:59Z",
   "version": 1
 }
