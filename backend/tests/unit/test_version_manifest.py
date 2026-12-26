@@ -2503,6 +2503,164 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
         alias.__test__ = False
         """,
     ),
+    (
+        "conditional_expression_module_skip_alias",
+        """
+        import pytest
+
+        s = pytest.skip if True else print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_expression_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip if True else print
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "boolop_module_skip_alias",
+        """
+        import pytest
+
+        s = pytest.skip or print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_expression_getfixturevalue_constant",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            name = "skip_fixture" if True else "ok"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_reassigned_alias_skip",
+        """
+        import pytest
+
+        s = print
+        s = pytest.skip
+        stop = lambda: s("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_conditional_alias_skip",
+        """
+        import pytest
+
+        s = print
+        if True:
+            s = pytest.skip
+        stop = lambda: s("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_direct_lambda_call_skip",
+        """
+        import pytest
+
+        s = print
+        s = pytest.skip
+        (lambda: s("later"))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_empty_frozenset",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = frozenset()
+        """,
+    ),
+    (
+        "module_dunder_test_empty_range",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = range(0)
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_alias_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        alias, = (test_fake_stack_end_to_end,)
+        alias.__test__ = False
+        """,
+    ),
+    (
+        "module_dunder_test_walrus_alias_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if (alias := test_fake_stack_end_to_end):
+            alias.__test__ = False
+        """,
+    ),
+    (
+        "module_walrus_skip_alias",
+        """
+        import pytest
+
+        x = (s := pytest.skip)
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_walrus_getfixturevalue_constant",
+        """
+        import pytest
+
+        x = (name := "skip_fixture")
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2660,6 +2818,8 @@ def test_supported_stack_e2e_gate_accepts_non_skipping_conftest_fixture(tmp_path
         'collect_ignore = []\ncollect_ignore.insert(0, "test_fake_stack.py")\n',
         'collect_ignore = ["other.py"] + ["test_fake_stack.py"]\n',
         'collect_ignore = []\ncollect_ignore += ["test_fake_stack.py"]\n',
+        'from pathlib import Path\ncollect_ignore = [Path("test_fake_stack.py")]\n',
+        'collect_ignore = ["other.py"]\ncollect_ignore[0] = "test_fake_stack.py"\n',
     ],
     ids=[
         "collect_ignore",
@@ -2669,6 +2829,8 @@ def test_supported_stack_e2e_gate_accepts_non_skipping_conftest_fixture(tmp_path
         "insert",
         "list_concat",
         "augassign",
+        "path_object",
+        "subscript_assignment",
     ],
 )
 def test_supported_stack_e2e_gate_rejects_conftest_collect_ignore(tmp_path: Path, conftest_source: str) -> None:

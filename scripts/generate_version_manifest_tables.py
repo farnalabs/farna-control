@@ -187,6 +187,15 @@ def _resolve_chain(
         return _resolve_chain(node.func, aliases, depth + 1)
     if isinstance(node, ast.NamedExpr):
         return _resolve_chain(node.value, aliases, depth + 1)
+    if isinstance(node, ast.IfExp):
+        body_chain = _resolve_chain(node.body, aliases, depth + 1)
+        return body_chain or _resolve_chain(node.orelse, aliases, depth + 1)
+    if isinstance(node, ast.BoolOp):
+        for value in node.values:
+            chain = _resolve_chain(value, aliases, depth + 1)
+            if chain:
+                return chain
+        return ()
     if isinstance(node, ast.Attribute):
         base = _resolve_chain(node.value, aliases, depth + 1)
         if base:
@@ -236,6 +245,13 @@ def _resolve_chain_candidates(
         return _resolve_chain_candidates(node.func, aliases, depth + 1)
     if isinstance(node, ast.NamedExpr):
         return _resolve_chain_candidates(node.value, aliases, depth + 1)
+    if isinstance(node, ast.IfExp):
+        return _resolve_chain_candidates(node.body, aliases, depth + 1) | _resolve_chain_candidates(node.orelse, aliases, depth + 1)
+    if isinstance(node, ast.BoolOp):
+        result: frozenset[tuple[str, ...]] = frozenset()
+        for value in node.values:
+            result |= _resolve_chain_candidates(value, aliases, depth + 1)
+        return result
     if isinstance(node, ast.Attribute):
         base = _resolve_chain_candidates(node.value, aliases, depth + 1)
         if base:
@@ -382,12 +398,24 @@ def _getattr_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -
     return isinstance(attribute, ast.Constant) and attribute.value in {"skip", "xfail", "importorskip"}
 
 
-def _lambda_body_skips(node: ast.Lambda, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+def _lambda_body_skips(
+    node: ast.Lambda,
+    aliases: Mapping[str, tuple[str, ...]],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]] | None = None,
+) -> bool:
     for sub in ast.walk(node.body):
-        if isinstance(sub, ast.Call) and _call_skips(sub, aliases):
-            return True
-        if isinstance(sub, ast.Raise) and _raise_skips(sub, aliases):
-            return True
+        if isinstance(sub, ast.Call):
+            if alias_candidates is not None:
+                if _call_skips_with_candidates(sub, aliases, alias_candidates):
+                    return True
+            elif _call_skips(sub, aliases):
+                return True
+        if isinstance(sub, ast.Raise):
+            if alias_candidates is not None:
+                if _raise_skips_with_candidates(sub, alias_candidates):
+                    return True
+            elif _raise_skips(sub, aliases):
+                return True
     return False
 
 
@@ -1035,6 +1063,8 @@ def _module_alias_candidates(tree: ast.Module) -> dict[str, frozenset[tuple[str,
         for target in targets:
             if isinstance(target, ast.Name):
                 _merge_alias_candidate(candidates, target.id, resolved)
+    for name, value in _module_scope_named_exprs(tree):
+        _merge_alias_candidate(candidates, name, _resolve_chain_candidates(value, candidates))
     return candidates
 
 
@@ -1080,6 +1110,13 @@ def _string_constant_values(
         return frozenset({expr.value})
     if isinstance(expr, ast.Name):
         return constants.get(expr.id, frozenset())
+    if isinstance(expr, ast.IfExp):
+        return _string_constant_values(expr.body, constants) | _string_constant_values(expr.orelse, constants)
+    if isinstance(expr, ast.BoolOp):
+        result: frozenset[str] = frozenset()
+        for value in expr.values:
+            result |= _string_constant_values(value, constants)
+        return result
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
         left = _string_constant_values(expr.left, constants)
         right = _string_constant_values(expr.right, constants)
@@ -1113,6 +1150,15 @@ def _assignment_value_and_targets(statement: ast.AST) -> tuple[ast.expr | None, 
     return None, []
 
 
+def _module_scope_named_exprs(tree: ast.Module) -> tuple[tuple[str, ast.expr], ...]:
+    mutations: list[tuple[str, ast.expr]] = []
+    for statement in tree.body:
+        collector = _WalrusCollector()
+        collector.visit(statement)
+        mutations.extend(collector.mutations)
+    return tuple(mutations)
+
+
 def _module_string_constants(tree: ast.Module) -> dict[str, frozenset[str]]:
     constants: dict[str, frozenset[str]] = {}
     for statement in _iter_module_scope_statements(tree.body):
@@ -1125,6 +1171,10 @@ def _module_string_constants(tree: ast.Module) -> dict[str, frozenset[str]]:
         for target in targets:
             if isinstance(target, ast.Name):
                 constants[target.id] = constants.get(target.id, frozenset()) | resolved
+    for name, value in _module_scope_named_exprs(tree):
+        resolved = _string_constant_values(value, constants)
+        if resolved:
+            constants[name] = constants.get(name, frozenset()) | resolved
     return constants
 
 
@@ -1167,7 +1217,7 @@ def _call_skips_with_candidates(
     alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
 ) -> bool:
     if isinstance(node.func, ast.Lambda):
-        return _call_skips(node, aliases)
+        return _lambda_body_skips(node.func, aliases, alias_candidates)
     return any(_chain_call_skips(chain) for chain in _resolve_chain_candidates(node.func, alias_candidates))
 
 
@@ -1235,7 +1285,7 @@ def _skipping_helper_names(
         value, targets = _assignment_value_and_targets(statement)
         if value is None or not isinstance(value, ast.Lambda):
             continue
-        if not _lambda_body_skips(value, aliases):
+        if not _lambda_body_skips(value, aliases, module_aliases):
             continue
         for target in targets:
             if isinstance(target, ast.Name):
@@ -1611,17 +1661,22 @@ def _is_falsy_test_marker(value: ast.expr, aliases: Mapping[str, tuple[str, ...]
         return not value.keys
     if isinstance(value, ast.Call) and not value.args and not value.keywords:
         chain = _resolve_chain(value.func, aliases)
-        return chain in {
-            ("set",),
-            ("builtins", "set"),
-            ("list",),
-            ("builtins", "list"),
-            ("dict",),
-            ("builtins", "dict"),
-            ("tuple",),
-            ("builtins", "tuple"),
-        }
+        terminal = chain[-1] if chain else ""
+        allowed = chain[0] == "builtins" or len(chain) == 1
+        return allowed and terminal in {"set", "list", "dict", "tuple", "frozenset", "bytes", "bytearray"}
+    if isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
+        chain = _resolve_chain(value.func, aliases)
+        terminal = chain[-1] if chain else ""
+        allowed = chain[0] == "builtins" or len(chain) == 1
+        argument = value.args[0]
+        return allowed and terminal == "range" and isinstance(argument, ast.Constant) and argument.value == 0
     return False
+
+
+def _walrus_aliases_in_statement(statement: ast.AST) -> tuple[tuple[str, ast.expr], ...]:
+    collector = _WalrusCollector()
+    collector.visit(statement)
+    return tuple(collector.mutations)
 
 
 def _apply_test_attribute_mutation(
@@ -1644,6 +1699,21 @@ def _apply_test_attribute_mutation(
                 for target in statement.targets:
                     if isinstance(target, ast.Name):
                         test_aliases[target.id] = resolved_source
+        if isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Tuple | ast.List):
+            for target in statement.targets:
+                if isinstance(target, ast.Tuple | ast.List) and len(target.elts) == len(statement.value.elts):
+                    for element, assigned in zip(target.elts, statement.value.elts, strict=True):
+                        if isinstance(element, ast.Name) and isinstance(assigned, ast.Name):
+                            source = assigned.id
+                            resolved_source = source if source in bindings else test_aliases.get(source)
+                            if resolved_source is not None:
+                                test_aliases[element.id] = resolved_source
+    for name, value in _walrus_aliases_in_statement(statement):
+        if isinstance(value, ast.Name):
+            source = value.id
+            resolved_source = source if source in bindings else test_aliases.get(source)
+            if resolved_source is not None:
+                test_aliases[name] = resolved_source
     if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
         call = statement.value
         chain = _resolve_chain(call.func, aliases)
@@ -1702,19 +1772,31 @@ class _ConftestIgnoreRule:
     globs: tuple[str, ...]
 
 
-def _literal_strings(expr: ast.AST) -> tuple[str, ...]:
+def _literal_strings(
+    expr: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]] | None = None,
+) -> tuple[str, ...]:
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
         return (expr.value,)
     if isinstance(expr, ast.List | ast.Tuple | ast.Set):
-        return tuple(element.value for element in expr.elts if isinstance(element, ast.Constant) and isinstance(element.value, str))
+        values: list[str] = []
+        for element in expr.elts:
+            values.extend(_literal_strings(element, aliases))
+        return tuple(values)
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return _literal_strings(expr.left) + _literal_strings(expr.right)
+        return _literal_strings(expr.left, aliases) + _literal_strings(expr.right, aliases)
+    if isinstance(expr, ast.Call) and len(expr.args) == 1 and not expr.keywords:
+        chain = _resolve_chain(expr.func, aliases or {})
+        if chain in {("pathlib", "Path"), ("pathlib", "PurePath"), ("pathlib", "PosixPath"), ("Path",), ("PurePath",), ("PosixPath",)}:
+            return _literal_strings(expr.args[0], aliases)
     return ()
 
 
 def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreRule | None:
     paths: set[str] = set()
     globs: set[str] = set()
+    aliases = _import_aliases(tree)
+    ignore_names = {"collect_ignore", "collect_ignore_glob"}
 
     def _add(target_name: str, strings: Sequence[str]) -> None:
         if target_name == "collect_ignore":
@@ -1725,16 +1807,19 @@ def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreR
     for statement in _iter_module_scope_statements(tree.body):
         value, targets = _assignment_value_and_targets(statement)
         if value is not None:
+            strings = _literal_strings(value, aliases)
             for target in targets:
-                if isinstance(target, ast.Name) and target.id in {"collect_ignore", "collect_ignore_glob"}:
-                    _add(target.id, _literal_strings(value))
-        if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name) and statement.target.id in {"collect_ignore", "collect_ignore_glob"}:
-            _add(statement.target.id, _literal_strings(statement.value))
+                if isinstance(target, ast.Name) and target.id in ignore_names:
+                    _add(target.id, strings)
+                elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id in ignore_names:
+                    _add(target.value.id, strings)
+        if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name) and statement.target.id in ignore_names:
+            _add(statement.target.id, _literal_strings(statement.value, aliases))
         if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
             call = statement.value
-            if isinstance(call.func, ast.Attribute) and call.func.attr in {"append", "extend", "insert"} and isinstance(call.func.value, ast.Name) and call.func.value.id in {"collect_ignore", "collect_ignore_glob"}:
+            if isinstance(call.func, ast.Attribute) and call.func.attr in {"append", "extend", "insert"} and isinstance(call.func.value, ast.Name) and call.func.value.id in ignore_names:
                 for argument in call.args:
-                    _add(call.func.value.id, _literal_strings(argument))
+                    _add(call.func.value.id, _literal_strings(argument, aliases))
     if not paths and not globs:
         return None
     return _ConftestIgnoreRule(directory=directory, paths=tuple(sorted(paths)), globs=tuple(sorted(globs)))
