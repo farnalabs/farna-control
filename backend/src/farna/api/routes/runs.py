@@ -104,7 +104,6 @@ from farna.core.run_field_provenance import build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
-from farna.core.run_teardown import revoke_run_credentials_in_session
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
@@ -2334,6 +2333,8 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
+    from farna.core.run_teardown import revoke_run_credentials_in_session  # nosemgrep: inline-import-route-files
+
     await revoke_run_credentials_in_session(
         session,
         run_id=run_id,

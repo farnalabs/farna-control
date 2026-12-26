@@ -197,13 +197,6 @@ ignore_imports =
     # seam) — same narrow cross-boundary category as the guardrail/policy-pin
     # exemptions above.
     farna.db.crud.pipeline_snapshot -> farna.core.model_class_registry
-    # FAR-3519 — snapshot mint loads pinned agent versions through the shared
-    # core.agent_resolution read helper; the DB layer only invokes that read at
-    # the mint seam, while agent composition and resolution logic stay in core.
-    # Same narrow cross-boundary category as the exemptions above; the
-    # transitive core.feature_flags -> api.dependencies seam is already a
-    # sanctioned core-contract exemption.
-    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-189 — the shared fenced terminal write (update_run_status / the fenced
     # variant / transition_run / request_cancellation) invokes the run-outcome
     # classifier inline, so every terminalizer that funnels through db.crud.run

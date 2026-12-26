@@ -77,11 +77,12 @@ async def test_cancel_run_helper_bounds_before_request_cancellation() -> None:
         patch("farna.api.routes.runs.get_run", new=_get_run),
         patch("farna.api.routes.runs.request_cancellation", new=_request),
         patch("farna.api.routes.runs.finalize_cancelled_run", new=AsyncMock()),
-        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new=AsyncMock()),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()) as revoke,
     ):
         await _cancel_run(session, _principal(), uuid.uuid4())
 
     assert order == ["bound", "request"]
+    revoke.assert_awaited_once()
 
 
 async def test_cancel_run_route_maps_lock_timeout_to_409() -> None:
