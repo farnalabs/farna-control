@@ -132,8 +132,6 @@ describe('Agents navigation and route scaffolding', () => {
         expect(route[key as keyof ManifestRouteEntry], `${path} ${key}`).toEqual(value)
       }
     }
-    // FAR-3526 delivered the snippet library, so /agents/snippets is live; the
-    // agent list/detail/version placeholders stay dev-mode-only until FAR-3527.
     expect(manifest.routes['/agents/snippets'].visibility).toBeUndefined()
   })
 

@@ -61,13 +61,6 @@ def _resolve_repo_root() -> str:
 
 
 def _changed_names(diff_range: str | None) -> list[str] | None:
-    """Return changed migration filenames; ``None`` means a merge with no delta.
-
-    ``None`` is returned only for a merge commit whose resolved migration set
-    matches ``MERGE_HEAD`` exactly: there is no migration change to check, so
-    the caller must not fall back to scanning every file (the merged history
-    may carry pre-existing collisions that are not this commit's).
-    """
     prefix = "backend/src/farna/db/migrations/versions/"
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):

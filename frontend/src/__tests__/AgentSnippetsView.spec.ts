@@ -104,6 +104,22 @@ describe('AgentSnippetsView', () => {
     expect(wrapper.find('b').exists()).toBe(false)
   })
 
+  it('renders pulse placeholders while the library request is pending', async () => {
+    let resolveSnippets: ((value: unknown) => void) | undefined
+    getMock.mockImplementation((path: string) => {
+      if (path === '/api/v1/snippet-folders') return Promise.resolve({ data: [], error: undefined })
+      return new Promise((resolve) => {
+        resolveSnippets = (value: unknown) => resolve(value)
+      })
+    })
+    const { wrapper } = await makeWrapper()
+    expect(wrapper.find('[data-testid="snippet-loading"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="snippet-loading"]').find('.animate-pulse').exists()).toBe(true)
+    resolveSnippets?.({ data: { items: [SNIPPET], total: 1, has_more: false }, error: undefined })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="snippet-loading"]').exists()).toBe(false)
+  })
+
   it('renders translated accessible labels and grouped controls', async () => {
     const { wrapper } = await makeWrapper()
     expect(wrapper.get('[data-testid="snippet-library"] aside').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.folders_aria_label'))
