@@ -506,6 +506,12 @@ def _pairwise_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list
 
 
 def _run_path_cross_product_problems(path: RunPath, distinct_assignments: set[tuple[tuple[str, str], ...]]) -> list[str]:
+    # A path of one or two interacting ports has no pairwise reduction: its
+    # pairwise covering array necessarily realises the full 2- or 4-cell
+    # cross-product. The no-full-cross-product invariant is meaningful only
+    # from three ports upward.
+    if len(path.ports) <= 2:
+        return []
     path_port_set = set(path.ports)
     projections = {tuple((port, level) for port, level in assignment if port in path_port_set) for assignment in distinct_assignments}
     full_path_product = len(LEVELS) ** len(path.ports)

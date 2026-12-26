@@ -502,6 +502,14 @@ _REPLAY_SPECS: dict[tuple[str, str], tuple[str, str, Callable[[Mapping[str, Any]
 }
 
 
+def low_risk_fixture_spec(port: str, binding: str) -> tuple[str, str] | None:
+    """Return the committed fixture package and file for a low-risk binding."""
+    spec = _REPLAY_SPECS.get((port, binding))
+    if spec is None:
+        return None
+    return spec[0], spec[1]
+
+
 def replay_low_risk_bindings() -> tuple[BindingFixtureReplay, ...]:
     results: list[BindingFixtureReplay] = []
     for port, bindings in low_risk_binding_identifiers().items():
@@ -526,6 +534,7 @@ __all__ = [
     "FixtureReplayObservation",
     "WireReplayError",
     "load_fixture_set",
+    "low_risk_fixture_spec",
     "replay_low_risk_bindings",
     "replay_rules_record",
     "replay_source_host_record",

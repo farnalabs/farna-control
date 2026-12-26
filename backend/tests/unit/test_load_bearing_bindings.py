@@ -237,6 +237,20 @@ def test_gateway_adapter_real_http_operations() -> None:
             build_model_endpoint_adapter(target.base_url, timeout_seconds=0)
 
 
+def test_gateway_adapter_completion_cache_returns_independent_usage_copies() -> None:
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        first = adapter.complete("cache prompt")
+        first["usage"]["prompt_tokens"] = 999
+        second = adapter.complete("cache prompt")
+        second["content"] = "mutated"
+        third = adapter.complete("cache prompt")
+        calls = int(target.usage_snapshot()["calls"])
+    assert calls == 1
+    assert third["usage"]["prompt_tokens"] == 2
+    assert third["content"].startswith("local-completion:")
+
+
 def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
     for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://", "http://[::1"):
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):

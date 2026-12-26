@@ -26,8 +26,12 @@ from farna.core.capability_manifest import (
 )
 from farna.core.capability_manifest.conformance import contract_reference_manifest
 from farna.core.conformance_kit import (
+    KIT_COMPONENTS,
+    KIT_CONTRACT_VERSION,
     SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
+    ComponentResult,
+    ConformanceKitResult,
     EdgeOutcome,
     EdgeScenario,
     FaultOutcome,
@@ -61,6 +65,7 @@ from farna.reference_bindings import (
     LOOPBACK_GATEWAY_BINDING,
     low_risk_binding_identifiers,
     named_binding_adapter_digest,
+    named_binding_payload,
 )
 
 SECOND_BINDING_IDENTITIES: Final[dict[str, str]] = {
@@ -274,6 +279,14 @@ def _gateway_workload_output(adapter: Any) -> dict[str, Any]:
     }
 
 
+def _gateway_parity_workload(target: LocalModelEndpointTarget) -> dict[str, Any]:
+    first = _gateway_workload_output(build_model_endpoint_adapter(target.base_url))
+    second = _gateway_workload_output(build_model_endpoint_adapter(target.base_url))
+    if first != second:
+        raise LiveParityError("gateway live execution of the parity workload was not deterministic")
+    return second
+
+
 def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> AdapterUnderTest:
     observed = adapter.exercise_capabilities()
     first_fixture = adapter.replay_wire_fixture()
@@ -389,7 +402,7 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, targ
     replay_second = _gateway_workload_output(adapter)
     replay_writes = _calls() - replay_before
     if replay_first != replay_second:
-        raise LiveParityError("gateway replay of the parity workload was not deterministic")
+        raise LiveParityError("gateway adapter idempotent replay of the parity workload returned different outputs")
     fault_outcomes = {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: _binding_refusal_outcome(manifest),
         FaultScenario.ADAPTER_EXCEPTION: _named_fault(lambda: adapter.complete(""), (ModelEndpointError,)),
@@ -416,7 +429,7 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, targ
         EdgeScenario.REPLAY: EdgeOutcome(
             idempotency_key=workload_digest(GATEWAY_SEAM),
             external_writes=replay_writes,
-            detail="live replay of the parity workload was deterministic",
+            detail="idempotent replay of the parity workload returned the same adapter output",
         ),
     }
     return AdapterUnderTest(
@@ -499,7 +512,7 @@ def _execute_gateway_seam() -> LiveParityResult:
             adapter,
             lambda resolved_adapter, manifest: _gateway_adapter_under_test(resolved_adapter, manifest, target),
         )
-        live_output = _gateway_workload_output(adapter)
+        live_output = _gateway_parity_workload(target)
         return _build_live_result(
             seam=GATEWAY_SEAM,
             port=LIVE_PARITY_SEAMS[GATEWAY_SEAM],
@@ -517,18 +530,55 @@ def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult,
     return tuple(_execute_runtime_seam() if entry.seam == RUNTIME_SEAM else _execute_gateway_seam() for entry in definition.live_parity)
 
 
+def _captured_wire_results_digest(
+    *,
+    port: str,
+    binding: str,
+    provenance_kind: str,
+    observations: Sequence[Mapping[str, Any]],
+) -> str:
+    return canonical_digest(
+        {
+            "port": port,
+            "binding": binding,
+            "provenance": provenance_kind,
+            "fixtures": [
+                {
+                    "name": str(observation.get("name", "")),
+                    "request": observation.get("request"),
+                    "response": observation.get("response"),
+                }
+                for observation in observations
+            ],
+        },
+    )
+
+
+def _expected_second_binding_kit_digest(port: str, identifier: str, adapter_digest: str) -> str:
+    manifest = load_capability_manifest(named_binding_payload(Port(port), identifier))
+    return ConformanceKitResult(
+        kit_contract_version=KIT_CONTRACT_VERSION,
+        port=manifest.port,
+        contract_version=manifest.contract_version,
+        adapter_identifier=manifest.adapter.identifier,
+        adapter_version=manifest.adapter.version,
+        adapter_digest=adapter_digest,
+        manifest_digest=manifest.manifest_digest,
+        components=tuple(ComponentResult(component=component, passed=True) for component in KIT_COMPONENTS),
+        passed=True,
+    ).kit_result_digest
+
+
 def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:
     from farna.composition_root.conformance_wire_replay import replay_low_risk_bindings
 
     results: list[CapturedWireResult] = []
     for replay in replay_low_risk_bindings():
-        digest = canonical_digest(
-            {
-                "port": replay.port,
-                "binding": replay.binding,
-                "provenance": replay.provenance_kind,
-                "fixtures": [{"name": observation.name, "request": observation.request, "response": observation.response} for observation in replay.observations],
-            },
+        digest = _captured_wire_results_digest(
+            port=replay.port,
+            binding=replay.binding,
+            provenance_kind=replay.provenance_kind,
+            observations=[{"name": observation.name, "request": observation.request, "response": observation.response} for observation in replay.observations],
         )
         results.append(
             CapturedWireResult(
@@ -564,6 +614,9 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         expected_second_digest = named_binding_adapter_digest(Port(expected_port), expected_identity)
         if result.second_digest != expected_second_digest:
             problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
+        expected_kit_digest = _expected_second_binding_kit_digest(expected_port, expected_identity, expected_second_digest)
+        if result.conformance_kit_result_digest != expected_kit_digest:
+            problems.append(f"{prefix} must record the passing conformance kit result digest for the second binding")
         reference_manifest = contract_reference_manifest(Port(expected_port))
         if result.reference_identifier != reference_manifest.adapter.identifier:
             problems.append(f"{prefix} must record the contract-reference identifier {reference_manifest.adapter.identifier!r}")
@@ -621,7 +674,12 @@ def live_parity_problems(
 
 
 def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
-    from farna.composition_root.conformance_wire_replay import SYNTHETIC_FIXTURE_PROVENANCE_KIND
+    from farna.composition_root.conformance_wire_replay import (
+        SYNTHETIC_FIXTURE_PROVENANCE_KIND,
+        WireReplayError,
+        load_fixture_set,
+        low_risk_fixture_spec,
+    )
 
     problems: list[str] = []
     expected_bindings = CAPTURED_WIRE_BINDINGS.get(result.port)
@@ -641,6 +699,30 @@ def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
         problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must be deterministic")
     if not _is_digest(result.results_digest):
         problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record a results digest")
+    elif expected_bindings is not None and result.binding in expected_bindings:
+        spec = low_risk_fixture_spec(result.port, result.binding)
+        if spec is None:
+            problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} has no committed fixture set")
+        else:
+            package, filename = spec
+            expected_file = f"{package}/{filename}"
+            if result.fixture_file != expected_file:
+                problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record its committed fixture file {expected_file!r}")
+            try:
+                provenance, records = load_fixture_set(package, filename)
+            except WireReplayError as exc:
+                problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} has an unreadable committed fixture set: {exc}")
+            else:
+                if result.fixture_count != len(records):
+                    problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record the committed fixture count {len(records)}")
+                expected_digest = _captured_wire_results_digest(
+                    port=result.port,
+                    binding=result.binding,
+                    provenance_kind=str(provenance.get("kind", "")),
+                    observations=[{"name": str(record.get("name", "")), "request": record.get("request"), "response": record.get("response")} for record in records],
+                )
+                if result.results_digest != expected_digest:
+                    problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} results digest does not match the committed fixture replay")
     return problems
 
 

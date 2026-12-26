@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -208,6 +209,11 @@ def test_live_parity_problems_rejects_drifted_missing_and_fabricated_results(def
     bad_kit_format = replace(runtime, conformance_kit_result_digest="sha256:xyz")
     assert any("must record a passing conformance kit result" in problem for problem in live_parity_problems([bad_kit_format, gateway], definition))
 
+    forged_kit_digest = replace(runtime, conformance_kit_result_digest="sha256:" + "a" * 64)
+    forged_gateway_digest = replace(gateway, conformance_kit_result_digest="sha256:" + "b" * 64)
+    forged_kit_problems = live_parity_problems([forged_kit_digest, forged_gateway_digest], definition)
+    assert any("must record the passing conformance kit result digest for the second binding" in problem for problem in forged_kit_problems)
+
     bad_second_digest = replace(runtime, second_digest="sha256:" + "3" * 64)
     assert any("must record the second binding digest" in problem for problem in live_parity_problems([bad_second_digest, gateway], definition))
 
@@ -269,6 +275,15 @@ def test_captured_wire_result_problems_rejects_live_claim_and_bad_replay_records
     bad_digest = replace(tracker, results_digest="not-a-digest")
     assert any("must record a results digest" in problem for problem in captured_wire_result_problems([bad_digest, *others]))
 
+    forged_file = replace(tracker, fixture_file="farna.adapters.tracker/forged.json")
+    assert any("must record its committed fixture file" in problem for problem in captured_wire_result_problems([forged_file, *others]))
+
+    forged_count = replace(tracker, fixture_count=1, replayed=1, matched=1)
+    assert any("must record the committed fixture count 5" in problem for problem in captured_wire_result_problems([forged_count, *others]))
+
+    forged_digest = replace(tracker, results_digest="sha256:" + "0" * 64)
+    assert any("results digest does not match the committed fixture replay" in problem for problem in captured_wire_result_problems([forged_digest, *others]))
+
     duplicate_problems = captured_wire_result_problems([tracker, tracker, *others])
     assert any("declare 'tracker'/'linear' more than once" in problem for problem in duplicate_problems)
 
@@ -278,6 +293,25 @@ def test_captured_wire_result_problems_rejects_live_claim_and_bad_replay_records
     missing_jira = next(result for result in wire_results if result.binding == "jira")
     missing_jira_problems = captured_wire_result_problems([result for result in wire_results if result is not missing_jira])
     assert any("missing the low-risk binding 'tracker'/'jira'" in problem for problem in missing_jira_problems)
+
+
+def test_captured_wire_result_problems_rejects_missing_or_unreadable_fixture_set(monkeypatch: pytest.MonkeyPatch, wire_results) -> None:
+    from farna.composition_root import conformance_wire_replay as replay_module
+
+    tracker = next(result for result in wire_results if result.binding == "linear")
+    others = [result for result in wire_results if result.binding != "linear"]
+
+    monkeypatch.setattr(replay_module, "low_risk_fixture_spec", lambda _port, _binding: None)
+    missing_spec_problems = captured_wire_result_problems([tracker, *others])
+    assert any("has no committed fixture set" in problem for problem in missing_spec_problems)
+    monkeypatch.undo()
+
+    def _unreadable(_package: str, _filename: str) -> Any:
+        raise replay_module.WireReplayError("bad committed fixture file")
+
+    monkeypatch.setattr(replay_module, "load_fixture_set", _unreadable)
+    unreadable_problems = captured_wire_result_problems([tracker, *others])
+    assert any("has an unreadable committed fixture set" in problem for problem in unreadable_problems)
 
 
 def test_meta_check_rejects_recorded_evidence_claiming_low_risk_live_parity(definition, live_results, wire_results) -> None:
@@ -425,7 +459,7 @@ def test_adapter_under_test_rejects_nondeterministic_workload_replay(monkeypatch
         gateway_manifest = gateway_adapter.manifest()
         gateway_outputs = iter([{"run": 1}, {"run": 2}])
         monkeypatch.setattr(live_parity_module, "_gateway_workload_output", lambda _adapter: next(gateway_outputs))
-        with pytest.raises(LiveParityError, match="gateway replay of the parity workload was not deterministic"):
+        with pytest.raises(LiveParityError, match="gateway adapter idempotent replay of the parity workload returned different outputs"):
             _gateway_adapter_under_test(gateway_adapter, gateway_manifest, target)
 
 
@@ -487,6 +521,42 @@ def test_live_parity_problems_validates_definition_entries(definition, live_resu
     )
     duplicate_problems = live_parity_problems(live_results, duplicate_definition)
     assert any("is declared more than once" in problem for problem in duplicate_problems)
+
+
+def test_gateway_parity_workload_executes_two_live_completions() -> None:
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+
+    with LocalModelEndpointTarget() as target:
+        before = int(target.usage_snapshot()["calls"])
+        output = live_parity_module._gateway_parity_workload(target)
+        after = int(target.usage_snapshot()["calls"])
+    assert after - before == 2
+    assert output == reference_workload_output(GATEWAY_SEAM)
+
+
+def test_gateway_parity_workload_rejects_nondeterministic_live_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    outputs = iter(
+        [
+            reference_workload_output(GATEWAY_SEAM),
+            {**reference_workload_output(GATEWAY_SEAM), "workload": "drifted"},
+        ]
+    )
+    monkeypatch.setattr(live_parity_module, "_gateway_workload_output", lambda _adapter: next(outputs))
+    with pytest.raises(LiveParityError, match="gateway live execution of the parity workload was not deterministic"):
+        live_parity_module._gateway_parity_workload(SimpleNamespace(base_url="http://127.0.0.1:1"))
+
+
+def test_gateway_live_result_records_the_actual_conformance_kit_digest(live_results) -> None:
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+    from farna.composition_root.model_endpoint import build_model_endpoint_adapter
+    from farna.core.conformance_kit import run_conformance_kit
+
+    gateway_result = next(result for result in live_results if result.seam == GATEWAY_SEAM)
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        kit_result = run_conformance_kit(live_parity_module._gateway_adapter_under_test(adapter, adapter.manifest(), target))
+    assert kit_result.passed is True
+    assert gateway_result.conformance_kit_result_digest == kit_result.kit_result_digest
 
 
 def test_gateway_workload_output_executes_the_live_http_adapter() -> None:

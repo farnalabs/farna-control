@@ -489,6 +489,24 @@ def test_meta_check_rejects_a_full_cross_product_over_one_run_path() -> None:
     assert any("full cross-product job set over the 'governed-run' run path" in problem for problem in problems)
 
 
+def test_meta_check_allows_a_two_port_run_path_full_pairwise_product() -> None:
+    data = _definition_data()
+    data["run_paths"].append(
+        {
+            "id": "short-pair",
+            "description": "Two interacting ports sharing one run path.",
+            "ports": ["tracker", "source_host"],
+        }
+    )
+    definition = validate_definition_data(data)
+    manifest = _manifest()
+    matrix = build_matrix(definition, manifest)
+
+    problems = meta_check_problems(matrix, definition, manifest)
+
+    assert not problems
+
+
 def test_meta_check_rejects_unknown_cell_class_and_duplicate_ids() -> None:
     definition, manifest, matrix = _generated_matrix()
 

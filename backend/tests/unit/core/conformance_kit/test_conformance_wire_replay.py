@@ -11,6 +11,7 @@ import pytest
 
 from farna.composition_root import conformance_wire_replay as replay_module
 from farna.composition_root.conformance_wire_replay import (
+    JIRA_FIXTURE_FILE,
     REFERENCE_WIRE_FILE,
     SOURCE_HOST_FIXTURE_PACKAGE,
     SYNTHETIC_FIXTURE_PROVENANCE_KIND,
@@ -18,6 +19,7 @@ from farna.composition_root.conformance_wire_replay import (
     BindingFixtureReplay,
     WireReplayError,
     load_fixture_set,
+    low_risk_fixture_spec,
     replay_low_risk_bindings,
     replay_rules_record,
     replay_source_host_record,
@@ -55,6 +57,12 @@ def test_replay_low_risk_bindings_replays_every_fixture_set_deterministically() 
         assert result.matched == result.fixture_count
         assert [observation.name for observation in result.observations]
         assert result.fixture_file.startswith("farna.adapters.")
+
+
+def test_low_risk_fixture_spec_maps_committed_fixture_sets() -> None:
+    assert low_risk_fixture_spec("tracker", "linear") == (TRACKER_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    assert low_risk_fixture_spec("tracker", "jira") == (TRACKER_FIXTURE_PACKAGE, JIRA_FIXTURE_FILE)
+    assert low_risk_fixture_spec("tracker", "bogus") is None
 
 
 def test_load_fixture_set_reports_unreadable_and_unprovenanced_files() -> None:

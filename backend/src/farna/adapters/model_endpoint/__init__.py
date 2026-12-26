@@ -198,7 +198,7 @@ class HttpModelEndpointAdapter:
         cache_key = (model, prompt)
         cached = self._completion_cache.get(cache_key)
         if cached is not None:
-            return dict(cached)
+            return {"model": cached["model"], "content": cached["content"], "usage": dict(cached["usage"])}
         payload = self._request("POST", "/v1/chat/completions", json_body=body, timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
             raise ModelEndpointError("gateway.invalid_response", "gateway completion response is not a mapping")
@@ -210,9 +210,10 @@ class HttpModelEndpointAdapter:
         response_model = payload.get("model")
         if not isinstance(content, str) or not isinstance(response_model, str):
             raise ModelEndpointError("gateway.invalid_response", "gateway completion response lacks model or content")
-        result = {"model": response_model, "content": content, "usage": _usage_map(payload.get("usage"))}
+        usage = _usage_map(payload.get("usage"))
+        result: dict[str, Any] = {"model": response_model, "content": content, "usage": usage}
         self._completion_cache[cache_key] = result
-        return dict(result)
+        return {"model": response_model, "content": content, "usage": dict(usage)}
 
     async def _stream_async(
         self,
