@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -665,6 +665,25 @@ async def record_secret_ref_stamps(
     await session.flush()
 
 
+class EnforceGraphSecretUseOptions(TypedDict, total=False):
+    """Keyword-only options accepted by :func:`enforce_graph_secret_use` (python:S107).
+
+    Grouped behind ``**options: Unpack[EnforceGraphSecretUseOptions]`` so the
+    function stays inside the S107 parameter budget without changing a single
+    caller: every option keeps its exact name, type and default, and mypy still
+    type-checks each keyword at the call site. ``total=False`` models the
+    defaults; the body applies them via ``options.get(name, default)``.
+    """
+
+    pipeline_default_profile_id: Any
+    stored_pipeline_default_profile_id: Any
+    is_new_resource: bool
+    copy_or_import: bool
+    never_grandfather: bool
+    always_required_reason: str | None
+    audit_context: Mapping[str, Any] | None
+
+
 async def enforce_graph_secret_use(
     session: AsyncSession,
     *,
@@ -674,17 +693,18 @@ async def enforce_graph_secret_use(
     resource_id: uuid.UUID | None,
     incoming_nodes: Sequence[Any],
     stored_nodes: Sequence[Any] | None,
-    pipeline_default_profile_id: Any = None,
-    stored_pipeline_default_profile_id: Any = _UNSET,
     operation: str,
     resource_type: str,
-    is_new_resource: bool = False,
-    copy_or_import: bool = False,
-    never_grandfather: bool = False,
-    always_required_reason: str | None = None,
-    audit_context: Mapping[str, Any] | None = None,
+    **options: Unpack[EnforceGraphSecretUseOptions],
 ) -> set[SecretBinding]:
     """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
+    pipeline_default_profile_id = options.get("pipeline_default_profile_id")
+    stored_pipeline_default_profile_id = options.get("stored_pipeline_default_profile_id", _UNSET)
+    is_new_resource = options.get("is_new_resource", False)
+    copy_or_import = options.get("copy_or_import", False)
+    never_grandfather = options.get("never_grandfather", False)
+    always_required_reason = options.get("always_required_reason")
+    audit_context = options.get("audit_context")
     incoming = await graph_secret_bindings(
         session,
         org_id=org_id,
@@ -1204,11 +1224,11 @@ async def enforce_agent_row_secret_use(  # NOSONAR S3776 - one agent-row deliver
     for template_id, graph in templates:
         if not isinstance(graph, Mapping):
             continue
-        nodes = graph.get("nodes")
-        if not isinstance(nodes, list):
+        template_nodes = graph.get("nodes")
+        if not isinstance(template_nodes, list):
             continue
         stored_nodes, incoming_nodes, matched = _agent_delivery_nodes(
-            nodes,
+            template_nodes,
             agent_id_text=agent_text,
             old_fields=old_fields,
             new_fields=new_fields,
