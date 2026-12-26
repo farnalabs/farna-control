@@ -314,13 +314,6 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
 
 
 def test_default_mode_defers_the_native_suite_with_a_reason(tmp_path, monkeypatch, capsys):
-    """The default mode also defers the native suite.
-
-    The native matrix test module skips at module level without a real native
-    bundle install, and pytest collecting zero tests exits 5 — which the gate
-    would report as a false FAILED. Selecting it in default mode must defer it
-    with a reason and never invoke pytest for it.
-    """
     monkeypatch.chdir(tmp_path)
     grouped = {
         "unit": ["backend/tests/unit/test_a.py"],
@@ -342,7 +335,6 @@ def test_default_mode_defers_the_native_suite_with_a_reason(tmp_path, monkeypatc
 
 
 def test_default_mode_native_only_selection_is_deferred_not_failed(tmp_path, monkeypatch, capsys):
-    """A native-only selection exits 0 without running pytest (no exit-5 FAILED)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/tests/native/test_native_runner_matrix.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: ["backend/tests/native/test_native_runner_matrix.py"])
@@ -357,6 +349,22 @@ def test_default_mode_native_only_selection_is_deferred_not_failed(tmp_path, mon
     assert mod.main([]) == 0
     err = capsys.readouterr().err
     assert "deferred to CI: suite [native]" in err
+
+
+def test_pr_ready_verify_boundaries_defers_the_native_suite():
+    pr_ready_path = script_path.parent / "pr_ready.py"
+    loader = SourceFileLoader("pr_ready_for_native_boundary", str(pr_ready_path))
+    spec = spec_from_loader("pr_ready_for_native_boundary", loader)
+    assert spec is not None
+    pr_ready = module_from_spec(spec)
+    loader.exec_module(pr_ready)
+    native_test = "backend/tests/native/test_native_runner_matrix.py"
+
+    runnable, deferred = pr_ready.verify_boundaries([native_test], 40)
+
+    assert not runnable
+    assert [entry["file"] for entry in deferred] == [native_test]
+    assert "native" in str(deferred[0]["reason"])
 
 
 def test_prepush_defers_the_live_cluster_conformance_suite_with_a_reason(tmp_path, monkeypatch, capsys):

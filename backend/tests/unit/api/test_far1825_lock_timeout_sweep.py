@@ -77,7 +77,7 @@ _LOCK_ATTR = "with_for_update"
 _LOCK_KWARG = "with_for_update"
 
 # Every category-C site's row-lock call count, by file. The sum is the §3
-# category-C total (22 SQLAlchemy sites). A count drift is a sweep failure:
+# category-C total (27 SQLAlchemy sites). A count drift is a sweep failure:
 # either a new lock needs a bound (and an inventory row) or a lock was removed.
 _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "db/crud/model_backend.py": 1,  # C4 get_model_backend_by_name_for_update (route _create_backend_in_transaction bounds it)
@@ -88,7 +88,9 @@ _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "db/crud/node_composite.py": 2,  # C10/C11 set_parent_node (no production caller)
     "db/crud/sso_provider.py": 2,  # C12 create_provider + C13 update_provider
     "db/crud/parameter_schema.py": 1,  # C14 update_schema
-    "db/crud/agent.py": 2,  # C15 add_prompt_version + C16 rollback_prompt_version
+    "db/crud/snippet.py": 1,  # C28 create_snippet_version
+    "db/crud/agent.py": 3,  # C15 add_prompt_version + C16 rollback_prompt_version + C27 update_agent
+    "db/crud/agent_version.py": 3,  # C26 append_published_version + C29 lock_agent + C30 lock_agent_version
     "db/crud/invitations.py": 2,  # C17 get_live_for_email + C18 get_valid_by_token_hash
     "db/crud/agent_runner_binding.py": 1,  # C19 replace_agent_bindings
     "db/crud/last_admin_guard.py": 1,  # C25 assert_not_last_system_admin (route admin_update_system_admin bounds it)
@@ -169,8 +171,13 @@ _BOUND_SITES: tuple[tuple[str, str], ...] = (
     ("db/crud/parameter_schema.py", "update_schema"),
     ("db/crud/agent.py", "add_prompt_version"),
     ("db/crud/agent.py", "rollback_prompt_version"),
+    ("db/crud/agent_version.py", "append_published_version"),
+    ("db/crud/agent_version.py", "lock_agent"),
+    ("db/crud/agent_version.py", "lock_agent_version"),
+    ("db/crud/agent.py", "update_agent"),
     ("db/crud/invitations.py", "get_live_for_email"),
     ("db/crud/invitations.py", "get_valid_by_token_hash"),
+    ("db/crud/snippet.py", "create_snippet_version"),
     ("db/crud/agent_runner_binding.py", "replace_agent_bindings"),
     ("core/lifecycle_map/service.py", "get_lifecycle_map_for_update"),
     ("core/assistant/context_source_service.py", "_upsert_context_source"),
@@ -256,7 +263,7 @@ _SWEPT_HELPER_MODULES: dict[str, frozenset[str]] = {
     # ``set_hitl_email_preference`` are what ``api/routes/me.py`` and
     # ``api/routes/in_app_notifications.py`` actually call.
     "farna.db.crud.account": frozenset({"update_account_preferences", "set_hitl_email_preference"}),
-    "farna.db.crud.agent": frozenset({"add_prompt_version", "rollback_prompt_version"}),
+    "farna.db.crud.agent": frozenset({"add_prompt_version", "rollback_prompt_version", "update_agent"}),
     "farna.db.crud.agent_runner_binding": frozenset({"replace_agent_bindings"}),
     "farna.db.crud.invitations": frozenset({"get_live_for_email", "get_valid_by_token_hash"}),
     "farna.db.crud.node_observation": frozenset({"observe_node"}),
@@ -721,7 +728,7 @@ def _mapping_failure(
 
 
 def test_category_c_site_counts_match_the_inventory() -> None:
-    """The §3 category-C row-lock set is exactly 22 SQLAlchemy sites."""
+    """The §3 category-C row-lock set is exactly 27 SQLAlchemy sites."""
     measured: dict[str, int] = {}
     for rel in _C_SITE_LOCK_COUNTS:
         count = len(_row_lock_calls(_parse(rel)))
@@ -729,7 +736,7 @@ def test_category_c_site_counts_match_the_inventory() -> None:
             measured[rel] = count
 
     assert measured == _C_SITE_LOCK_COUNTS
-    assert sum(measured.values()) == 22  # §3 category C total
+    assert sum(measured.values()) == 27  # §3 category C total
 
 
 def test_every_file_taking_a_row_lock_is_in_the_inventory_allowlist() -> None:

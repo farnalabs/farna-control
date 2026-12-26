@@ -8,6 +8,7 @@ from typing import Any, Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.catalogue_bundle_requirements import CATALOGUE_BUNDLE_REQUIREMENTS, CatalogueCapabilityRequirement
 from farna.db.crud.agent import create_agent
 from farna.db.models.agent import Agent
 from farna.provenance_classes import ProvenanceClass
@@ -33,42 +34,65 @@ class AgentCatalogueBundle:
     agent_commands: tuple[str, ...] = ()
     required_environment_capabilities: tuple[str, ...] = ()
     connector_type_refs: tuple[dict[str, Any], ...] = ()
+    target_stack_tuple: str = ""
+    required_capabilities: tuple[CatalogueCapabilityRequirement, ...] = ()
+
+
+def _catalogue_bundle(
+    *,
+    identifier: str,
+    name: str,
+    kind: BundleKind,
+    description: str,
+    prompt_template: str,
+    agent_commands: tuple[str, ...] = (),
+    required_environment_capabilities: tuple[str, ...] = (),
+) -> AgentCatalogueBundle:
+    requirements = CATALOGUE_BUNDLE_REQUIREMENTS[identifier]
+    return AgentCatalogueBundle(
+        identifier=identifier,
+        name=name,
+        kind=kind,
+        version=CATALOGUE_BUNDLE_VERSION,
+        description=description,
+        prompt_template=prompt_template,
+        agent_commands=agent_commands,
+        required_environment_capabilities=required_environment_capabilities,
+        target_stack_tuple=requirements.target_stack_tuple,
+        required_capabilities=requirements.required_capabilities,
+    )
 
 
 _CATALOGUE_BUNDLES: tuple[AgentCatalogueBundle, ...] = (
-    AgentCatalogueBundle(
+    _catalogue_bundle(
         identifier="runtime-repository",
         name="Repository Runtime",
         kind="runtime",
-        version=CATALOGUE_BUNDLE_VERSION,
         description=("Starts each run with a short repository status check, then hands the checked-out workspace to the agent prompt."),
         prompt_template=("You are working inside a checked-out repository workspace. Read the repository before changing it, and report what you inspected and what you changed."),
         agent_commands=("git status --short",),
         required_environment_capabilities=("git",),
     ),
-    AgentCatalogueBundle(
+    _catalogue_bundle(
         identifier="runtime-review-workspace",
         name="Review Workspace Runtime",
         kind="runtime",
-        version=CATALOGUE_BUNDLE_VERSION,
         description=("Prepares a read-only review pass over the current changes so the agent can inspect the diff before reporting findings."),
         prompt_template=("You are reviewing the current repository changes. Inspect the diff and report a clear decision with the evidence behind it."),
         agent_commands=("git diff --stat",),
         required_environment_capabilities=("git",),
     ),
-    AgentCatalogueBundle(
+    _catalogue_bundle(
         identifier="persona-pull-request-reviewer",
         name="Pull Request Reviewer",
         kind="persona",
-        version=CATALOGUE_BUNDLE_VERSION,
         description=("Reviews a pull request and returns a decision, the reason for it and any blocking findings with file and line references."),
         prompt_template=("You review a pull request diff. Return a clear decision, explain the reason for it, and list each blocking finding with its file and line. Do not edit the code."),
     ),
-    AgentCatalogueBundle(
+    _catalogue_bundle(
         identifier="persona-specification-implementer",
         name="Specification Implementer",
         kind="persona",
-        version=CATALOGUE_BUNDLE_VERSION,
         description=("Implements a written specification in the repository, runs the repository's checks and reports the changes and results."),
         prompt_template=("You implement a written specification in this repository. Make the smallest complete change, run the repository's tests, and report what changed and what passed."),
     ),
@@ -181,6 +205,8 @@ def agent_catalogue_bundle_payload(bundle: AgentCatalogueBundle) -> dict[str, An
         "agent_commands": content["agent_commands"],
         "required_environment_capabilities": content["required_environment_capabilities"],
         "connector_type_refs": content["connector_type_refs"],
+        "target_stack_tuple": bundle.target_stack_tuple,
+        "required_capabilities": [requirement.capability for requirement in bundle.required_capabilities],
     }
 
 

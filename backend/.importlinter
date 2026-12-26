@@ -101,18 +101,14 @@ source_modules =
 forbidden_modules =
     farna.api
 ignore_imports =
+    # Pre-existing narrow seams: these core modules read FastAPI dependency
+    # helpers from farna.api.dependencies (org/request context accessors) rather
+    # than reaching into routes or app wiring. The health readiness seam that
+    # used to live here was moved into core.health (FAR-1491), so the remaining
+    # entries are limited to these dependency-injection helpers.
     farna.core.feature_flags -> farna.api.dependencies
     farna.core.logging_config -> farna.api.dependencies
     farna.core.dispatch -> farna.api.dependencies
-    # FAR-1446: the readiness-degradation alert runs as a system cron (core,
-    # saq_worker) and MUST evaluate health through the SAME code the
-    # /healthz/ready route runs - reimplementing the ~14 sub-checks in a
-    # second place is exactly the drift this feature exists to prevent. The
-    # import is lazy (inside the observer function, never at core import
-    # time) and reaches only the health route module, not the FastAPI app
-    # wiring - the same lazy in-function seam shape as the three dependencies
-    # entries above.
-    farna.core.health_alerts -> farna.api.routes.health
 
 [importlinter:contract:db-does-not-import-core]
 name = DB layer has no business logic imports
@@ -201,6 +197,13 @@ ignore_imports =
     # seam) — same narrow cross-boundary category as the guardrail/policy-pin
     # exemptions above.
     farna.db.crud.pipeline_snapshot -> farna.core.model_class_registry
+    # Snapshot mint resolves pinned agent versions through the shared
+    # core.agent_resolution resolver (the read seam for snapshot agent-version
+    # pins; the DB layer only invokes the loader). That resolver reads the
+    # environment-profile binding feature flag, which is itself an already
+    # whitelisted core -> api.dependencies seam — same narrow cross-boundary
+    # category as the model-class/policy-pin exemptions above.
+    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-189 — the shared fenced terminal write (update_run_status / the fenced
     # variant / transition_run / request_cancellation) invokes the run-outcome
     # classifier inline, so every terminalizer that funnels through db.crud.run

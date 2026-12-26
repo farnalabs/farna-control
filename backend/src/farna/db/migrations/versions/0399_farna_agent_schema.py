@@ -1,6 +1,6 @@
 """FAR-3513 - Farna Agents schema: snippets, versions, composition and guards.
 
-Adds the Farna Agents data model additively on top of ``0396_scim_unassigned``:
+Adds the Farna Agents data model additively on top of ``0398_pipeline_config_json``:
 
 * Snippet library tables: ``snippet_folders``, ``snippets``,
   ``snippet_versions``, ``tags`` and ``snippet_tags``.
@@ -19,14 +19,15 @@ Adds the Farna Agents data model additively on top of ``0396_scim_unassigned``:
 * Immutability triggers: ``agent_versions`` allows only the published ->
   archived status transition after publish (drafts stay editable/deletable);
   ``snippet_versions`` are immutable once created; child rows of an agent
-  version are write-once once the parent leaves draft; ``snippet_folders``
-  rejects parent cycles.
+  version are write-once once the parent leaves draft; those DELETE guards
+  still clear rows when their organisation row is being cascade-deleted;
+  ``snippet_folders`` rejects parent cycles.
 
 This migration adds schema only - no backfill and no application read/write
 cutover.
 
-Revision ID: 0390_farna_agent_schema
-Revises: 0396_scim_unassigned
+Revision ID: 0399_farna_agent_schema
+Revises: 0398_pipeline_config_json
 Create Date: 2026-12-21
 """
 
@@ -36,13 +37,18 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0390_farna_agent_schema"
-down_revision: str | None = "0396_scim_unassigned"
+revision: str = "0399_farna_agent_schema"
+down_revision: str | None = "0398_pipeline_config_json"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
 _SECRET_REF_PREFIX = "secretref://"
+_NAME_NOT_EMPTY_SQL = "name <> ''"
+_ON_DELETE_SET_NULL = "SET NULL"
+_ACCOUNTS_ID = "accounts.id"
+_AGENT_VERSIONS_ID = "agent_versions.id"
+_AGENT_VERSIONS_ORG_ID = "agent_versions.organisation_id"
 
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
@@ -96,8 +102,6 @@ _TENANT_GUARDS: tuple[tuple[str, str, str, str], ...] = (
     ("trg_snippets_folder_id_tenant", "snippets", "folder_id", "snippet_folders"),
     ("trg_agent_versions_model_backend_id_tenant", "agent_versions", "model_backend_id", "model_backends"),
     ("trg_agent_versions_parameter_schema_id_tenant", "agent_versions", "parameter_schema_id", "parameter_schemas"),
-    ("trg_agent_versions_input_schema_id_tenant", "agent_versions", "input_schema_id", "schemas"),
-    ("trg_agent_versions_output_schema_id_tenant", "agent_versions", "output_schema_id", "schemas"),
 )
 
 _AGENTS_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_id_organisation_id ON public.agents (id, organisation_id)"
@@ -105,7 +109,7 @@ _AGENTS_SLUG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_org_slug_l
 _AGENTS_CURRENT_VERSION_INDEX_SQL = "CREATE INDEX IF NOT EXISTS ix_agents_current_version_id ON public.agents (current_version_id)"
 _MCP_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_servers_id_organisation_id ON public.mcp_servers (id, organisation_id)"
 
-_AGENTS_CURRENT_VERSION_FK_SQL = "ALTER TABLE public.agents ADD CONSTRAINT fk_agents_current_version FOREIGN KEY (current_version_id, organisation_id) REFERENCES public.agent_versions (id, organisation_id) ON DELETE RESTRICT NOT VALID"
+_AGENTS_CURRENT_VERSION_FK_SQL = "ALTER TABLE public.agents ADD CONSTRAINT fk_agents_current_version FOREIGN KEY (current_version_id, id, organisation_id) REFERENCES public.agent_versions (id, agent_id, organisation_id) ON DELETE RESTRICT NOT VALID"
 _AGENTS_CURRENT_VERSION_FK_VALIDATE_SQL = "ALTER TABLE public.agents VALIDATE CONSTRAINT fk_agents_current_version"
 
 _SNIPPET_FOLDER_NAME_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name)) WHERE deleted_at IS NULL"
@@ -118,20 +122,37 @@ CREATE FUNCTION public.agent_versions_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+            RETURN OLD;
+        END IF;
         IF OLD.status = 'draft' THEN
             RETURN OLD;
         END IF;
         RAISE EXCEPTION 'agent_versions are immutable once published: DELETE is not permitted for status %', OLD.status;
     END IF;
     IF OLD.status = 'draft' THEN
-        RETURN NEW;
-    END IF;
-    IF OLD.status = 'published' AND NEW.status = 'archived'
-       AND (to_jsonb(NEW) - 'status' - 'updated_at') = (to_jsonb(OLD) - 'status' - 'updated_at') THEN
-        IF EXISTS (SELECT 1 FROM public.agent_versions WHERE parent_version_id = OLD.id) THEN
-            RAISE EXCEPTION 'agent version % is referenced by a child version and cannot be archived', OLD.id;
+        IF NEW.status = 'archived' THEN
+            RAISE EXCEPTION 'draft agent version cannot be archived directly';
         END IF;
         RETURN NEW;
+    END IF;
+    IF (to_jsonb(NEW) - 'status' - 'updated_at' - 'created_by' - 'published_by')
+       = (to_jsonb(OLD) - 'status' - 'updated_at' - 'created_by' - 'published_by')
+       AND (NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+            OR (NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.created_by)))
+       AND (NEW.published_by IS NOT DISTINCT FROM OLD.published_by
+            OR (NEW.published_by IS NULL AND OLD.published_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.published_by))) THEN
+        IF NEW.status = OLD.status THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.status = 'published' AND NEW.status = 'archived' THEN
+            IF EXISTS (SELECT 1 FROM public.agent_versions WHERE parent_version_id = OLD.id) THEN
+                RAISE EXCEPTION 'agent version % is referenced by a child version and cannot be archived', OLD.id;
+            END IF;
+            RETURN NEW;
+        END IF;
     END IF;
     RAISE EXCEPTION 'agent_versions are immutable once published: only the published -> archived status transition is permitted';
 END;
@@ -149,7 +170,7 @@ BEGIN
     IF NEW.parent_version_id IS NULL THEN
         RETURN NEW;
     END IF;
-    SELECT status INTO parent_status FROM public.agent_versions WHERE id = NEW.parent_version_id;
+    SELECT status INTO parent_status FROM public.agent_versions WHERE id = NEW.parent_version_id FOR SHARE;
     IF parent_status IS DISTINCT FROM 'published' THEN
         RAISE EXCEPTION 'agent_versions.parent_version_id must reference a published agent version';
     END IF;
@@ -164,6 +185,16 @@ _SNIPPET_VERSIONS_IMMUTABLE_FUNCTION_SQL = """
 CREATE FUNCTION public.snippet_versions_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'UPDATE'
+       AND (to_jsonb(NEW) - 'created_by' - 'updated_at') = (to_jsonb(OLD) - 'created_by' - 'updated_at')
+       AND (NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+            OR (NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.created_by))) THEN
+        RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'snippet_versions are immutable once created: % is not permitted', TG_OP;
 END;
 $$;
@@ -178,6 +209,10 @@ DECLARE
     visited uuid[] := ARRAY[NEW.id];
     cursor_id uuid;
 BEGIN
+    IF NEW.parent_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.organisation_id::text, 0));
     cursor_id := NEW.parent_id;
     WHILE cursor_id IS NOT NULL LOOP
         IF cursor_id = ANY(visited) THEN
@@ -200,17 +235,20 @@ DECLARE
     parent_status text;
     parent_id uuid;
 BEGIN
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+        RETURN OLD;
+    END IF;
     IF TG_OP = 'DELETE' THEN
         parent_id := OLD.agent_version_id;
     ELSE
         parent_id := NEW.agent_version_id;
     END IF;
-    SELECT status INTO parent_status FROM public.agent_versions WHERE id = parent_id;
+    SELECT status INTO parent_status FROM public.agent_versions WHERE id = parent_id FOR SHARE;
     IF parent_status IS NOT NULL AND parent_status <> 'draft' THEN
         RAISE EXCEPTION 'agent version child rows are write-once once the parent version is %: % is not permitted', parent_status, TG_OP;
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        SELECT status INTO parent_status FROM public.agent_versions WHERE id = OLD.agent_version_id;
+        SELECT status INTO parent_status FROM public.agent_versions WHERE id = OLD.agent_version_id FOR SHARE;
         IF parent_status IS NOT NULL AND parent_status <> 'draft' THEN
             RAISE EXCEPTION 'agent version child rows are write-once once the parent version is %: UPDATE is not permitted', parent_status;
         END IF;
@@ -222,6 +260,39 @@ BEGIN
 END;
 $$;
 """
+
+_AGENT_VERSION_FILES_PATH_GUARD_FUNCTION_SQL = """
+CREATE FUNCTION public.agent_version_files_path_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.path !~ '^[A-Za-z0-9._/-]+$'
+       OR NEW.path ~ '(^|/)\\.+(/|$)'
+       OR NEW.path ~ '\\.($|/)'
+       OR NEW.path ~ '//'
+       OR NEW.path ~ '^/'
+       OR NEW.path ~ '/$' THEN
+        RAISE EXCEPTION 'agent_version_files.path must be a relative normalized safe path' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
+_AGENT_VERSION_FILES_PATH_GUARD_TRIGGER_SQL = "CREATE TRIGGER agent_version_files_path_guard BEFORE INSERT OR UPDATE OF path ON public.agent_version_files FOR EACH ROW EXECUTE FUNCTION public.agent_version_files_path_guard()"
+
+_AGENT_VERSION_SECRET_REFS_GUARD_FUNCTION_SQL = """
+CREATE FUNCTION public.agent_version_secret_refs_reference_syntax_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.secret_key !~ '^secretref://[A-Za-z0-9][A-Za-z0-9._-]{0,242}$' THEN
+        RAISE EXCEPTION 'agent_version_secret_refs.secret_key must be a secretref://KEY reference' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
+_AGENT_VERSION_SECRET_REFS_GUARD_TRIGGER_SQL = "CREATE TRIGGER agent_version_secret_refs_reference_syntax_guard BEFORE INSERT OR UPDATE OF secret_key ON public.agent_version_secret_refs FOR EACH ROW EXECUTE FUNCTION public.agent_version_secret_refs_reference_syntax_guard()"
 
 
 def _org_fk(table: str) -> sa.ForeignKeyConstraint:
@@ -262,7 +333,7 @@ def _create_snippet_tables() -> None:
             ondelete="RESTRICT",
             name="fk_snippet_folders_parent",
         ),
-        sa.CheckConstraint("name <> ''", name="ck_snippet_folders_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippet_folders_name_not_empty"),
     )
     op.create_index("ix_snippet_folders_organisation_id", "snippet_folders", ["organisation_id"])
     op.create_index("ix_snippet_folders_parent_id", "snippet_folders", ["parent_id"])
@@ -282,10 +353,10 @@ def _create_snippet_tables() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_snippets"),
         _org_fk("snippets"),
         _id_org_unique("snippets"),
-        sa.ForeignKeyConstraint(["folder_id"], ["snippet_folders.id"], ondelete="SET NULL", name="snippets_folder_id_fkey"),
+        sa.ForeignKeyConstraint(["folder_id"], ["snippet_folders.id"], ondelete=_ON_DELETE_SET_NULL, name="snippets_folder_id_fkey"),
         sa.CheckConstraint("kind IN ('role', 'guidance')", name="ck_snippets_kind"),
         sa.CheckConstraint("slug <> ''", name="ck_snippets_slug_not_empty"),
-        sa.CheckConstraint("name <> ''", name="ck_snippets_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippets_name_not_empty"),
     )
     op.create_index("ix_snippets_organisation_id", "snippets", ["organisation_id"])
     op.create_index("ix_snippets_folder_id", "snippets", ["folder_id"])
@@ -313,12 +384,13 @@ def _create_snippet_tables() -> None:
             ondelete="RESTRICT",
             name="fk_snippet_versions_snippet",
         ),
-        sa.ForeignKeyConstraint(["created_by"], ["accounts.id"], ondelete="SET NULL", name="snippet_versions_created_by_fkey"),
+        sa.ForeignKeyConstraint(["created_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="snippet_versions_created_by_fkey"),
         sa.UniqueConstraint("snippet_id", "version_no", name="uq_snippet_versions_snippet_version_no"),
         sa.CheckConstraint("version_no > 0", name="ck_snippet_versions_version_no"),
         sa.CheckConstraint("length(body_sha256) = 64", name="ck_snippet_versions_body_sha256_len"),
     )
     op.create_index("ix_snippet_versions_organisation_id", "snippet_versions", ["organisation_id"])
+    op.create_index("ix_snippet_versions_created_by", "snippet_versions", ["created_by"])
 
     op.create_table(
         "tags",
@@ -331,7 +403,7 @@ def _create_snippet_tables() -> None:
         _org_fk("tags"),
         _id_org_unique("tags"),
         sa.UniqueConstraint("organisation_id", "name", name="uq_tags_org_name"),
-        sa.CheckConstraint("name <> ''", name="ck_tags_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_tags_name_not_empty"),
     )
     op.create_index("ix_tags_organisation_id", "tags", ["organisation_id"])
 
@@ -401,6 +473,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_versions"),
         _id_org_unique("agent_versions"),
         sa.UniqueConstraint("organisation_id", "agent_id", "version_no", name="uq_agent_versions_org_agent_version_no"),
+        sa.UniqueConstraint("id", "agent_id", "organisation_id", name="uq_agent_versions_id_agent_id_organisation_id"),
         sa.ForeignKeyConstraint(
             ["agent_id", "organisation_id"],
             ["agents.id", "agents.organisation_id"],
@@ -409,7 +482,7 @@ def _create_agent_version_tables() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["parent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="RESTRICT",
             name="fk_agent_versions_parent",
         ),
@@ -427,8 +500,8 @@ def _create_agent_version_tables() -> None:
         ),
         sa.ForeignKeyConstraint(["model_backend_id"], ["model_backends.id"], ondelete="RESTRICT", name="agent_versions_model_backend_id_fkey"),
         sa.ForeignKeyConstraint(["parameter_schema_id"], ["parameter_schemas.id"], ondelete="RESTRICT", name="agent_versions_parameter_schema_id_fkey"),
-        sa.ForeignKeyConstraint(["created_by"], ["accounts.id"], ondelete="SET NULL", name="agent_versions_created_by_fkey"),
-        sa.ForeignKeyConstraint(["published_by"], ["accounts.id"], ondelete="SET NULL", name="agent_versions_published_by_fkey"),
+        sa.ForeignKeyConstraint(["created_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="agent_versions_created_by_fkey"),
+        sa.ForeignKeyConstraint(["published_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="agent_versions_published_by_fkey"),
         sa.CheckConstraint("status IN ('draft', 'published', 'archived')", name="ck_agent_versions_status"),
         sa.CheckConstraint("kind IN ('inline_llm', 'harness')", name="ck_agent_versions_kind"),
         sa.CheckConstraint("source IN ('authored', 'migration', 'library', 'import')", name="ck_agent_versions_source"),
@@ -453,6 +526,13 @@ def _create_agent_version_tables() -> None:
     )
     op.create_index("ix_agent_versions_organisation_id", "agent_versions", ["organisation_id"])
     op.create_index("ix_agent_versions_org_agent_status", "agent_versions", ["organisation_id", "agent_id", "status"])
+    op.create_index("ix_agent_versions_parent_version_id", "agent_versions", ["parent_version_id"])
+    op.create_index("ix_agent_versions_model_backend_id", "agent_versions", ["model_backend_id"])
+    op.create_index("ix_agent_versions_parameter_schema_id", "agent_versions", ["parameter_schema_id"])
+    op.create_index("ix_agent_versions_input_schema_pin", "agent_versions", ["input_schema_id", "input_schema_version", "organisation_id"])
+    op.create_index("ix_agent_versions_output_schema_pin", "agent_versions", ["output_schema_id", "output_schema_version", "organisation_id"])
+    op.create_index("ix_agent_versions_created_by", "agent_versions", ["created_by"])
+    op.create_index("ix_agent_versions_published_by", "agent_versions", ["published_by"])
 
     op.create_table(
         "agent_version_snippets",
@@ -469,7 +549,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_snippets"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_snippets_version",
         ),
@@ -502,13 +582,16 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_files"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_files_version",
         ),
         sa.CheckConstraint("length(sha256) = 64", name="ck_agent_version_files_sha256_len"),
         sa.CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..'",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path NOT LIKE '% %' "
+            "AND path <> '.' AND path <> '..' AND path NOT LIKE './%' AND path NOT LIKE '../%' AND path NOT LIKE '%/./%' "
+            "AND path NOT LIKE '%/../%' AND path NOT LIKE '%/.' AND path NOT LIKE '%/..' AND path NOT LIKE '%./%' "
+            "AND path NOT LIKE '%.' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
     )
@@ -529,7 +612,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_mcp_servers"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
         ),
@@ -553,20 +636,20 @@ def _create_agent_version_tables() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.Column("agent_version_id", sa.Uuid(), nullable=False),
         sa.Column("env_var", sa.String(length=255), nullable=False),
-        sa.Column("secret_key", sa.String(length=255), nullable=False),
+        sa.Column("secret_key", sa.String(length=512), nullable=False),
         sa.Column("purpose", sa.String(length=255), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_agent_version_secret_refs"),
         _org_fk("agent_version_secret_refs"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_secret_refs_version",
         ),
         sa.UniqueConstraint("agent_version_id", "env_var", name="uq_agent_version_secret_refs_version_env_var"),
         sa.CheckConstraint("env_var <> ''", name="ck_agent_version_secret_refs_env_var_not_empty"),
         sa.CheckConstraint(
-            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND secret_key NOT LIKE '% %'",
+            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND length(secret_key) <= 255 AND secret_key NOT LIKE '% %'",
             name="ck_agent_version_secret_refs_reference_only",
         ),
     )
@@ -605,6 +688,10 @@ def _create_guard_functions_and_triggers() -> None:
     op.execute(_AGENT_VERSION_CHILD_WRITE_ONCE_FUNCTION_SQL)  # migration-gate: additive-sql
     for table in _CHILD_TABLES:
         op.execute(_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_FILES_PATH_GUARD_FUNCTION_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_FILES_PATH_GUARD_TRIGGER_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_SECRET_REFS_GUARD_FUNCTION_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_SECRET_REFS_GUARD_TRIGGER_SQL)  # migration-gate: additive-sql
     for trigger, table, column, target in _TENANT_GUARDS:
         sql = _TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table).replace("__COLUMN__", column).replace("__TARGET__", target)
         op.execute(sql)  # migration-gate: additive-sql
@@ -634,10 +721,14 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS agent_versions_parent_published ON public.agent_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_versions_immutable ON public.snippet_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_folders_no_cycle ON public.snippet_folders")
+    op.execute("DROP TRIGGER IF EXISTS agent_version_files_path_guard ON public.agent_version_files")
+    op.execute("DROP TRIGGER IF EXISTS agent_version_secret_refs_reference_syntax_guard ON public.agent_version_secret_refs")
     for table in _CHILD_TABLES:
         op.execute(_DROP_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))
     for trigger, table, _column, _target in _TENANT_GUARDS:
         op.execute(_DROP_TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table))
+    op.execute("DROP FUNCTION IF EXISTS public.agent_version_files_path_guard()")
+    op.execute("DROP FUNCTION IF EXISTS public.agent_version_secret_refs_reference_syntax_guard()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_version_child_write_once()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_versions_parent_published()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_versions_immutable()")

@@ -73,7 +73,7 @@ from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import ColumnElement, text
+from sqlalchemy import ColumnElement, select, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -159,6 +159,7 @@ from farna.db.crud.scim import (
 )
 from farna.db.crud.team import get_team_by_name
 from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
@@ -1128,6 +1129,48 @@ def _manager_display_from_map(manager_value: str | None, resolved: Mapping[str, 
     return resolved.get(key)
 
 
+async def _drop_user_name_fallback_manager_display_names(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    manager_map: dict[str, str],
+) -> dict[str, str]:
+    if not manager_map:
+        return manager_map
+    manager_ids: list[uuid.UUID] = []
+    for value in manager_map:
+        try:
+            manager_ids.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    if not manager_ids:
+        return manager_map
+    stmt = (
+        select(
+            Account.id,
+            Account.email,
+            Account.display_name,
+            OrgMembership.scim_display_name,
+            OrgMembership.scim_name_given,
+            OrgMembership.scim_name_family,
+            OrgMembership.scim_name_formatted,
+        )
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            Account.id.in_(manager_ids),
+        )
+    )
+    rows = (await session.execute(stmt)).all()
+    for account_id, email, display_name, stored_display, name_given, name_family, name_formatted in rows:
+        if isinstance(stored_display, str) and stored_display:
+            continue
+        if any(isinstance(part, str) and part for part in (name_given, name_family, name_formatted)):
+            continue
+        if isinstance(email, str) and isinstance(display_name, str) and display_name == bound_display_name(email):
+            manager_map.pop(str(account_id), None)
+    return manager_map
+
+
 async def _load_user_projection(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1137,6 +1180,7 @@ async def _load_user_projection(
     """Resolve a single user's read-only groups and manager displayName."""
     groups_map = await scim_user_groups_map(session, org_id, [account.id])
     manager_map = await scim_user_manager_display_map(session, org_id, [attributes.manager_value])
+    manager_map = await _drop_user_name_fallback_manager_display_names(session, org_id, manager_map)
     return groups_map.get(account.id, []), _manager_display_from_map(attributes.manager_value, manager_map)
 
 
@@ -1150,6 +1194,7 @@ async def _load_page_projection(
     manager_values = [scim_user_attributes_from_account(account).manager_value for account in accounts]
     groups_map = await scim_user_groups_map(session, org_id, account_ids)
     manager_map = await scim_user_manager_display_map(session, org_id, manager_values)
+    manager_map = await _drop_user_name_fallback_manager_display_names(session, org_id, manager_map)
     return groups_map, manager_map
 
 

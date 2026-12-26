@@ -48,6 +48,15 @@ from farna.core.runtime_provider.process_sandbox import (
     local_unsupported_controls,
     require_local_sandbox_setting,
 )
+from farna.core.secret_use import (
+    SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+    actor_from_principal,
+    enforce_environment_profile_secret_use,
+    enforce_secret_use,
+    environment_profile_secret_bindings,
+    profile_delivery_digest,
+    record_secret_ref_stamps,
+)
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH,
     environment_profile_team_mismatch,
@@ -81,6 +90,8 @@ _CODE_ENVIRONMENT_PROFILES_LIST_PROFILES = "environment_profiles.list_profiles"
 _CODE_ENVIRONMENT_PROFILES_GET_PROFILE = "environment_profiles.get_profile"
 _CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE = "environment_profiles.delete_profile"
 _CODE_ENVIRONMENT_PROFILES_RESTORE_PROFILE = "environment_profiles.restore_profile"
+_PROFILE_CREATE_PERMISSION = "environment_profile.create"
+_PIPELINE_NODE_REF_PREFIX = "pipeline_node:"
 
 
 _log = logging.getLogger(__name__)
@@ -102,14 +113,7 @@ def _get_hub() -> RuntimeProviderHub:
     (or setting its runtime override) and rebuilding the hub is enough to
     switch from local to sandboxed execution.
     """
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import effective_local_concurrency, get_settings
-
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
-    # override wins over the boot-time Settings value on each fresh hub.
-    concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=effective_local_concurrency(concurrency))
+    return build_hub()
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES
@@ -306,7 +310,7 @@ async def list_profiles(
 async def create_profile(
     req: ProfileCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("environment_profile.create"),
+    principal: TenantPrincipal = require_permission(_PROFILE_CREATE_PERMISSION),
 ) -> ProfileResponse:
     try:
         async with session.begin():
@@ -321,6 +325,27 @@ async def create_profile(
             if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
                 network_policy = "none"
             _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
+            incoming_profile = {
+                "provider_type": req.provider_type,
+                "image_ref": req.image_ref,
+                "config_json": req.config_json,
+                "network_policy": network_policy,
+                "initialisation_strategy": req.initialisation_strategy,
+                "capabilities_json": list(req.capabilities or []),
+            }
+            incoming_bindings = environment_profile_secret_bindings(req.secret_refs, delivery_digest=profile_delivery_digest({**incoming_profile, "id": ""}))
+            if incoming_bindings:
+                await enforce_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    operation=_PROFILE_CREATE_PERMISSION,
+                    resource_type="environment_profile",
+                    resource_id=None,
+                    incoming=incoming_bindings,
+                    stored=set(),
+                    is_new_resource=True,
+                )
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -345,6 +370,14 @@ async def create_profile(
                 owner_team_id=req.owner_team_id,
                 visibility=req.visibility,
             )
+            if incoming_bindings:
+                await record_secret_ref_stamps(
+                    session,
+                    org_id=principal.organisation_id,
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    resource_id=profile.id,
+                    bindings=incoming_bindings,
+                )
     except IntegrityError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE)
         raise HTTPException(
@@ -500,7 +533,7 @@ async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one d
         referenced_pipeline_ids: set[uuid.UUID] = set()
         referenced_snapshot_ids: set[uuid.UUID] = set()
         for ref in profile_references:
-            if ref.startswith("pipeline_node:"):
+            if ref.startswith(_PIPELINE_NODE_REF_PREFIX):
                 referenced_pipeline_ids.add(uuid.UUID(ref.split(":")[1]))
             elif ref.startswith(("snapshot:", "snapshot_node:", "snapshot_pin:")):
                 referenced_snapshot_ids.add(uuid.UUID(ref.split(":")[1]))
@@ -540,9 +573,9 @@ async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one d
         if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
             stranded.append(str(getattr(row, "id", "pipeline")))
     for ref in profile_references:
-        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
+        if ref.startswith((_PIPELINE_NODE_REF_PREFIX, "snapshot:", "snapshot_node:", "snapshot_pin:")):
             parts = ref.split(":")
-            owner = pipeline_owner_by_id.get(parts[1]) if ref.startswith("pipeline_node:") else pipeline_owner_by_id.get(snapshot_pipeline_by_id.get(parts[1], ""))
+            owner = pipeline_owner_by_id.get(parts[1]) if ref.startswith(_PIPELINE_NODE_REF_PREFIX) else pipeline_owner_by_id.get(snapshot_pipeline_by_id.get(parts[1], ""))
             if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
                 stranded.append(ref)
         elif ref.startswith("composite_template:"):
@@ -683,6 +716,35 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
+            secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "persistence_policy", "workspace_inputs", "max_node_seconds", "secret_refs", "secret_refs_json"}
+            if any(field in updates for field in secret_use_fields):
+                current_profile = await get_environment_profile(session, profile_id)
+                if current_profile is not None:
+                    merged_profile = {
+                        field: updates.get(field, getattr(current_profile, field, None))
+                        for field in (
+                            "provider_type",
+                            "image_ref",
+                            "config_json",
+                            "network_policy",
+                            "initialisation_strategy",
+                            "capabilities_json",
+                            "secret_refs_json",
+                            "persistence_policy",
+                            "workspace_inputs",
+                            "max_node_seconds",
+                        )
+                    }
+                    merged_profile["id"] = profile_id
+                    await enforce_environment_profile_secret_use(
+                        session,
+                        actor=actor_from_principal(principal),
+                        org_id=principal.organisation_id,
+                        profile_id=profile_id,
+                        stored_profile=current_profile,
+                        incoming_profile=merged_profile,
+                        operation="environment_profile.update",
+                    )
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
@@ -822,12 +884,40 @@ async def delete_profile(
 async def restore_profile(
     profile_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("environment_profile.create"),
+    principal: TenantPrincipal = require_permission(_PROFILE_CREATE_PERMISSION),
 ) -> ProfileResponse:
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            existing = await get_environment_profile(session, profile_id, include_deleted=True)
+            if existing is not None:
+                existing_payload = {
+                    field: getattr(existing, field, None)
+                    for field in (
+                        "provider_type",
+                        "image_ref",
+                        "config_json",
+                        "network_policy",
+                        "initialisation_strategy",
+                        "capabilities_json",
+                        "secret_refs_json",
+                        "persistence_policy",
+                        "workspace_inputs",
+                        "max_node_seconds",
+                    )
+                }
+                existing_payload["id"] = profile_id
+                await enforce_environment_profile_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    profile_id=profile_id,
+                    stored_profile=existing,
+                    incoming_profile=existing_payload,
+                    operation="environment_profile.restore",
+                    always_required_reason="restore_requires_secret_use",
+                )
             profile = await restore_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_RESTORE_PROFILE)

@@ -150,13 +150,25 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
     "token_families": "refresh-token rotation and credential-change revocation, pinned to (family_id, account_id)",
 }
 
+# The tenant-table census is deliberate: if a table drops out of RLS (or a new
+# tenant table appears without one), the count changes and this gate must be
+# updated as a reviewed act rather than silently drifting. Currently 105 public
+# tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
+# last two application-owned tables in; 0382 adds ``onboarding_dismissal``; the
+# three runtime-managed LangGraph checkpoint tables still carry
+# ``organisation_id`` without RLS and are outside ADR 070's invariant by
+# definition).
 # Migration 0386's R1 expand-only Eval->Check migration adds six org-scoped
 # Check tables alongside the retained legacy tables (111 = 105 + 6).
-# Migration 0390 adds the ten Farna Agents tables (snippets/versions/tags and
-# agent versions/children), all org-scoped with RLS (121 = 111 + 10).
-# Main's policy_decisions and ticket_to_pr_deliveries migrations add two more
-# org-scoped tables (123 = 121 + 2).
-_EXPECTED_TENANT_TABLE_COUNT = 123
+# Migration 0389 adds ``policy_decisions`` (org-scoped with RLS) (112 = 111 + 1).
+# Migration 0393 adds ``ticket_to_pr_deliveries`` and ``snapshot_agent_pins``
+# (org-scoped with RLS) and migration 0394 adds ``agent_bundle_grants``
+# (org-scoped with RLS) (115 = 112 + 3).
+# Migration 0395 adds ``secret_ref_grandfathers`` (org-scoped with RLS)
+# (116 = 115 + 1).
+# Migration 0399 adds the ten Farna Agents tables (snippets/versions/tags and
+# agent versions/children), all org-scoped with RLS (126 = 116 + 10).
+_EXPECTED_TENANT_TABLE_COUNT = 126
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -658,7 +670,7 @@ async def _load_census_from(conn: AsyncConnection) -> dict[str, TablePolicies]:
 
 @pytest_asyncio.fixture(scope="session")
 async def tenant_policy_census(db_engine: AsyncEngine) -> dict[str, TablePolicies]:
-    """Session-cached census so the 102-table sweep queries the catalog once."""
+    """Session-cached census so the tenant-table sweep queries the catalog once."""
     return await _load_tenant_policy_census(db_engine)
 
 
@@ -926,7 +938,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 113-table
+    but are keyed by another tenant column, so they sit outside the tenant
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than

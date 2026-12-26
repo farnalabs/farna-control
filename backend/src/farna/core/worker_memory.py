@@ -16,7 +16,7 @@ Design decisions:
   so the blocking ``/proc`` / ``/sys`` reads are dispatched with
   ``asyncio.to_thread`` — the established pattern in this codebase (e.g.
   the Alembic divergence parse and the repo-heads load in
-  ``api/routes/health.py``, both ``await asyncio.to_thread(...)``). A
+  ``core/health.py``, both ``await asyncio.to_thread(...)``). A
   synchronous FS read on the loop is the FAR-1439 stall class behind
   ``dispatch_phase.write_timeout`` drops (FAR-1643). What is read, and the
   values produced, are unchanged.

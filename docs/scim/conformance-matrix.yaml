@@ -103,7 +103,10 @@ rows:
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_add_replace_remove_round_trips
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_after_manager_removes_display_name
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member
-    note: "department, division, organization, employeeNumber, manager.value, manager.$ref and a resolved manager.displayName are stored and echoed; manager.$ref is the URI of the manager User resource whenever a manager value is stored and displayName is resolved only for an organisation member; the exact extension schema URN is accepted as a PATCH path for add/replace/remove (remove unassigns the extension and its URN leaves schemas)."
+      - backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_omits_manager_display_name_derived_from_user_name
+      - backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_keeps_manager_display_name_with_its_own_name
+      - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_manager_ref_excludes_user_name_fallback_display_name
+    note: "department, division, organization, employeeNumber, manager.value, manager.$ref and a resolved manager.displayName are stored and echoed; manager.$ref is the URI of the manager User resource whenever a manager value is stored and displayName is resolved only for an organisation member with a display name of its own (not merely the userName fallback); the exact extension schema URN is accepted as a PATCH path for add/replace/remove (remove unassigns the extension and its URN leaves schemas)."
 
   - id: rfc7643-meta
     standard: RFC 7643

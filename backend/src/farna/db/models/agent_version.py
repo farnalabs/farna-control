@@ -38,6 +38,8 @@ AGENT_VERSION_MCP_MODES: tuple[str, ...] = ("include", "override", "repin", "rem
 AGENT_VERSION_SECRET_REF_MODES: tuple[str, ...] = ("include", "override", "remove")
 
 _SECRET_REF_PREFIX = "secretref://"
+_AGENT_VERSIONS_ID = "agent_versions.id"
+_AGENT_VERSIONS_ORG_ID = "agent_versions.organisation_id"
 
 
 def _in_check(column: str, values: tuple[str, ...]) -> str:
@@ -51,6 +53,7 @@ class AgentVersion(OrgScoped):
     __tablename__ = "agent_versions"
     __table_args__ = (
         UniqueConstraint("id", "organisation_id", name="uq_agent_versions_id_organisation_id"),
+        UniqueConstraint("id", "agent_id", "organisation_id", name="uq_agent_versions_id_agent_id_organisation_id"),
         UniqueConstraint("organisation_id", "agent_id", "version_no", name="uq_agent_versions_org_agent_version_no"),
         ForeignKeyConstraint(
             ["agent_id", "organisation_id"],
@@ -60,7 +63,7 @@ class AgentVersion(OrgScoped):
         ),
         ForeignKeyConstraint(
             ["parent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="RESTRICT",
             name="fk_agent_versions_parent",
         ),
@@ -98,6 +101,13 @@ class AgentVersion(OrgScoped):
             name="ck_agent_versions_published_artifacts",
         ),
         Index("ix_agent_versions_org_agent_status", "organisation_id", "agent_id", "status"),
+        Index("ix_agent_versions_parent_version_id", "parent_version_id"),
+        Index("ix_agent_versions_model_backend_id", "model_backend_id"),
+        Index("ix_agent_versions_parameter_schema_id", "parameter_schema_id"),
+        Index("ix_agent_versions_input_schema_pin", "input_schema_id", "input_schema_version", "organisation_id"),
+        Index("ix_agent_versions_output_schema_pin", "output_schema_id", "output_schema_version", "organisation_id"),
+        Index("ix_agent_versions_created_by", "created_by"),
+        Index("ix_agent_versions_published_by", "published_by"),
     )
 
     agent_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
@@ -156,7 +166,7 @@ class AgentVersionSnippet(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_snippets_version",
         ),
@@ -195,7 +205,7 @@ class AgentVersionFile(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_files_version",
         ),
@@ -203,7 +213,10 @@ class AgentVersionFile(OrgScoped):
         CheckConstraint(_in_check("mode", AGENT_VERSION_FILE_MODES), name="ck_agent_version_files_mode"),
         CheckConstraint("coalesce(mode, 'include') = 'remove' OR (content IS NOT NULL AND sha256 IS NOT NULL AND length(sha256) = 64)", name="ck_agent_version_files_mode_payload"),
         CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..'",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path NOT LIKE '% %' "
+            "AND path <> '.' AND path <> '..' AND path NOT LIKE './%' AND path NOT LIKE '../%' AND path NOT LIKE '%/./%' "
+            "AND path NOT LIKE '%/../%' AND path NOT LIKE '%/.' AND path NOT LIKE '%/..' AND path NOT LIKE '%./%' "
+            "AND path NOT LIKE '%.' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
         Index("uq_agent_version_files_version_path", "agent_version_id", text("lower(path)"), unique=True),
@@ -223,7 +236,7 @@ class AgentVersionMcpServer(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
         ),
@@ -253,7 +266,7 @@ class AgentVersionSecretRef(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_secret_refs_version",
         ),
@@ -261,7 +274,7 @@ class AgentVersionSecretRef(OrgScoped):
         CheckConstraint("env_var <> ''", name="ck_agent_version_secret_refs_env_var_not_empty"),
         CheckConstraint(_in_check("mode", AGENT_VERSION_SECRET_REF_MODES), name="ck_agent_version_secret_refs_mode"),
         CheckConstraint(
-            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND secret_key NOT LIKE '% %'",
+            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND length(secret_key) <= 255 AND secret_key NOT LIKE '% %'",
             name="ck_agent_version_secret_refs_reference_only",
         ),
         CheckConstraint(
@@ -273,5 +286,5 @@ class AgentVersionSecretRef(OrgScoped):
     agent_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
     env_var: Mapped[str] = mapped_column(String(255), nullable=False)
     mode: Mapped[str | None] = mapped_column(String(20), nullable=True, server_default="include", default="include")
-    secret_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    secret_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     purpose: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)

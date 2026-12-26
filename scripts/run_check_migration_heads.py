@@ -60,6 +60,16 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
+def _merge_head_present() -> bool:
+    result = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
@@ -79,11 +89,28 @@ def _changed_names(diff_range: str | None) -> list[str]:
             check=False,
         )
     prefix = "backend/src/farna/db/migrations/versions/"
-    names = []
+    names: list[str] = []
     for raw_line in result.stdout.splitlines():
         line = raw_line.strip()
         if line.startswith(prefix) and line.endswith(".py"):
             names.append(Path(line).name)
+    if diff_range is None:
+        merge_head = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if merge_head.returncode == 0:
+            vs_merge = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", prefix],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if vs_merge.returncode == 0:
+                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
+                names = [name for name in names if name in merge_changed]
     return names
 
 
@@ -291,6 +318,15 @@ def _main(argv: list[str] | None = None) -> int:
         if args.diff_range:
             print(
                 f"check-migration-heads: no migration files changed in '{args.diff_range}' - OK",
+                file=sys.stderr,
+            )
+            return 0
+        if _merge_head_present():
+            # A merge commit whose migration tree matches MERGE_HEAD inherits
+            # main's migrations unchanged (including any pre-existing numeric
+            # prefix pairs on main); nothing in this merge needs renumbering.
+            print(
+                "check-migration-heads: no migration files differ from MERGE_HEAD - OK",
                 file=sys.stderr,
             )
             return 0

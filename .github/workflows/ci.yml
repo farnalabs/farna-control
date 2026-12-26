@@ -1105,8 +1105,10 @@ jobs:
     # the existing shipped-front-door SCIM e2e compose stack. The scim2-*
     # packages are ephemeral `uv run --with` pins (never added to the backend
     # lockfile); the gate generates its own test token and never uses an IdP
-    # token or production access. Known, ticketed gaps are per-ticket
-    # expected-failure markers; any other failure fails the job. Path gates are
+    # token or production access. The gate is strict for the supported SCIM
+    # subset: every ERROR/DEVIATION/CRITICAL fails the job, and only declared
+    # unsupported capabilities (bulk, sort, etag, changePassword) are excluded.
+    # Path gates are
     # step-level, like scim-frontdoor-e2e, and the timeout bounds the cold
     # backend image build plus the run; teardown removes containers, volumes,
     # network and the unique backend image in a finally.
