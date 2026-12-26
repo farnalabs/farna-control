@@ -180,43 +180,63 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("HA", re.compile(r"\bHA\b")),
     ("multi-host", re.compile(r"\bmulti[- ]host(?:s|ed)?\b", re.IGNORECASE)),
     ("multi-node", re.compile(r"\bmulti[- ]node(?:s)?\b", re.IGNORECASE)),
+    ("multi-availability-zone", re.compile(r"\bmulti[- ]az\b", re.IGNORECASE)),
     ("across hosts", re.compile(r"\b(?:across|on|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
+    ("deploy across hosts", re.compile(r"\b(?:supports?|runs?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
+    ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b[^.;:\n]{0,30}\b(?:are|is)\s+(?:supported|available|recommended)\b", re.IGNORECASE)),
+    ("load balancer", re.compile(r"\b(?:behind|with)\s+(?:a\s+|an\s+)?load\s+balancer\b", re.IGNORECASE)),
+    ("replica loss", re.compile(r"\bsurviv(?:e|es|ing)\b[^.;:\n]{0,40}\b(?:lost|losing|failed|single)\s+(?:replica|node|host|machine)\b", re.IGNORECASE)),
     ("zero-downtime", re.compile(r"\bzero[- ]downtime\b", re.IGNORECASE)),
     ("active-active", re.compile(r"\bactive[- ](?:active|passive)\b", re.IGNORECASE)),
     ("hot standby", re.compile(r"\bhot[- ]standby\b", re.IGNORECASE)),
     (
         "availability failover",
-        re.compile(r"\b(?:automatic|automated)\s+failover\b|\bfailover\s+(?:readiness|deployment|topology|targets?|RTO|RPO)\b|\bfailover\s+(?:to|between)\s+(?:a\s+)?(?:standby|nodes?|hosts?|replicas?)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:automatic|automated|database|node|cluster|replica|server|host|postgres(?:ql)?|redis|service)\s+failover\b"
+            r"|\bfailover\s+(?:is|are)\s+(?:automatic(?:ally)?|supported|available|configured|enabled|instant|seamless|transparent|built[- ]in|handled)\b"
+            r"|\bfailover\s+(?:takes|happens|occurs|readiness|deployment|topology|targets?|RTO|RPO)\b"
+            r"|\bfailover\s+(?:to|between)\s+(?:a\s+)?(?:standby|nodes?|hosts?|replicas?)\b",
+            re.IGNORECASE,
+        ),
     ),
     ("uptime SLA", re.compile(r"\b(?:uptime|availability)\s+SLA\b|\bfive\s+nines\b", re.IGNORECASE)),
 )
 
-#: Deferral words that make a claim phrase a deferral statement rather than a claim.
-_DEFERRAL_CUE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:defer(?:s|red)?|deferral|deferrals|unsupported|excluded)\b",
-    re.IGNORECASE,
-)
-_DEFERRAL_MILESTONE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\bLater\b")
-
-#: Negation before the claim phrase makes it a disclaimer.
-_NEGATION_BEFORE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:no|not|never|without|neither|nor|none|cannot|can't|doesn't|don't|isn't|aren't|won't)\b",
+#: A negation governing the claim phrase from directly before it makes it a
+#: disclaimer; the window cannot cross a conjunction, comma or sentence edge.
+_PREFIX_NEGATION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:no|not|never|without|neither|nor|none|cannot|can't|doesn't|don't|isn't|aren't|won't|rejects?|refuses?|forbids?|prohibits?)\b(?:(?!\b(?:and|but)\b)[^.;:,\n]){0,80}$",
     re.IGNORECASE,
 )
 
-#: Negation after the claim phrase is only a disclaimer for these forms; a plain
-#: "is not optional" still offers the thing and stays a claim.
-_NEGATION_AFTER_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:is|are|was|were|remains?)\s+not\s+(?:supported|claimed|available|implied|offered|provided|part\s+of|a\s+(?:supported|claim|feature|topology|shape|requirement|surface))"
-    r"|\b(?:not|never)\s+(?:supported|claimed|available|implied|offered|provided)\b"
-    r"|\bnot\s+proven\b"
-    r"|\b(?:cannot|can't)\s+be\s+(?:supported|claimed|assumed|guaranteed)\b",
+#: A deferral label immediately before the claim phrase (a heading or label).
+_PREFIX_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:deferred(?:\s+design\s+work)?|parked|deferral(?:\s+of)?)\s*[:(]?\s*$",
     re.IGNORECASE,
 )
+
+#: A disclaimer attached to the claim phrase's own predicate; a trailing
+#: unrelated clause ("..., and the upgrade is deferred") does not qualify.
+_SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(?:\s*(?:(?:[A-Za-z][\w-]*)(?:,\s*which\s+(?:is|are|was|were|remains?)\s+(?:deferred|parked|not\s+yet\s+supported|not\s+supported|unsupported)[^,]*,\s*|\s+)){0,3}"
+    r"(?:is|are|was|were|remains?|stays?|stay)\s+"
+    r"(?:(?:explicitly|currently|still|formally|deliberately)\s+)?"
+    r"(?:(?:recorded|tracked|listed|kept|classed|categorised|treated)\s+as\s+)?"
+    r"(?:not\s+(?:yet\s+|currently\s+|now\s+)?(?:supported|claimed|available|implied|offered|provided|in\s+scope|a\s+(?:supported|claim|feature|topology|shape|requirement|surface|recommendation|option|part\s+of))"
+    r"|deferred|parked|out\s+of\s+scope|excluded|unsupported)"
+    r"|\s*(?:cannot|can't)\s+be\s+(?:supported|claimed|assumed|guaranteed)\b)",
+    re.IGNORECASE,
+)
+
+#: A nearby "not proven" label disclaims a claim in a limits table or note.
+_SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[^.;:]{0,60}\bnot\s+proven\b", re.IGNORECASE)
+
+#: The Beta proven packaging shape is one host and one runner.
+_BETA_SINGLE_HOST_SHAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:one|single)\s+host\b[^\n]*\b(?:one|single)\s+runner\b", re.IGNORECASE)
 
 #: A line beginning one of these starts a new text block; continuation lines join it.
 _BLOCK_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:#|\||[-*]\s|\d+\.\s)")
-_CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+|,|\s+(?:but|however|whereas)\s+", re.IGNORECASE)
+_CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+\s*|\s+(?:but|however|whereas)\s+", re.IGNORECASE)
 
 
 def _require_text(value: str, message: str) -> None:
@@ -286,12 +306,24 @@ def validate_supported_topologies(entries: tuple[SupportedTopologyEntry, ...] = 
     return entries
 
 
+_MARKUP_NOISE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[*`]|\([^)]*\)")
+_SPACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+")
+
+
+def _plain_part(text: str) -> str:
+    """Strip markdown emphasis, backticks and parentheticals for disclaimer matching."""
+    return _SPACE_PATTERN.sub(" ", _MARKUP_NOISE_PATTERN.sub(" ", text)).strip()
+
+
 def _logical_blocks(text: str) -> list[str]:
     """Join continuation lines into logical blocks; list, table and heading lines start new blocks."""
     blocks: list[str] = []
     current: list[str] = []
     for raw_line in text.splitlines():
-        line = raw_line.strip()
+        stripped = raw_line.lstrip()
+        while stripped.startswith(">"):
+            stripped = stripped[1:].lstrip()
+        line = stripped.strip()
         if not line:
             if current:
                 blocks.append(" ".join(current))
@@ -316,37 +348,39 @@ def _clauses(text: str) -> list[str]:
 
 
 def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
-    if _DEFERRAL_CUE_PATTERN.search(clause) or _DEFERRAL_MILESTONE_PATTERN.search(clause):
+    before = _plain_part(clause[: match.start()])
+    after = _plain_part(clause[match.end() :])
+    if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
         return True
-    if _NEGATION_BEFORE_PATTERN.search(clause[: match.start()]):
-        return True
-    return _NEGATION_AFTER_PATTERN.search(clause[match.end() :]) is not None
+    return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None
 
 
 def find_high_availability_claims(text: str) -> tuple[str, ...]:
     """Return every high-availability claim phrase in *text*.
 
-    A phrase in a clause that carries a deferral cue (deferred, Later,
-    unsupported, excluded) or a negation that disclaims it is not a claim.
+    A phrase disclaimed by a negation governing it, a deferral label, or a
+    deferral/negation on its own predicate is not a claim.
     """
     claims: list[str] = []
     for clause in _clauses(text):
         for _name, pattern in _CLAIM_PATTERNS:
-            match = pattern.search(clause)
-            if match is None or _claim_is_disclaimed(clause, match):
-                continue
-            phrase = match.group(0).strip()
-            if phrase not in claims:
-                claims.append(phrase)
+            for match in pattern.finditer(clause):
+                if _claim_is_disclaimed(clause, match):
+                    continue
+                phrase = match.group(0).strip()
+                if phrase not in claims:
+                    claims.append(phrase)
     return tuple(claims)
 
 
 def validate_declared_packaging_shape(packaging_shape: str) -> str:
-    """Reject a declared packaging shape that states high availability."""
+    """Reject a declared packaging shape that states a deferred topology."""
     _require_text(packaging_shape, "a declared packaging shape must not be blank")
     claims = find_high_availability_claims(packaging_shape)
     if claims:
         raise DeferredTopologyClaimError(claims=claims, context="declared packaging shape")
+    if _BETA_SINGLE_HOST_SHAPE_PATTERN.search(packaging_shape) is None:
+        raise InvalidDeferredTopologyError("a declared packaging shape must declare the single-host Beta shape: one host and one runner")
     return packaging_shape
 
 

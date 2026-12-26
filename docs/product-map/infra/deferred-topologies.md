@@ -101,6 +101,7 @@ Proof: A passing proof cell recorded for the named topology.
 
 ## QA History
 
-- 2026-12-26: Recorded the higher-availability and multi-host deferral with
-  named requirements and trigger, added the claim detector and document/copy
-  scan, and gated the declared packaging shape and supported topology entries.
+- 2026-12-26: Higher-availability and multi-host topologies were recorded as
+  deferred design work with named requirements and a trigger; the claim
+  detector and document/copy scan were added, and the declared packaging shape
+  and supported topology entries are gated.

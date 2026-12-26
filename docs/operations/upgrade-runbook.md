@@ -478,9 +478,12 @@ Backend capacity while one replica is down is measured in
 [Capacity with one replica down](capacity.md): one backend replica sustains
 about 19 req/s of the documented runs-list/pipelines-list read mix (p95 ~125 ms
 at 10 req/s, zero errors) and two replicas about 36 req/s (p95 ~96 ms at
-10 req/s). The two-replica Helm default therefore leaves one replica serving the
-documented 10 req/s load through a roll with p95 ~125 ms; a single-replica
-deployment loses all serving capacity during a Compose restart or lost replica.
+10 req/s). Those measurements are design evidence only: higher-availability and
+multi-host topologies are deferred design work (PKG-10) and are not a Beta or
+v1 supported topology. In that deferred rehearsal shape, the two-replica Helm
+default leaves one replica serving the documented 10 req/s load through a roll
+with p95 ~125 ms, while a single-replica deployment loses serving capacity
+during a Compose restart or lost replica.
 
 ## Supported window and upgrade stops
 

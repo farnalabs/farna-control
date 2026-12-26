@@ -180,6 +180,17 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "Failover between nodes is handled.",
         "Uptime SLA of 99.9%.",
         "Five nines availability.",
+        "High availability is supported and the upgrade is deferred.",
+        "There is no limit and high availability is included.",
+        "Database failover is supported.",
+        "Failover is automatic.",
+        "Failover takes under 30 seconds.",
+        "Multiple hosts are supported.",
+        "Deploy on two hosts for redundancy.",
+        "Behind a load balancer.",
+        "A deployment survives a single replica loss.",
+        "Multi-AZ Kubernetes deployment.",
+        "High availability is deferred and high availability is offered.",
     ],
     ids=[
         "high-availability",
@@ -200,6 +211,17 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "failover-between-nodes",
         "uptime-sla",
         "five-nines",
+        "availability-with-unrelated-deferral",
+        "negation-before-and",
+        "database-failover",
+        "failover-is-automatic",
+        "failover-takes-time",
+        "multiple-hosts-supported",
+        "deploy-on-two-hosts",
+        "behind-load-balancer",
+        "survive-replica-loss",
+        "multi-az",
+        "repeated-claim-after-disclaimed",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -220,6 +242,12 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "The rehearsal runs a kind cluster with more than one node and does not claim a multi-node shape.",
         "A single fixed report lists one host, one runner.",
         "The deployment is deferred to the Later milestone: high availability is excluded.",
+        "High availability is not yet supported.",
+        "High availability is not currently supported.",
+        "Higher-availability deployments, which are deferred to Later, are not supported.",
+        "High availability is out of scope.",
+        "Hub failover is per-process healthy-state.",
+        "**Higher-availability topology** (`higher_availability`) is deferred design work.",
     ],
     ids=[
         "empty",
@@ -233,6 +261,12 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "more-than-one-node",
         "single-report",
         "later-excluded",
+        "not-yet-supported",
+        "not-currently-supported",
+        "deferred-relative-clause",
+        "out-of-scope",
+        "model-hub-failover",
+        "markup-and-parenthetical",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:
@@ -250,6 +284,12 @@ def test_claim_detector_deduplicates_a_repeated_phrase() -> None:
     assert claims == ("High availability",)
 
 
+def test_claim_detector_strips_blockquote_markers_from_deferred_wording() -> None:
+    text = "> No Beta or v1 surface or claim states high availability\n\n> **Higher-availability topology** is deferred design work.\n"
+
+    assert not find_high_availability_claims(text)
+
+
 def test_claim_detector_handles_blank_lines_and_block_boundaries() -> None:
     text = "\n- First line\n  continuation line\n# Heading after continuation\nnext line\n\n\nHigh availability deployment.\n\n"
 
@@ -261,7 +301,10 @@ def test_claim_detector_handles_blank_lines_and_block_boundaries() -> None:
 def test_claim_detector_joins_wrapped_lines_and_respects_negation_across_them() -> None:
     text = "Runs across multiple\nhosts is supported; zero downtime cannot be\nclaimed until events are shared."
 
-    assert find_high_availability_claims(text) == ("across multiple hosts",)
+    claims = find_high_availability_claims(text)
+
+    assert "across multiple hosts" in claims
+    assert all("downtime" not in claim for claim in claims)
 
 
 def test_validate_declared_packaging_shape_accepts_the_single_host_shape() -> None:
@@ -285,6 +328,34 @@ def test_validate_declared_packaging_shape_rejects_a_blank_shape() -> None:
     assert "must not be blank" in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "Kubernetes multi-replica Helm chart",
+        "Kubernetes cluster with three backend replicas",
+        "Docker Compose on two hosts",
+        "Postgres with a standby replica",
+    ],
+)
+def test_validate_declared_packaging_shape_rejects_a_non_single_host_shape(shape: str) -> None:
+    with pytest.raises(InvalidDeferredTopologyError) as exc_info:
+        validate_declared_packaging_shape(shape)
+
+    assert "single-host Beta shape: one host and one runner" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "Multi-AZ Kubernetes deployment",
+        "Kubernetes with a load balancer and three replicas",
+    ],
+)
+def test_validate_declared_packaging_shape_rejects_claimed_topologies(shape: str) -> None:
+    with pytest.raises(DeferredTopologyClaimError):
+        validate_declared_packaging_shape(shape)
+
+
 def test_manifest_rejects_high_availability_packaging_shape() -> None:
     data: dict[str, Any] = load_manifest().model_dump()
     data["ci_matrix"]["base_cell"]["packaging_shape"] = "Kubernetes multi-host topology"
@@ -293,3 +364,13 @@ def test_manifest_rejects_high_availability_packaging_shape() -> None:
         validate_manifest_data(data)
 
     assert "cannot state high availability" in str(exc_info.value)
+
+
+def test_manifest_rejects_a_multi_replica_packaging_shape() -> None:
+    data: dict[str, Any] = load_manifest().model_dump()
+    data["ci_matrix"]["base_cell"]["packaging_shape"] = "Kubernetes multi-replica Helm chart"
+
+    with pytest.raises(VersionManifestError) as exc_info:
+        validate_manifest_data(data)
+
+    assert "single-host Beta shape: one host and one runner" in str(exc_info.value)

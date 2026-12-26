@@ -12,23 +12,25 @@ from numbers rather than guesses. The harness is
 
 Measurements below are from **2026-12-20**, repo commit `6fbc852d1`, on a shared
 16 vCPU Linux host (host load average 11-14 during the runs). Re-run the harness
-on the target hardware for absolute sizing: ratios, limiting factors and
-recommended replica counts are stable, absolute throughput is host-dependent.
+on the target hardware for absolute sizing: ratios, limiting factors and replica
+scaling behaviour are stable, absolute throughput is host-dependent.
 
-## Recommendation
+## Measured sizing (deferred topology design evidence)
 
-- **Minimum backend replicas: 2** for any deployment that must keep serving
-  through a lost replica, node drain or rolling deploy. Two replicas are the
-  Helm chart default (`backend.replicaCount: 2`, PDB enabled at 2+).
+- **Measured comparison: two backend replicas versus one** for this read-only
+  mix. Two replicas are the Helm chart default (`backend.replicaCount: 2`, PDB
+  enabled at 2+); that default and the sizing below are design evidence for the
+  deferred topology work (PKG-10), not a Beta or v1 support claim.
 - **Documented working load: 10 requests/second at concurrency 10** (80% runs
   list, 20% pipelines list) for this read-only mix. One replica serves it with
   zero errors and p95 ~125 ms (47% headroom below its ~19 req/s error-free
   ceiling); two replicas serve it at p95 ~96 ms (72% headroom below ~36 req/s).
-- **Planning capacity: ~10 req/s per replica** (p95 under 125 ms, ~66% CPU at
-  10 req/s) against a measured error-free ceiling of ~19 req/s per replica. Size
-  normal operation for `ceil(target_rps / 10)` replicas, never fewer than 2, and
-  keep one replica of headroom when the target must survive a single replica
-  loss.
+- **Measured planning capacity: ~10 req/s per replica** (p95 under 125 ms, ~66%
+  CPU at 10 req/s) against a measured error-free ceiling of ~19 req/s per
+  replica. `ceil(target_rps / 10)` sizes read capacity under this measurement. A
+  deployment that continues serving after a replica loss is a
+  higher-availability topology and is deferred design work (PKG-10), not a Beta
+  or v1 supported shape.
 - **Do not scale past two replicas without raising PostgreSQL
   `max_connections`** (or adding a pooler): two replicas under concurrency drove
   up to 82 total connections (79 application-role, 2 system-role) against the
