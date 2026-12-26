@@ -4175,6 +4175,42 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_helper_conditional_container_rebind_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _helper(container, mark, flag):
+            if flag:
+                container = []
+            else:
+                container.append(mark)
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"), False)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_self_referential_container_rebind_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _helper(container, mark):
+            container = container or []
+            container.append(mark)
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 

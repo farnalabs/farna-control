@@ -1401,6 +1401,20 @@ def _helper_parameter_mutation_targets(
     origins = _function_parameter_origins(function)
     mutated: dict[str, frozenset[str] | None] = {}
     rebound: set[str] = set()
+    pure_rebinds: dict[int, set[str]] = {}
+    for statement in function.body:
+        if isinstance(statement, ast.Assign):
+            statement_pairs = list(_assignment_pairs(statement))
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            statement_pairs = [(statement.target, statement.value)]
+        else:
+            continue
+        rebound_names: set[str] = set()
+        for target, value in statement_pairs:
+            if isinstance(target, ast.Name) and target.id in params and target.id not in _free_name_references(value):
+                rebound_names.add(target.id)
+        if rebound_names:
+            pure_rebinds[id(statement)] = rebound_names
 
     def record(container: str, expression: ast.expr) -> None:
         if container in rebound or container not in origins:
@@ -1439,16 +1453,16 @@ def _helper_parameter_mutation_targets(
                             for argument in sub.args:
                                 record(chain[0], argument)
         elif isinstance(child, ast.Assign):
+            rebound.update(pure_rebinds.get(id(child), set()))
             for target in child.targets:
                 for name in _value_names(target):
                     if name in params:
-                        rebound.add(name)
                         record(name, child.value)
         elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
+            if isinstance(child, ast.AnnAssign):
+                rebound.update(pure_rebinds.get(id(child), set()))
             for name in _value_names(child.target):
                 if name in params:
-                    if isinstance(child, ast.AnnAssign):
-                        rebound.add(name)
                     record(name, child.value)
     return mutated
 
