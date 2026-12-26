@@ -75,8 +75,13 @@ def _migration_names_from_output(stdout: str) -> list[str]:
 def _migration_names_from_diff(args: list[str]) -> list[str]:
     try:
         result = subprocess.run(args, capture_output=True, text=True, check=False)
-    except OSError:
-        return []
+    except OSError as exc:
+        print(f"check-migration-heads: failed to run git: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"git exited with status {result.returncode}"
+        print(f"check-migration-heads: git diff failed: {detail}", file=sys.stderr)
+        raise SystemExit(1)
     return _migration_names_from_output(result.stdout)
 
 
@@ -104,34 +109,19 @@ def _diff_range_migration_names(diff_range: str) -> list[str]:
     if safe_range is None:
         print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
         sys.exit(1)
-    result = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", safe_range],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return _migration_names_from_output(result.stdout)
+    return _migration_names_from_diff(["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", safe_range])
 
 
-def _filter_to_merge_changed(names: list[str]) -> list[str]:
-    if not _merge_head_present():
-        return names
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        return names
-    merge_changed = {Path(raw_line.strip()).name for raw_line in result.stdout.splitlines() if raw_line.strip().startswith(_MIGRATIONS_PREFIX) and raw_line.strip().endswith(".py")}
-    return [name for name in names if name in merge_changed]
+def _branch_migration_names() -> list[str]:
+    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX])
 
 
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range is not None:
         return _diff_range_migration_names(diff_range)
-    return _filter_to_merge_changed(_staged_migration_names())
+    if _merge_head_present():
+        return _branch_migration_names()
+    return _staged_migration_names()
 
 
 def _read(path: str) -> str:

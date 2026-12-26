@@ -43,7 +43,7 @@ normal-mode user to the Dashboard.
       based-on parent and used-by pipeline count from the agents API metadata;
       search and kind filters apply over loaded rows, Load more pages through the
       remaining agents, the empty state offers Start from and New agent, and
-      callers without agent.create see a read-only notice
+      callers without agent.update see a read-only notice
       (`frontend/src/__tests__/AgentsManagementViews.spec.ts`)
       <!-- behaviour: agents-01 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::lists agents with version metadata and filters by search text -->
 - [x] Agent detail shows the current published version, status, digest,

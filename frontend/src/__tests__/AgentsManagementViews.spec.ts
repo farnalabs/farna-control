@@ -120,6 +120,7 @@ describe('agent management views', () => {
     expect(wrapper.text()).toContain('v1')
     expect(wrapper.text()).toContain('3 in use')
     expect(wrapper.text()).toContain('opencodev1')
+    expect(wrapper.find('[data-testid="agents-list-kind-filter"]').exists()).toBe(true)
     await wrapper.find('[data-testid="agents-list-search"]').setValue('missing')
     expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
     wrapper.unmount()
@@ -144,6 +145,15 @@ describe('agent management views', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="agents-list-new"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="agents-list-start-existing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agents-list-read-only"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows the read-only notice when the caller has create but not update', async () => {
+    permissions = ['agent.list', 'agent.create']
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-new"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agents-list-read-only"]').exists()).toBe(true)
     wrapper.unmount()
   })

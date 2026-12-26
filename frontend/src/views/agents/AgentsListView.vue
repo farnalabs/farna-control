@@ -3,27 +3,20 @@
     <AgentsPageHeader />
     <div class="mt-6 space-y-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Input
-          v-model="search"
-          type="search"
-          :aria-label="$t('views.AgentsListView.search')"
-          :placeholder="$t('views.AgentsListView.search_placeholder')"
-          data-testid="agents-list-search"
-          class="w-full sm:max-w-sm"
-        />
-        <div class="flex flex-wrap gap-2">
-          <AppSelect
-            v-model="kind"
-            :aria-label="$t('views.AgentsListView.filter_kind')"
-            :options="kindOptions"
-            option-label="label"
-            option-value="value"
-            data-testid="agents-list-kind-filter"
-          />
-          <Button v-if="canCreate" data-testid="agents-list-new" @click="newAgent('blank')">{{ $t('views.AgentsListView.new_agent') }}</Button>
-        </div>
+        <FilterBar
+          :search="searchConfig"
+          :search-value="search"
+          :filters="kindFilterDefs"
+          :filter-values="{ kind: kind === 'all' ? '' : kind }"
+          @update:search="search = $event"
+          @update:filter="onKindFilter"
+        >
+          <template #after>
+            <Button v-if="canCreate" data-testid="agents-list-new" @click="newAgent('blank')">{{ $t('views.AgentsListView.new_agent') }}</Button>
+          </template>
+        </FilterBar>
       </div>
-      <Notice v-if="permissionsReady && !canCreate" variant="info" data-testid="agents-list-read-only">
+      <Notice v-if="permissionsReady && !canEdit" variant="info" data-testid="agents-list-read-only">
         {{ $t('views.AgentsListView.read_only') }}
       </Notice>
 
@@ -104,11 +97,10 @@ import { formatApiError } from '../../lib/api/formatError'
 import AgentsPageHeader from '../../components/agents/AgentsPageHeader.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
+import FilterBar from '../../components/shared/FilterBar.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import Notice from '../../components/shared/Notice.vue'
 import Button from '../../components/ui/Button.vue'
-import Input from '../../components/ui/Input.vue'
-import AppSelect from '../../components/shared/AppSelect.vue'
 import { usePlanStore } from '../../stores/planStore'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
 
@@ -129,11 +121,27 @@ const page = ref(1)
 const total = ref(0)
 const permissionsReady = computed(() => planStore.permissionsSource !== 'none')
 const canCreate = computed(() => planStore.userPermissions.includes('agent.create'))
-const kindOptions = computed(() => [
-  { value: 'all', label: t('views.AgentsListView.all_kinds') },
-  { value: 'harness', label: t('views.AgentsListView.harness_kind') },
-  { value: 'inline_llm', label: t('views.AgentsListView.inline_llm') },
+const canEdit = computed(() => planStore.userPermissions.includes('agent.update'))
+const searchConfig = computed(() => ({
+  placeholder: t('views.AgentsListView.search_placeholder'),
+  ariaLabel: t('views.AgentsListView.search'),
+  testid: 'agents-list-search',
+}))
+const kindFilterDefs = computed(() => [
+  {
+    key: 'kind',
+    label: t('views.AgentsListView.all_kinds'),
+    ariaLabel: t('views.AgentsListView.filter_kind'),
+    testid: 'agents-list-kind-filter',
+    options: [
+      { value: 'harness', label: t('views.AgentsListView.harness_kind') },
+      { value: 'inline_llm', label: t('views.AgentsListView.inline_llm') },
+    ],
+  },
 ])
+function onKindFilter(key: string, value: string): void {
+  if (key === 'kind') kind.value = value || 'all'
+}
 const hasMore = computed(() => agents.value.length < total.value)
 const hasFilters = computed(() => search.value.trim().length > 0 || kind.value !== 'all')
 const filteredAgents = computed(() => agents.value.filter((agent) => {
