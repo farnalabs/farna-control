@@ -28,6 +28,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from farna.port_contracts import Port, registered_ports
+from farna.topology_support import DeferredTopologyError, validate_declared_packaging_shape
 
 SCHEMA_VERSION: Final[int] = 1
 MANIFEST_FILE: Final[str] = "manifest.yaml"
@@ -399,6 +400,10 @@ def _validate_ci_matrix(declaration: CiMatrixDeclaration, stack_ids: set[str]) -
     _require_text(cell.id, "CI base cell must record an id")
     _require_text(cell.name, "CI base cell must record a name")
     _require_text(cell.packaging_shape, "CI base cell must record a packaging shape")
+    try:
+        validate_declared_packaging_shape(cell.packaging_shape)
+    except DeferredTopologyError as exc:
+        raise VersionManifestError(str(exc)) from exc
     _require_text(cell.stack, "CI base cell must record a stack tuple id")
     if cell.stack not in stack_ids:
         raise VersionManifestError(f"CI base cell stack {cell.stack!r} is not a declared stack tuple id")

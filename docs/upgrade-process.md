@@ -767,7 +767,7 @@ is intact and the correction is one statement.
 
 ---
 
-## Zero-Downtime Requirements
+## Upgrade downtime requirements
 
 | Requirement | Docker Compose |
 |-------------|---------------|
@@ -776,18 +776,23 @@ is intact and the correction is one statement.
 | Rolling update | Not supported (stop + start) |
 
 Docker Compose self-hosted deployments stop the old container before
-starting the new one, so a brief downtime occurs during upgrades. For
-true zero-downtime, deploy via Fly.io, which performs rolling deployments
-between machine groups.
+starting the new one, so a brief downtime occurs during upgrades. A
+zero-downtime upgrade is deferred design work (PKG-10) and is not a Beta or v1
+claim: Fly.io runs rolling deployments between machine groups, but no topology
+is claimed as zero-downtime support until it is specified with its own support
+entry and proof.
 
-The "1" above is the functional Compose minimum, not a capacity or HA
-recommendation. Measured read capacity on the reference host (see
+The "1" above is the functional Compose minimum, not a capacity recommendation
+or a supported topology. Measured read capacity on the reference host (see
 [Capacity with one replica down](./operations/capacity.md)) is about **19 req/s
 per backend replica** and **36 req/s with two**; at the documented 10 req/s load
-one replica runs p95 ~125 ms and two p95 ~96 ms. Run at least **two backend
-replicas** behind a load balancer when the deployment must keep serving through
-an upgrade or a lost replica, and keep PostgreSQL `max_connections` in mind
-before adding a third (two replicas reached 82 of the default 100 connections).
+one replica runs p95 ~125 ms and two p95 ~96 ms. Those figures are design
+evidence for deferred topology work (PKG-10), not a Beta or v1 support claim; a
+deployment that must keep serving through a lost replica is a
+higher-availability topology and is deferred design work (PKG-10), not a Beta
+or v1 supported shape. Keep PostgreSQL `max_connections` in mind before
+considering a third replica (two replicas reached 82 of the default 100
+connections).
 
 ---
 

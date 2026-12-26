@@ -4,13 +4,16 @@
 > [Load Testing Framework](../../backend/tests/load/README.md) (Locust).
 
 
-## Boot and failover targets (FAR-3028)
+## Boot and replacement targets (FAR-3028)
 
-Boot time and HA failover readiness are measured and instrumented separately:
-see [boot-and-failover.md](./boot-and-failover.md) for per-phase timings emitted
-on every boot, measured cold-install and replacement-node numbers, and the Beta
-targets (Compose cold install ≤ 180 s p95 excluding image pull; replacement node
-≤ 120 s p95; native Linux cold install ≤ 300 s p95; native start ≤ 60 s p95).
+Boot time and node-replacement readiness are measured and instrumented
+separately: see [boot-and-failover.md](./boot-and-failover.md) for per-phase
+timings emitted on every boot, measured cold-install and replacement-node
+numbers, and the Beta targets (Compose cold install ≤ 180 s p95 excluding image
+pull; replacement node ≤ 120 s p95; native Linux cold install ≤ 300 s p95;
+native start ≤ 60 s p95). Those targets and numbers are design evidence for the
+single-host Beta shape; higher-availability and multi-host topologies are
+deferred design work (PKG-10) and not a Beta or v1 claim.
 
 ## Test Environment
 

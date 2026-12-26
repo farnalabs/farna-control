@@ -289,7 +289,7 @@ The `ssrf` module (`backend/src/farna/core/ssrf.py`) provides the shared SSRF (S
 **Known Residual Risks (FAR-526C)**
 The `no-raw-httpx-client` semgrep rule forbids `httpx.AsyncClient`/`httpx.Client` construction outside `ssrf.py` and the REST connector's pinned transport seam. Explicitly OUT OF SCOPE (known residual):
 - SDK-internal clients (`langchain_openai`, `anthropic`, `openai` SDKs) - mitigated by injecting pinned client where SDK supports it
-- Core support modules building their own client (`core/notifier`, `core/error_tracking/**`, `core/watchdog/worker_liveness`, `core/reports/scheduler`) - multi-host, pending per-call-site pin
+- Core support modules building their own client (`core/notifier`, `core/error_tracking/**`, `core/watchdog/worker_liveness`, `core/reports/scheduler`) - multiple destination hosts, pending per-call-site pin
 - `cli/apply` - sync executor, no sync pinned factory exists; target is single operator-configured `FARNA_CONTROL_URL`
 
 **Configuration Reference** - see `docs/configuration-reference.md` "Outbound Egress Guard (SSRF)" for all environment variables.
@@ -1106,7 +1106,21 @@ non-production use.
 ### Scaling
 
 - **Vertical**: Uvicorn worker processes (`uvicorn --workers`) for multi-core single replica
-- **Horizontal**: Multiple backend replicas behind a load balancer. Redis mandatory for coordination. PG advisory locks work cross-replica natively.
+- **Horizontal**: deferred design work (PKG-10), not a Beta or v1 supported topology; the Beta proven shape is one host and one runner
+
+### Deferred topologies
+
+The Beta proven shape is Linux amd64, Docker Engine, Compose v2, one host, one
+runner. Higher-availability and multi-host topologies are deferred design work
+at the Later milestone with named requirements and a trigger to specify them;
+they are not implied by the single-host Beta shape. No Beta or v1 surface or
+claim states high availability: the copy and claim check in
+`backend/tests/architecture/test_high_availability_copy.py` scans the
+documentation and buyer-facing frontend copy, `farna.topology_support` validates
+the deferred register and rejects a declared packaging shape that states high
+availability, and a later topology ships with its own support entry and its own
+recorded proof. The register is documented in
+[docs/product-map/infra/deferred-topologies.md](product-map/infra/deferred-topologies.md).
 
 ### CI/CD Pipeline
 

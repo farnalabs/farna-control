@@ -1,5 +1,10 @@
 # Capacity with one replica down
 
+Higher-availability and multi-host topologies are deferred design work (PKG-10)
+and are not a Beta or v1 supported topology; the Beta proven shape is one host
+and one runner. The figures on this page are design evidence, not a support
+claim. See [Deferred topologies](../product-map/infra/deferred-topologies.md).
+
 Measured read capacity of the backend and a real PostgreSQL 16 database at two
 backend replicas and at one, so a lost replica or a rolling deploy can be sized
 from numbers rather than guesses. The harness is
@@ -248,7 +253,7 @@ Where an operator sets these:
 - **Helm:** in the operator's values file over `deploy/helm/farna-control/values.yaml`:
   `backend.replicaCount` (default 2), `autoscaling.enabled` (default false),
   `autoscaling.minReplicas` (default 1; set it to **2** if enabling HPA so
-  autoscaling never drops below the HA minimum), `autoscaling.maxReplicas`,
+  autoscaling never drops below the two-replica floor), `autoscaling.maxReplicas`,
   `autoscaling.targetCPUUtilizationPercentage` (default 75, aligned with the
   measured saturation point; lower toward 65-70 for more headroom), and
   `autoscaling.targetMemoryUtilizationPercentage` (default 80). The chart does
@@ -261,7 +266,7 @@ Where an operator sets these:
   stack in `configs/`) using the thresholds above.
 - This page is the reference for the thresholds; the cross-references live in
   [Deployment: Scaling](../deployment.md#scaling), the
-  [upgrade process](../upgrade-process.md#zero-downtime-requirements) and the
+  [upgrade process](../upgrade-process.md#upgrade-downtime-requirements) and the
   [upgrade runbook](upgrade-runbook.md).
 
 ## What was not measured

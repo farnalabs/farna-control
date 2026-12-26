@@ -1,12 +1,14 @@
 # Coexistence rehearsal (previous and next release on one database)
 
-This runbook proves the one window the zero-downtime claim rests on: a previous
-release and the next release both serving the **same** Postgres database and the
-**same** Redis run queue at the same time. The [`upgrade-rehearsal.md`](upgrade-rehearsal.md)
-runbook proves a single-release cutover and the rollback/recovery path; it does
-**not** prove this window, because in that rehearsal only one release is ever
-serving. This is the falsifier for the coexistence assumption, and its failing
-assertions set the delivery order for the rest of the HA work (FAR-3129, under
+This runbook rehearses the previous/next release coexistence window. A
+zero-downtime upgrade is deferred design work (PKG-10) and is not a Beta or v1
+claim; this is design evidence only. A previous release and the next release
+both serve the **same** Postgres database and the **same** Redis run queue at
+the same time. The [`upgrade-rehearsal.md`](upgrade-rehearsal.md) runbook proves
+a single-release cutover and the rollback/recovery path; it does **not** prove
+this window, because in that rehearsal only one release is ever serving. This is
+the falsifier for the coexistence assumption, and its failing assertions set
+the delivery order for the rest of the deferred topology work (FAR-3129, under
 FAR-2421).
 
 Release discipline adopted alongside this work (Duncan, 2026-12-10): **expand and
@@ -137,7 +139,7 @@ Supporting evidence recorded by the run:
   (`e8300851-…` in an earlier identical run) and completed by TO with exactly one
   review.
 
-## Ranked blockers (the delivery order for the rest of the HA work)
+## Ranked blockers (the delivery order for the rest of the deferred topology work)
 
 1. **Run events do not cross a process or release boundary (assertion C, the top
    blocker; resolved by FAR-3134 — replay now reads the durable `run_events` log,

@@ -641,8 +641,8 @@ carries the exact injections, error counts and contract boundary.
 | Drain a node with the PDB in place | drain completed in 181.2s, all workloads ready 181.8s; 1 of 1377 requests timed out (readiness 200 throughout, 0 5xx) | 181.8s steady | 0 committed rows lost | **defect** (one transport timeout) |
 | Graceful worker stop (SIGTERM) mid-run | handback at 31.2s; run re-executed and complete at 138.2s; 260/260 requests 200 | handback 31.2s; complete 138.2s | 0 committed runs lost; 1 interrupted + 1 completed node execution | inside contract |
 | Hard kill worker (SIGKILL) mid-run | run terminal-failed `harness.heartbeat_stale` at 571.7s, not re-executed; 276/276 requests 200 | 571.7s to terminal state | 0 committed rows lost; 1 in-flight run not completed | outside contract (no handback) |
-| Restart the single Postgres instance (SIGQUIT; NOT failover) | DB back in 3.9s; readiness restored 10.6s; 313 requests, 1 transport failure, 0 5xx | 10.2s to next success; 10.6s readiness | 0 committed rows lost | outside contract (HA Postgres required) |
-| Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
+| Restart the single Postgres instance (SIGQUIT; NOT failover) | DB back in 3.9s; readiness restored 10.6s; 313 requests, 1 transport failure, 0 5xx | 10.2s to next success; 10.6s readiness | 0 committed rows lost | outside contract (customer-operated PostgreSQL standby promotion required) |
+| Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (customer-operated persistent Redis required) |
 | Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot at run time (FAR-2675 now ships one) | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
 
 FAR-3492 (2026-12-22) reproduced and fixed both worker-era findings. The
@@ -664,10 +664,10 @@ numbers are in
 
 Infrastructure the customer must operate for these numbers: a Kubernetes
 cluster with two or more nodes, two backend replicas spread across nodes plus
-the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
-and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
-single instance), customer-operated Redis HA/persistence (for queue durability
-- the volatile restart loses keys), and an out-of-band `pg_dump` /
+the PDB and drain grace, customer-operated PostgreSQL with durable storage and
+standby promotion (for real recovery targets - this rehearsal only restarts a
+single instance), customer-operated Redis persistence (for queue durability -
+the volatile restart loses keys), and an out-of-band `pg_dump` /
 `farna-control backup` before a schema-changing Helm upgrade as protection
 against loss of the cluster-local snapshot PVC. The node-drain timeout is fixed
 (FAR-3492); the fresh-install environment-binding gap remains a finding in the
@@ -817,7 +817,7 @@ Redis):
 
 Volatile Redis keys are still reset by the restart (45 keys before; 0-30 observed after, depending on sampling instant) and committed Postgres state was
 intact in both runs. Queue durability and availability across a Redis failure
-still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
+still require customer-operated Redis persistence (Sentinel/Cluster with AOF
 or equivalent); this change stops the API traffic gate from amplifying a brief
 Redis blip into a Service-wide outage. The aggregate readiness body remains
 `degraded` while the SAQ heartbeat and reconcile stats keys repopulate (bounded

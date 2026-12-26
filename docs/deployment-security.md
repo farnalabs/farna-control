@@ -733,11 +733,12 @@ the schema change rather than using `alembic downgrade`.
 
 See `docs/upgrade-process.md` for the full rollback guide.
 
-### 7.3 Zero-Downtime Considerations
+### 7.3 Upgrade Downtime Considerations
 
 - **Fly.io:** The managed path performs rolling/bluegreen deployments between
-  machine groups with health-checked cutover – keep at least 2 backend
-  machines so traffic keeps flowing during an upgrade.
+  machine groups with health-checked cutover. A higher-availability deployment
+  is deferred design work (PKG-10) and is not a Beta or v1 claim; the Beta
+  proven shape is the single-host Compose deployment.
 - **Readiness probe:** Backend `/healthz/ready` must return 200 before a new
   deployment receives traffic. It checks DB connectivity, migration status and
   the SAQ worker fleet; `/healthz` is a bare liveness endpoint that only
@@ -816,7 +817,7 @@ before marking a production deployment as complete.
 - [ ] Alembic migration SQL previewed before deployment
 - [ ] Rolling/bluegreen deploy strategy used for Fly.io (or pinned digest for Docker Compose)
 - [ ] Rollback tested in staging before production
-- [ ] At least 2 backend machines running on Fly.io (zero-downtime requirement)
+- [ ] Upgrade downtime expectations are documented; higher-availability topology is deferred design work (PKG-10) and not a Beta or v1 requirement
 
 ---
 

@@ -1,0 +1,376 @@
+"""Deferred topology register and high-availability claim check (PKG-10).
+
+Higher-availability and multi-host topologies are deferred design work in the
+Beta reference stack: the Beta proven support shape is one host and one runner
+(Linux amd64, Docker Engine, Compose v2, one host, one runner). A Beta or v1
+surface or claim must not state high availability, and a deferred topology is
+not implied by that single-host shape.
+
+This module is the single source of truth for:
+
+* the deferred topology register: why each topology is deferred, the named
+  requirements that must be specified before support can be claimed, the
+  trigger to specify it, and the support-entry and proof requirement a later
+  topology ships with;
+* the claim detector behind the copy and claim check, which fails a surface
+  that states high availability unless the wording is explicitly a deferral or
+  a negation;
+* the gate over a declared packaging shape and a supported topology entry.
+
+No topology is in :data:`SUPPORTED_TOPOLOGIES` today. Adding one is the change
+that specifies the topology, and it must record its own support entry and its
+own proof.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Final
+
+#: The milestone every deferred topology is parked in.
+DEFERRED_MILESTONE: Final[str] = "Later"
+
+
+@dataclass(frozen=True, slots=True)
+class TopologyRequirement:
+    """One named requirement a deferred topology must specify before it ships."""
+
+    id: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeferredTopology:
+    """A topology recorded as deferred design work with named requirements."""
+
+    id: str
+    name: str
+    milestone: str
+    why_deferred: str
+    named_requirements: tuple[TopologyRequirement, ...]
+    trigger_to_specify: str
+    support_entry_requirement: str
+    proof_requirement: str
+
+
+@dataclass(frozen=True, slots=True)
+class SupportedTopologyEntry:
+    """A specified topology's own support entry and its own recorded proof."""
+
+    topology_id: str
+    support_entry: str
+    proof: str
+
+
+class DeferredTopologyError(ValueError):
+    """Base error for the deferred topology register and its claim gate."""
+
+
+class InvalidDeferredTopologyError(DeferredTopologyError):
+    """The deferred topology register or a support entry is incomplete."""
+
+
+class UnknownDeferredTopologyError(DeferredTopologyError):
+    """A topology id is not recorded in the deferred topology register."""
+
+
+class DeferredTopologyClaimError(DeferredTopologyError):
+    """A Beta or v1 surface or claim states high availability."""
+
+    def __init__(self, *, claims: tuple[str, ...], context: str) -> None:
+        self.claims = claims
+        self.context = context
+        rendered = ", ".join(repr(claim) for claim in claims)
+        super().__init__(f"{context}: a Beta or v1 surface or claim cannot state high availability; found {rendered}.")
+
+
+#: The trigger to revisit both deferred topologies (PRD section 11).
+_TRIGGER_TO_SPECIFY: Final[str] = "Named topology requirements, failure model and support proof exist."
+
+_SUPPORT_ENTRY_REQUIREMENT: Final[str] = "When specified, the topology ships with its own support entry in the support contract and its own recorded proof; it is never implied by the single-host Beta shape."
+_PROOF_REQUIREMENT: Final[str] = "A passing proof cell recorded for the named topology."
+
+#: The two topologies the Beta reference stack records as deferred design work.
+DEFERRED_TOPOLOGIES: Final[tuple[DeferredTopology, ...]] = (
+    DeferredTopology(
+        id="higher_availability",
+        name="Higher-availability topology",
+        milestone=DEFERRED_MILESTONE,
+        why_deferred=("The Beta support contract is the single-host shape: Linux amd64, Docker Engine, Compose v2, one host, one runner. This topology changes the failure model and is not implied by that shape."),
+        named_requirements=(
+            TopologyRequirement(
+                id="ha-failure-model",
+                description="A named failure model stating which component and node failures the topology covers and its recovery targets.",
+            ),
+            TopologyRequirement(
+                id="ha-topology-shape",
+                description="A named topology shape stating replica counts, node placement and which dependencies the customer operates.",
+            ),
+            TopologyRequirement(
+                id="ha-data-store-ownership",
+                description="How PostgreSQL and Redis stay durable and consistent, including standby promotion and split-brain prevention.",
+            ),
+            TopologyRequirement(
+                id="ha-traffic-and-readiness",
+                description="How traffic leaves an unhealthy node and how readiness gates a replacement node.",
+            ),
+            TopologyRequirement(
+                id="ha-upgrade-coexistence",
+                description="How an old and a new release coexist and roll back while a replacement runs.",
+            ),
+            TopologyRequirement(
+                id="ha-support-entry-and-proof",
+                description="Its own support entry and a passing proof cell for the named topology.",
+            ),
+        ),
+        trigger_to_specify=_TRIGGER_TO_SPECIFY,
+        support_entry_requirement=_SUPPORT_ENTRY_REQUIREMENT,
+        proof_requirement=_PROOF_REQUIREMENT,
+    ),
+    DeferredTopology(
+        id="multi_host",
+        name="Multi-host topology",
+        milestone=DEFERRED_MILESTONE,
+        why_deferred=("The Beta support contract is the single-host shape: Linux amd64, Docker Engine, Compose v2, one host, one runner. This topology adds host boundaries and is not implied by that shape."),
+        named_requirements=(
+            TopologyRequirement(
+                id="mh-host-placement",
+                description="A named host and runner placement model for where runs execute.",
+            ),
+            TopologyRequirement(
+                id="mh-shared-services",
+                description="How the database, queue and artifact services are reached and trusted across hosts.",
+            ),
+            TopologyRequirement(
+                id="mh-identity-and-egress",
+                description="Per-host runner identity, credential scoping and mediated egress.",
+            ),
+            TopologyRequirement(
+                id="mh-workspace-ownership",
+                description="Workspace ownership and orphan reclamation when a workspace lives on another host.",
+            ),
+            TopologyRequirement(
+                id="mh-host-failure",
+                description="Failure handling and recovery when a host is lost.",
+            ),
+            TopologyRequirement(
+                id="mh-support-entry-and-proof",
+                description="Its own support entry and a passing proof cell for the named topology.",
+            ),
+        ),
+        trigger_to_specify=_TRIGGER_TO_SPECIFY,
+        support_entry_requirement=_SUPPORT_ENTRY_REQUIREMENT,
+        proof_requirement=_PROOF_REQUIREMENT,
+    ),
+)
+
+DEFERRED_TOPOLOGY_IDS: Final[frozenset[str]] = frozenset(entry.id for entry in DEFERRED_TOPOLOGIES)
+
+#: No topology is supported today; a later specification adds an entry with its
+#: own support entry and its own proof.
+SUPPORTED_TOPOLOGIES: Final[tuple[SupportedTopologyEntry, ...]] = ()
+
+#: Phrases that state high availability. ``failover`` alone is excluded because
+#: model-backend failover is an unrelated feature; only its availability forms
+#: are claims.
+_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    ("high availability", re.compile(r"\bhigh(?:er)?[- ]availability\b", re.IGNORECASE)),
+    ("highly available", re.compile(r"\bhighly[- ]available\b", re.IGNORECASE)),
+    ("HA", re.compile(r"\bHA\b")),
+    ("multi-host", re.compile(r"\bmulti[- ]host(?:s|ed)?\b", re.IGNORECASE)),
+    ("multi-node", re.compile(r"\bmulti[- ]node(?:s)?\b", re.IGNORECASE)),
+    ("across hosts", re.compile(r"\b(?:across|on|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
+    ("zero-downtime", re.compile(r"\bzero[- ]downtime\b", re.IGNORECASE)),
+    ("active-active", re.compile(r"\bactive[- ](?:active|passive)\b", re.IGNORECASE)),
+    ("hot standby", re.compile(r"\bhot[- ]standby\b", re.IGNORECASE)),
+    (
+        "availability failover",
+        re.compile(r"\b(?:automatic|automated)\s+failover\b|\bfailover\s+(?:readiness|deployment|topology|targets?|RTO|RPO)\b|\bfailover\s+(?:to|between)\s+(?:a\s+)?(?:standby|nodes?|hosts?|replicas?)\b", re.IGNORECASE),
+    ),
+    ("uptime SLA", re.compile(r"\b(?:uptime|availability)\s+SLA\b|\bfive\s+nines\b", re.IGNORECASE)),
+)
+
+#: Deferral words that make a claim phrase a deferral statement rather than a claim.
+_DEFERRAL_CUE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:defer(?:s|red)?|deferral|deferrals|unsupported|excluded)\b",
+    re.IGNORECASE,
+)
+_DEFERRAL_MILESTONE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\bLater\b")
+
+#: Negation before the claim phrase makes it a disclaimer.
+_NEGATION_BEFORE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:no|not|never|without|neither|nor|none|cannot|can't|doesn't|don't|isn't|aren't|won't)\b",
+    re.IGNORECASE,
+)
+
+#: Negation after the claim phrase is only a disclaimer for these forms; a plain
+#: "is not optional" still offers the thing and stays a claim.
+_NEGATION_AFTER_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:is|are|was|were|remains?)\s+not\s+(?:supported|claimed|available|implied|offered|provided|part\s+of|a\s+(?:supported|claim|feature|topology|shape|requirement|surface))"
+    r"|\b(?:not|never)\s+(?:supported|claimed|available|implied|offered|provided)\b"
+    r"|\bnot\s+proven\b"
+    r"|\b(?:cannot|can't)\s+be\s+(?:supported|claimed|assumed|guaranteed)\b",
+    re.IGNORECASE,
+)
+
+#: A line beginning one of these starts a new text block; continuation lines join it.
+_BLOCK_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:#|\||[-*]\s|\d+\.\s)")
+_CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+|,|\s+(?:but|however|whereas)\s+", re.IGNORECASE)
+
+
+def _require_text(value: str, message: str) -> None:
+    if not value.strip():
+        raise InvalidDeferredTopologyError(message)
+
+
+def validate_deferred_topology(entry: DeferredTopology) -> DeferredTopology:
+    """Validate one deferred topology entry; return it unchanged."""
+    _require_text(entry.id, "deferred topology must record an id")
+    _require_text(entry.name, f"deferred topology {entry.id!r} must record a name")
+    if entry.milestone != DEFERRED_MILESTONE:
+        raise InvalidDeferredTopologyError(f"deferred topology {entry.id!r} must be parked at milestone {DEFERRED_MILESTONE!r}")
+    _require_text(entry.why_deferred, f"deferred topology {entry.id!r} must state why it is deferred")
+    if not entry.named_requirements:
+        raise InvalidDeferredTopologyError(f"deferred topology {entry.id!r} must name the requirements to specify it")
+    requirement_ids: set[str] = set()
+    for requirement in entry.named_requirements:
+        _require_text(requirement.id, f"deferred topology {entry.id!r} requirement must record an id")
+        _require_text(requirement.description, f"deferred topology {entry.id!r} requirement {requirement.id!r} must describe the requirement")
+        if requirement.id in requirement_ids:
+            raise InvalidDeferredTopologyError(f"deferred topology {entry.id!r} repeats requirement id {requirement.id!r}")
+        requirement_ids.add(requirement.id)
+    _require_text(entry.trigger_to_specify, f"deferred topology {entry.id!r} must record a trigger to specify it")
+    _require_text(entry.support_entry_requirement, f"deferred topology {entry.id!r} must record its support-entry requirement")
+    _require_text(entry.proof_requirement, f"deferred topology {entry.id!r} must record its proof requirement")
+    return entry
+
+
+def validate_deferred_topology_register(entries: tuple[DeferredTopology, ...] = DEFERRED_TOPOLOGIES) -> tuple[DeferredTopology, ...]:
+    """Validate the whole deferred register; return it unchanged."""
+    if not entries:
+        raise InvalidDeferredTopologyError("the deferred topology register must not be empty")
+    seen_ids: set[str] = set()
+    for entry in entries:
+        validate_deferred_topology(entry)
+        if entry.id in seen_ids:
+            raise InvalidDeferredTopologyError(f"deferred topology id {entry.id!r} is repeated")
+        seen_ids.add(entry.id)
+    return entries
+
+
+def deferred_topology(topology_id: str) -> DeferredTopology:
+    """Return the deferred topology recorded for *topology_id*."""
+    for entry in DEFERRED_TOPOLOGIES:
+        if entry.id == topology_id:
+            return entry
+    raise UnknownDeferredTopologyError(f"unknown deferred topology {topology_id!r}")
+
+
+def validate_supported_topology_entry(entry: SupportedTopologyEntry) -> SupportedTopologyEntry:
+    """A specified topology must carry its own support entry and its own proof."""
+    _require_text(entry.topology_id, "supported topology entry must record a topology id")
+    _require_text(entry.support_entry, f"supported topology {entry.topology_id!r} must record its own support entry")
+    _require_text(entry.proof, f"supported topology {entry.topology_id!r} must record its own proof")
+    return entry
+
+
+def validate_supported_topologies(entries: tuple[SupportedTopologyEntry, ...] = SUPPORTED_TOPOLOGIES) -> tuple[SupportedTopologyEntry, ...]:
+    """Validate every supported topology entry and reject duplicate topology ids."""
+    seen_ids: set[str] = set()
+    for entry in entries:
+        validate_supported_topology_entry(entry)
+        if entry.topology_id in seen_ids:
+            raise InvalidDeferredTopologyError(f"supported topology id {entry.topology_id!r} is repeated")
+        seen_ids.add(entry.topology_id)
+    return entries
+
+
+def _logical_blocks(text: str) -> list[str]:
+    """Join continuation lines into logical blocks; list, table and heading lines start new blocks."""
+    blocks: list[str] = []
+    current: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current:
+                blocks.append(" ".join(current))
+                current = []
+            continue
+        if _BLOCK_START_PATTERN.match(line):
+            if current:
+                blocks.append(" ".join(current))
+            current = [line]
+            continue
+        current.append(line)
+    if current:
+        blocks.append(" ".join(current))
+    return blocks
+
+
+def _clauses(text: str) -> list[str]:
+    clauses: list[str] = []
+    for block in _logical_blocks(text):
+        clauses.extend(part.strip() for part in _CLAUSE_BREAK_PATTERN.split(block) if part.strip())
+    return clauses
+
+
+def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
+    if _DEFERRAL_CUE_PATTERN.search(clause) or _DEFERRAL_MILESTONE_PATTERN.search(clause):
+        return True
+    if _NEGATION_BEFORE_PATTERN.search(clause[: match.start()]):
+        return True
+    return _NEGATION_AFTER_PATTERN.search(clause[match.end() :]) is not None
+
+
+def find_high_availability_claims(text: str) -> tuple[str, ...]:
+    """Return every high-availability claim phrase in *text*.
+
+    A phrase in a clause that carries a deferral cue (deferred, Later,
+    unsupported, excluded) or a negation that disclaims it is not a claim.
+    """
+    claims: list[str] = []
+    for clause in _clauses(text):
+        for _name, pattern in _CLAIM_PATTERNS:
+            match = pattern.search(clause)
+            if match is None or _claim_is_disclaimed(clause, match):
+                continue
+            phrase = match.group(0).strip()
+            if phrase not in claims:
+                claims.append(phrase)
+    return tuple(claims)
+
+
+def validate_declared_packaging_shape(packaging_shape: str) -> str:
+    """Reject a declared packaging shape that states high availability."""
+    _require_text(packaging_shape, "a declared packaging shape must not be blank")
+    claims = find_high_availability_claims(packaging_shape)
+    if claims:
+        raise DeferredTopologyClaimError(claims=claims, context="declared packaging shape")
+    return packaging_shape
+
+
+# Validate the packaged register at import so an incomplete entry fails closed.
+validate_deferred_topology_register()
+validate_supported_topologies()
+
+__all__ = [
+    "DEFERRED_MILESTONE",
+    "DEFERRED_TOPOLOGIES",
+    "DEFERRED_TOPOLOGY_IDS",
+    "SUPPORTED_TOPOLOGIES",
+    "DeferredTopology",
+    "DeferredTopologyClaimError",
+    "DeferredTopologyError",
+    "InvalidDeferredTopologyError",
+    "SupportedTopologyEntry",
+    "TopologyRequirement",
+    "UnknownDeferredTopologyError",
+    "deferred_topology",
+    "find_high_availability_claims",
+    "validate_declared_packaging_shape",
+    "validate_deferred_topology",
+    "validate_deferred_topology_register",
+    "validate_supported_topologies",
+    "validate_supported_topology_entry",
+]

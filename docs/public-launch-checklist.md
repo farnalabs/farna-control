@@ -132,7 +132,7 @@ See [`docs/deployment-security.md`](./deployment-security.md) for the full secur
 - [ ] **Rollback procedure** is documented and tested
 - [ ] **Alembic migration** SQL is previewed and reviewed
 - [ ] **Pre-upgrade backup** procedure is verified
-- [ ] **Zero-downtime** requirements are met (Fly.io or Kubernetes with 2+ backend replicas; Docker Compose stops the old container first and incurs brief downtime)
+- [ ] **Upgrade downtime** expectations are documented; a higher-availability topology is deferred design work (PKG-10) and not a Beta or v1 requirement (Docker Compose stops the old container first and incurs brief downtime)
 
 See [`docs/upgrade-process.md`](./upgrade-process.md) for full upgrade and rollback procedures.
 

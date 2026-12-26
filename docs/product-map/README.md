@@ -1579,6 +1579,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-apt-distribution](infra/apt-distribution.md) => PRD N/A
 - [feat-backup-restore](infra/backup-restore.md) => PRD N/A
 - [feat-container-deployment](infra/container-deployment.md) => PRD N/A
+- [feat-deferred-topologies](infra/deferred-topologies.md) => PRD 7.10
 - [feat-deployment-drain](infra/deployment-drain.md) => PRD N/A
 - [feat-homebrew-cask](infra/homebrew-cask.md) => PRD N/A
 - [feat-infra-health](infra/health-checks.md) => PRD N/A

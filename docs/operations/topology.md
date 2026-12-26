@@ -1,4 +1,10 @@
-# Deployment topology and HA concurrency
+# Deployment topology and concurrency
+
+Higher-availability and multi-host topologies are deferred design work (PKG-10)
+and are not a Beta or v1 supported topology. The Beta proven shape is Linux
+amd64, Docker Engine, Compose v2, one host, one runner. This page records the
+Helm chart's replica and per-loop concurrency design evidence, not a support
+claim; see [Deferred topologies](../product-map/infra/deferred-topologies.md).
 
 This page is the topology matrix for the Helm deployment: how many replicas each
 workload runs, how it rolls, and what makes concurrent replicas safe. It records

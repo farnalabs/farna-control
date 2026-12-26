@@ -14,6 +14,12 @@ runtime, per-user install root). The native path's requirements and
 limitations are in [system-requirements.md](./system-requirements.md) and
 the launcher command surface starts at `farna-control start`.
 
+> **Deployment topology scope.** The Beta proven shape is Linux amd64, Docker
+> Engine, Compose v2, one host, one runner. Higher-availability and multi-host
+> topologies are deferred design work (PKG-10) and are not a Beta or v1
+> supported topology or claim; see
+> [Deferred topologies](./product-map/infra/deferred-topologies.md).
+
 ---
 
 ## Running from source (development only)
@@ -806,8 +812,9 @@ evidence and the two-replica concurrency proof are in
 [`docs/operations/topology.md`](operations/topology.md). Do not add a
 non-unique system cron; the unit suite pins the unique-key invariant. The
 non-Helm (Compose all-in-one) stack still runs one `saq-system` process inside
-its supervisord container; a second system worker adds hot standby, not
-capacity for pipeline runs (scale `saq-runs` for that).
+its supervisord container; a second system worker is deferred design work
+(PKG-10) and not a Beta or v1 supported topology — it adds scheduler
+redundancy, not capacity for pipeline runs (scale `saq-runs` for that).
 
 **One Docker endpoint per deployment.** A deployment provisions workspaces
 against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOST`
@@ -892,9 +899,11 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 
 ## Deployment Modes
 
-The deployment modes are Docker Compose (server and production), Kubernetes
-(multi-replica), and the native install on a Linux workstation. All of them run
-on PostgreSQL 16, 17 or 18, the only supported runtime database engine.
+The deployment modes are Docker Compose (server and production on the single-host
+Beta shape), the Kubernetes Helm chart (replica scaling is deferred design work
+under PKG-10 and not a Beta or v1 supported topology), and the native install
+on a Linux workstation. All of them run on PostgreSQL 16, 17 or 18, the only
+supported runtime database engine.
 
 ### SQLite is not a supported deployment
 
@@ -1206,7 +1215,13 @@ It is idempotent (it re-applies the roles/grants from the URLs in the
 container's environment), after which the system crons pass and readiness
 reports `dispatcher_reconcile: ok`.
 
-### Kubernetes (production, multi-replica)
+### Kubernetes (Helm chart; replica scaling is deferred design work)
+
+The Helm chart ships, but a higher-availability or multi-host topology is
+deferred design work (PKG-10) and is not a Beta or v1 supported shape; the Beta
+proven shape remains Linux amd64, Docker Engine, Compose v2, one host, one
+runner. The chart's multi-replica defaults are design evidence, not a support
+claim.
 
 A maintained, vendor-neutral Helm chart ships in this repository at
 `deploy/helm/farna-control/`. It deploys the **Farna Control stack** - backend API, SAQ
@@ -1308,7 +1323,13 @@ path. Farna Control's own managed deployment runs on Fly.io.
 
 ## Scaling
 
-### Horizontal scaling (multiple backend replicas)
+### Horizontal scaling (design evidence; deferred design work)
+
+Horizontal scaling across multiple backend replicas is deferred design work
+(PKG-10) and is not a Beta or v1 supported topology; the Beta proven shape is
+one host and one runner. The measurements and coordination notes below are
+design evidence, not a support claim. See
+[Deferred topologies](./product-map/infra/deferred-topologies.md).
 
 **Redis is mandatory, and since `REDIS_URL` must always be set (the API refuses to boot without it), a shared Redis is required even for a single replica.** As replicas grow, that shared Redis is what coordinates them. Here's why:
 
@@ -1320,7 +1341,7 @@ path. Farna Control's own managed deployment runs on Fly.io.
 | Rate limiting | Redis sliding window | Redis sliding window | All replicas share one sliding-window counter in Redis instead of each counting independently. |
 | Lock coordination | PG advisory locks | PG advisory locks | These work across replicas via PostgreSQL – no Redis needed for locks. |
 
-**The pattern:** every replica connects to the same Redis. SAQ runs the system worker that owns the triggers and queue; the Helm chart runs two `saq-system` replicas (hot standby, safe because every system cron is `unique=True`, `dispatcher_reconcile` holds a Redis single-flight lease, and startup reconcile preserves active/queued/due/retry registrations and atomically refreshes stale schedules — see [`docs/operations/topology.md`](operations/topology.md)), while the Compose all-in-one install runs one. Because the queue lives in shared Redis, each run and trigger executes exactly once no matter how many replicas are running.
+**The pattern:** every replica connects to the same Redis. SAQ runs the system worker that owns the triggers and queue; the Helm chart runs two `saq-system` replicas as deferred design work (not a Beta or v1 supported topology), which is safe because every system cron is `unique=True`, `dispatcher_reconcile` holds a Redis single-flight lease, and startup reconcile preserves active/queued/due/retry registrations and atomically refreshes stale schedules — see [`docs/operations/topology.md`](operations/topology.md) — while the Compose all-in-one install runs one. Because the queue lives in shared Redis, each run and trigger executes exactly once no matter how many replicas are running.
 
 **The one exception** is PG advisory locks – they coordinate across any number of replicas via PostgreSQL itself, so locking patterns work regardless of replica count.
 
@@ -1340,9 +1361,10 @@ the single uvicorn process per replica saturates (~1 core) and uvicorn's
 `--limit-concurrency 100` starts returning 503s. That gives roughly **10 req/s
 of planning capacity per replica**.
 
-Run at least **two backend replicas** behind a load balancer when continuous
-service through a lost replica or rolling deploy is required; the Helm chart
-defaults to two. Adding a third replica requires raising PostgreSQL
+A deployment that keeps serving through a lost replica or rolling deploy is a
+higher-availability topology and that is deferred design work (PKG-10), not a
+Beta or v1 supported shape; the Helm chart's two-replica default is design
+evidence only. A third replica would require raising PostgreSQL
 `max_connections` (or adding a pooler): two replicas already reached 82 of the
 stock 100 connections under high concurrency. Full numbers, limiting-factor
 evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
@@ -1351,7 +1373,7 @@ evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
 ### Configuration
 
 ```env
-# Single replica – no dedicated multi-replica coordination needed.
+# Single replica – no cross-replica coordination needed.
 # REDIS_URL defaults to redis://localhost:6379/0; do not set it empty (startup aborts).
 REDIS_URL=redis://localhost:6379/0
 

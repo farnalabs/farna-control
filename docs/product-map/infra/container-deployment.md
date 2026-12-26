@@ -67,7 +67,9 @@ status: partial
 Farna Control ships two container deployment paths. Docker Compose is the
 documented server/production path for a single host: a source-build stack for
 local evaluation and a published all-in-one image for production. Kubernetes is
-the vendor-neutral, multi-replica path, delivered as a Helm chart. Both paths
+the vendor-neutral Helm chart path; higher-availability and multi-host
+topologies are deferred design work (PKG-10) and are not a Beta or v1 supported
+shape (see `docs/product-map/infra/deferred-topologies.md`). Both paths
 share the same application image contracts, the same required secrets, and the
 same bounded Redis contract. This is an infra-only surface: it has no manifest
 route and no in-product UI, so it is tracked here rather than in the manifest
