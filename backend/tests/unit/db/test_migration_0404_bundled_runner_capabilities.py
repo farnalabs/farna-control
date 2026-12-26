@@ -6,7 +6,6 @@ import contextlib
 import importlib.util
 import os
 import re
-import socket
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -42,20 +41,7 @@ def _docker_daemon_socket_present() -> bool:
     xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
     if xdg_runtime:
         candidates.append(Path(xdg_runtime) / "docker.sock")
-    for path in candidates:
-        if not path.exists():
-            continue
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            probe.settimeout(0.2)
-            probe.connect(str(path))
-        except OSError:
-            continue
-        else:
-            return True
-        finally:
-            probe.close()
-    return False
+    return any(path.exists() for path in candidates)
 
 
 @pytest.fixture(scope="module")

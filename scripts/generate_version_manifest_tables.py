@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import re
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -155,17 +156,51 @@ def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
     return tuple(parts)
 
 
-def _resolve_chain(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-    unwrapped = node
-    while isinstance(unwrapped, ast.Call):
-        unwrapped = unwrapped.func
-    chain = _attribute_chain(unwrapped)
-    if not chain:
+def _resolve_getattr_call(
+    node: ast.Call,
+    aliases: Mapping[str, tuple[str, ...]],
+    depth: int,
+) -> tuple[str, ...]:
+    func_chain = _resolve_chain(node.func, aliases, depth + 1)
+    if func_chain not in {("getattr",), ("builtins", "getattr")}:
         return ()
-    head = chain[0]
-    if head in aliases:
-        return aliases[head] + chain[1:]
-    return chain
+    if len(node.args) < 2:
+        return ()
+    base = _resolve_chain(node.args[0], aliases, depth + 1)
+    attribute = node.args[1]
+    if not base or not isinstance(attribute, ast.Constant) or not isinstance(attribute.value, str):
+        return ()
+    return base + (attribute.value,)
+
+
+def _resolve_chain(
+    node: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]],
+    depth: int = 0,
+) -> tuple[str, ...]:
+    if depth > 20:
+        return ()
+    if isinstance(node, ast.Call):
+        getattr_chain = _resolve_getattr_call(node, aliases, depth)
+        if getattr_chain:
+            return getattr_chain
+        return _resolve_chain(node.func, aliases, depth + 1)
+    if isinstance(node, ast.Attribute):
+        base = _resolve_chain(node.value, aliases, depth + 1)
+        if base:
+            return base + (node.attr,)
+        chain = _attribute_chain(node)
+        if not chain:
+            return ()
+        head = chain[0]
+        if head in aliases:
+            return aliases[head] + chain[1:]
+        return chain
+    if isinstance(node, ast.Name):
+        if node.id in aliases:
+            return aliases[node.id]
+        return (node.id,)
+    return ()
 
 
 def _import_aliases(tree: ast.Module) -> dict[str, tuple[str, ...]]:
@@ -872,9 +907,7 @@ def _module_scope_skip(
         if _call_skips(call, aliases):
             return True
         chain = _resolve_chain(call.func, aliases)
-        direct_helper = len(chain) == 1 and chain[0] in all_helpers
-        method_helper = len(chain) == 2 and chain[-1] in mutation_helpers
-        if direct_helper or method_helper:
+        if chain and chain[-1] in all_helpers:
             return True
     return any(_raise_skips(raise_node, aliases) for raise_node in collector.raises)
 
@@ -914,24 +947,108 @@ def _body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, 
     return tuple(collector.nodes)
 
 
+def _function_local_aliases(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: Mapping[str, tuple[str, ...]],
+) -> dict[str, tuple[str, ...]]:
+    local = dict(aliases)
+    for child in _body_nodes(node):
+        value, targets = _assignment_value_and_targets(child)
+        if value is None:
+            continue
+        resolved = _resolve_chain(value, local)
+        if not resolved:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and resolved != (target.id,):
+                local[target.id] = resolved
+    return local
+
+
+def _string_constant_value(expr: ast.AST, constants: Mapping[str, str]) -> str | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name):
+        return constants.get(expr.id)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left = _string_constant_value(expr.left, constants)
+        right = _string_constant_value(expr.right, constants)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(expr, ast.JoinedStr):
+        parts: list[str] = []
+        for value in expr.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            else:
+                return None
+        return "".join(parts)
+    return None
+
+
+def _assignment_value_and_targets(statement: ast.AST) -> tuple[ast.expr | None, list[ast.expr]]:
+    if isinstance(statement, ast.Assign):
+        return statement.value, list(statement.targets)
+    if isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        return statement.value, [statement.target]
+    return None, []
+
+
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    constants: dict[str, str] = {}
+    for statement in _iter_module_scope_statements(tree.body):
+        value, targets = _assignment_value_and_targets(statement)
+        if value is None:
+            continue
+        resolved = _string_constant_value(value, constants)
+        if resolved is None:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                constants[target.id] = resolved
+    return constants
+
+
+def _function_local_constants(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    module_constants: Mapping[str, str],
+) -> dict[str, str]:
+    constants = dict(module_constants)
+    for child in _body_nodes(node):
+        value, targets = _assignment_value_and_targets(child)
+        if value is None:
+            continue
+        resolved = _string_constant_value(value, constants)
+        if resolved is None:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                constants[target.id] = resolved
+    return constants
+
+
 def _body_has_skip(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: Mapping[str, tuple[str, ...]],
     skipping_helpers: frozenset[str],
     skipping_fixtures: frozenset[str],
+    module_constants: Mapping[str, str] | None = None,
 ) -> bool:
+    local_aliases = _function_local_aliases(node, aliases)
+    constants = _function_local_constants(node, module_constants or {})
     for child in _body_nodes(node):
         if isinstance(child, ast.Call):
-            if _call_skips(child, aliases):
+            if _call_skips(child, local_aliases):
                 return True
-            chain = _resolve_chain(child.func, aliases)
-            if len(chain) == 1 and chain[0] in skipping_helpers:
+            chain = _resolve_chain(child.func, local_aliases)
+            if chain and chain[-1] in skipping_helpers:
                 return True
             if chain and chain[-1] == "getfixturevalue":
-                for argument in child.args:
-                    if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value in skipping_fixtures:
+                for argument in (*child.args, *(keyword.value for keyword in child.keywords)):
+                    value = _string_constant_value(argument, constants)
+                    if value is not None and value in skipping_fixtures:
                         return True
-        if isinstance(child, ast.Raise) and _raise_skips(child, aliases):
+        if isinstance(child, ast.Raise) and _raise_skips(child, local_aliases):
             return True
     return False
 
@@ -942,6 +1059,7 @@ def _skipping_helper_names(
     extra_fixtures: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
     fixture_names = _fixture_names(tree, aliases)
+    module_constants = _module_string_constants(tree)
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
     skipping: set[str] = set()
     changed = True
@@ -953,7 +1071,7 @@ def _skipping_helper_names(
             if function.name in skipping:
                 continue
             parameter_depends = function.name in fixture_names and any(name in active_fixtures for name in _function_parameter_names(function))
-            body_depends = _body_has_skip(function, aliases, active_helpers | active_fixtures, active_fixtures)
+            body_depends = _body_has_skip(function, aliases, active_helpers | active_fixtures, active_fixtures, module_constants)
             if parameter_depends or body_depends:
                 skipping.add(function.name)
                 changed = True
@@ -964,13 +1082,14 @@ def _function_has_meaningful_body(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: Mapping[str, tuple[str, ...]],
 ) -> bool:
+    local_aliases = _function_local_aliases(node, aliases)
     for child in _body_nodes(node):
         if isinstance(child, ast.Assert):
             return True
         if isinstance(child, ast.Call):
-            if _call_skips(child, aliases):
+            if _call_skips(child, local_aliases):
                 continue
-            chain = _resolve_chain(child.func, aliases)
+            chain = _resolve_chain(child.func, local_aliases)
             if chain and chain[-1] == "print" and chain[0] in {"print", "builtins"}:
                 continue
             return True
@@ -1294,6 +1413,35 @@ def _global_rebound_test_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(rebound)
 
 
+def _is_falsy_test_marker(value: ast.expr) -> bool:
+    if isinstance(value, ast.Constant):
+        return not bool(value.value)
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not) and isinstance(value.operand, ast.Constant):
+        return bool(value.operand.value)
+    return False
+
+
+def _disabled_test_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    disabled: set[str] = set()
+    for statement in _iter_module_scope_statements(tree.body):
+        value, targets = _assignment_value_and_targets(statement)
+        if value is not None and _is_falsy_test_marker(value):
+            for target in targets:
+                if isinstance(target, ast.Attribute) and target.attr == "__test__" and isinstance(target.value, ast.Name) and target.value.id.startswith("test_"):
+                    disabled.add(target.value.id)
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+            call = statement.value
+            chain = _resolve_chain(call.func, aliases)
+            if chain not in {("setattr",), ("builtins", "setattr")}:
+                continue
+            if len(call.args) < 3:
+                continue
+            target, attribute, assigned = call.args[0], call.args[1], call.args[2]
+            if isinstance(target, ast.Name) and target.id.startswith("test_") and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned):
+                disabled.add(target.id)
+    return frozenset(disabled)
+
+
 def _module_effective_bindings(
     tree: ast.Module,
     aliases: Mapping[str, tuple[str, ...]],
@@ -1327,56 +1475,125 @@ def _module_effective_bindings(
             _apply_binding_mutation(bindings, nested, aliases, allow_definition=False)
     for name in _global_rebound_test_names(tree):
         bindings.pop(name, None)
+    for name in _disabled_test_names(tree, aliases):
+        bindings.pop(name, None)
     return bindings
+
+
+@dataclass(frozen=True)
+class _ConftestIgnoreRule:
+    directory: Path
+    paths: tuple[str, ...]
+    globs: tuple[str, ...]
+
+
+def _literal_strings(expr: ast.AST) -> tuple[str, ...]:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return (expr.value,)
+    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
+        return tuple(element.value for element in expr.elts if isinstance(element, ast.Constant) and isinstance(element.value, str))
+    return ()
+
+
+def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreRule | None:
+    paths: set[str] = set()
+    globs: set[str] = set()
+
+    def _add(target_name: str, strings: Sequence[str]) -> None:
+        if target_name == "collect_ignore":
+            paths.update(strings)
+        elif target_name == "collect_ignore_glob":
+            globs.update(strings)
+
+    for statement in _iter_module_scope_statements(tree.body):
+        value, targets = _assignment_value_and_targets(statement)
+        if value is not None:
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id in {"collect_ignore", "collect_ignore_glob"}:
+                    _add(target.id, _literal_strings(value))
+        if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name) and statement.target.id in {"collect_ignore", "collect_ignore_glob"}:
+            _add(statement.target.id, _literal_strings(statement.value))
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+            call = statement.value
+            if isinstance(call.func, ast.Attribute) and call.func.attr in {"append", "extend"} and isinstance(call.func.value, ast.Name) and call.func.value.id in {"collect_ignore", "collect_ignore_glob"}:
+                for argument in call.args:
+                    _add(call.func.value.id, _literal_strings(argument))
+    if not paths and not globs:
+        return None
+    return _ConftestIgnoreRule(directory=directory, paths=tuple(sorted(paths)), globs=tuple(sorted(globs)))
+
+
+def _conftest_ignores_module(path: Path, rules: Sequence[_ConftestIgnoreRule]) -> bool:
+    resolved = path.resolve()
+    for rule in rules:
+        for entry in rule.paths:
+            candidate = Path(entry)
+            if not candidate.is_absolute():
+                candidate = rule.directory / candidate
+            if candidate.resolve() == resolved:
+                return True
+        try:
+            relative = path.relative_to(rule.directory).as_posix()
+        except ValueError:
+            relative = path.name
+        for pattern in rule.globs:
+            if fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(path.name, pattern):
+                return True
+    return False
 
 
 def _parse_conftest_chain(
     conftest_paths: Sequence[Path],
-) -> tuple[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str]], ...]:
-    parsed: list[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str]]] = []
+) -> tuple[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str], Path], ...]:
+    parsed: list[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str], Path]] = []
     for path in conftest_paths:
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
             continue
         aliases = _import_aliases(tree)
-        parsed.append((tree, aliases, _fixture_names(tree, aliases)))
+        parsed.append((tree, aliases, _fixture_names(tree, aliases), path.parent))
     return tuple(parsed)
 
 
-def _conftest_chain_context(conftest_paths: Sequence[Path]) -> tuple[frozenset[str], bool]:
+def _conftest_chain_context(
+    conftest_paths: Sequence[Path],
+) -> tuple[frozenset[str], bool, tuple[_ConftestIgnoreRule, ...]]:
     parsed = _parse_conftest_chain(conftest_paths)
     if not parsed:
-        return frozenset(), False
+        return frozenset(), False, ()
     combined: frozenset[str] = frozenset()
     changed = True
     while changed:
         changed = False
         discovered: set[str] = set(combined)
-        for tree, aliases, fixture_names in parsed:
+        for tree, aliases, fixture_names, _directory in parsed:
             helpers = _skipping_helper_names(tree, aliases, combined)
             discovered.update(name for name in helpers if name in fixture_names)
         if frozenset(discovered) != combined:
             combined = frozenset(discovered)
             changed = True
     module_skip = False
-    for tree, aliases, _fixture_names in parsed:
+    ignore_rules: list[_ConftestIgnoreRule] = []
+    for tree, aliases, _fixture_names, directory in parsed:
         helpers = _skipping_helper_names(tree, aliases, combined)
         all_skipping = helpers | combined
+        rule = _conftest_ignore_rule(tree, directory)
+        if rule is not None:
+            ignore_rules.append(rule)
         if _module_scope_skip(tree, aliases, all_skipping) or _autouse_skipping_fixture(tree, aliases, all_skipping):
             module_skip = True
-            break
-    return combined, module_skip
+    return combined, module_skip, tuple(ignore_rules)
 
 
 def _conftest_context(
     path: Path,
     root: Path,
-    cache: dict[Path, tuple[frozenset[str], bool]],
-) -> tuple[frozenset[str], bool]:
+    cache: dict[Path, tuple[frozenset[str], bool, tuple[_ConftestIgnoreRule, ...]]],
+) -> tuple[frozenset[str], bool, tuple[_ConftestIgnoreRule, ...]]:
     directory = path.parent
     if not directory.is_relative_to(root):
-        return frozenset(), False
+        return frozenset(), False, ()
     cached = cache.get(directory)
     if cached is not None:
         return cached
@@ -1415,6 +1632,7 @@ def _module_e2e_functions(
     if _autouse_skipping_fixture(tree, aliases, all_skipping):
         return ()
     bindings = _module_effective_bindings(tree, aliases)
+    module_constants = _module_string_constants(tree)
     infos: list[_TestFunctionInfo] = []
     for name, (node, reassigned_skip) in bindings.items():
         if not _is_e2e_test_name(name):
@@ -1423,7 +1641,7 @@ def _module_e2e_functions(
         if _usefixtures_names(node.decorator_list, aliases) & skipping_fixtures:
             decorator_skip = True
         parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))
-        body_skip = _body_has_skip(node, aliases, all_skipping, skipping_fixtures)
+        body_skip = _body_has_skip(node, aliases, all_skipping, skipping_fixtures, module_constants)
         skipped = decorator_skip or parameter_skip or body_skip or reassigned_skip
         infos.append(
             _TestFunctionInfo(
@@ -1442,7 +1660,7 @@ def _stack_token_substring(stack_id: str) -> str:
 def _e2e_modules(root: Path, stack_ids: Sequence[str]) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
     normalized_ids = tuple(_stack_token_substring(stack_id) for stack_id in stack_ids)
     modules: list[tuple[Path, tuple[_TestFunctionInfo, ...]]] = []
-    conftest_cache: dict[Path, tuple[frozenset[str], bool]] = {}
+    conftest_cache: dict[Path, tuple[frozenset[str], bool, tuple[_ConftestIgnoreRule, ...]]] = {}
     for path in sorted(root.rglob("test_*.py")):
         if not path.is_file():
             continue
@@ -1453,7 +1671,9 @@ def _e2e_modules(root: Path, stack_ids: Sequence[str]) -> tuple[tuple[Path, tupl
         collapsed = re.sub(r"_+", "_", text.lower())
         if not any(normalized in collapsed for normalized in normalized_ids):
             continue
-        extra_fixtures, extra_module_skip = _conftest_context(path, root, conftest_cache)
+        extra_fixtures, extra_module_skip, ignore_rules = _conftest_context(path, root, conftest_cache)
+        if _conftest_ignores_module(path, ignore_rules):
+            continue
         infos = _module_e2e_functions(path, extra_fixtures, extra_module_skip)
         if infos:
             modules.append((path, infos))

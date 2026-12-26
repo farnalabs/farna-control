@@ -1308,14 +1308,45 @@ def test_supported_stack_e2e_test_gate_requires_dedicated_cited_non_skipped_test
     assert GENERATOR.supported_stack_e2e_test_problems(validate_manifest_data(uncited), tests_root=tmp_path)
 
 
-def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path: Path) -> None:
+def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     data = _manifest_data()
     _append_supported_stack(data)
     manifest = validate_manifest_data(data)
     assert GENERATOR.supported_stack_e2e_test_problems(manifest)
     manifest_path = _write_manifest(data, tmp_path)
+    docs_path = tmp_path / "version-manifest.md"
+    docs_path.write_text(render_generated_block(manifest), encoding="utf-8")
+    assert not GENERATOR.check_document(docs_path, manifest)
 
-    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(DOCS_PATH)]) == 1
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(docs_path)]) == 1
+
+    captured = capsys.readouterr()
+    assert "supported stack 'fake-stack'" in captured.err
+    assert "no dedicated module-level end-to-end test" in captured.err
+    assert "out of date" not in captured.err
+
+
+def test_generator_main_accepts_supported_stack_with_matching_docs_and_end_to_end_test(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+    manifest_path = _write_manifest(data, tmp_path)
+    docs_path = tmp_path / "version-manifest.md"
+    docs_path.write_text(render_generated_block(manifest), encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+    monkeypatch.setattr(GENERATOR, "TESTS_ROOT", tmp_path)
+
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(docs_path)]) == 0
 
 
 def _e2e_manifest(evidence: str = "verified by test_fake_stack_end_to_end") -> version_manifest.VersionManifest:
@@ -2211,6 +2242,101 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "runtime_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "class_staticmethod_helper_skip",
+        """
+        import pytest
+
+        class H:
+            @staticmethod
+            def halt() -> None:
+                pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            H.halt()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_alias_skip",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f = stop
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = False
+        """,
+    ),
+    (
+        "module_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        setattr(test_fake_stack_end_to_end, "__test__", False)
+        """,
+    ),
+    (
+        "getfixturevalue_constant_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            name = "skip_fixture"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "getattr_decorator_skip",
+        """
+        import pytest
+
+        @getattr(pytest, "mark").skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "getattr_assigned_skip",
+        """
+        import pytest
+
+        skip = getattr(pytest, "skip")
+
+        def test_fake_stack_end_to_end() -> None:
+            skip("later")
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2352,6 +2478,46 @@ def test_supported_stack_e2e_gate_accepts_non_skipping_conftest_fixture(tmp_path
         """
         def test_fake_stack_end_to_end(stack_ready) -> None:
             assert stack_ready
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "conftest_source",
+    [
+        'collect_ignore = ["test_fake_stack.py"]\n',
+        'collect_ignore_glob = ["test_fake*.py"]\n',
+    ],
+    ids=["collect_ignore", "collect_ignore_glob"],
+)
+def test_supported_stack_e2e_gate_rejects_conftest_collect_ignore(tmp_path: Path, conftest_source: str) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(conftest_source, encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a conftest collect_ignore entry hiding the e2e test must reject the stack"
+
+
+def test_supported_stack_e2e_gate_accepts_conftest_collect_ignore_for_another_module(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text('collect_ignore = ["test_other.py"]\n', encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
         """,
     )
 
@@ -2648,6 +2814,21 @@ def test_supported_stack_e2e_gate_resolves_effective_module_binding(tmp_path: Pa
     problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
     assert problems, f"binding mutation {label!r} must not keep a test accepted"
+
+
+def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_assignment(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = True
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_supported_stack_e2e_gate_accepts_redefinition_after_skipped_definition(tmp_path: Path) -> None:
