@@ -67,6 +67,12 @@
       "number": 4717,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_sha": "ffb77860448a7c8180df425b213ed298d1d94daa",
+      "number": 4739,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
     }
   ],
   "included": [
@@ -121,21 +127,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3578-system-orgs",
-      "head_sha": "ffb77860448a7c8180df425b213ed298d1d94daa",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: feature",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4739,
-      "title": "feat(FAR-3578): functional System > Organisations management screen"
-    },
     {
       "head_ref": "dist/far-3421-redaction-tombstone-recovery",
       "head_sha": "62e41433bd680b395e5a0f2e08591c4e8ef7e0a5",
@@ -235,6 +226,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T17:45:56Z",
+  "updated_at": "2026-12-26T17:46:21Z",
   "version": 1
 }
