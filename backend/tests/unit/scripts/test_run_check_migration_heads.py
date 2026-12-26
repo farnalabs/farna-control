@@ -135,19 +135,6 @@ class TestChangedNames:
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
         assert mod._changed_names(None) == ["0393_dup_main.py", "0400_ours.py"]
 
-    def test_merge_commit_with_no_new_migrations_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\n"
-
-        def _fake_run(cmd, **_kwargs):
-            if cmd[:3] == ["git", "rev-parse", "-q"]:
-                return _Completed(0, stdout="deadbeef\n")
-            if "MERGE_HEAD" in cmd:
-                return _Completed(0, stdout="")
-            return _Completed(0, stdout=staged)
-
-        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
-        assert mod._changed_names(None) is None
-
     def test_diff_range_forwards_the_range(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[list[str]] = []
 
@@ -239,17 +226,6 @@ class TestMainClean:
 
         assert mod._main([]) == 0
         assert "no migration number/revision collisions" in capsys.readouterr().err
-
-    def test_merge_commit_with_no_new_migrations_does_not_fall_back_to_all_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-        versions = _prepare(tmp_path, monkeypatch, changed=[])
-        monkeypatch.setattr(mod, "_changed_names", lambda _diff_range=None: None)
-        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
-        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
-
-        assert mod._main([]) == 0
-        err = capsys.readouterr().err
-        assert "no new migration files relative to the merge parent" in err
-        assert "duplicate migration number" not in err
 
 
 class TestMainCollisions:

@@ -60,14 +60,7 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
-def _changed_names(diff_range: str | None) -> list[str] | None:
-    """Return changed migration filenames, or None for a merge with no new ones.
-
-    In a merge commit, staged migration changes that are byte-identical to the
-    merge parent are inherited from that parent and are not introduced by this
-    commit; returning None distinguishes that case from a standalone run with
-    nothing staged, which still falls back to checking every file.
-    """
+def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
             print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
@@ -108,8 +101,6 @@ def _changed_names(diff_range: str | None) -> list[str] | None:
             if vs_merge.returncode == 0:
                 merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
                 names = [name for name in names if name in merge_changed]
-                if not names:
-                    return None
     return names
 
 
@@ -313,12 +304,6 @@ def _main(argv: list[str] | None = None) -> int:
     files = sorted(p.name for p in Path(versions_dir).iterdir() if p.name.endswith(".py") and p.name != "__init__.py")
 
     changed_names = _changed_names(args.diff_range)
-    if changed_names is None:
-        print(
-            "check-migration-heads: no new migration files relative to the merge parent - OK",
-            file=sys.stderr,
-        )
-        return 0
     if not changed_names:
         if args.diff_range:
             print(

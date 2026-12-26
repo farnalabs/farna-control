@@ -2,7 +2,7 @@
   <div class="page-wide py-8">
     <AgentsPageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
       <template #right>
-        <Button data-testid="snippet-new-button" @click="openCreate">
+        <Button v-if="isOperator" data-testid="snippet-new-button" @click="openCreate">
           {{ $t('views.AgentSnippetsView.new_snippet') }}
         </Button>
       </template>
@@ -13,6 +13,7 @@
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">{{ $t('views.AgentSnippetsView.folders') }}</h2>
           <Button
+            v-if="isOperator"
             variant="ghost"
             size="xs"
             :ariaLabel="$t('views.AgentSnippetsView.new_folder')"
@@ -108,7 +109,7 @@
           :description="$t('views.AgentSnippetsView.empty_description')"
           data-testid="snippet-empty"
         >
-          <Button data-testid="snippet-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
+          <Button v-if="isOperator" data-testid="snippet-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
         </EmptyState>
         <EmptyState
           v-else-if="!snippets.length && !search && !selectedTag"
@@ -117,7 +118,7 @@
           :description="$t('views.AgentSnippetsView.folder_empty_description')"
           data-testid="snippet-folder-empty"
         >
-          <Button data-testid="snippet-folder-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
+          <Button v-if="isOperator" data-testid="snippet-folder-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
         </EmptyState>
         <EmptyState
           v-else-if="!snippets.length"
@@ -158,7 +159,7 @@
               heading-level="h2"
               size="sm"
             >
-              <template #actions>
+              <template v-if="isOperator" #actions>
                 <Button variant="secondary" size="sm" data-testid="snippet-edit-button" @click="openEdit">{{ $t('views.AgentSnippetsView.edit') }}</Button>
                 <Button variant="danger-text" size="sm" data-testid="snippet-delete-button" @click="requestDelete">{{ $t('views.AgentSnippetsView.delete') }}</Button>
               </template>
@@ -166,7 +167,7 @@
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
-            <pre class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
+            <pre tabindex="0" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
           </BaseCard>
         </div>
         <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
@@ -238,7 +239,7 @@
     </ModalDialog>
 
     <ModalDialog v-model:visible="deleteOpen" :header="$t('views.AgentSnippetsView.delete_title')" data-testid="snippet-delete-dialog">
-      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: selected?.name ?? '' }) }}</p>
+      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: deleteTargetName }) }}</p>
       <p v-if="deleteError" class="mt-3 text-sm text-destructive-text" role="alert" aria-live="assertive" data-testid="snippet-delete-error">{{ deleteError }}</p>
       <div class="mt-5 flex justify-end gap-2">
         <Button variant="secondary" data-testid="snippet-delete-cancel" @click="deleteOpen = false">{{ $t('views.AgentSnippetsView.cancel') }}</Button>
@@ -264,6 +265,7 @@ import Textarea from '../../components/ui/Textarea.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import ModalDialog from '../../components/shared/ModalDialog.vue'
+import { useCurrentUser } from '../../composables/useCurrentUser'
 import { api, type components } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 
@@ -274,12 +276,13 @@ type Kind = 'role' | 'guidance'
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const { isOperator } = useCurrentUser()
 const snippets = ref<Snippet[]>([])
 const folders = ref<FolderResponse[]>([])
 const selected = ref<Snippet | null>(null)
-const search = ref(typeof route.query.search === 'string' ? route.query.search : '')
-const selectedFolder = ref(typeof route.query.folder === 'string' ? route.query.folder : null)
-const selectedTag = ref(typeof route.query.tag === 'string' ? route.query.tag : null)
+const search = ref(queryText(route.query.search))
+const selectedFolder = ref(queryOptional(route.query.folder))
+const selectedTag = ref(queryOptional(route.query.tag))
 const loading = ref(false)
 const error = ref<string | null>(null)
 const statusMessage = ref('')
@@ -287,6 +290,8 @@ const editorOpen = ref(false)
 const folderEditorOpen = ref(false)
 const deleteOpen = ref(false)
 const deleteError = ref('')
+const deleteTargetId = ref('')
+const deleteTargetName = ref('')
 const saveError = ref('')
 const folderError = ref('')
 const saving = ref(false)
@@ -294,6 +299,8 @@ const savingFolder = ref(false)
 const deleting = ref(false)
 const folderName = ref('')
 const editorMode = ref<'create' | 'edit'>('create')
+const editTargetId = ref('')
+const editBaseBody = ref('')
 const draft = ref({ name: '', slug: '', kind: 'guidance' as Kind, folderId: '', tagsText: '', body: '' })
 let queryLoadRequest = 0
 let loadTimer: ReturnType<typeof setTimeout> | undefined
@@ -313,14 +320,22 @@ function formatError(value: unknown): string {
   return formatApiError(value)
 }
 
+function queryText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function queryOptional(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 function kindLabel(kind: string): string {
   return kind === 'role' ? t('views.AgentSnippetsView.kind_role') : t('views.AgentSnippetsView.kind_guidance')
 }
 
 function applyQueryState(query: Record<string, unknown>): boolean {
-  const nextSearch = typeof query.search === 'string' ? query.search : ''
-  const nextFolder = typeof query.folder === 'string' ? query.folder : null
-  const nextTag = typeof query.tag === 'string' ? query.tag : null
+  const nextSearch = queryText(query.search)
+  const nextFolder = queryOptional(query.folder)
+  const nextTag = queryOptional(query.tag)
   const changed = nextSearch !== search.value || nextFolder !== selectedFolder.value || nextTag !== selectedTag.value
   search.value = nextSearch
   selectedFolder.value = nextFolder
@@ -399,6 +414,8 @@ function selectSnippet(snippet: Snippet) {
 
 function openCreate() {
   editorMode.value = 'create'
+  editTargetId.value = ''
+  editBaseBody.value = ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = { name: '', slug: '', kind: 'guidance', folderId: selectedFolder.value ?? '', tagsText: '', body: '' }
@@ -406,17 +423,19 @@ function openCreate() {
 }
 
 function openEdit() {
-  if (!selected.value) return
+  const current = selected.value as Snippet
   editorMode.value = 'edit'
+  editTargetId.value = current.id
+  editBaseBody.value = current.latest_version?.body ?? ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = {
-    name: selected.value.name,
-    slug: selected.value.slug,
-    kind: selected.value.kind === 'role' ? 'role' : 'guidance',
-    folderId: selected.value.folder_id ?? '',
-    tagsText: (selected.value.tags ?? []).join(', '),
-    body: selected.value.latest_version?.body ?? '',
+    name: current.name,
+    slug: current.slug,
+    kind: current.kind === 'role' ? 'role' : 'guidance',
+    folderId: current.folder_id ?? '',
+    tagsText: (current.tags ?? []).join(', '),
+    body: editBaseBody.value,
   }
   editorOpen.value = true
 }
@@ -429,32 +448,33 @@ async function saveSnippet() {
   saving.value = true
   saveError.value = ''
   statusMessage.value = ''
+  const isCreate = editorMode.value === 'create'
   try {
-    let snippet: Snippet | undefined
-    if (editorMode.value === 'create') {
+    let snippet: Snippet
+    if (isCreate) {
       const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
       if (response.error) throw response.error
       snippet = response.data as Snippet
-    } else if (selected.value) {
-      const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: selected.value.id } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
+    } else {
+      const targetId = editTargetId.value
+      const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
       if (response.error) throw response.error
       snippet = response.data as Snippet
-      if (draft.value.body !== (selected.value.latest_version?.body ?? '')) {
-        const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: selected.value.id } }, body: { body: draft.value.body } })
+      if (draft.value.body !== editBaseBody.value) {
+        const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: targetId } }, body: { body: draft.value.body } })
         if (version.error) throw version.error
+        editBaseBody.value = draft.value.body
       }
-      const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: selected.value.id } }, body: { tags: tagValues() } })
+      const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: targetId } }, body: { tags: tagValues() } })
       if (tags.error) throw tags.error
-    } else {
-      saveError.value = t('views.AgentSnippetsView.selection_missing')
-      return
     }
     editorOpen.value = false
-    statusMessage.value = editorMode.value === 'create'
+    statusMessage.value = isCreate
       ? t('views.AgentSnippetsView.status_created')
       : t('views.AgentSnippetsView.status_saved')
     await loadLibrary()
-    if (snippet) selected.value = snippets.value.find((item) => item.id === snippet?.id) ?? snippet
+    const refreshed = snippets.value.find((item) => item.id === snippet.id)
+    selected.value = refreshed ?? (isCreate ? snippet : null)
   } catch (caught) {
     saveError.value = t('views.AgentSnippetsView.save_error', { error: formatError(caught) })
   } finally {
@@ -485,23 +505,23 @@ async function saveFolder() {
 }
 
 function requestDelete() {
+  const current = selected.value as Snippet
+  deleteTargetId.value = current.id
+  deleteTargetName.value = current.name
   deleteError.value = ''
   statusMessage.value = ''
   deleteOpen.value = true
 }
 
 async function deleteSnippet() {
-  if (!selected.value) {
-    deleteError.value = t('views.AgentSnippetsView.selection_missing')
-    return
-  }
+  const targetId = deleteTargetId.value
   deleting.value = true
   deleteError.value = ''
   try {
-    const response = await api.DELETE('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: selected.value.id } } })
+    const response = await api.DELETE('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } } })
     if (response.error) throw response.error
     deleteOpen.value = false
-    selected.value = null
+    if (selected.value?.id === targetId) selected.value = null
     statusMessage.value = t('views.AgentSnippetsView.status_deleted')
     await loadLibrary()
   } catch (caught) {
