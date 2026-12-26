@@ -129,6 +129,9 @@ def test_backfill_preserves_operator_tokens_and_dedupes_on_existing_rows(engine:
         "other-provider": (uuid.uuid4(), org_id, "Bundled Runner (Docker)", "e2b", "[]", None),
         "soft-deleted": (uuid.uuid4(), org_id, "Bundled Runner (Docker)", "runner_docker", "[]", "2026-01-01T00:00:00+00:00"),
         "json-null": (uuid.uuid4(), org_id, "Bundled Runner (Docker)", "runner_docker", "null", None),
+        "kubernetes-seeded": (uuid.uuid4(), org_id, "Kubernetes Runner", "kubernetes", "[]", None),
+        "kubernetes-operator": (uuid.uuid4(), org_id, "Kubernetes Runner", "kubernetes", '["gpu", "bootstrapper:farna-bootstrapper"]', None),
+        "kubernetes-custom": (uuid.uuid4(), org_id, "Team Kubernetes", "kubernetes", "[]", None),
     }
     with engine.begin() as conn:
         conn.execute(sa.text(_DDL))
@@ -148,3 +151,6 @@ def test_backfill_preserves_operator_tokens_and_dedupes_on_existing_rows(engine:
     assert not after_first["other-provider"]
     assert not after_first["soft-deleted"]
     assert after_first["json-null"] == ["harness:opencodev1", "bootstrapper:farna-bootstrapper"]
+    assert after_first["kubernetes-seeded"] == ["harness:opencodev1", "bootstrapper:farna-bootstrapper"]
+    assert after_first["kubernetes-operator"] == ["gpu", "bootstrapper:farna-bootstrapper", "harness:opencodev1"]
+    assert not after_first["kubernetes-custom"]
