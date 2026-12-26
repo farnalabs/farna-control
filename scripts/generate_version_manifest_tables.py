@@ -324,6 +324,15 @@ def _skip_marker_reference_chain(chain: tuple[str, ...]) -> bool:
     return terminal in {"skip", "xfail"}
 
 
+def _skip_exception_reference_chain(chain: tuple[str, ...]) -> bool:
+    if not chain:
+        return False
+    terminal = chain[-1]
+    if terminal in _SKIP_EXCEPTION_NAMES:
+        return chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+    return terminal == "Exception" and "skip" in chain and chain[0] in {"pytest", "_pytest"}
+
+
 def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     """True for a skip/xfail marker or marker factory in a pytest/unittest context.
 
@@ -375,6 +384,8 @@ def _expr_skips(
         if isinstance(reduced_callee, ast.Name) and reduced_callee.id in skip_names:
             return True
         chain = _resolve_chain(expr.func, aliases)
+        if _skip_exception_reference_chain(chain):
+            return True
         if chain and chain[-1] in {"list", "set", "tuple", "frozenset"} and (len(chain) == 1 or chain[0] == "builtins"):
             return any(_expr_skips(argument, aliases, skip_names) for argument in expr.args)
         return _param_marks_contain_skip(expr, aliases)
@@ -762,7 +773,7 @@ def _call_skips(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
             return True
         if terminal in {"skip", "xfail"} and allowed_api and "mark" not in chain and chain[0] != "unittest":
             return True
-    return _getattr_skip_call(node, aliases)
+    return _skip_exception_reference_chain(chain) or _getattr_skip_call(node, aliases)
 
 
 def _raise_skips(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> bool:
@@ -800,7 +811,7 @@ def _usefixtures_names(
             if not chain or chain[-1] != "usefixtures":
                 continue
             for argument in sub.args:
-                names.update(_string_constant_values(argument, resolved_constants))
+                names.update(_string_sequence_values(argument, resolved_constants))
     return frozenset(names)
 
 
@@ -2168,6 +2179,29 @@ def _merge_alias_candidate(
         candidates[name] = candidates.get(name, frozenset()) | filtered
 
 
+def _iterable_element_chains(
+    iterable: ast.expr,
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> frozenset[tuple[str, ...]]:
+    if isinstance(iterable, ast.Starred):
+        return _iterable_element_chains(iterable.value, alias_candidates)
+    if isinstance(iterable, ast.List | ast.Tuple | ast.Set):
+        chains: set[tuple[str, ...]] = set()
+        for element in iterable.elts:
+            if isinstance(element, ast.Starred):
+                chains.update(_iterable_element_chains(element.value, alias_candidates))
+            else:
+                chains.update(_resolve_chain_candidates(element, alias_candidates))
+        return frozenset(chains)
+    if isinstance(iterable, ast.Dict):
+        keys: set[tuple[str, ...]] = set()
+        for key in iterable.keys:
+            if key is not None:
+                keys.update(_resolve_chain_candidates(key, alias_candidates))
+        return frozenset(keys)
+    return frozenset()
+
+
 def _module_alias_candidates(tree: ast.Module) -> dict[str, frozenset[tuple[str, ...]]]:
     candidates: dict[str, frozenset[tuple[str, ...]]] = {}
     for name, chain in _import_aliases(tree).items():
@@ -2191,6 +2225,12 @@ def _module_alias_candidates(tree: ast.Module) -> dict[str, frozenset[tuple[str,
             for target_el, assigned_el in _assignment_pairs(statement):
                 if isinstance(target_el, ast.Name):
                     _merge_alias_candidate(candidates, target_el.id, _resolve_chain_candidates(assigned_el, candidates))
+            continue
+        if isinstance(statement, ast.For | ast.AsyncFor):
+            element_chains = _iterable_element_chains(statement.iter, candidates)
+            if element_chains:
+                for name in _target_names(statement.target):
+                    _merge_alias_candidate(candidates, name, element_chains)
     for name, value in _module_scope_named_exprs(tree):
         _merge_alias_candidate(candidates, name, _resolve_chain_candidates(value, candidates))
     return candidates
@@ -2224,6 +2264,12 @@ def _function_local_aliases(
             for target_el, assigned_el in _assignment_pairs(child):
                 if isinstance(target_el, ast.Name):
                     _merge_alias_candidate(local, target_el.id, _resolve_chain_candidates(assigned_el, local))
+            continue
+        if isinstance(child, ast.For | ast.AsyncFor):
+            element_chains = _iterable_element_chains(child.iter, local)
+            if element_chains:
+                for name in _target_names(child.target):
+                    _merge_alias_candidate(local, name, element_chains)
     return local
 
 
@@ -2267,6 +2313,29 @@ def _string_constant_values(
     return frozenset()
 
 
+def _string_sequence_values(
+    expr: ast.AST,
+    constants: Mapping[str, frozenset[str]],
+) -> frozenset[str]:
+    """Resolve fixture-name strings from a value or starred literal container.
+
+    Starred arguments unpack a literal list, tuple or set of statically known
+    strings; other containers (for example a call result) are outside the
+    static boundary and resolve to nothing.
+    """
+    if isinstance(expr, ast.Starred):
+        return _string_sequence_values(expr.value, constants)
+    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
+        values: set[str] = set()
+        for element in expr.elts:
+            if isinstance(element, ast.Starred):
+                values.update(_string_sequence_values(element.value, constants))
+            else:
+                values.update(_string_sequence_values(element, constants))
+        return frozenset(values)
+    return _string_constant_values(expr, constants)
+
+
 def _assignment_value_and_targets(statement: ast.AST) -> tuple[ast.expr | None, list[ast.expr]]:
     if isinstance(statement, ast.Assign):
         return statement.value, list(statement.targets)
@@ -2292,11 +2361,11 @@ def _module_string_constants(tree: ast.Module) -> dict[str, frozenset[str]]:
         for target_el, assigned_el in _assignment_pairs(statement):
             if not isinstance(target_el, ast.Name):
                 continue
-            resolved = _string_constant_values(assigned_el, constants)
+            resolved = _string_sequence_values(assigned_el, constants)
             if resolved:
                 constants[target_el.id] = constants.get(target_el.id, frozenset()) | resolved
     for name, value in _module_scope_named_exprs(tree):
-        resolved = _string_constant_values(value, constants)
+        resolved = _string_sequence_values(value, constants)
         if resolved:
             constants[name] = constants.get(name, frozenset()) | resolved
     return constants
@@ -2309,7 +2378,7 @@ def _function_local_constants(
     constants = {name: frozenset(values) for name, values in module_constants.items()}
     for child in _body_nodes(node):
         if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
-            resolved = _string_constant_values(child.value, constants)
+            resolved = _string_sequence_values(child.value, constants)
             if resolved:
                 constants[child.target.id] = constants.get(child.target.id, frozenset()) | resolved
             continue
@@ -2317,7 +2386,7 @@ def _function_local_constants(
             for target_el, assigned_el in _assignment_pairs(child):
                 if not isinstance(target_el, ast.Name):
                     continue
-                resolved = _string_constant_values(assigned_el, constants)
+                resolved = _string_sequence_values(assigned_el, constants)
                 if resolved:
                     constants[target_el.id] = constants.get(target_el.id, frozenset()) | resolved
     return constants
@@ -2330,7 +2399,9 @@ def _chain_call_skips(chain: tuple[str, ...]) -> bool:
     allowed_api = chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
     if terminal == "importorskip" and allowed_api:
         return True
-    return terminal in {"skip", "xfail"} and allowed_api and "mark" not in chain and chain[0] != "unittest"
+    if terminal in {"skip", "xfail"} and allowed_api and "mark" not in chain and chain[0] != "unittest":
+        return True
+    return _skip_exception_reference_chain(chain)
 
 
 def _call_skips_with_candidates(
@@ -2344,12 +2415,7 @@ def _call_skips_with_candidates(
 
 
 def _raise_chain_skips(chain: tuple[str, ...]) -> bool:
-    if not chain:
-        return False
-    terminal = chain[-1]
-    if terminal in _SKIP_EXCEPTION_NAMES:
-        return chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
-    return terminal == "Exception" and "skip" in chain and chain[0] in {"pytest", "_pytest"}
+    return _skip_exception_reference_chain(chain)
 
 
 def _raise_skips_with_candidates(
@@ -2888,7 +2954,15 @@ def _global_rebound_test_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(rebound)
 
 
-def _is_falsy_test_marker(value: ast.expr, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+def _is_falsy_test_marker(
+    value: ast.expr,
+    aliases: Mapping[str, tuple[str, ...]],
+    falsy_names: frozenset[str] = frozenset(),
+) -> bool:
+    if isinstance(value, ast.Name) and value.id in falsy_names:
+        return True
+    if isinstance(value, ast.NamedExpr):
+        return _is_falsy_test_marker(value.value, aliases, falsy_names)
     if isinstance(value, ast.Constant):
         return not bool(value.value)
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not) and isinstance(value.operand, ast.Constant):
@@ -2908,6 +2982,70 @@ def _is_falsy_test_marker(value: ast.expr, aliases: Mapping[str, tuple[str, ...]
         allowed = bool(chain) and (chain[0] == "builtins" or len(chain) == 1)
         argument = value.args[0]
         return allowed and terminal == "range" and isinstance(argument, ast.Constant) and argument.value == 0
+    return False
+
+
+def _module_falsy_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        known = frozenset(names)
+        for statement in _iter_module_scope_statements(tree.body):
+            if not isinstance(statement, ast.Assign | ast.AnnAssign):
+                continue
+            for target_el, assigned_el in _assignment_pairs(statement):
+                if isinstance(target_el, ast.Name) and target_el.id not in names and _is_falsy_test_marker(assigned_el, aliases, known):
+                    names.add(target_el.id)
+                    changed = True
+        for name, value in _module_scope_named_exprs(tree):
+            if name not in names and _is_falsy_test_marker(value, aliases, known):
+                names.add(name)
+                changed = True
+    return frozenset(names)
+
+
+def _function_falsy_names(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: Mapping[str, tuple[str, ...]],
+    base_names: frozenset[str],
+) -> frozenset[str]:
+    names: set[str] = set(base_names)
+    changed = True
+    while changed:
+        changed = False
+        known = frozenset(names)
+        for child in _body_nodes(function):
+            if isinstance(child, ast.Assign | ast.AnnAssign):
+                for target_el, assigned_el in _assignment_pairs(child):
+                    if isinstance(target_el, ast.Name) and target_el.id not in names and _is_falsy_test_marker(assigned_el, aliases, known):
+                        names.add(target_el.id)
+                        changed = True
+            elif isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name) and child.target.id not in names and _is_falsy_test_marker(child.value, aliases, known):
+                names.add(child.target.id)
+                changed = True
+    return frozenset(names)
+
+
+def _global_helper_hides_collection(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    module_falsy: frozenset[str],
+) -> bool:
+    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)):
+        body_nodes = _body_nodes(function)
+        if not any(isinstance(node, ast.Global) and "__test__" in node.names for node in body_nodes):
+            continue
+        falsy_names = _function_falsy_names(function, aliases, module_falsy)
+        for node in body_nodes:
+            if isinstance(node, ast.Assign | ast.AnnAssign):
+                value, targets = _assignment_value_and_targets(node)
+                if value is None or not _is_falsy_test_marker(value, aliases, falsy_names):
+                    continue
+                if any(name == "__test__" for target in targets for name in _target_names(target)):
+                    return True
+            elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__test__" and _is_falsy_test_marker(node.value, aliases, falsy_names):
+                return True
     return False
 
 
@@ -2944,15 +3082,18 @@ def _walk_module_expression(node: ast.AST) -> Iterator[ast.AST]:
 
 
 def _module_hides_collection(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    falsy_names = _module_falsy_names(tree, aliases)
     for statement in _iter_module_scope_statements(tree.body):
         if not isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
             continue
         value, targets = _assignment_value_and_targets(statement)
-        if value is None or not _is_falsy_test_marker(value, aliases):
+        if value is None or not _is_falsy_test_marker(value, aliases, falsy_names):
             continue
         if any(name == "__test__" for target in targets for name in _value_names(target)):
             return True
-    return any(name == "__test__" and _is_falsy_test_marker(value, aliases) for name, value in _module_scope_named_exprs(tree))
+    if any(name == "__test__" and _is_falsy_test_marker(value, aliases, falsy_names) for name, value in _module_scope_named_exprs(tree)):
+        return True
+    return _global_helper_hides_collection(tree, aliases, falsy_names)
 
 
 def _apply_test_attribute_mutation(
@@ -2960,10 +3101,11 @@ def _apply_test_attribute_mutation(
     test_aliases: dict[str, str],
     statement: ast.AST,
     aliases: Mapping[str, tuple[str, ...]],
+    falsy_names: frozenset[str] = frozenset(),
 ) -> None:
     if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
         value, targets = _assignment_value_and_targets(statement)
-        if value is not None and _is_falsy_test_marker(value, aliases):
+        if value is not None and _is_falsy_test_marker(value, aliases, falsy_names):
             for target in targets:
                 if isinstance(target, ast.Attribute) and target.attr == "__test__" and isinstance(target.value, ast.Name):
                     test_name = test_aliases.get(target.value.id, target.value.id)
@@ -2990,7 +3132,7 @@ def _apply_test_attribute_mutation(
         target, attribute, assigned = node.args[0], node.args[1], node.args[2]
         if isinstance(target, ast.NamedExpr):
             target = target.value
-        if isinstance(target, ast.Name) and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned, aliases):
+        if isinstance(target, ast.Name) and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned, aliases, falsy_names):
             test_name = test_aliases.get(target.id, target.id)
             bindings.pop(test_name, None)
 
@@ -3001,6 +3143,7 @@ def _module_effective_bindings(
 ) -> dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = {}
     test_aliases: dict[str, str] = {}
+    falsy_names = _module_falsy_names(tree, aliases)
     direct_statements = (
         ast.FunctionDef,
         ast.AsyncFunctionDef,
@@ -3022,14 +3165,14 @@ def _module_effective_bindings(
                 aliases,
                 allow_definition=isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef),
             )
-            _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases)
+            _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases, falsy_names)
             continue
-        _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases)
+        _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases, falsy_names)
         for nested in _nested_module_statements(statement):
             _apply_walrus_mutations(bindings, nested, aliases)
             _apply_extra_binding_targets(bindings, nested)
             _apply_binding_mutation(bindings, nested, aliases, allow_definition=False)
-            _apply_test_attribute_mutation(bindings, test_aliases, nested, aliases)
+            _apply_test_attribute_mutation(bindings, test_aliases, nested, aliases, falsy_names)
     for name in _global_rebound_test_names(tree):
         bindings.pop(name, None)
     return bindings

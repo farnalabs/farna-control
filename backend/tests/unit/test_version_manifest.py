@@ -4400,6 +4400,127 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "module_loop_skip_alias",
+        """
+        import pytest
+
+        for s in [pytest.skip]:
+            s("later", allow_module_level=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for s in [pytest.skip]:
+                s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_xfail_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for s in [pytest.xfail]:
+                s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_helper_alias",
+        """
+        import pytest
+
+        def helper() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            for f in [helper]:
+                f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_loop_helper_alias",
+        """
+        import pytest
+
+        def helper() -> None:
+            pytest.skip("later")
+
+        for f in [helper]:
+            f()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_skip_exception_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for exc in [pytest.skip.Exception]:
+                exc("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_starred_literal_fixture_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(*["skip_fixture"])
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_starred_concatenated_constant_fixture_name",
+        """
+        import pytest
+
+        BASE = "skip"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(*[BASE + "_fixture"])
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_starred_constant_list_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURES = ["skip_fixture"]
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures(*SKIP_FIXTURES)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -5453,6 +5574,76 @@ _MODULE_COLLECTION_HIDING_SOURCES: tuple[tuple[str, str], ...] = (
             pass
         """,
     ),
+    (
+        "module_dunder_test_falsy_alias",
+        """
+        flag = False
+        __test__ = flag
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_falsy_alias_chain",
+        """
+        flag = 0
+        alias = flag
+        __test__ = alias
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_falsy_alias",
+        """
+        flag = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = flag
+        """,
+    ),
+    (
+        "setattr_dunder_test_falsy_alias",
+        """
+        flag = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        setattr(test_fake_stack_end_to_end, "__test__", flag)
+        """,
+    ),
+    (
+        "module_global_helper_hides_collection",
+        """
+        def hide() -> None:
+            global __test__
+            __test__ = False
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_global_helper_falsy_alias",
+        """
+        def hide() -> None:
+            global __test__
+            flag = False
+            __test__ = flag
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -5468,6 +5659,94 @@ def test_supported_stack_e2e_gate_rejects_module_collection_hiding(tmp_path: Pat
     problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
     assert problems, f"collection-hiding form {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_accepts_non_skipping_loop_target_aliases(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        CHECK = str
+
+        for prepare in [print]:
+            prepare("ok")
+
+        def double(value: int) -> int:
+            return value * 2
+
+        def test_fake_stack_end_to_end() -> None:
+            for transform in [double]:
+                assert transform(2) == 4
+            for convert in [CHECK]:
+                assert convert(2) == "2"
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_documented_boundary_unresolved_starred_usefixtures(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def fixture_names():
+            return ["skip_fixture"]
+
+        @pytest.mark.usefixtures(*fixture_names())
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_alias_and_truthy_global_helper(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        flag = True
+        __test__ = flag
+
+        def show() -> None:
+            global __test__
+            __test__ = True
+
+        show()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = flag
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_documented_boundary_computed_falsy_dunder_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        flag = bool(0)
+        __test__ = flag
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_supported_stack_e2e_gate_accepts_non_skip_loop_lambda_helper_and_module_test_true(tmp_path: Path) -> None:
