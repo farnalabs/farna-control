@@ -2917,7 +2917,7 @@ export default {
       "type_model_judge": "LLM judge",
       "type_regex": "Regex",
       "type_json_schema": "JSON schema",
-      "type_custom_function": "Custom function",
+      "type_custom_function": "Custom function / operator",
       "type_human_set": "Human set",
       "type_guardrail": "Guardrail",
     },

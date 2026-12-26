@@ -113,7 +113,7 @@ trusted to enforce.
 A `custom_function` check resolves its `function` name from
 `config["functions"]` (in-memory callables) first, then from the shipped
 built-in deterministic operator registry in
-`backend/src/farna/core/check_engine/builtin_operators.py`. Built-in operators
+`core/check_engine/builtin_operators.py`. Built-in operators
 are deterministic, need no model backend, and can be stored in a persisted check
 definition because the operator lives in code and the config is plain JSON.
 
@@ -138,18 +138,20 @@ values.
 }
 ```
 
-* `left_field` - required non-empty dotted path to the left list (list A).
-* `right_field` - required non-empty dotted path to the right list (list B).
-* `relation` - required, one of `subset`, `equal`, `disjoint`:
-  * `subset` - every element of A is in B (non-strict subset, A ⊆ B);
-  * `equal` - A and B contain exactly the same distinct elements;
-  * `disjoint` - A and B share no element.
+* `left_field` – required non-empty dotted path to the left list (list A).
+* `right_field` – required non-empty dotted path to the right list (list B).
+* `relation` – required, one of `subset`, `equal`, `disjoint`:
+  * `subset` – every element of A is in B (non-strict subset, A ⊆ B);
+  * `equal` – A and B contain exactly the same distinct elements;
+  * `disjoint` – A and B share no element.
 * Unknown `function_config` keys are rejected. A malformed `set_relation`
   config is rejected with HTTP 422 at the shared check-definition write
   chokepoint (`check_definition_write.py`) when a definition is written through
-  the REST, MCP or feedback-publish surface. A check pin installed directly
-  from a library collection does not pass through that chokepoint; a malformed
-  pinned config still fails closed at run time.
+  the REST, MCP or feedback-publish surface. A check pin installed or upgraded
+  through a library collection writes the row directly and does not pass
+  through that chokepoint; a pinned check carries no node binding, so pipeline
+  node check loading skips it, and a malformed operator config still fails
+  closed when the operator is evaluated.
 
 The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
 `right_field`, a value that is not a list, an empty list on either side, or a

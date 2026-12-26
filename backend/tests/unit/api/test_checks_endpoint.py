@@ -290,6 +290,72 @@ class TestCreateCheckDefinition:
         assert data["config_json"] == {"pattern": r"\d+"}
         assert data["version"] == 1
 
+    def test_create_set_relation_operator_round_trips_frontend_payload(self, admin_client: TestClient) -> None:
+        mock_pipeline = MagicMock()
+        mock_pipeline.id = _PIPELINE_ID
+        mock_session = _make_mock_session()
+        mock_session.execute.side_effect = [
+            _make_result(),  # require_permission authz_enforce (kill-switch) read
+            _make_result(scalar_value=None),  # set_rls_org
+            _make_result(scalar_value=None),  # set_rls_user_context (user_id)
+            _make_result(scalar_value=None),  # set_rls_user_context (org_role)
+            _make_result(scalar_one_value=mock_pipeline),  # pipeline ownership check
+        ]
+        mock_session.add = MagicMock()
+        mock_session.flush = AsyncMock()
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        seeded_config = {
+            "function": "set_relation",
+            "function_config": {"left_field": "expected", "right_field": "actual", "relation": "subset"},
+        }
+        resp = admin_client.post(
+            self.URL,
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "name": "Set Relation",
+                "check_type": "custom_function",
+                "config_json": seeded_config,
+            },
+        )
+        assert resp.status_code == 201
+        assert resp.json()["check_type"] == "custom_function"
+        assert resp.json()["config_json"] == seeded_config
+
+    def test_create_malformed_set_relation_config_returns_422(self, admin_client: TestClient) -> None:
+        mock_pipeline = MagicMock()
+        mock_pipeline.id = _PIPELINE_ID
+        mock_session = _make_mock_session()
+        mock_session.execute.side_effect = [
+            _make_result(),  # require_permission authz_enforce (kill-switch) read
+            _make_result(scalar_value=None),  # set_rls_org
+            _make_result(scalar_value=None),  # set_rls_user_context (user_id)
+            _make_result(scalar_value=None),  # set_rls_user_context (org_role)
+            _make_result(scalar_one_value=mock_pipeline),  # pipeline ownership check
+        ]
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        resp = admin_client.post(
+            self.URL,
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "name": "Bad Set Relation",
+                "check_type": "custom_function",
+                "config_json": {
+                    "function": "set_relation",
+                    "function_config": {"left_field": "expected", "relation": "subset"},
+                },
+            },
+        )
+        assert resp.status_code == 422
+        assert "right_field" in resp.json()["detail"]
+
     def test_create_policy_gate_binding_violation_returns_400(self, admin_client: TestClient) -> None:
         mock_pipeline = MagicMock()
         mock_pipeline.id = _PIPELINE_ID

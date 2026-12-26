@@ -135,7 +135,7 @@ def evaluate_set_relation(output: Mapping[str, Any], raw_config: Any) -> dict[st
     try:
         left_keys = {_canonical_element_key(item) for item in left_raw}
         right_keys = {_canonical_element_key(item) for item in right_raw}
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         return _error_payload(f"set_relation encountered a non-JSON element ({type(exc).__name__})")
 
     passed, detail = _set_relation_verdict(config, left_keys, right_keys)

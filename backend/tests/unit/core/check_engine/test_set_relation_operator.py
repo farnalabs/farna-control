@@ -83,12 +83,16 @@ class TestSetRelationCheckEngine:
 
         passed = engine.evaluate({"expected": ["a", "b"], "actual": ["b", "a"]}, _make_check_def(config))
         failed = engine.evaluate({"expected": ["a"], "actual": ["a", "b"]}, _make_check_def(config))
+        failed_left = engine.evaluate({"expected": ["a", "b"], "actual": ["a"]}, _make_check_def(config))
 
         assert passed.passed is True
         assert "satisfied" in passed.detail
         assert failed.passed is False
         assert "left_only=0" in failed.detail
         assert "right_only=1" in failed.detail
+        assert failed_left.passed is False
+        assert "left_only=1" in failed_left.detail
+        assert "right_only=0" in failed_left.detail
 
     def test_set_relation_disjoint_passes_and_rejects_an_overlap(self) -> None:
         engine = CheckEngine()
@@ -124,14 +128,19 @@ class TestSetRelationCheckEngine:
         engine = CheckEngine()
         unsupported = engine.evaluate({"expected": [True], "actual": [1]}, _make_check_def(_SUBSET_CONFIG))
         int_vs_float = engine.evaluate({"expected": [1], "actual": [1.0]}, _make_check_def(_SUBSET_CONFIG))
+        non_json_number = engine.evaluate({"expected": [float("nan")], "actual": [float("nan")]}, _make_check_def(_SUBSET_CONFIG))
         reordered_object = engine.evaluate(
             {"expected": [{"a": 1, "b": 2}], "actual": [{"b": 2, "a": 1}]},
             _make_check_def(_SUBSET_CONFIG),
         )
 
-        assert unsupported.passed is False
-        assert int_vs_float.passed is False
-        assert reordered_object.passed is True
+        assert unsupported.outcome is JudgeOutcome.FAIL
+        assert unsupported.score == 0.0
+        assert int_vs_float.outcome is JudgeOutcome.FAIL
+        assert int_vs_float.score == 0.0
+        assert non_json_number.outcome is JudgeOutcome.ERROR
+        assert "non-JSON element" in non_json_number.detail
+        assert reordered_object.outcome is JudgeOutcome.PASS
 
     def test_set_relation_block_gate_blocks_a_failing_relation(self) -> None:
         with pytest.raises(CheckBlockedError) as exc_info:
@@ -227,6 +236,19 @@ class TestSetRelationFailClosed:
         assert result.outcome is JudgeOutcome.ERROR
         assert result.score is None
         assert expected_fragment in result.detail
+
+    def test_deeply_nested_element_fails_closed_as_an_error(self) -> None:
+        nested: list[Any] = []
+        current = nested
+        for _ in range(20000):
+            child: list[Any] = []
+            current.append(child)
+            current = child
+        result = CheckEngine().evaluate({"expected": [nested], "actual": ["a"]}, _make_check_def(_SUBSET_CONFIG))
+
+        assert result.passed is False
+        assert result.outcome is JudgeOutcome.ERROR
+        assert "non-JSON element" in result.detail
 
 
 class TestBuiltinOperatorHelpers:
