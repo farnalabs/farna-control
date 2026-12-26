@@ -220,6 +220,9 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "High availability deployment is officially supported (deferred).",
         "Horizontal scaling across hosts is currently supported.",
         "Horizontal scaling is fully supported (deferred).",
+        "High availability deployment is widely supported (deferred).",
+        "High availability deployment is natively supported (deferred).",
+        "High availability deployment is actively supported (deferred).",
     ],
     ids=[
         "high-availability",
@@ -295,6 +298,9 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "parenthetical-deferred-officially-supported",
         "horizontal-scaling-across-hosts-currently",
         "horizontal-scaling-fully-supported-deferred",
+        "parenthetical-deferred-widely-supported",
+        "parenthetical-deferred-natively-supported",
+        "parenthetical-deferred-actively-supported",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -337,6 +343,9 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "The multi-host topology is deferred design work (PKG-10), and the Beta single-host shape is supported.",
         "No high availability is supported.",
         "Neither multi-host nor HA is supported.",
+        "High availability is deferred, though the single-host shape is supported.",
+        "High availability is not supported, although the single-host shape is supported.",
+        "High availability is deferred, yet the single-host shape is supported.",
     ],
     ids=[
         "single-host-shape",
@@ -372,6 +381,9 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "deferred-multi-host-and-unrelated-positive",
         "prefix-negated-availability",
         "neither-nor-negated-availability",
+        "deferred-availability-though-unrelated-positive",
+        "negated-availability-although-unrelated-positive",
+        "deferred-availability-yet-unrelated-positive",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:

@@ -223,7 +223,7 @@ DEFERRED_TOPOLOGY_IDS: Final[frozenset[str]] = frozenset(entry.id for entry in D
 SUPPORTED_TOPOLOGIES: Final[tuple[SupportedTopologyEntry, ...]] = ()
 
 #: Adverbs that can sit between the copula and a positive availability predicate.
-_POSITIVE_ADVERB_PATTERN: Final[str] = r"(?:(?:now|still|explicitly|currently|formally|fully|officially|already|publicly|generally|broadly)\s+){0,2}"
+_POSITIVE_ADVERB_PATTERN: Final[str] = r"(?:(?!\b(?:not|no|never|neither|nor|none|hardly)\b)[A-Za-z][\w-]*\s+){0,2}"
 
 #: Phrases that state high availability. ``failover`` alone is excluded because
 #: model-backend failover is an unrelated feature; only its availability forms
@@ -350,7 +350,7 @@ _POSITIVE_AVAILABILITY_PREDICATE: Final[re.Pattern[str]] = re.compile(
 )
 
 #: A coordinator that starts an unrelated predicate in the same clause.
-_PREDICATE_COORDINATOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+(?:and|but|while|whereas)\s+", re.IGNORECASE)
+_PREDICATE_COORDINATOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+(?:and|but|while|whereas|though|although|yet)\s+", re.IGNORECASE)
 
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
 _SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,()\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
