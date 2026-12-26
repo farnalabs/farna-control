@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "3051f80c9b878943fdea12c3d1fbb2104795b9e7",
+  "batch_head_sha": "bfac8d71a058a09cf3a6c7ddc2e2d98615dfa8a1",
   "batch_id": "1798238736-e2253b91",
   "branch": "batch/1798238736-e2253b91",
   "checkpointed_at": "2026-12-25T22:45:52Z",
@@ -174,13 +174,7 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    }
-  ],
-  "options": {
-    "batch_size": 15,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-next-decomp",
       "head_sha": "9b1f01f512dfdf7913044d8aef9f1209e0087fd2",
@@ -192,7 +186,13 @@
       ],
       "number": 4770,
       "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 15,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3422-key-lifecycle-automation",
       "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
@@ -235,6 +235,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T00:49:28Z",
+  "updated_at": "2026-12-26T00:51:23Z",
   "version": 1
 }
