@@ -323,9 +323,6 @@ def _main(argv: list[str] | None = None) -> int:
             )
             return 0
         if _is_merge_commit():
-            # A merge commit whose migration tree matches MERGE_HEAD carries no
-            # migration change to check; never fall back to every file here or
-            # pre-existing collisions inherited unchanged from main would fail.
             print("check-migration-heads: merge commit changes no migration files - OK", file=sys.stderr)
             return 0
         # Nothing staged under versions/ (e.g. running standalone) — fall back to
