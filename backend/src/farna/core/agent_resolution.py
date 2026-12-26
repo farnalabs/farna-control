@@ -28,6 +28,7 @@ from farna.core.agent_validation import (
     validate_agent_version_for_publish,
 )
 from farna.core.environment_profile_pinning import AgentVersionBindingError
+from farna.db.crud.agent_version import load_agent_versions
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_AGENT_MISMATCH,
@@ -147,21 +148,6 @@ def _parse_uuid_text(value: Any) -> uuid.UUID | None:
         return uuid.UUID(str(value).strip())
     except (AttributeError, TypeError, ValueError):
         return None
-
-
-async def load_agent_versions(
-    session: Any,
-    org_id: uuid.UUID | None,
-    version_ids: set[uuid.UUID],
-) -> dict[uuid.UUID, AgentVersion]:
-    """Load exact agent versions keyed by id (never a latest lookup)."""
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if org_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == org_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
 
 
 def _binding_error(node_id: str, error_code: str, detail: str) -> AgentVersionBindingError:
