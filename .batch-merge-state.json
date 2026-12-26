@@ -144,6 +144,77 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
+  "failed_at": "2026-12-26T01:59:01Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160393517701,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160393517717,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160393517735,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160393517750,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160393517766,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160399388576,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160393517701,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160393517717,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160393517735,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160393517750,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160393517766,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160399388576,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51878893974
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -227,10 +298,11 @@
     "batch_size": 15,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51878893974,
-  "updated_at": "2026-12-26T01:41:09Z",
+  "updated_at": "2026-12-26T01:59:01Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4775,
   "version": 1
 }
