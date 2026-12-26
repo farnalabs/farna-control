@@ -46,6 +46,7 @@ class CohereBackend(LangChainChatForwardingMixin, ModelBackendBase):
         # key unset (the SDK then raised / read CO_API_KEY).
         self._model = ChatCohere(model=model_id, cohere_api_key=api_key, **model_kwargs)
         self._backend_id = f"cohere/{model_id}"
+        self._model_id = model_id
         self._api_key = api_key
 
     @property
@@ -59,4 +60,5 @@ class CohereBackend(LangChainChatForwardingMixin, ModelBackendBase):
         return await openai_compatible_health_check(
             base_url=self._base_url,
             api_key=self._api_key,
+            model_id=self._model_id,
         )

@@ -157,7 +157,7 @@ test.describe('Agents catalogue', () => {
     })
     await loginAsAdmin(page, getTestEnv())
     await mockApi(page, handler)
-    await page.goto('/agents/catalogue')
+    await page.goto('/agents')
 
     await expect(page.getByTestId('agent-catalogue')).toBeVisible({ timeout: 30_000 })
     const bundleCard = page.getByTestId(`agent-catalogue-bundle-${BUNDLE.identifier}`)
@@ -182,7 +182,7 @@ test.describe('Agents catalogue', () => {
     })
     await loginAsAdmin(page, getTestEnv())
     await mockApi(page, handler)
-    await page.goto('/agents/catalogue')
+    await page.goto('/agents')
     await expect(page.getByTestId('agent-catalogue')).toBeVisible({ timeout: 30_000 })
     const bundleCard = page.getByTestId(`agent-catalogue-bundle-${BUNDLE.identifier}`)
     await bundleCard.getByTestId('agent-catalogue-copy-button').click()

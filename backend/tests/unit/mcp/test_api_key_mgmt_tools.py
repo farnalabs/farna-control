@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from farna.api.db_error_handling import MSG_SESSION_CONTRACT
@@ -784,3 +785,34 @@ class TestApiKeySessionContract(AuthContext):
             result = await revoke_api_key(str(_KEY_ID))
         assert result["error"] == "database_unavailable", result
         assert result["detail"] == _MSG_DB_TEMPORARILY_UNAVAILABLE, result
+
+
+class TestCreateApiKeyCallerRoleClamp(AuthContext):
+    async def test_runner_key_cannot_mint_operator_when_membership_role_is_admin(self) -> None:
+        from farna.api.mcp_server import _ctx_role, create_api_key
+
+        _ctx_role.set("runner")
+        with _patch_create_env(role="admin") as mock_session:
+            mock_session.return_value = make_session_context(_make_create_session(_make_key()))
+            result = await create_api_key(name="Escalate", role="operator")
+        assert result["error"] == "insufficient_scope"
+        assert "runner" in result["detail"]
+
+
+class TestMcpApiKeyMintCapBranches:
+    async def test_mint_cap_rejects_invalid_caller_role(self) -> None:
+        from farna.api.mcp_tools.secrets_api_keys import _enforce_api_key_mint_cap
+        from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+        with (
+            patch("farna.api.mcp_tools.secrets_api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")),
+            pytest.raises(MCPAuthorizationError),
+        ):
+            await _enforce_api_key_mint_cap(AsyncMock(), USER_ID, ORG_ID, "operator", caller_role="not-a-role")
+
+    async def test_mint_cap_without_caller_role_uses_live_role(self) -> None:
+        from farna.api.mcp_tools.secrets_api_keys import _enforce_api_key_mint_cap
+
+        with patch("farna.api.mcp_tools.secrets_api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")):
+            outcome = await _enforce_api_key_mint_cap(AsyncMock(), USER_ID, ORG_ID, "operator")
+        assert outcome is None

@@ -2471,7 +2471,7 @@ async def health_readiness_alert(_ctx: dict[str, Any]) -> dict[str, Any]:
 
     Delegates to :func:`farna.core.health_alerts.run_health_alert_check`,
     which evaluates readiness through the SAME code the ``/healthz/ready``
-    route runs (``api.routes.health.evaluate_readiness`` — no reimplemented
+    route runs (``core.health.evaluate_readiness`` — no reimplemented
     checks), and emails ``ALERT_EMAIL_TO`` on a confirmed transition into a
     degraded/unavailable state plus a matching recovery email when healthy
     again. Edge-triggered with a 2-tick hysteresis and Redis-backed dedup

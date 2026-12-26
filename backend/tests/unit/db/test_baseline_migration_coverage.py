@@ -81,17 +81,15 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_version_files",
         "agent_version_mcp_servers",
         "agent_version_secret_refs",
+        "snapshot_agent_pins",
+        "agent_bundle_grants",
+        "secret_ref_grandfathers",
     }
 )
 
 
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). Tables created
-    # after the frozen baseline (invitations, onboarding_dismissal, policy_decisions,
-    # ticket_to_pr_deliveries and the FAR-3513 Farna Agents tables) carry their own
-    # ENABLE/FORCE RLS and rls_org_isolation policy in their migrations, pinned by
-    # the RLS policy gate.
-    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in _POST_BASELINE_RLS_TABLES and name != "organisations"}
+    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
 def test_policy_decisions_migration_enables_and_forces_rls() -> None:
@@ -106,8 +104,8 @@ def test_policy_decisions_migration_enables_and_forces_rls() -> None:
 
 def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
     """Migration 0393 owns RLS for ticket_to_pr_deliveries; FORCE must not be lost."""
-    migration = _load_version_module("0402_ticket_to_pr_deliveries.py")
-    source = (_VERSIONS / "0402_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
+    migration = _load_version_module("0393_ticket_to_pr_deliveries.py")
+    source = (_VERSIONS / "0393_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
     assert migration.revision == "0393_ticket_to_pr_deliveries"
     assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source

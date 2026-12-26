@@ -365,7 +365,13 @@ Push notifications (WebSocket events) and outbound webhooks. Per-endpoint HMAC-s
 
 Agent execution environments for the Runner tier (ADR 029: Agent Execution Tiers + the Bundled Runner). Farna Control has exactly two node execution mechanisms: the **Inline Prompt** (`node_type: agent`), an in-process model call in the SAQ worker resolved through the Model Backend Hub with no isolation, and the **Runner** (`node_type: sandbox_agent`), where the agent runtime executes inside a provisioned workspace (provision -> execute -> collect structured output). The RuntimeProvider ABC (parallel to ConnectorHub/ModelBackendHub) resolves the EnvironmentProfile for a Runner dispatch deterministically (delivered by D2): an explicit `provider_hint` or `provider_type` match wins, and anything unresolvable raises `ProviderNotConfiguredError` naming the env var that would register the provider; there is no silent fallback. Providers: `local` (always registered, host processes; its provider-neutral `workspace_metadata` is ignored), `e2b` (registered when an E2B API key is configured via `FARNA_CONTROL_E2B_API_KEY` or the runtime-config override AND the E2B provider module imports; metadata maps to E2B sandbox metadata), `runner_docker` (registered when a Docker endpoint (`FARNA_CONTROL_DOCKER_HOST`/`DOCKER_HOST`) is configured, passes the FAR-1038 TLS gate AND the Docker provider module imports — an unusable endpoint stays unregistered with remediation; an unrelated `FARNA_CONTROL_RUNNER_*` variable never registers it, FAR-996; `docker` and legacy `local_docker` are explicit aliases of the same Docker tier), and `kubernetes` (alias `k8s`; registered when `FARNA_CONTROL_KUBERNETES_ENABLED` is a non-falsy value AND the `kubernetes-asyncio` SDK imports AND the Kubernetes provider module imports; workspace pods run in `FARNA_CONTROL_KUBERNETES_NAMESPACE`, default `modulo`, under ServiceAccount `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT`, default `default`). Runners come in three packagings of the same tier: **Bundled Runner (Docker)** (the `runner_docker` provider ships with D2; D4 completes it with the first-party runner image and the compose overlay behind a filtered socket-proxy), **remote Docker** (the same provider pointed at a remote engine via `FARNA_CONTROL_DOCKER_HOST`), and **External Runner (E2B)** (the operator's own E2B account via `AsyncSandbox.create`), plus the bare `local` provider tier, counted by the capacity gate alongside Docker. Hubs are fresh per `build_hub()` factory call (no singleton) and provider-owned clients are released via `aclose()`. D2 removed the unused WorkspaceLease scaffolding, including its API reader (FAR-587): workspace state lives in `runs.sandbox_dispatch_state`, and `GET /runs/{run_id}/workspace-lease` answers a deliberate 410. D8 replaced the dispatch-time capacity check with an atomic advisory-locked gate accounting Runner capacity by run dispatch-state, behind the default-OFF `RUNNER_CAPACITY_GATE_ENABLED` rollout flag (see [Runner capacity gate](#runner-capacity-gate-far-594-d8)).
 
-**Per-node EnvironmentProfile binding and composite scope.** A `sandbox_agent` node may declare an optional `environment_profile_id`, and a `composite` node may declare one as a runner scope for the sandbox leaves inside its expanded sub-pipeline (composite template sub-nodes may also declare their own). Nested expansion resolves the effective runner with nearest-enclosing precedence — leaf node, nearest enclosing composite, each outer composite, then the pipeline snapshot default — and uses the legacy default route only when no binding exists at any level. At snapshot mint every expanded sandbox leaf is pinned explicitly in `pipeline_snapshots.environment_profile_pins_json` (effective profile id or null, scope source, and a canonical SHA-256 runtime digest over the profile's execution-relevant fields) and stamped with the server-only `_resolved_environment_profile_id`; old snapshots keep NULL pins and legacy semantics. A declared binding that is missing, soft-deleted, foreign-organisation, team-invisible, capability-incompatible or wall-clock-incompatible fails closed with typed errors (`node_environment_profile_invalid`, `pipeline_environment_profile_invalid`, `environment_profile_team_mismatch`, `node_environment_profile_binding_disabled`) at save, template save, workflow/collection import, snapshot mint and dispatch, and a profile changed after mint fails dispatch with `environment_profile_pin_mismatch`; an unbound NULL keeps the legacy route. Node acceptance and pin writing are gated by the default-off Community flag `node_environment_profile_binding` (flag-off rejects non-null node/composite bindings; rollback requires draining runs with non-default pins before downgrading workers). Housekeeping unused-profile scans, profile delete/soft-delete and team visibility/owner guards cover live pipeline graph nodes, composite template sub-graphs and snapshot pins.
+**Per-node EnvironmentProfile binding and composite scope.** A `sandbox_agent` node may declare an optional `environment_profile_id`, and a `composite` node may declare one as a runner scope for the sandbox leaves inside its expanded sub-pipeline (composite template sub-nodes may also declare their own). Nested expansion resolves the effective runner with nearest-enclosing precedence — leaf node, nearest enclosing composite, each outer composite, then the pipeline snapshot default — and uses the legacy default route only when no binding exists at any level. At snapshot mint every expanded sandbox leaf is pinned explicitly in `pipeline_snapshots.environment_profile_pins_json` (effective profile id or null, scope source, and a canonical SHA-256 runtime digest over the profile's execution-relevant fields) and stamped with the server-only `_resolved_environment_profile_id`; old snapshots keep NULL pins and legacy semantics. A declared binding that is missing, soft-deleted, foreign-organisation, team-invisible, capability-incompatible or wall-clock-incompatible fails closed with typed errors (`node_environment_profile_invalid`, `pipeline_environment_profile_invalid`) at save, template save, workflow/collection import, snapshot mint and dispatch, and a profile changed after mint fails dispatch with `environment_profile_pin_mismatch`; an unbound NULL keeps the legacy route. Node acceptance and pin writing are gated by the default-off Community flag `node_environment_profile_binding` (flag-off rejects non-null node/composite bindings; rollback requires draining runs with non-default pins before downgrading workers). Housekeeping unused-profile scans, profile delete/soft-delete and team visibility/owner guards cover live pipeline graph nodes, composite template sub-graphs and snapshot pins.
+
+**Snapshot agent version pinning and pinned materialisation.** A `sandbox_agent` node may declare an optional exact `agent_version_id` pin for a published `harness` agent version, and an inline `agent` node may pin a published `inline_llm` version; there is no runtime "latest" resolution and a pin is only accepted when the version kind matches the node type and any bound `agent_id` matches the version's agent. At snapshot mint each pinned node resolves its immutable `agent_versions` row, validates it is published, copies the frozen inline fields (prompt template, model backend, commands, token budget, parameter schema, schema pins, schema profile) and harness model class onto the snapshot node, and validates harness/required capabilities against the node's effective environment profile. The mint writes the normalised `snapshot_agent_pins` table (snapshot FK CASCADE, `agent_version` FK RESTRICT, org-scoped with RLS; migration `0393_snapshot_agent_pins`) plus the `pipeline_snapshots.agent_pins_json` summary carrying the node id, agent and version ids/version number, `resolved_digest`, `bundle_digest`, parent version id, harness, model class and resolved model, bootstrapper version requirement, snippet version ids/digests, file digests, MCP ids/tools hashes, required capabilities and the node addendum override hash; `prompt_pins`, `schema_pins` and `model_backend_pins` are extended for versioned nodes. Pinned materialisation reads only the frozen version row and stored bundle digest (never the live Agent row, live snippets or a regenerated bundle); legacy unversioned nodes and old snapshots keep their previous path with NULL `agent_pins_json` and no pin rows. Snapshot clones copy the pins and rollback strips the server-only `_resolved_agent_version_id` stamp, and the `agent_version` RESTRICT FK plus published-version immutability keep a pinned version replayable after live edits or deletion of live Agent state.
+
+**Run-scoped agent bundle endpoint and dedicated fetch grant (FAR-3521).** `GET /api/v1/agent-versions/{version_id}/bundle` serves the exact immutable `bundle_text` bytes stored on a published `agent_versions` row; it never resolves `latest`, never regenerates bytes and returns no secret references or values. The endpoint accepts ONLY a dedicated per-attempt agent bundle-fetch credential (`abg_` token) stored in `agent_bundle_grants` (migration `0394_agent_bundle_grants`, org-scoped with RLS): the table binds `(organisation_id, run_id, snapshot_id, node_id, attempt_id, agent_version_id, bundle_digest, audience)` and stores only a lookup prefix plus SHA-256 hash. Every request is re-validated against the live run status, the active dispatch attempt marker, the live `snapshot_agent_pins` row (matching version and `bundle_digest`) and the published version's stored bytes; draft, archived, foreign, wrong-run/node/attempt/version and digest-mismatched requests are refused. At node dispatch a pinned agent version mints one grant through `CredentialIssuer` fail-closed (no fallback, no refresh), TTL bounded by node timeout and remaining run budget, and runs an isolated bootstrap fetch subprocess that alone receives the reserved `FARNA_CONTROL_URL` and `FARNA_CONTROL_AGENT_BUNDLE_TOKEN` env vars; the harness command env excludes the token, URL and fetch-only variables and receives only the non-secret staged bundle path (`FARNA_CONTROL_AGENT_BUNDLE_PATH`). The runner-reachable control URL resolves from operator configuration `FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL` (falling back to `FARNA_CONTROL_EGRESS_BROKER_URL`, then `FARNA_CONTROL_PUBLIC_URL`) and is resolved per provider: Docker rewrites loopback to `host.docker.internal`, local allows loopback, and E2B/Kubernetes require a non-loopback public or private service URL. Grants are revoked on node completion, attempt end, run cancellation (in the cancel transaction) and finalisation, plus the compensating sweep wired into the dispatcher reconcile tick. Generic org API keys, runner-role keys, run-scoped runner keys and JWTs are explicitly refused (403). Mint, fetch and denial audits carry ids and digests only, never token values.
+
+**Runner bootstrap wrapper, pinned images and typed bootstrap errors (FAR-3522).** A pinned `harness` agent node executes through the runner-side bootstrap wrapper (`backend/src/farna/core/bundled_runner/runner_wrapper.py`, installed at `/usr/local/bin/farna-runner-wrapper` in the first-party image): the runner writes the bootstrap manifest (`agent_version_id`, expected `bundle_digest`, harness target, persona, resolved model, prompt path, source) and command file, then invokes the wrapper for both the Bundled Runner and E2B/Kubernetes/local sandbox paths. The wrapper verifies the isolated-fetch staged bundle bytes against the pinned digest, materialises the `.farna` source into a run-scoped profile directory, runs the pinned bootstrapper (`generate --source local --persona <id>`), records provenance (`agent_version_id`, `bundle_digest`, source kind, bootstrapper version, harness target, lock digest, outcome), strips every fetch-only environment variable, and starts the harness with `OPENCODE_CONFIG` / `OPENCODE_CONFIG_DIR` pointing at the generated profile. Wrapper failures write a typed `bootstrap-error.json` envelope (`bootstrap.manifest_invalid`, `bootstrap.digest_mismatch`, `bootstrap.runtime_missing`, `bootstrap.version_incompatible`, `bootstrap.compile_failed`, `bootstrap.path_collision`, `agent_bundle.*`, ...) and never fabricate `output.json`; the engine consumes the envelope and maps the orchestration codes to canonical run error codes (`agent_bundle.digest_mismatch`, `bootstrap.runtime_missing`, `bootstrap.digest_mismatch`, ...), with bootstrap auth/integrity failures non-retryable by policy. The first-party `runner-opencode` image pins Node 22.22.0 by tarball SHA-256 (x64 and arm64), the remote-source-capable `farna-bootstrapper` by source-archive SHA-256/commit (built at image build time, pruned to production deps; no runtime npm), and the wrapper executable; dispatch runs a runtime preflight in the workspace and fails closed with `bootstrap.runtime_missing` when a BYO image lacks the wrapper, bootstrapper or Node. `farna-runner-wrapper --preflight` reports wrapper/bootstrapper presence, version compatibility, supported targets and control-URL configuration. The image smoke contract (`scripts/smoke_runner_wrapper_image.sh`, CI job `image-smoke` in `runner-ci-harness.yml`) covers local-source generate/check, loopback remote-source generate, digest tamper, auth refusal, wrapper token isolation/provenance, missing-runtime failure and no-token log scanning. The Farna Control OpenCode E2B template carries the same pinned Node/bootstrapper/wrapper runtime contract (template source in `Repos/devtools/e2b-templates/opencode`; rebuilt through the E2B template rebuild workflow).
 
 E2B direct-path inventory, sanctioned-site list, and the rewire plan that moved every E2B dispatch onto the RuntimeProvider ABC (FAR-1050 deliverable 1). The `FARNA_CONTROL_E2B_VIA_PROVIDER` flag the plan originally gated on was **retired by slice R6 (PR #1033)**: the provider path is now unconditional, and `via_provider` survives only as a historical attribution field on the dispatch marker and node telemetry: [`docs/design/e2b-provider-conformance-rewire.md`](design/e2b-provider-conformance-rewire.md).
 
@@ -402,7 +408,9 @@ Pipeline-template materialisation (the seeded/library install path, `POST /api/v
 
 ### Declarative Configuration CLI (`farna/cli/apply/`) – FAR-681
 
-`farna-control apply -f <config.yaml>` applies an org's schemas (+ versions), model backends, pipelines and triggers to a live deployment from one YAML file (`api_version: farna.dev/v1`), driven by `FARNA_CONTROL_URL` + `FARNA_CONTROL_API_KEY` (bearer `mk_` org key). Planning is name-based upsert (RLS-bound to the key's org): each entity chooses created / updated / unchanged / blocked from a canonical managed-field hash, so rerun is idempotent and runtime state (`next_fire_at`, `streak_epoch`, ...) never causes drift. Keys: entities apply in dependency order with per-entity containment; secrets are refs-only (`${env:VAR}` / `secretref://<key>` -- inline literals are a validation error; the server masks stored secrets, so `--refresh-secrets` re-sends trigger configs whose secrets rotated); backend writes are health-check-verified; `--dry-run/--plan` reports without writing; `--diff` is a read-only drift report (plan-shaped, labelled `mode=drift`, with graph node/edge breakdown for drifted pipelines) used as a CI gate -- exit 0 when the org matches the config, exit 1 on drift (created/updated/blocked), and real apply exits 1 on any blocked/failed entity.
+`farna-control apply -f <config.yaml>` applies an org's schemas (+ versions), model backends, snippets (+ versions), agents (+ versions), pipelines, triggers and System Maps to a live deployment from one YAML file (`api_version: farna.dev/v1`), driven by `FARNA_CONTROL_URL` + `FARNA_CONTROL_API_KEY` (bearer `mk_` org key). Planning is name-based upsert (RLS-bound to the key's org): each entity chooses created / updated / unchanged / blocked from a canonical managed-field hash, so rerun is idempotent and runtime state (`next_fire_at`, `streak_epoch`, ...) never causes drift. Keys: entities apply in dependency order with per-entity containment; secrets are refs-only (`${env:VAR}` / `secretref://<key>` -- inline literals are a validation error; the server masks stored secrets, so `--refresh-secrets` re-sends trigger configs whose secrets rotated); backend writes are health-check-verified; `--dry-run/--plan` reports without writing; `--diff` is a read-only drift report (plan-shaped, labelled `mode=drift`, with graph node/edge breakdown for drifted pipelines) used as a CI gate -- exit 0 when the org matches the config, exit 1 on drift (created/updated/blocked), and real apply exits 1 on any blocked/failed entity.
+
+Snippets are applied by org-scoped slug and immutable version number: `versions` carry body and guidance config, `folder` references an existing live folder by name (never auto-created), and `tags` are managed metadata. Agent identities (`slug`, `name`, `description`, `kind`) carry immutable version declarations (`version`, exact `extends` parent, `harness`, `model_class`, pinned snippet refs, files, MCP refs, secret refs, permissions, capabilities, and inline prompt/model/schema fields). A repeated declaration with the same canonical content digest is a no-op; the same version with different content blocks the entity rather than overwriting a published or archived version. Draft agent versions are editable and converge to the declared content before a harness version is published. Apply is additive only and never deletes or prunes versions, snippets, agents, folders, tags or pipeline nodes. Preflight validates snippet versions, extends parents, approved MCP servers and observed `tools_hash`, `secretref://` vault keys (requiring the caller's effective `secret.use` permission from `GET /api/v1/auth/permissions`, fail closed, then checking keys via the operator-only `list_secrets` surface), model backends, schemas, parameter schemas and node environment-profile bindings before any write; it never auto-creates MCP servers, model backends, secrets, environment profiles or agent versions. Pipeline graph nodes may reference `agent` (slug or unique name); a node `agent_version` is rejected explicitly at preflight until the graph-node model gains an exact agent-version field, and environment-profile refs on sandbox/composite nodes are validated at plan time. `farna-control agents export <slug> --version <n> --format farna --output <dir>` writes the API's deterministic flattened `.farna` tree plus `export-manifest.json` (including MCP `tools_hash` pins), validating the supported layout, refusing unsafe paths, existing file collisions, symlinks and any secret reference or credential-shaped content. `farna-control apply --from-farna <dir>` maps a `.farna` tree (personas, rules, guidance, permissions, MCP references, skills) to an additive apply config and fails loudly on unsupported kinds, unsafe paths, symlinks, literal credentials, missing MCP `tools_hash` pins or unresolved references; `extends` must resolve inside the same import and model classes must be declared in `config.jsonc`.
 
 #### Git-sourced content refs (FAR-220)
 
@@ -430,7 +438,7 @@ Feature flags are declared once in `_KNOWN_FLAGS` (`core/feature_flags.py`). The
 
 **Policy:** A feature flag is permitted only if BOTH the enabled state AND the disabled state are safe AND CI-tested in both states. If the "off" state breaks behavior (the feature cannot function without the flag), delete the flag and hardcode the behavior. Flags that fail-closed silently are worse than no flag at all.
 
-**Two-level settability (FAR-2302).** Each flag carries `org_admin_settable: bool = False` and the default is fail-closed. Only a flag that explicitly opts in may be set by an organization admin for their own organization, through `GET/PUT/DELETE /api/v1/admin/org/feature-flags[/{flag_name}]` (`org.feature_flags.manage`, `admin`, non-delegable). `FeatureFlagRegistry` keeps the classification when it loads the DB catalog, so a catalog-only flag is system-administrator-only by default. Every other flag – the instance-wide feature-flags page (`system.config.manage`) is the only surface – is a system administrator's to set. The org surface also refuses team-tier flags regardless of the classification (a team flag needs a license), and excludes `mcp_human_linked_hitl_authority`, which has its own dedicated org control at `/api/v1/admin/org/mcp-human-linked-hitl-authority`, so there is exactly one UI per flag. The curated community-tier opt-ins are the low-sensitivity usage flags (`user_scoped_mcp_keys`, `api_key_grants`, `webhook_notification_log`, `dashboard_charts`, `library_collection`, `autonomy_gating`, `analytics_page`) plus the default-OFF Beta-preview `system_maps` authoring flag; `ORG_ADMIN_SETTABLE_FLAGS` is derived from the per-flag `org_admin_settable` declaration, so it stays in step with `_KNOWN_FLAGS`. A future sensitive org-scoped flag – telemetry/metrics export, or anything that widens an auth or data-egress boundary – must default to system-administrator-only (`org_admin_settable=False`) and be opened only by a deliberate, reviewed change.
+**Two-level settability (FAR-2302).** Each flag carries `org_admin_settable: bool = False` and the default is fail-closed. Only a flag that explicitly opts in may be set by an organization admin for their own organization, through `GET/PUT/DELETE /api/v1/admin/org/feature-flags[/{flag_name}]` (`org.feature_flags.manage`, `admin`, non-delegable). `FeatureFlagRegistry` keeps the classification when it loads the DB catalog, so a catalog-only flag is system-administrator-only by default. Every other flag – the instance-wide feature-flags page (`system.config.manage`) is the only surface – is a system administrator's to set. The org surface also refuses team-tier flags regardless of the classification (a team flag needs a license), and excludes `mcp_human_linked_hitl_authority`, which has its own dedicated org control at `/api/v1/admin/org/mcp-human-linked-hitl-authority`, so there is exactly one UI per flag. The curated community-tier opt-ins are the low-sensitivity usage flags (`user_scoped_mcp_keys`, `api_key_grants`, `webhook_notification_log`, `dashboard_charts`, `library_collection`, `autonomy_gating`, `analytics_page`, `farna_agents`) plus the default-OFF Beta-preview `system_maps` authoring flag; `ORG_ADMIN_SETTABLE_FLAGS` is derived from the per-flag `org_admin_settable` declaration, so it stays in step with `_KNOWN_FLAGS`. A future sensitive org-scoped flag – telemetry/metrics export, or anything that widens an auth or data-egress boundary – must default to system-administrator-only (`org_admin_settable=False`) and be opened only by a deliberate, reviewed change.
 
 The reference-integrity guard test (`tests/architecture/test_feature_flag_reference_integrity.py`) enforces this: every flag name referenced by a gate must exist in `_KNOWN_FLAGS` (no phantoms), and every flag in `_KNOWN_FLAGS` must have at least one external reference (no orphans).
 
@@ -691,12 +699,13 @@ hiccup must never become a dispatch outage.
   markers count as Docker-tier (fail-safe) and age out via the sweep.
 - **Tier-scoped default:** with the rollout flag
   (`RUNNER_CAPACITY_GATE_ENABLED`) ON and the org key ABSENT, the
-  Docker-tier default 4 gates Docker+Local dispatches only (e2b carries its
+  Docker-tier default 4 gates host-resource dispatches (Docker+Local+Kubernetes)
+  only (e2b carries its
   own platform-side quota and is neither counted into that bucket nor denied
   by it); an explicit value gates ALL runner dispatches; an explicit `null` is
   no gate; `0` is deny-all. Flag OFF keeps the pre-D8 behavior exactly: the
-  pre-D8 count population above (no advisory lock, no lock_timeout,
-  `enforced_cap` semantics; absent key = no gate), the legacy
+  pre-D8 count population above (no advisory lock; the bounded `lock_timeout`
+  applies in both flag states; `enforced_cap` semantics; absent key = no gate), the legacy
   `_uuid_to_lock_keys` keyspace on the resume path, and NO HITL tombstone.
   The flag is short-lived (removed at v1).
 - **HITL boundary (flag ON):** at interrupt handling, before the run enters
@@ -788,8 +797,8 @@ Organisation
   ├── Stage (org-scoped, optional owner_team_id, visibility)
   ├── Schema (org-scoped)
   │   └── SchemaVersion (schema_id, version, definition_json)
-  ├── Agent (org-scoped)
-  │   └── prompt_version_history (agent_id, version, template)
+  ├── Agent (org-scoped, soft-deleted; slug, kind, current_version_id)
+  │   └── AgentVersion (published v1.., immutable; legacy prompt_version_history retained)
   ├── ConnectorInstance (org-scoped, optional owner_team_id)
   ├── ModelBackend (org-scoped)
   ├── EnvironmentProfile (org-scoped)
@@ -803,6 +812,10 @@ Organisation
 ### RLS enforcement
 
 Every table carries `organisation_id`. Row-Level Security is enforced via `SET LOCAL app.organisation_id` inside transactions. The session pool resets org context on checkout. LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`) do not have RLS – this is a known gap for SaaS (V2).
+
+### Agent versions (FAR-3516)
+
+Existing inline Agents are backfilled by migration `0401_farna_agent_backfill` into one published `agent_versions` row (`version_no = 1`, `kind = 'inline_llm'`, `source = 'migration'`) that preserves the existing agent id and copies every frozen inline field (`prompt_template`, `model_backend_id`, `agent_commands`, `token_budget`, `parameter_schema_id`, input/output schema pins, `schema_profile`, `required_environment_capabilities`) together with the canonical resolved-model and runner-bundle digests; missing slugs are assigned collision-safely per organisation. `agents.current_version_id` points at that frozen row, legacy columns stay live, and `prompt_version_history` is left as legacy compatibility data (not copied into versions; no earlier versions are fabricated). The backfill is idempotent and does not import the live resolver. Legacy Agent CRUD helpers (`create_agent`, `update_agent`, `add_prompt_version`, `rollback_prompt_version`) and the direct Agent write paths (graph `agent_commands` sync, collection-upgrade reconciliation, demo seed) dual-write a new published version (`source = 'authored'` or `'library'`) from the same frozen canonicalisation in `db/crud/agent_version.py`; `update_agent` takes a bounded row lock before allocating the next version. Legacy Agent deletion (`delete_agent`) is a soft delete so versions remain replayable. Organisation purge and collection uninstall of an unmodified installed agent purge the target agent versions through the transaction-local purge setting honoured by migration `0402_agent_version_purge_triggers` (and clear `current_version_id`/cross-agent parent links), then remove the agent; organisation purge also removes snippet versions, snippets, folders and tags under the same purge-aware mechanism. Schema, parameter-schema and model-backend deletion guards plus housekeeping scans count soft-deleted agents and version references. The `farna_agents` Community behaviour flag (default off, org-admin settable) and its `resolve_farna_agents` resolver are installed as the transition gate; while off, Agent read responses and inline/sandbox node execution keep the legacy path, and when on the Agent create/update responses are built from the current published version. Version-based GET/list reads and the remaining resolver surface land with the later API slice.
 
 ### Key constraints
 
@@ -818,6 +831,14 @@ Model Backend credentials are configure-once-reuse-everywhere: an agent declares
 Tier applicability: bindings resolve on container/workspace tiers (the credential stays host-side on the egress broker); the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
 
 The posture for bound values (distinguish from the FAR-296 per-run minted key): the value is a standing user-configured provider credential retained host-side on the egress broker and injected by the control-plane proxy route after token verification — it is not readable by the job container. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every resolution is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
+
+### Org-vault secret reference writes (`secret.use`, FAR-3523)
+
+Persisting an org-vault secret reference is gated systemically by the operator-level `secret.use` permission (`backend/src/farna/core/secret_use.py`). The gate applies after mask resolution to agent version `secret_refs` (REST and MCP), pipeline graph node `env_vars` (REST graph/update/node conversion/snapshot rollback/clone/MCP), composite-template sub-graph nodes, environment profile `secret_refs`, library primitive content authoring/copy, library/bundle install and workflow import, snippet version bodies, and `farna-control apply`. Agent-row updates that change a bound pipeline node's delivery context (including clearing a nullable prompt, commands, model/parameter binding or schema profile, prompt apply/rollback, installed-collection upgrade reconciliation of an unmodified Agent, and including composite-template subgraphs bound to the Agent) check each bound graph's secret references; a graph-save Agent-command sync enforces the same check against every pipeline and template sharing the Agent before rewriting the shared row. Environment-profile dependency scanning resolves both a node's explicit `agent_version_id` and its `agent_id` current version on pipeline and template nodes. Registry primitive downloads are imports and require `secret.use` before creation, and soft-delete restore endpoints for pipelines, library primitives, composite templates and environment profiles require it before reactivating stored resources, even when the restored content carries no secret reference. Viewer and runner never hold `secret.use`; a grant-bearing API key must list it explicitly, and key minting cannot exceed the caller's own effective role (the lower of live membership role and the calling credential's clamped role) or grant set. An operator-role legacy key holds it through the role bundle, and `api_key_created` records `secret_use_granted` when a minted key holds it.
+
+Existing exact stored bindings are grandfathered only by the migration stamp in `secret_ref_grandfathers` (migration `0395_secret_use_grandfather`); an agent-version child inherits its ancestors' effective stamps through the parent-version chain. The same migration appends an audited `secret_use_key_granted` event per pre-existing active operator role-bundle API key (and grant-set key already listing `secret.use`) recording the decision to grant it `secret.use`. Every key-minting surface, including the admin default-key regeneration endpoint, emits `api_key_created` carrying `secret_use_granted` when the minted role/grants hold `secret.use`. A write without `secret.use` may retain only an exact, stamped, unchanged binding (including the exact masked echo returned by a read) with the normal update permission. Any new binding, changed key or target, new resource/version/node, copy/fork/import, publish/restore/rollback introduction, or `farna-control apply` request (the CLI sends the `X-Farna-Control-Apply: cli` header, and an API-key pipeline `PATCH` is never grandfathered server-side regardless of the header) requires `secret.use`. A delivery-context change for a bound secret (`agent_commands`, node command/script/prompt/capability configuration, image/profile/network/persistence settings, injected env mapping or target) also requires `secret.use`; an environment profile delivery change also checks graph and composite-template nodes, agent version secret references and dependent agent-bound nodes that inherit the profile.
+
+Denied writes are audited as `secret_use_denied` with the actor, surface, operation, resource, reason, target/node and secret key names only - never a secret value. Runtime org-vault resolutions are audited as `secret_resolved` with the run id, node id, secret key name and outcome (resolved or missing), never a value. Workflow export strips `{{ secrets.KEY }}` env references and records a `secret_reference` redaction so portable bundles carry no secret references.
 
 ## Authentication & Authorization
 
@@ -1375,32 +1396,41 @@ execution-environment manifest and routes registration through that gate with
 
 ### Tracker and source-host bindings
 
-The tracker and source-host ports carry the named Beta proof bindings in
-`farna.reference_bindings` and the pinned version manifest: `linear` for the
-tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
-`work_item.list` recorded as a capability delta) and `github` for the source-host
-port (required `branch.create`, `commit.create`, `pull_request.create`,
-`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
-`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
-assembled only by `farna.composition_root.tracker` and
-`farna.composition_root.source_host`. Each adapter exposes a closed capability
+The tracker and source-host ports carry named bindings in
+`farna.reference_bindings` and the pinned version manifest. The Beta proof
+tracker binding is `linear` and the added named tracker binding is `jira`
+(each requires `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` is recorded as a capability delta with the declared degraded
+mode). The Beta proof source-host binding is `github` and the added named
+source-host binding is `gitlab` (each requires `branch.create`, `commit.create`,
+`pull_request.create`, `pull_request.read` and `repo.read`; optional
+`repo.write`). The concrete `TrackerAdapter`/`JiraTrackerAdapter` and
+`SourceHostAdapter`/`GitLabSourceHostAdapter` live under `farna.adapters` and
+are assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`; the added bindings use the existing real
+`JiraConnector` and `GitLabConnector` (the GitLab connector exposes single-project
+read and branch-create resources for the source-host port). Each adapter exposes a closed capability
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for both bindings with synthetic reference wire
-fixtures stored beside each adapter package `reference_wire_fixtures.json` and
-declared with provenance `recorded_from_live_provider: false` and
+absent. The conformance kit runs for all four named bindings with synthetic reference
+wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
+for the Beta bindings, `jira_reference_wire_fixtures.json` and
+`gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
+provenance `recorded_from_live_provider: false` and
 `live_parity_claimed: false`. They are hand-authored from the connector
 implementation and the provider API contract, not recorded live captures, and
 cover every required tracker operation (`read_ticket`, `write_ticket_status`,
-`write_ticket_comment`, `link_ticket`) and every required/optional source-host
-capability operation (`read_repository`, `read_repository_file`,
-`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_ticket_comment`, `link_ticket`, `find_ticket_link`) and every
+required/optional source-host capability operation (`read_repository`,
+`read_repository_file`, `read_pull_request`, `find_pull_request`,
+`create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
 `write_repository_file`). Each replays through the real connector with exact
 method, path, request body shape and response assertions; request or response
 drift fails the kit's wire-fixture component. Production mint resolves the
 tracker and source-host slots only from the frozen graph's active configured
-connectors of type `linear` and `github`. API-created runs resolve the concrete
+connectors matching a port's named binding types (`linear` or `jira` for tracker;
+`github` or `gitlab` for source-host). API-created runs resolve the concrete
 adapters through `farna.composition_root.tracker` / `source_host` and pass that
 resolver into run creation; core-originated runs build the same closed manifest
 and structural probe facts through the neutral shared binding module
@@ -1426,20 +1456,25 @@ labelling port, adapter, capability, requirement, reason, effect and snapshot
 reference. A single-seam swap proof runs the production run-binding snapshot
 builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
-(not a second shipped named binding and not a live end-to-end cell), proving the
+(not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match.
+fields match. Each added named binding (`jira` tracker, `gitlab` source host)
+also has a single-seam swap cell resolved through the production configured-
+connector resolver and swapped through the same snapshot builder with no
+pipeline change; no live parity is claimed for these low-risk ports.
 
 ### Governed ticket-to-PR loop
 
 `backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
 loop against a run created by the tracker event intake path. A tracker
 `webhook` trigger opts in through `config_json.ticket_to_pr` naming the
-repository, base branch and the Linear tracker and GitHub source-host connector
-instances; `backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves
-those connectors through `ConnectorHub` (credentials decrypted once for the
-delivery and discarded) and wraps them in the composition-root tracker and
-source-host adapters. The control-plane policy decision point authors the
+repository, base branch and the tracker and source-host connector instances;
+`backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves those
+connectors through `ConnectorHub` (credentials decrypted once for the delivery
+and discarded), selects the named composition-root adapter for each bound
+connector type (`linear`/`jira` for tracker, `github`/`gitlab` for source host)
+and honours the run's mint snapshot binding, refusing a configured connector
+whose type conflicts with the bound slot. The control-plane policy decision point authors the
 `farna-control-ticket-to-pr-writes` bundle and, before any external write,
 records and enforces an allowing decision for `source_host.branch.create`,
 `source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
@@ -1453,9 +1488,10 @@ original base branch. Before each external write the
 loop records a durable per-step intent on the delivery row (branch, pull request
 or ticket link), and each completed step is recorded in its own transaction, so
 a partial failure keeps a visible pending claim that refuses a duplicate write.
-Creating the branch seeds an initial empty commit above the base commit (the
-`source_host.branch.create` write action covers the branch and that initial
-commit) so the branch differs from its base before the pull request is opened.
+For the GitHub binding, creating the branch seeds an initial empty commit above
+the base commit (the `source_host.branch.create` write action covers the branch
+and that initial commit) so the branch differs from its base before the pull
+request is opened.
 An explicit policy gate resumes a pending delivery only after re-verifying the
 recorded policy decisions: each recorded decision id must exist in the
 organisation with an allowing outcome that covers all three write actions, and
@@ -1572,6 +1608,23 @@ architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`
 fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
+
+### Workspace rules surface
+
+The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+`/workspace-rules`) renders the read-only compiled rule artefact and links its
+repository source. `GET /api/v1/workspace-rules` returns the state from
+`organisations.workspace_rules_json` (migration `0400_workspace_rules`),
+evaluates the four named drift states through the rules-projection port and
+labels projected rule files as reported detection-only data. Only GET routes
+exist for the surface, so an edit attempt to the compiled artefact answers 405,
+and the ORM raises when a whole-value update changes a recorded compiled
+artefact field. The run binding
+snapshot records the compiled artefact digest in the `rules_projection` slot at
+mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
+the immutable snapshot rows only. The copy/architecture check
+(`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
+prevention claim is attached to projected rules or hook outputs.
 
 ### Boundary exceptions
 

@@ -69,12 +69,14 @@ def _prepare(
     changed: list[str],
     alembic_stdout: str = "<base> (head)\n",
     alembic_raises: bool = False,
+    is_merge: bool = False,
 ) -> Path:
     """Point the gate at a throwaway tree and stub the changed-set + alembic probe."""
     versions = _versions_dir(tmp_path)
     monkeypatch.setattr(mod, "VERSIONS_DIR", str(versions))
     monkeypatch.setattr(mod, "_resolve_repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(mod, "_changed_names", lambda _diff_range=None: list(changed))
+    monkeypatch.setattr(mod, "_is_merge_commit", lambda: is_merge)
     if alembic_raises:
 
         def _boom(*_args, **_kwargs):
@@ -110,6 +112,31 @@ class TestChangedNames:
         assert mod._changed_names(None) == ["0062_add_widget.py", "0063_fix.py"]
         assert calls[0] == ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 
+    def test_merge_commit_excludes_files_inherited_unchanged_from_merge_parent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
+        merge_diff = "backend/src/farna/db/migrations/versions/0400_ours.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(0, stdout="deadbeef\n")
+            if "MERGE_HEAD" in cmd:
+                return _Completed(0, stdout=merge_diff)
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0400_ours.py"]
+
+    def test_non_merge_commit_keeps_staged_migrations(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(1, stdout="")
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0393_dup_main.py", "0400_ours.py"]
+
     def test_diff_range_forwards_the_range(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[list[str]] = []
 
@@ -121,6 +148,12 @@ class TestChangedNames:
 
         assert mod._changed_names("main...HEAD") == ["0062_add_widget.py"]
         assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "main...HEAD"]
+
+    def test_is_merge_commit_reflects_the_git_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: _Completed(0, stdout="deadbeef\n"))
+        assert mod._is_merge_commit() is True
+        monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: _Completed(1, stdout=""))
+        assert mod._is_merge_commit() is False
 
     def test_invalid_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         def _forbidden_run(*_args, **_kwargs):
@@ -247,6 +280,14 @@ class TestMainCollisions:
 
         assert mod._main([]) == 1
         assert "duplicate migration number '0062'" in capsys.readouterr().err
+
+    def test_merge_commit_with_no_migration_delta_does_not_flag_inherited_collisions(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=[], is_merge=True)
+        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "merge commit changes no migration files" in capsys.readouterr().err
 
     def test_intentional_fork_revision_is_exempt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         versions = _prepare(tmp_path, monkeypatch, changed=["0062_a.py"])

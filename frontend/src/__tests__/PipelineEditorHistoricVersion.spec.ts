@@ -2614,3 +2614,79 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
     wrapper.unmount()
   })
 })
+
+const EXPANDED_SANDBOX_ID = 'expanded-sandbox-leaf'
+const EXPANDED_SNAPSHOT_GRAPH = {
+  nodes: [
+    {
+      id: EXPANDED_SANDBOX_ID,
+      node_type: 'sandbox_agent',
+      label: 'Expanded Sandbox Leaf',
+      position: { x: 40, y: 40 },
+      template_id: 'opencode',
+      agent_commands: ['echo hi'],
+    },
+  ],
+  edges: [],
+}
+
+describe('PipelineEditorView — runner pins on an expanded snapshot graph', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
+  })
+
+  it('shows a composite-scope runner from snapshot pins on a real expanded graph without the parent composite node', async () => {
+    useApiFns.get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('/environment-profiles')
+          ? { items: [{ id: 'prof-docker', name: 'Staging Docker', provider_type: 'runner_docker' }] }
+          : { items: [] },
+      ),
+    )
+    const detail = {
+      ...structuredClone(SNAPSHOT_DETAIL),
+      graph_json: structuredClone(EXPANDED_SNAPSHOT_GRAPH),
+      environment_profile_id: null,
+      environment_profile_pins_json: {
+        schemaVersion: 1,
+        leaves: {
+          [EXPANDED_SANDBOX_ID]: {
+            effective_profile_id: 'prof-docker',
+            scope_source: 'composite:composite-node-1',
+            profile_runtime_digest: 'digest-1',
+          },
+        },
+      },
+    }
+    const wrapper = await mountEditor(
+      { snapshot: 'snap-4' },
+      () =>
+        seedApiWith({
+          detail: () =>
+            Promise.resolve({ data: structuredClone(detail), error: undefined, response: { status: 200 } }),
+        }),
+      { environment_profiles: true, node_environment_profile_binding: true },
+    )
+    await flushPromises()
+
+    const vm = editorVm(wrapper)
+    expect(vm.isViewing).toBe(true)
+    vm.onNodeClick({ node: { id: EXPANDED_SANDBOX_ID } })
+    await nextTick()
+    await flushPromises()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select, 'expected the node runner AppSelect').toBeDefined()
+    expect(select!.props('disabled')).toBe(true)
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe('Inherit composite scope')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+    wrapper.unmount()
+  })
+})

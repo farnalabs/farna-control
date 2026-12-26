@@ -31,6 +31,7 @@ _TABLES: tuple[str, ...] = (
     "snippet_tags",
     "mcp_servers",
     "secrets",
+    "secret_ref_grandfathers",
     "model_backends",
     "parameter_schemas",
     "schemas",

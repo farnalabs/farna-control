@@ -59,6 +59,17 @@ _UNPINNED_REF = f"git+{_REPO}@main#prompts/x.md"
 _PINNED_REF = f"git+{_REPO}@{_SHA_A}#prompts/x.md"
 
 
+_APPEND_VERSION = AsyncMock()
+
+
+@pytest.fixture(autouse=True)
+def _stub_version_append(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.agent_command_sync as sync_module
+
+    _APPEND_VERSION.reset_mock()
+    monkeypatch.setattr(sync_module, "append_published_version", _APPEND_VERSION)
+
+
 def _node(node_id: uuid.UUID, *, agent_id: uuid.UUID | None, agent_commands: list[str] | None = None) -> dict[str, Any]:
     node: dict[str, Any] = {
         "id": str(node_id),
@@ -326,6 +337,19 @@ async def test_sync_log_line_carries_pipeline_attribution(caplog: pytest.LogCapt
     assert record.agent_id == str(agent_id)  # type: ignore[attr-defined]
     assert record.organisation_id == str(_ORG_ID)  # type: ignore[attr-defined]
     assert record.pipeline_id == str(_PIPELINE_ID)  # type: ignore[attr-defined]
+
+
+async def test_sync_dual_writes_agent_version() -> None:
+    """A synced agent_commands write also appends a published Agent version."""
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(id=agent_id, agent_commands=["old-command"])
+    session = _session_returning([agent])
+    nodes = [_node(uuid.uuid4(), agent_id=agent_id, agent_commands=["new-command"])]
+
+    changed = await _sync_agent_row_commands(session, org_id=_ORG_ID, nodes=nodes, pipeline_id=_PIPELINE_ID)
+
+    assert changed == [agent_id]
+    _APPEND_VERSION.assert_awaited_once_with(session, agent, source="authored")
 
 
 def test_snapshot_materializes_synced_agent_commands() -> None:

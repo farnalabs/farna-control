@@ -49,6 +49,8 @@ MAX_TEST_FILES = 300
 # --timeout=300 (testcontainer startup + migrations exceed the default 120).
 SUITE_TIMEOUTS: dict[str, int] = {"integration": 300}
 
+_NATIVE_SUITE_DEFERRED_REASON = "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml"
+
 # Suites the bounded pre-push profile must not run, with the reason printed for
 # each skipped one.  Deny-list (not allow-list) so a new plain unit suite is
 # picked up automatically; a new Docker-dependent suite that is not listed here
@@ -65,20 +67,9 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     # exits 5. It IS exercised by the dedicated K8s conformance workflow, so it
     # is deferred here like the other infrastructure-dependent suites.
     "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
-    # The native runner matrix drives a REAL installed native bundle (bundled
-    # MXC executor, bundled Postgres/Redis, local Docker engine); it skips at
-    # module level without that install and the dedicated
-    # native-runner-matrix.yml workflow runs it against a freshly built bundle.
-    "native": "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml",
+    "native": _NATIVE_SUITE_DEFERRED_REASON,
 }
-#: Suites deferred in EVERY mode, including the default ad hoc invocation.
-#: These skip at module level (or collect zero tests and exit 5) without an
-#: environment this gate never provides; running one would report a false
-#: FAILED. ``pr_ready.verify_boundaries`` reads ``_PREPUSH_DEFERRED_SUITES``,
-#: where ``native`` stays listed too.
-_ALL_MODES_DEFERRED_SUITES: dict[str, str] = {
-    "native": "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml",
-}
+_ALL_MODES_DEFERRED_SUITES: dict[str, str] = {"native": _NATIVE_SUITE_DEFERRED_REASON}
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
 
@@ -356,12 +347,6 @@ def _split_deferred(
     *,
     prepush: bool = True,
 ) -> tuple[dict[str, list[str]], list[tuple[str, str, list[str]]]]:
-    """Split *grouped* into (runnable, deferred).
-
-    Some suites are deferred in every mode (the native matrix needs a real
-    installed bundle); the infrastructure-dependent ones are deferred in the
-    bounded pre-push profile only.
-    """
     runnable: dict[str, list[str]] = {}
     deferred: list[tuple[str, str, list[str]]] = []
     for suite, paths in grouped.items():
@@ -376,7 +361,6 @@ def _split_deferred(
 
 
 def _report_deferred(deferred: list[tuple[str, str, list[str]]], *, prepush: bool = True) -> None:
-    """Print one loud line per suite the gate did not run."""
     where = "at pre-push" if prepush else "by the affected-tests gate"
     for suite, reason, paths in deferred:
         print(

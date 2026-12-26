@@ -81,6 +81,13 @@ def test_bundle_api_payload_exposes_the_bundle_without_commerce_fields() -> None
     assert payload["identifier"] == bundle.identifier
     assert payload["kind"] == BUNDLE_KIND_RUNTIME
     assert payload["digest"] == bundle_digest(bundle)
+    assert payload["target_stack_tuple"] == "python-uv-pytest"
+    assert payload["required_capabilities"] == [
+        "workspace.create",
+        "workspace.exec",
+        "workspace.file.read",
+        "workspace.teardown",
+    ]
     for forbidden in ("rating", "average_rating", "review_count", "download_count", "price"):
         assert forbidden not in payload
 

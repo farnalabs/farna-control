@@ -1,0 +1,216 @@
+{
+  "provenance": {
+    "kind": "synthetic_reference_wire_fixture",
+    "recorded_from_live_provider": false,
+    "live_parity_claimed": false,
+    "description": "Hand-authored reference request and response shapes derived from the Jira connector implementation and the public Jira REST API contract. These are deterministic conformance fixtures, not recorded live captures.",
+    "source": "backend/src/farna/connectors/jira/__init__.py and the public Jira REST API v3 contract"
+  },
+  "fixtures": [
+    {
+      "name": "tracker:jira:ticket-read",
+      "operation": "read_ticket",
+      "arguments": {
+        "issue_ref": "PROJ-123"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/rest/api/3/issue/PROJ-123",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "id": "10001",
+        "identifier": "PROJ-123",
+        "title": "Tracker bindings",
+        "status": "In Progress",
+        "assignee": "Dana",
+        "link": "https://fixture.atlassian.net/rest/api/3/issue/10001",
+        "updated_at": "2026-12-23T10:00:00.000+0000"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "id": "10001",
+            "key": "PROJ-123",
+            "self": "https://fixture.atlassian.net/rest/api/3/issue/10001",
+            "fields": {
+              "summary": "Tracker bindings",
+              "status": {
+                "name": "In Progress"
+              },
+              "assignee": {
+                "displayName": "Dana"
+              },
+              "updated": "2026-12-23T10:00:00.000+0000"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:jira:ticket-write-status",
+      "operation": "write_ticket_status",
+      "arguments": {
+        "issue_ref": "PROJ-123",
+        "status": "Done"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/rest/api/3/issue/PROJ-123/transitions",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/rest/api/3/issue/PROJ-123/transitions",
+            "body": {
+              "transition": {
+                "id": "31"
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "status_update": {
+          "issue_key": "PROJ-123",
+          "transition_id": "31",
+          "status": "Done",
+          "transitioned": true
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "transitions": [
+              {
+                "id": "31",
+                "name": "Done",
+                "to": {
+                  "name": "Done"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 204,
+          "body": null
+        }
+      ]
+    },
+    {
+      "name": "tracker:jira:ticket-write-comment",
+      "operation": "write_ticket_comment",
+      "arguments": {
+        "issue_ref": "PROJ-123",
+        "comment": "Done work"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/rest/api/3/issue/PROJ-123/comment",
+            "body": {
+              "body": "[Farna Control] Done work"
+            }
+          }
+        ]
+      },
+      "response": {
+        "comment": {
+          "id": "10002",
+          "body": "[Farna Control] Done work"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 201,
+          "body": {
+            "id": "10002",
+            "body": "[Farna Control] Done work"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:jira:ticket-link",
+      "operation": "link_ticket",
+      "arguments": {
+        "issue_ref": "PROJ-123",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/rest/api/3/issue/PROJ-123/comment",
+            "body": {
+              "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12"
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": "10003",
+        "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "wire_responses": [
+        {
+          "status": 201,
+          "body": {
+            "id": "10003",
+            "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:jira:ticket-link-find",
+      "operation": "find_ticket_link",
+      "arguments": {
+        "issue_ref": "PROJ-123",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/rest/api/3/issue/PROJ-123/comment",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "comment_id": "10003",
+        "id": "10003",
+        "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "comments": [
+              {
+                "id": "10003",
+                "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12"
+              }
+            ],
+            "total": 1,
+            "startAt": 0,
+            "maxResults": 50
+          }
+        }
+      ]
+    }
+  ]
+}

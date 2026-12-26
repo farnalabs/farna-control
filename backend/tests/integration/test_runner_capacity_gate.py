@@ -338,14 +338,6 @@ async def test_gate_denies_over_cap_dispatch_for_local_provider(
     migrated_db_url: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The atomic dispatch gate denies an over-cap ``local`` dispatch.
-
-    Provider-agnostic proof that the real gate (not only claim-time admission)
-    enforces the cap for the ``local`` tier: with an explicit cap of 1 and the
-    default flag-off contract (an explicit cap enforces on every tier), the
-    second ``local`` dispatch raises the retryable denial and commits no
-    marker; once the first run is terminal the same dispatch acquires.
-    """
     monkeypatch.setenv("DATABASE_URL", migrated_db_url)
     _gate_flags(monkeypatch, flag_on=False)
 

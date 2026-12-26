@@ -4,10 +4,11 @@
 Runs two pinned python-scim checks against a SCIM 2.0 endpoint:
 
 1. ``scim2-tester==0.6.6`` discovery checks (must all pass), then the
-   CRUD/PATCH tags with request pacing and Retry-After handling. Known,
-   already-ticketed gaps are expected per-ticket failures (see
-   ``gate_core.KNOWN_FAILURE_MARKERS``); every other ERROR/DEVIATION fails the
-   gate.
+   CRUD/PATCH tags with request pacing and Retry-After handling. The gate is
+   strict: every ERROR, DEVIATION or CRITICAL result is an unexpected failure
+   and fails the gate. Only declared-unsupported protocol capabilities (bulk,
+   sort, etag, changePassword) are excluded, and the ServiceProviderConfig must
+   declare them unsupported.
 2. A ``scim2-client==0.14.1`` synthetic IdP full cycle (discovery, create,
    filters, PATCH profile/active, reactivation, group member add/remove,
    delete, SCIM error envelopes and media types) that must pass cleanly.
@@ -63,8 +64,6 @@ from scim2_tester import get_all_available_tags, iter_check_server
 
 try:
     from .gate_core import (
-        KNOWN_FAILURE_MARKERS,
-        KNOWN_TICKETS,
         SCIM_MEDIA_TYPE,
         CheckOutcome,
         ClassifiedSuite,
@@ -73,7 +72,6 @@ try:
         capability_support,
         classify_outcomes,
         format_suite_report,
-        is_reference_display_only_mismatch,
         media_type_problems,
         send_with_retry,
         supported_capabilities_declared_unsupported,
@@ -83,8 +81,6 @@ try:
     )
 except ImportError:
     from gate_core import (
-        KNOWN_FAILURE_MARKERS,
-        KNOWN_TICKETS,
         SCIM_MEDIA_TYPE,
         CheckOutcome,
         ClassifiedSuite,
@@ -93,7 +89,6 @@ except ImportError:
         capability_support,
         classify_outcomes,
         format_suite_report,
-        is_reference_display_only_mismatch,
         media_type_problems,
         send_with_retry,
         supported_capabilities_declared_unsupported,
@@ -212,16 +207,12 @@ class GateOutcome:
 
 def _outcome_from_result(result: Any) -> CheckOutcome:
     status = result.status.name if hasattr(result.status, "name") else str(result.status)
-    reason = result.reason or ""
-    if status in {"ERROR", "CRITICAL"} and is_reference_display_only_mismatch(result.title, getattr(result, "data", None)):
-        status = "SUCCESS"
-        reason = f"Accepted server-filled read-only reference displayName for '{result.attribute}' (RFC 7643 section 2.4)"
     return CheckOutcome(
         title=result.title or "",
         status=status,
         resource_type=result.resource_type,
         attribute=result.attribute,
-        reason=reason,
+        reason=result.reason or "",
     )
 
 
@@ -737,8 +728,8 @@ def run_target(
             seed=seed,
             label="crudpatch",
         )
-        discovery_report = classify_outcomes("discovery", discovery_outcomes, markers=())
-        crudpatch_report = classify_outcomes("crudpatch", crudpatch_outcomes, markers=KNOWN_FAILURE_MARKERS)
+        discovery_report = classify_outcomes("discovery", discovery_outcomes)
+        crudpatch_report = classify_outcomes("crudpatch", crudpatch_outcomes)
 
         _emit("=== scim2-client synthetic IdP cycle ===")
         synthetic = run_synthetic_cycle(
@@ -777,7 +768,6 @@ def _suite_to_dict(report: ClassifiedSuite) -> dict[str, Any]:
         "suite": report.suite,
         "total": report.total,
         "passed": report.passed,
-        "expected_by_ticket": dict(sorted(report.expected_by_ticket.items())),
         "skipped": report.skipped,
         "unexpected": [_outcome_to_dict(outcome) for outcome in report.unexpected],
     }
@@ -820,8 +810,6 @@ def _render_outcome(outcome: GateOutcome) -> str:
     if outcome.excluded_tags:
         lines.append(f"excluded tester tags (declared unsupported): {', '.join(outcome.excluded_tags)}")
     lines.extend(f"CAPABILITY PROBLEM {problem}" for problem in outcome.capability_problems)
-    expected_tickets = sorted(set(outcome.discovery.expected_by_ticket) | set(outcome.crudpatch.expected_by_ticket))
-    lines.extend(f"known ticket marker {ticket}: {KNOWN_TICKETS.get(ticket, 'unknown ticket')}" for ticket in expected_tickets)
     lines.extend(
         [
             f"tester requests={outcome.tester_requests} rate_limit_429_retries={outcome.tester_rate_limit_retries}",

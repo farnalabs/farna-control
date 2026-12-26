@@ -339,9 +339,14 @@ async def confirm_org_deletion(
     # present raises IntegrityError → raw 500.  Child-first purge of the
     # decision rows prevents this.  This is the same shared helper used by
     # Path 6 (organisation.py delete_organisation).
+    from farna.db.crud.agent_version import purge_org_agent_data, purge_org_snippet_data
     from farna.db.crud.policy_gate_decision import purge_org_decision_records
+    from farna.db.rls import set_rls_org
 
+    await set_rls_org(session, org_id)
     await purge_org_decision_records(session, org_id)
+    await purge_org_agent_data(session, org_id=org_id)
+    await purge_org_snippet_data(session, org_id=org_id)
 
     # Hard-delete the organisation — FK cascade removes all remaining scoped rows
     await session.delete(org)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,94 +42,89 @@ def _outcome(
 
 
 @pytest.mark.parametrize(
-    ("ticket", "outcome"),
+    "status",
+    ["ERROR", "DEVIATION", "CRITICAL"],
+)
+def test_every_failure_status_is_unexpected_and_fails_the_gate(status: str) -> None:
+    outcome = _outcome("object_query", status=status, attribute=None, reason="new failure")
+    report = gate_core.classify_outcomes("crudpatch", [outcome])
+    assert not report.ok
+    assert report.unexpected == [outcome]
+
+
+@pytest.mark.parametrize(
+    "outcome",
     [
-        (
-            "FAR-3549",
-            _outcome(
-                "check_remove_attribute",
-                attribute="externalId",
-                reason="Failed to query resource after remove on 'externalId': User 42f not found",
-            ),
+        _outcome(
+            "check_remove_attribute",
+            attribute="externalId",
+            reason="Failed to query resource after remove on 'externalId': User 42f not found",
         ),
-        (
-            "FAR-3549",
-            _outcome(
-                "object_replacement",
-                attribute="active",
-                reason="The GET after PUT returned another value for 'active'.",
-            ),
+        _outcome(
+            "object_replacement",
+            attribute="active",
+            reason="The GET after PUT returned another value for 'active'.",
         ),
-        (
-            "FAR-3549",
-            _outcome(
-                "object_list_with_attributes",
-                resource_type="User",
-                attribute=None,
-                reason="GET /Resource: the User[EnterpriseUser] 1234 is not in the response",
-            ),
+        _outcome(
+            "object_list_with_attributes",
+            resource_type="User",
+            attribute=None,
+            reason="GET /Resource: the User[EnterpriseUser] 1234 is not in the response",
         ),
-        (
-            "FAR-3550",
-            _outcome(
-                "object_query_with_attributes",
-                attribute="externalId",
-                reason="GET /Resource/{id} with attributes=externalId: unexpected userName, name",
-            ),
+        _outcome(
+            "object_query_with_attributes",
+            attribute="externalId",
+            reason="GET /Resource/{id} with attributes=externalId: unexpected userName, name",
         ),
-        (
-            "FAR-3550",
-            _outcome(
-                "object_list_with_excluded_attributes",
-                attribute="emails",
-                reason="GET /Resource with excludedAttributes=emails: unexpected emails",
-            ),
+        _outcome(
+            "object_list_with_excluded_attributes",
+            attribute="emails",
+            reason="GET /Resource with excludedAttributes=emails: unexpected emails",
         ),
-        (
-            "FAR-3552",
-            _outcome(
-                "search_with_attributes",
-                resource_type="Group",
-                attribute=None,
-                reason="Not Found",
-            ),
+        _outcome(
+            "search_with_attributes",
+            resource_type="Group",
+            attribute=None,
+            reason="Not Found",
         ),
-        (
-            "FAR-3552",
-            _outcome(
-                "object_creation_with_invalid_syntax",
-                status="DEVIATION",
-                attribute=None,
-                reason="POST /Users with invalid JSON: the server answered 400 invalidValue instead of invalidSyntax",
-            ),
+        _outcome(
+            "object_creation_with_invalid_syntax",
+            status="DEVIATION",
+            attribute=None,
+            reason="POST /Users with invalid JSON: the server answered 400 invalidValue instead of invalidSyntax",
         ),
-        (
-            "FAR-3552",
-            _outcome(
-                "check_remove_required_attribute",
-                status="DEVIATION",
-                attribute="userName",
-                reason="PATCH /Users/x removing userName: the server answered 400 invalidValue instead of mutability",
-            ),
+        _outcome(
+            "check_remove_required_attribute",
+            status="DEVIATION",
+            attribute="userName",
+            reason="PATCH /Users/x removing userName: the server answered 400 invalidValue instead of mutability",
         ),
     ],
     ids=[
-        "far-3549-vanished-after-remove",
-        "far-3549-active-replacement",
-        "far-3549-not-in-list-response",
-        "far-3550-query-attributes",
-        "far-3550-list-excluded-attributes",
-        "far-3552-search-not-found",
-        "far-3552-invalid-syntax-scimtype",
-        "far-3552-remove-required-mutability",
+        "vanished-after-remove",
+        "active-replacement",
+        "not-in-list-response",
+        "query-attributes",
+        "list-excluded-attributes",
+        "search-not-found",
+        "invalid-syntax-scimtype",
+        "remove-required-mutability",
     ],
 )
-def test_known_ticket_failure_is_expected(ticket: str, outcome: Any) -> None:
-    assert gate_core.marker_for(outcome) == ticket
+def test_previously_marked_failures_are_unexpected(outcome: Any) -> None:
     report = gate_core.classify_outcomes("crudpatch", [outcome])
-    assert report.ok
-    assert not report.unexpected
-    assert report.expected_by_ticket == {ticket: 1}
+    assert not report.ok
+    assert report.unexpected == [outcome]
+
+
+def test_no_expected_failure_registry_or_api_remains() -> None:
+    for name in ("KNOWN_FAILURE_MARKERS", "KNOWN_TICKETS", "ExpectedFailureMarker", "marker_for"):
+        assert not hasattr(gate_core, name), name
+    assert "expected_by_ticket" not in gate_core.ClassifiedSuite.__dataclass_fields__
+    assert "expected_total" not in dir(gate_core.ClassifiedSuite)
+    assert "add_expected" not in dir(gate_core.ClassifiedSuite)
+    assert list(inspect.signature(gate_core.classify_outcomes).parameters) == ["suite", "outcomes"]
+    assert "marker_for" not in dir(gate_core)
 
 
 @pytest.mark.parametrize(
@@ -156,28 +152,29 @@ def test_known_ticket_failure_is_expected(ticket: str, outcome: Any) -> None:
     ],
 )
 def test_unknown_failure_fails_the_gate(outcome: Any) -> None:
-    assert gate_core.marker_for(outcome) is None
     report = gate_core.classify_outcomes("crudpatch", [outcome])
     assert not report.ok
     assert len(report.unexpected) == 1
-    assert not report.expected_by_ticket
 
 
 def test_discovery_failures_are_never_expected() -> None:
     outcome = _outcome("service_provider_config_endpoint", resource_type=None, reason="HTTP 500")
-    report = gate_core.classify_outcomes("discovery", [outcome], markers=())
+    report = gate_core.classify_outcomes("discovery", [outcome])
     assert not report.ok
     assert len(report.unexpected) == 1
 
 
-def test_no_marker_matches_passing_or_skipped_results() -> None:
+def test_passing_and_skipped_results_are_not_failures() -> None:
     passed = _outcome("check_remove_attribute", status="SUCCESS", attribute="name", reason="PATCH modify() did not remove attribute 'name'")
     skipped = _outcome("check_remove_attribute", status="SKIPPED", attribute="name", reason="PATCH modify() did not remove attribute 'name'")
-    assert gate_core.marker_for(passed) is None
-    assert gate_core.marker_for(skipped) is None
+    report = gate_core.classify_outcomes("crudpatch", [passed, skipped])
+    assert report.ok
+    assert report.passed == 1
+    assert report.skipped == 1
+    assert not report.unexpected
 
 
-def test_classification_counts_pass_skip_and_expected() -> None:
+def test_classification_counts_pass_skip_and_unexpected() -> None:
     outcomes = [
         _outcome("object_creation", status="SUCCESS", attribute=None, reason="created"),
         _outcome("object_creation", status="ACCEPTABLE", attribute=None, reason="acceptable"),
@@ -194,8 +191,7 @@ def test_classification_counts_pass_skip_and_expected() -> None:
     assert report.total == 6
     assert report.passed == 3
     assert report.skipped == 1
-    assert report.expected_by_ticket == {"FAR-3550": 1}
-    assert len(report.unexpected) == 1
+    assert len(report.unexpected) == 2
     assert not report.ok
 
 
@@ -382,83 +378,3 @@ def test_validate_list_response_accepts_and_rejects_envelopes() -> None:
     invalid = {"schemas": ["wrong"], "Resources": {}, "totalResults": "0"}
     problems = gate_core.validate_list_response("text/html", invalid)
     assert len(problems) == 4
-
-
-_EXTENSION_URN = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
-
-
-class _Dumpable:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._payload = payload
-
-    def model_dump(self) -> dict[str, Any]:
-        return dict(self._payload)
-
-
-def _reference_payload(display_name: str | None = None) -> dict[str, Any]:
-    manager: dict[str, Any] = {"value": "manager-id", "$ref": "https://example.test/scim/v2/Users/manager-id"}
-    if display_name is not None:
-        manager["displayName"] = display_name
-    return {"department": "Platform", "manager": manager}
-
-
-@pytest.mark.parametrize("title", ["check_add_attribute", "check_replace_attribute"])
-@pytest.mark.parametrize("actual_key", ["modify_actual", "actual"])
-def test_reference_display_only_mismatch_accepts_a_server_filled_reference_display_name(title: str, actual_key: str) -> None:
-    data = {
-        "urn": _EXTENSION_URN,
-        "expected": _Dumpable(_reference_payload()),
-        actual_key: _Dumpable(_reference_payload("Manager Name")),
-    }
-
-    assert gate_core.is_reference_display_only_mismatch(title, data)
-
-
-@pytest.mark.parametrize(
-    ("title", "data"),
-    [
-        (
-            "check_add_attribute",
-            {"expected": _reference_payload(), "modify_actual": {**_reference_payload("Manager Name"), "department": "Other"}},
-        ),
-        (
-            "check_add_attribute",
-            {"expected": {"displayName": None}, "modify_actual": {"displayName": "Name"}},
-        ),
-        (
-            "check_add_attribute",
-            {"expected": {"manager": {"value": "a"}}, "modify_actual": {"manager": {"value": "b", "displayName": "M"}}},
-        ),
-        (
-            "check_add_attribute",
-            {"expected": _reference_payload("Old"), "modify_actual": _reference_payload("New")},
-        ),
-        (
-            "check_add_attribute",
-            {"expected": _reference_payload(), "modify_actual": {"department": "Platform"}},
-        ),
-        (
-            "check_add_attribute",
-            {"expected": _reference_payload(), "actual": [_reference_payload("Manager Name")]},
-        ),
-        (
-            "object_query",
-            {"expected": _reference_payload(), "modify_actual": _reference_payload("Manager Name")},
-        ),
-        ("check_add_attribute", {"expected": _reference_payload()}),
-        ("check_add_attribute", None),
-    ],
-    ids=[
-        "another-field-differs",
-        "extra-display-name-outside-reference",
-        "reference-value-differs",
-        "nested-display-name-differs",
-        "actual-missing-reference",
-        "list-versus-object",
-        "unrelated-title",
-        "expected-without-actual",
-        "no-result-data",
-    ],
-)
-def test_reference_display_only_mismatch_rejects_any_other_difference(title: str, data: Any) -> None:
-    assert not gate_core.is_reference_display_only_mismatch(title, data)

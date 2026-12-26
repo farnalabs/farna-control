@@ -57,6 +57,7 @@ from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
+from farna.core import run_teardown
 from farna.core.audit_coverage import audited
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
@@ -2332,6 +2333,11 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         run_id,
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
+    )
+    await run_teardown.revoke_run_credentials_in_session(
+        session,
+        run_id=run_id,
+        org_id=principal.organisation_id,
     )
     if not was_paused:
         await finalize_cancelled_run(session, run_id=run_id, org_id=principal.organisation_id)

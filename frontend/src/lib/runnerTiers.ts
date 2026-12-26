@@ -26,3 +26,12 @@ export function runnerTierLabelKeyForProvider(providerType?: string | null): str
   const tier = runnerTierForProvider(providerType)
   return tier ? runnerTierLabelKey(tier) : null
 }
+
+export function runnerProfileLabel(
+  name: string,
+  providerType: string | null | undefined,
+  translate: (key: string) => string,
+): string {
+  const labelKey = runnerTierLabelKeyForProvider(providerType)
+  return labelKey ? `${name} — ${translate(labelKey)}` : name
+}

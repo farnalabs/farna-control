@@ -38,4 +38,5 @@ async def test_health_check_uses_mistral_base_url():
     mock_health.assert_awaited_once_with(
         base_url=MISTRAL_BASE_URL,
         api_key="sk-test",
+        model_id="mistral-large-latest",
     )

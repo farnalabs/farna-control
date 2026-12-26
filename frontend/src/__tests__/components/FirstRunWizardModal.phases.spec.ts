@@ -110,14 +110,35 @@ function mountShell(pinia = createPinia()) {
   })
 }
 
+const healthyBackend = {
+  id: 'backend-1',
+  name: 'existing',
+  display_name: 'Existing Model',
+  provider: 'openai',
+  model_id: 'gpt-4o',
+  has_credentials: true,
+  status: 'active',
+  tier: 'native',
+  visibility: 'org',
+  default_params: {},
+  base_url: null,
+}
+
+const modelBackendsResponse = { data: { total: 1, items: [healthyBackend] }, error: undefined }
+
 function mockApis() {
   getMock.mockImplementation(async (url: string) => {
     if (url === '/api/v1/onboarding/first-run') return { data: readyReadiness(), error: undefined }
     if (url === '/api/v1/model-backends/presets') return { data: { items: [], base_url_providers: [] }, error: undefined }
-    if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+    if (url === '/api/v1/model-backends') return modelBackendsResponse
     return { data: null, error: undefined }
   })
-  postMock.mockResolvedValue({ data: null, error: undefined })
+  postMock.mockImplementation(async (url: string) => {
+    if (url.includes('/health-check')) {
+      return { data: { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }, error: undefined }
+    }
+    return { data: null, error: undefined }
+  })
 }
 
 let state: ReturnType<typeof makeFirstRunState>
@@ -304,10 +325,15 @@ describe('FirstRunWizardModal - driven phase branches', () => {
         return { data: readyReadiness({ runner_readiness: runnerReadiness }), error: undefined }
       }
       if (url === '/api/v1/model-backends/presets') return { data: { items: [], base_url_providers: [] }, error: undefined }
-      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      if (url === '/api/v1/model-backends') return modelBackendsResponse
       return { data: null, error: undefined }
     })
-    postMock.mockResolvedValue({ data: null, error: undefined })
+    postMock.mockImplementation(async (url: string) => {
+      if (url.includes('/health-check')) {
+        return { data: { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }, error: undefined }
+      }
+      return { data: null, error: undefined }
+    })
 
     const wrapper = mountShell()
     await settle(5)

@@ -57,6 +57,9 @@ class TestBuildHub:
         monkeypatch.delenv("FARNA_CONTROL_DOCKER_HOST", raising=False)
         monkeypatch.delenv("DOCKER_HOST", raising=False)
         monkeypatch.delenv("FARNA_CONTROL_RUNNER_DOCKER_HOST", raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
 
         hub = build_hub()
 

@@ -1,0 +1,20 @@
+{
+  "agent_id": "00000000-0000-0000-0000-000000000111",
+  "agent_version_id": "00000000-0000-0000-0000-000000000222",
+  "bundle_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "files": [
+    "config.jsonc",
+    "personas/reviewer.yaml",
+    "resources/guidance/guide.md",
+    "resources/mcp/docs-mcp.jsonc",
+    "resources/permissions/reviewer-tools.jsonc",
+    "resources/rules/role-base.md",
+    "resources/skills/review-skill/SKILL.md"
+  ],
+  "format": "farna",
+  "mcp_tools_hashes": {
+    "docs-mcp": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "schemaVersion": 1,
+  "version_no": 1
+}

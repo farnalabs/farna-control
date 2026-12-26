@@ -303,7 +303,7 @@ async def _advance_released_run(async_engine: AsyncEngine, run_id: uuid.UUID, or
     (``run_terminal_advance.advance_terminalised_run`` — FAR-604 F4), the same
     sequence the legacy stale-run sweep uses — the duplication previously
     lived here line-for-line. run_admission must not import pipeline_execution:
-    cron_helpers (reached from farna.api.routes.health) would then
+    cron_helpers (reached from farna.core.health) would then
     transitively import langgraph and break the import-linter API-layer
     contract. The shared module's facts half runs UNCONDITIONALLY (no
     ``work_item_refs`` early return — a refs-less released run still gets its

@@ -50,12 +50,29 @@ const createdBackend = {
   display_name: 'My Model Backend',
   provider: 'openai',
   model_id: 'gpt-4o',
+  has_credentials: true,
   visibility: 'org',
   status: 'active',
   tier: 'native',
   default_params: {},
   base_url: null,
 }
+
+const existingBackend = {
+  id: 'backend-1',
+  name: 'existing-backend',
+  display_name: 'Existing Model',
+  provider: 'openai',
+  model_id: 'gpt-4o',
+  has_credentials: true,
+  visibility: 'org',
+  status: 'active',
+  tier: 'native',
+  default_params: {},
+  base_url: null,
+}
+
+const healthyHealth = { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }
 
 const simplestWorkflow = {
   id: 'lib-simplest',
@@ -176,7 +193,9 @@ function mockApis(over: {
       return { data: presetsResponse, error: undefined }
     }
     if (url === '/api/v1/model-backends') {
-      return { data: { total: 0, items: [] }, error: undefined }
+      const readiness = (over.readiness ?? readyReadiness()) as Record<string, unknown>
+      const items = readiness.model_backend_configured === true ? [existingBackend] : []
+      return { data: { total: items.length, items }, error: undefined }
     }
     if (url === '/api/v1/libraries') {
       return { data: { items: [simplestWorkflow] }, error: undefined }
@@ -199,6 +218,9 @@ function mockApis(over: {
     if (url === '/api/v1/model-backends') {
       if (over.createBackend) return over.createBackend()
       return { data: createdBackend, error: undefined }
+    }
+    if (url.includes('/health-check')) {
+      return { data: healthyHealth, error: undefined }
     }
     if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
       return { data: over.materialised ?? materialisedReady, error: undefined }
@@ -321,6 +343,8 @@ describe('FirstRunWizardModal - lifecycle', () => {
     expect(JSON.stringify(pinia.state.value)).not.toContain('sk-super-secret-value')
     expect(window.location.href).not.toContain('sk-super-secret-value')
 
+    await click('first-run-wizard-model-submit')
+    await settle(4)
     await click('first-run-wizard-run')
     await settle(5)
 
@@ -332,7 +356,9 @@ describe('FirstRunWizardModal - lifecycle', () => {
         api_key: 'sk-super-secret-value',
       }),
     }))
-    expect(postMock).toHaveBeenCalledWith('/api/v1/libraries/{primitive_id}/onboarding-pipeline', expect.anything())
+    expect(postMock).toHaveBeenCalledWith('/api/v1/libraries/{primitive_id}/onboarding-pipeline', expect.objectContaining({
+      body: expect.objectContaining({ model_backend_id: 'backend-2' }),
+    }))
     expect(postMock).toHaveBeenCalledWith('/api/v1/runs', expect.objectContaining({
       body: expect.objectContaining({
         pipeline_id: 'pipe-1',
@@ -389,6 +415,9 @@ describe('FirstRunWizardModal - lifecycle', () => {
     expect(el('[data-testid="first-run-wizard-model-state"]').textContent).toBe('Configured')
     await click('first-run-wizard-run')
     await settle(5)
+    expect(postMock).toHaveBeenCalledWith('/api/v1/libraries/{primitive_id}/onboarding-pipeline', expect.objectContaining({
+      body: expect.objectContaining({ model_backend_id: 'backend-1' }),
+    }))
 
     expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
     expect(el('[data-testid="first-run-wizard-failure-reason"]').textContent).toContain('pipeline failed')
@@ -561,7 +590,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
     await setInput('first-run-wizard-model-model-id', 'gpt-4o')
     await setInput('first-run-wizard-model-api-key', 'sk-secret')
     await settle(2)
-    await click('first-run-wizard-run')
+    await click('first-run-wizard-model-submit')
     await settle(3)
 
     expect(el('[data-testid="first-run-wizard-close"]').hasAttribute('disabled')).toBe(true)

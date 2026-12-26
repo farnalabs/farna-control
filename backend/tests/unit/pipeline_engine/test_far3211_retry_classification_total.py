@@ -271,6 +271,7 @@ EXPECTED_DECISION_PAIRS: frozenset[tuple[str, bool]] = frozenset(
         ("sandbox", True),
         ("scope", False),
         ("script", False),
+        ("security", False),
     }
 )
 

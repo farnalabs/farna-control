@@ -21,6 +21,7 @@ from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import _SECRET_REF_PREFIX, AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
@@ -42,6 +43,7 @@ from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.webhook import WebhookDedupHash
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 
@@ -267,9 +269,11 @@ async def _scan_orphan_secrets(session: AsyncSession, org_id: uuid.UUID) -> list
         return []
 
     connectors = (await session.execute(select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id))).scalars().all()
-    agents = (await session.execute(select(Agent).where(Agent.organisation_id == org_id))).scalars().all()
+    agents = (await session.execute(include_soft_deleted(select(Agent).where(Agent.organisation_id == org_id)))).scalars().all()
+    version_secret_keys = (await session.execute(select(AgentVersionSecretRef.secret_key).where(AgentVersionSecretRef.organisation_id == org_id))).scalars().all()
 
     referenced_keys = _connector_secret_keys(connectors) | _agent_secret_keys(agents)
+    referenced_keys.update(stored.removeprefix(_SECRET_REF_PREFIX) for stored in version_secret_keys)
 
     return [
         Candidate(
@@ -386,8 +390,9 @@ async def _scan_stale_pipelines(session: AsyncSession, org_id: uuid.UUID) -> lis
 
 
 async def _scan_unused_model_backends(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
-    used_ids = (await session.execute(select(Agent.model_backend_id).distinct().where(Agent.organisation_id == org_id))).scalars().all()
-    used_set = set(used_ids)
+    used_ids = (await session.execute(include_soft_deleted(select(Agent.model_backend_id).distinct().where(Agent.organisation_id == org_id)))).scalars().all()
+    version_ids = (await session.execute(select(AgentVersion.model_backend_id).distinct().where(AgentVersion.organisation_id == org_id, AgentVersion.model_backend_id.is_not(None)))).scalars().all()
+    used_set = set(used_ids) | set(version_ids)
     backends = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id))).scalars().all()
     return [
         Candidate(
@@ -889,13 +894,25 @@ async def _scan_unused_parameter_schemas(session: AsyncSession, org_id: uuid.UUI
         .distinct()
         .subquery()
     )
+    version_ids = (
+        select(AgentVersion.parameter_schema_id)
+        .where(
+            AgentVersion.organisation_id == org_id,
+            AgentVersion.parameter_schema_id.is_not(None),
+        )
+        .distinct()
+        .subquery()
+    )
     schemas = (
         (
             await session.execute(
-                select(ParameterSchema).where(
-                    ParameterSchema.organisation_id == org_id,
-                    ParameterSchema.deleted_at.is_(None),
-                    ParameterSchema.id.notin_(select(used_ids.c.parameter_schema_id)),
+                include_soft_deleted(
+                    select(ParameterSchema).where(
+                        ParameterSchema.organisation_id == org_id,
+                        ParameterSchema.deleted_at.is_(None),
+                        ParameterSchema.id.notin_(select(used_ids.c.parameter_schema_id)),
+                        ParameterSchema.id.notin_(select(version_ids.c.parameter_schema_id)),
+                    )
                 )
             )
         )
@@ -919,18 +936,25 @@ async def _scan_unused_schemas(session: AsyncSession, org_id: uuid.UUID) -> list
     agent_input_ids = select(Agent.input_schema_id).where(Agent.organisation_id == org_id, Agent.input_schema_id.is_not(None)).distinct().subquery()
     agent_output_ids = select(Agent.output_schema_id).where(Agent.organisation_id == org_id, Agent.output_schema_id.is_not(None)).distinct().subquery()
 
+    version_input_ids = select(AgentVersion.input_schema_id).where(AgentVersion.organisation_id == org_id, AgentVersion.input_schema_id.is_not(None)).distinct().subquery()
+    version_output_ids = select(AgentVersion.output_schema_id).where(AgentVersion.organisation_id == org_id, AgentVersion.output_schema_id.is_not(None)).distinct().subquery()
+
     # IDs used by snapshot schema pins
     pin_schema_ids = select(SnapshotSchemaPin.schema_id).where(SnapshotSchemaPin.organisation_id == org_id, SnapshotSchemaPin.schema_id.is_not(None)).distinct().subquery()
 
     schemas = (
         (
             await session.execute(
-                select(Schema).where(
-                    Schema.organisation_id == org_id,
-                    Schema.system.is_(False),
-                    Schema.id.notin_(select(agent_input_ids.c.input_schema_id)),
-                    Schema.id.notin_(select(agent_output_ids.c.output_schema_id)),
-                    Schema.id.notin_(select(pin_schema_ids.c.schema_id)),
+                include_soft_deleted(
+                    select(Schema).where(
+                        Schema.organisation_id == org_id,
+                        Schema.system.is_(False),
+                        Schema.id.notin_(select(agent_input_ids.c.input_schema_id)),
+                        Schema.id.notin_(select(agent_output_ids.c.output_schema_id)),
+                        Schema.id.notin_(select(version_input_ids.c.input_schema_id)),
+                        Schema.id.notin_(select(version_output_ids.c.output_schema_id)),
+                        Schema.id.notin_(select(pin_schema_ids.c.schema_id)),
+                    )
                 )
             )
         )
