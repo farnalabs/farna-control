@@ -145,7 +145,14 @@ class TestChangedNames:
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
 
         assert mod._changed_names("main...HEAD") == ["0062_add_widget.py"]
-        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "main...HEAD"]
+        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", "main...HEAD"]
+
+    def test_subprocess_os_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*_a, **_k):
+            raise OSError("git unavailable")
+
+        monkeypatch.setattr(mod.subprocess, "run", _boom)
+        assert not mod._staged_migration_names()
 
     def test_invalid_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         def _forbidden_run(*_args, **_kwargs):
@@ -155,6 +162,18 @@ class TestChangedNames:
 
         with pytest.raises(SystemExit) as excinfo:
             mod._changed_names("main...HEAD; rm -rf /")
+
+        assert excinfo.value.code == 1
+        assert "invalid --diff-range" in capsys.readouterr().err
+
+    def test_option_like_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        def _forbidden_run(*_args, **_kwargs):
+            raise AssertionError("git must not run for an option-like --diff-range")
+
+        monkeypatch.setattr(mod.subprocess, "run", _forbidden_run)
+
+        with pytest.raises(SystemExit) as excinfo:
+            mod._changed_names("--name-only")
 
         assert excinfo.value.code == 1
         assert "invalid --diff-range" in capsys.readouterr().err
@@ -217,6 +236,15 @@ class TestMainSkips:
         monkeypatch.setattr(mod, "_resolve_repo_root", lambda: str(tmp_path))
         assert mod._main([]) == 0
         assert "versions dir not found" in capsys.readouterr().err
+
+    def test_merge_commit_with_only_inherited_migrations_skips_whole_tree_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: True)
+        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "no migration files differ from MERGE_HEAD" in capsys.readouterr().err
 
 
 class TestMainClean:

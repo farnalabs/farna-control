@@ -555,69 +555,108 @@ def _validate_agent_git_content(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
 
 
-async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> dict[uuid.UUID, int]:
-    rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id, Pipeline.archived_at.is_(None)))).scalars().all()
-    counts: dict[uuid.UUID, int] = {}
-    for graph in rows:
-        referenced: set[uuid.UUID] = set()
-        for node in graph or []:
-            if not isinstance(node, dict):
-                continue
-            agent_id = coerce_uuid(node.get("agent_id"))
-            if agent_id is not None:
-                referenced.add(agent_id)
-        for agent_id in referenced:
-            counts[agent_id] = counts.get(agent_id, 0) + 1
-    return counts
+def _graph_node_references(graph: list[Any] | None) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    direct_ids: set[uuid.UUID] = set()
+    version_ids: set[uuid.UUID] = set()
+    for node in graph or []:
+        if not isinstance(node, dict):
+            continue
+        agent_id = coerce_uuid(node.get("agent_id"))
+        if agent_id is not None:
+            direct_ids.add(agent_id)
+        version_id = coerce_uuid(node.get("agent_version_id"))
+        if version_id is not None:
+            version_ids.add(version_id)
+    return direct_ids, version_ids
 
 
-async def _load_agent_versions(
+async def _version_agent_map(
     session: AsyncSession,
-    version_ids: set[uuid.UUID],
     *,
     org_id: uuid.UUID,
-) -> dict[uuid.UUID, AgentVersion]:
-    if not version_ids:
-        return {}
-    version_rows = (
-        (
-            await session.execute(
-                select(AgentVersion).where(
-                    AgentVersion.organisation_id == org_id,
-                    AgentVersion.id.in_(version_ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return {version.id: version for version in version_rows}
-
-
-async def _load_version_numbers(
-    session: AsyncSession,
     version_ids: set[uuid.UUID],
-    *,
-    org_id: uuid.UUID,
-) -> dict[uuid.UUID, int]:
+) -> dict[uuid.UUID, uuid.UUID]:
     if not version_ids:
         return {}
-    parent_rows = (
+    rows = (
         await session.execute(
-            select(AgentVersion.id, AgentVersion.version_no).where(
+            select(AgentVersion.id, AgentVersion.agent_id).where(
                 AgentVersion.organisation_id == org_id,
                 AgentVersion.id.in_(version_ids),
             )
         )
     ).all()
-    return {row[0]: row[1] for row in parent_rows}
+    return {row[0]: row[1] for row in rows}
+
+
+def _referenced_agent_ids(
+    direct_ids: set[uuid.UUID],
+    version_ids: set[uuid.UUID],
+    version_agents: dict[uuid.UUID, uuid.UUID],
+) -> set[uuid.UUID]:
+    referenced = set(direct_ids)
+    for version_id in version_ids:
+        agent_id = version_agents.get(version_id)
+        if agent_id is not None:
+            referenced.add(agent_id)
+    return referenced
+
+
+async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> dict[uuid.UUID, int]:
+    rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id, Pipeline.archived_at.is_(None)))).scalars().all()
+    pipelines = [_graph_node_references(graph) for graph in rows]
+    all_version_ids: set[uuid.UUID] = set()
+    for _, version_ids in pipelines:
+        all_version_ids.update(version_ids)
+    version_agents = await _version_agent_map(session, org_id=org_id, version_ids=all_version_ids)
+    counts: dict[uuid.UUID, int] = {}
+    for direct_ids, version_ids in pipelines:
+        for agent_id in _referenced_agent_ids(direct_ids, version_ids, version_agents):
+            counts[agent_id] = counts.get(agent_id, 0) + 1
+    return counts
+
+
+async def _agent_versions_by_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, AgentVersion]:
+    if not version_ids:
+        return {}
+    rows = (await session.execute(select(AgentVersion).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).scalars().all()
+    return {version.id: version for version in rows}
+
+
+async def _version_numbers_by_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, int]:
+    if not version_ids:
+        return {}
+    rows = (await session.execute(select(AgentVersion.id, AgentVersion.version_no).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).all()
+    return {row[0]: row[1] for row in rows}
+
+
+def _parent_version_ids(versions_by_id: dict[uuid.UUID, AgentVersion]) -> set[uuid.UUID]:
+    parent_ids: set[uuid.UUID] = set()
+    for version in versions_by_id.values():
+        if version.parent_version_id is not None:
+            parent_ids.add(version.parent_version_id)
+    return parent_ids
 
 
 def _agent_version_fields(
-    version: AgentVersion | None,
+    agent: Agent,
+    *,
+    versions_by_id: dict[uuid.UUID, AgentVersion],
     parent_nos: dict[uuid.UUID, int],
-    used_by: int,
+    usage: dict[uuid.UUID, int],
 ) -> dict[str, Any]:
+    current_version_id = getattr(agent, "current_version_id", None)
+    version = versions_by_id.get(current_version_id) if current_version_id is not None else None
     if version is None:
         return {
             "current_version_no": None,
@@ -625,7 +664,7 @@ def _agent_version_fields(
             "current_version_digest": None,
             "current_version_parent_no": None,
             "current_version_harness": None,
-            "used_by_count": used_by,
+            "used_by_count": usage.get(agent.id, 0),
         }
     parent_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
     return {
@@ -634,7 +673,7 @@ def _agent_version_fields(
         "current_version_digest": version.bundle_digest or version.resolved_digest,
         "current_version_parent_no": parent_no,
         "current_version_harness": version.harness,
-        "used_by_count": used_by,
+        "used_by_count": usage.get(agent.id, 0),
     }
 
 
@@ -645,20 +684,10 @@ async def _agent_version_metadata(
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, dict[str, Any]]:
     usage = await _agent_usage_counts(session, org_id=org_id)
-    version_ids: set[uuid.UUID] = set()
-    for agent in agents:
-        current_version_id = getattr(agent, "current_version_id", None)
-        if isinstance(current_version_id, uuid.UUID):
-            version_ids.add(current_version_id)
-    versions_by_id = await _load_agent_versions(session, version_ids, org_id=org_id)
-    parent_ids = {version.parent_version_id for version in versions_by_id.values() if version.parent_version_id is not None}
-    parent_nos = await _load_version_numbers(session, parent_ids, org_id=org_id)
-    metadata: dict[uuid.UUID, dict[str, Any]] = {}
-    for agent in agents:
-        current_version_id = getattr(agent, "current_version_id", None)
-        version = versions_by_id.get(current_version_id) if current_version_id is not None else None
-        metadata[agent.id] = _agent_version_fields(version, parent_nos, usage.get(agent.id, 0))
-    return metadata
+    version_ids: set[uuid.UUID] = {agent.current_version_id for agent in agents if agent.current_version_id is not None}
+    versions_by_id = await _agent_versions_by_id(session, org_id=org_id, version_ids=version_ids)
+    parent_nos = await _version_numbers_by_id(session, org_id=org_id, version_ids=_parent_version_ids(versions_by_id))
+    return {agent.id: _agent_version_fields(agent, versions_by_id=versions_by_id, parent_nos=parent_nos, usage=usage) for agent in agents}
 
 
 @router.get("")
