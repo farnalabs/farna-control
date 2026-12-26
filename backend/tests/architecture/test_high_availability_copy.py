@@ -2,10 +2,10 @@
 
 Higher-availability and multi-host topologies are deferred design work at the
 Later milestone, not implied by the single-host Beta shape. This suite scans the
-documentation surfaces under ``docs/`` and the buyer-facing frontend source for
-high-availability claims, proves the claim detector catches a range of claims
-and allows explicit deferral or negation wording, and checks the product-map
-deferred register matches the machine-readable register in
+documentation, buyer-facing frontend copy, Helm chart, operational scripts and
+CI workflows for high-availability claims, proves the claim detector catches a
+range of claims and allows explicit deferral or negation wording, and checks the
+product-map deferred register matches the machine-readable register in
 :mod:`farna.topology_support`.
 """
 
@@ -26,24 +26,36 @@ from farna.topology_support import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_ROOT = REPO_ROOT / "docs"
 FRONTEND_SRC_ROOT = REPO_ROOT / "frontend" / "src"
+HELM_ROOT = REPO_ROOT / "deploy" / "helm"
+SCRIPTS_ROOT = REPO_ROOT / "scripts"
+WORKFLOWS_ROOT = REPO_ROOT / ".github" / "workflows"
 DEFERRED_REGISTER_DOC = REPO_ROOT / "docs" / "product-map" / "infra" / "deferred-topologies.md"
 FRONTEND_COPY_SUFFIXES = frozenset({".vue", ".ts", ".js", ".json", ".yaml", ".yml"})
+HELM_SURFACE_SUFFIXES = frozenset({".yaml", ".yml", ".md", ".txt", ".tpl"})
+SCRIPT_SURFACE_SUFFIXES = frozenset({".py", ".sh", ".ps1", ".mjs", ".md", ".json", ".env", ".txt"})
+WORKFLOW_SURFACE_SUFFIXES = frozenset({".yml", ".yaml", ".md"})
 _INJECTED_CLAIM = "\n\nHigh availability deployment is supported.\n"
 
 
-def _copy_surfaces() -> dict[str, str]:
-    """Return every documentation and buyer-facing frontend copy surface."""
-    surfaces: dict[str, str] = {}
-    for path in sorted(DOCS_ROOT.rglob("*.md")):
-        surfaces[path.relative_to(REPO_ROOT).as_posix()] = path.read_text(encoding="utf-8")
-    for path in sorted(FRONTEND_SRC_ROOT.rglob("*")):
+def _add_surfaces(surfaces: dict[str, str], root: Path, suffixes: frozenset[str], *, skip_parts: frozenset[str] = frozenset()) -> None:
+    for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        if path.suffix not in FRONTEND_COPY_SUFFIXES:
+        if path.suffix not in suffixes:
             continue
-        if "__tests__" in path.parts:
+        if any(part in skip_parts for part in path.parts):
             continue
         surfaces[path.relative_to(REPO_ROOT).as_posix()] = path.read_text(encoding="utf-8")
+
+
+def _copy_surfaces() -> dict[str, str]:
+    """Return every shipped Beta/v1 surface that carries user- or operator-facing wording."""
+    surfaces: dict[str, str] = {}
+    _add_surfaces(surfaces, DOCS_ROOT, frozenset({".md"}))
+    _add_surfaces(surfaces, FRONTEND_SRC_ROOT, FRONTEND_COPY_SUFFIXES, skip_parts=frozenset({"__tests__"}))
+    _add_surfaces(surfaces, HELM_ROOT, HELM_SURFACE_SUFFIXES)
+    _add_surfaces(surfaces, SCRIPTS_ROOT, SCRIPT_SURFACE_SUFFIXES, skip_parts=frozenset({"__pycache__"}))
+    _add_surfaces(surfaces, WORKFLOWS_ROOT, WORKFLOW_SURFACE_SUFFIXES)
     return surfaces
 
 
@@ -63,6 +75,34 @@ def test_injected_claim_is_caught_in_every_scanned_surface() -> None:
 
     survivors = [name for name, text in surfaces.items() if not find_high_availability_claims(text + _INJECTED_CLAIM)]
     assert not survivors, "these copy surfaces did not fail closed on an injected high-availability claim: " + ", ".join(survivors)
+
+
+def test_copy_surfaces_include_the_shipped_chart_scripts_and_workflows() -> None:
+    surfaces = _copy_surfaces()
+
+    expected = (
+        "deploy/helm/farna-control/values.yaml",
+        "deploy/helm/farna-control/values.eks.example.yaml",
+        "deploy/helm/farna-control/README.md",
+        "scripts/helm-lifecycle-test.sh",
+        "scripts/failure_injection_lib.py",
+        "scripts/failure_injection_rehearsal.py",
+        "scripts/verify_compose_coexistence.py",
+        "scripts/verify_helm_runner_replicas.py",
+        ".github/workflows/failure-injection-rehearsal.yml",
+        ".github/workflows/coexistence-rehearsal.yml",
+        ".github/workflows/real-roll-rehearsal.yml",
+        "docs/deployment.md",
+        "docs/operations/topology.md",
+    )
+    missing = [name for name in expected if name not in surfaces]
+    assert not missing, "shipped surfaces missing from the high-availability claim scan: " + ", ".join(missing)
+
+
+def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> None:
+    text = "Higher-availability and multi-host topologies are deferred design work (PKG-10).\n\n## Runner evidence\n\nThe two-replica Helm topology is proven end to end in kind.\n"
+
+    assert find_high_availability_claims(text)
 
 
 @pytest.mark.parametrize(
@@ -106,6 +146,16 @@ def test_injected_claim_is_caught_in_every_scanned_surface() -> None:
         "HA deployment is supported (TLS is not proven).",
         "Failover to the standby node.",
         "Failover to the replica is automatic.",
+        "Proof for the two-replica shape.",
+        "Proved: two Helm-managed runner pod replicas on two distinct kind nodes.",
+        "The two-replica Helm topology is proven end to end in kind.",
+        "Helm chart runs two replicas with maxSurge 1 / maxUnavailable 0 so a rollout or a crash leaves a system worker serving.",
+        "Two replicas are now safe because of three structural invariants.",
+        "This page explains what makes concurrent replicas safe.",
+        "The two-pod topology is live-proven in kind.",
+        "Live multi-node kind proof for two Helm saq-runner replicas.",
+        "The chart runs two replicas by default.",
+        "A rolling update keeps a ready pod serving.",
     ],
     ids=[
         "high-availability",
@@ -146,6 +196,16 @@ def test_injected_claim_is_caught_in_every_scanned_surface() -> None:
         "parenthetical-unrelated-not-proven",
         "failover-to-the-standby",
         "failover-to-the-replica-automatic",
+        "proof-for-two-replica-shape",
+        "proved-two-helm-managed-pod-replicas",
+        "two-replica-topology-proven-in-kind",
+        "two-replicas-rollout-leaves-worker-serving",
+        "two-replicas-now-safe",
+        "concurrent-replicas-safe",
+        "two-pod-live-proven",
+        "live-multi-node-kind-proof",
+        "chart-runs-two-replicas-by-default",
+        "rolling-update-keeps-serving",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -175,6 +235,8 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Model-backend failover is configured through the fallback chain.",
         "Model backend failover is enabled.",
         "Hub failover is configured.",
+        "Automatic failover between model backends is supported.",
+        "Failover between model backends is automatic.",
     ],
     ids=[
         "single-host-shape",
@@ -197,6 +259,8 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "model-backend-failover-configured",
         "model-backend-failover-enabled",
         "hub-failover-configured",
+        "model-backend-failover-between-backends",
+        "failover-between-model-backends-automatic",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:
@@ -220,7 +284,7 @@ def test_deferred_register_document_matches_the_module() -> None:
             entry.id,
             entry.name,
             entry.why_deferred,
-            entry.trigger_to_specify,
+            entry.trigger_to_specify.render(),
             entry.support_entry_requirement,
             entry.proof_requirement,
         ):

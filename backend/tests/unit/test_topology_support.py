@@ -13,7 +13,9 @@ from farna.topology_support import (
     DEFERRED_TOPOLOGY_IDS,
     SUPPORTED_TOPOLOGIES,
     DeferredTopologyClaimError,
+    DeferredTopologyTrigger,
     InvalidDeferredTopologyError,
+    ProofCellReference,
     SupportedTopologyEntry,
     TopologyRequirement,
     UnknownDeferredTopologyError,
@@ -25,7 +27,25 @@ from farna.topology_support import (
     validate_supported_topologies,
     validate_supported_topology_entry,
 )
-from farna.version_manifest import VersionManifestError, load_manifest, validate_manifest_data
+from farna.version_manifest import ProofCell, VersionManifestError, load_manifest, validate_manifest_data
+
+_PASSING_PROOF_CELLS = {
+    "named-ha-proof": ProofCell(
+        id="named-ha-proof",
+        kind="base_end_to_end",
+        stack="python-uv-pytest",
+        status="passed",
+        evidence="green run recorded",
+    )
+}
+
+
+def _valid_supported_entry() -> SupportedTopologyEntry:
+    return SupportedTopologyEntry(
+        topology_id="named",
+        support_entry="support-entry:named",
+        proof=ProofCellReference(proof_cell_id="named-ha-proof"),
+    )
 
 
 def _entry() -> Any:
@@ -38,9 +58,20 @@ def test_deferred_register_records_named_requirements_and_trigger() -> None:
     for entry in DEFERRED_TOPOLOGIES:
         assert entry.milestone == DEFERRED_MILESTONE
         assert entry.named_requirements
-        assert entry.trigger_to_specify == "Named topology requirements, failure model and support proof exist."
+        trigger = entry.trigger_to_specify
+        assert "named" in trigger.observable_condition.lower()
+        assert any(actor in trigger.observable_condition.lower() for actor in ("customer", "operator", "prospect"))
+        assert trigger.required_inputs
+        joined_inputs = " ".join(trigger.required_inputs).lower()
+        assert "failover test matrix" in joined_inputs or "host-loss test matrix" in joined_inputs
+        assert "capacity" in joined_inputs
+        assert "slo" in joined_inputs
+        assert "owner" in trigger.owner_condition.lower()
+        assert entry.trigger_to_specify.render() == trigger.render()
+        assert "support proof" not in entry.trigger_to_specify.render().lower()
         assert "support entry" in entry.support_entry_requirement
-        assert "recorded" in entry.proof_requirement
+        assert "ProofCellReference" in entry.proof_requirement
+        assert "passed" in entry.proof_requirement
         requirement_ids = [requirement.id for requirement in entry.named_requirements]
         assert len(requirement_ids) == len(set(requirement_ids))
         assert any("support entry" in requirement.description for requirement in entry.named_requirements)
@@ -79,7 +110,80 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
             },
             "repeats requirement id",
         ),
-        ({"trigger_to_specify": ""}, "must record a trigger to specify it"),
+        (
+            {"trigger_to_specify": DeferredTopologyTrigger(observable_condition="", required_inputs=("failover test matrix", "capacity", "SLO"), owner_condition="a named owner is assigned")},
+            "must record an observable condition",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A requirement exists.",
+                    required_inputs=("failover test matrix", "capacity", "SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must name a customer or operator requirement",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket.",
+                    required_inputs=(),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must record the inputs",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket.",
+                    required_inputs=("the failure model", "capacity and SLO targets"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must require a failover or host-loss test matrix",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket.",
+                    required_inputs=("failover test matrix", "the failure model"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must require capacity and SLO targets",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket.",
+                    required_inputs=("failover test matrix", "capacity and SLO targets"),
+                    owner_condition="someone will look at it",
+                )
+            },
+            "must name an assigned owner",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="Named topology requirements, failure model and support proof exist.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must name a customer or operator requirement",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement with supporting proof exists.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
         ({"support_entry_requirement": "  "}, "must record its support-entry requirement"),
         ({"proof_requirement": ""}, "must record its proof requirement"),
     ],
@@ -92,7 +196,14 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
         "blank-requirement-id",
         "blank-requirement-description",
         "duplicate-requirement-id",
-        "blank-trigger",
+        "blank-trigger-condition",
+        "trigger-without-actor",
+        "trigger-without-inputs",
+        "trigger-without-test-matrix",
+        "trigger-without-capacity-slo",
+        "trigger-without-owner",
+        "trigger-without-actor-proof",
+        "trigger-circular",
         "blank-support-entry-requirement",
         "blank-proof-requirement",
     ],
@@ -132,29 +243,83 @@ def test_no_topology_is_supported_today() -> None:
     assert not validate_supported_topologies(SUPPORTED_TOPOLOGIES)
 
 
-def test_supported_topology_entry_requires_support_entry_and_proof() -> None:
-    valid = SupportedTopologyEntry(topology_id="named", support_entry="support-entry: named", proof="proof:named:passed")
-    assert validate_supported_topology_entry(valid) == valid
-    assert validate_supported_topologies((valid,)) == (valid,)
+def test_supported_topology_entry_requires_support_entry_and_a_passing_proof_cell() -> None:
+    valid = _valid_supported_entry()
+    assert validate_supported_topology_entry(valid, _PASSING_PROOF_CELLS) == valid
+    assert validate_supported_topologies((valid,), _PASSING_PROOF_CELLS) == (valid,)
 
     with pytest.raises(InvalidDeferredTopologyError) as exc_info:
-        validate_supported_topology_entry(SupportedTopologyEntry(topology_id=" ", support_entry="entry", proof="proof"))
+        validate_supported_topology_entry(
+            SupportedTopologyEntry(topology_id=" ", support_entry="support-entry:named", proof=ProofCellReference("named-ha-proof")),
+            _PASSING_PROOF_CELLS,
+        )
     assert "must record a topology id" in str(exc_info.value)
 
     with pytest.raises(InvalidDeferredTopologyError) as exc_info:
-        validate_supported_topology_entry(SupportedTopologyEntry(topology_id="named", support_entry=" ", proof="proof"))
+        validate_supported_topology_entry(
+            SupportedTopologyEntry(topology_id="named", support_entry=" ", proof=ProofCellReference("named-ha-proof")),
+            _PASSING_PROOF_CELLS,
+        )
     assert "must record its own support entry" in str(exc_info.value)
 
+
+@pytest.mark.parametrize(
+    "support_entry",
+    ["entry", "TBD", "failed", "support-entry:", "support-entry: named", "support-entry:UPPER"],
+)
+def test_supported_topology_entry_rejects_a_placeholder_or_malformed_support_entry(support_entry: str) -> None:
+    entry = SupportedTopologyEntry(topology_id="named", support_entry=support_entry, proof=ProofCellReference("named-ha-proof"))
+
     with pytest.raises(InvalidDeferredTopologyError) as exc_info:
-        validate_supported_topology_entry(SupportedTopologyEntry(topology_id="named", support_entry="entry", proof=""))
-    assert "must record its own proof" in str(exc_info.value)
+        validate_supported_topology_entry(entry, _PASSING_PROOF_CELLS)
+
+    assert "support-contract entry id" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("proof_cell_id", ["", " ", "TBD", "failed", "proof", "proof:named:passed", "Passed"])
+def test_supported_topology_entry_rejects_a_placeholder_or_malformed_proof_reference(proof_cell_id: str) -> None:
+    entry = SupportedTopologyEntry(topology_id="named", support_entry="support-entry:named", proof=ProofCellReference(proof_cell_id))
+
+    with pytest.raises(InvalidDeferredTopologyError) as exc_info:
+        validate_supported_topology_entry(entry, _PASSING_PROOF_CELLS)
+
+    assert "must record its own proof as a declared proof cell id" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("cell", "message"),
+    [
+        (None, "is not a declared passing proof cell"),
+        (ProofCell(id="named-ha-proof", kind="base_end_to_end", stack="python-uv-pytest", status="failed", note="red"), "not a passing proof cell"),
+        (ProofCell(id="named-ha-proof", kind="base_end_to_end", stack="python-uv-pytest", status="not_run", note="pending"), "not a passing proof cell"),
+        (ProofCell(id="named-ha-proof", kind="base_end_to_end", stack="python-uv-pytest", status="passed"), "records no evidence"),
+    ],
+    ids=["undeclared", "failed", "not-run", "passed-without-evidence"],
+)
+def test_supported_topology_entry_rejects_a_proof_that_is_not_a_declared_passing_proof_cell(cell: ProofCell | None, message: str) -> None:
+    proof_cells = {} if cell is None else {cell.id: cell}
+    entry = SupportedTopologyEntry(topology_id="named", support_entry="support-entry:named", proof=ProofCellReference("named-ha-proof"))
+
+    with pytest.raises(InvalidDeferredTopologyError) as exc_info:
+        validate_supported_topology_entry(entry, proof_cells)
+
+    assert message in str(exc_info.value)
+
+
+def test_supported_topology_entry_cannot_pass_against_the_packaged_manifest() -> None:
+    entry = _valid_supported_entry()
+
+    with pytest.raises(InvalidDeferredTopologyError) as exc_info:
+        validate_supported_topology_entry(entry)
+
+    assert "is not a declared passing proof cell" in str(exc_info.value)
 
 
 def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> None:
-    entry = SupportedTopologyEntry(topology_id="named", support_entry="support-entry: named", proof="proof:named:passed")
+    entry = _valid_supported_entry()
 
     with pytest.raises(InvalidDeferredTopologyError) as exc_info:
-        validate_supported_topologies((entry, entry))
+        validate_supported_topologies((entry, entry), _PASSING_PROOF_CELLS)
 
     assert "is repeated" in str(exc_info.value)
 
@@ -202,6 +367,18 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "HA deployment is supported (TLS is not proven).",
         "Failover to the standby node.",
         "Failover to the replica is automatic.",
+        "Proof for the two-replica shape.",
+        "Proved: two Helm-managed runner pod replicas on two distinct kind nodes.",
+        "The two-replica Helm topology is proven end to end in kind.",
+        "Helm chart runs two replicas with maxSurge 1 / maxUnavailable 0 so a rollout or a crash leaves a system worker serving.",
+        "Two replicas are now safe because of three structural invariants.",
+        "This page explains what makes concurrent replicas safe.",
+        "The two-pod topology is live-proven in kind across two distinct nodes.",
+        "Live multi-node kind proof for two Helm saq-runner replicas.",
+        "The chart runs two replicas by default.",
+        "Two replicas are the Helm chart default.",
+        "A rolling update keeps a ready pod serving.",
+        "The chart defaults to two-replica deployment.",
     ],
     ids=[
         "high-availability",
@@ -244,6 +421,18 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "parenthetical-unrelated-not-proven",
         "failover-to-the-standby",
         "failover-to-the-replica-automatic",
+        "proof-for-two-replica-shape",
+        "proved-two-helm-managed-pod-replicas",
+        "two-replica-topology-proven-in-kind",
+        "two-replicas-rollout-leaves-a-worker-serving",
+        "two-replicas-now-safe",
+        "concurrent-replicas-safe",
+        "two-pod-live-proven-in-kind",
+        "live-multi-node-kind-proof",
+        "chart-runs-two-replicas-by-default",
+        "two-replicas-helm-default",
+        "rolling-update-keeps-serving",
+        "two-replica-deployment-default",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -278,6 +467,12 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Model-backend failover is configured through the fallback chain.",
         "Model backend failover is enabled.",
         "Hub failover is configured.",
+        "Automatic failover between model backends is supported.",
+        "Failover between model backends is automatic.",
+        "Model backend failover to a fallback model is supported.",
+        "The two-replica Helm topology is deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "Two replicas are the Helm chart default, deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "This page records design evidence for deferred replica work, not a support claim.",
     ],
     ids=[
         "empty",
@@ -305,6 +500,12 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "model-backend-failover-configured",
         "model-backend-failover-enabled",
         "hub-failover-configured",
+        "model-backend-failover-between-backends",
+        "failover-between-model-backends-automatic",
+        "model-backend-failover-fallback",
+        "two-replica-deferred-design-work",
+        "two-replicas-default-explicit-deferral",
+        "not-a-support-claim",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:
@@ -314,6 +515,16 @@ def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> Non
 def test_claim_detector_still_flags_availability_offered_alongside_a_deferral() -> None:
     assert find_high_availability_claims("High availability is not optional.")
     assert find_high_availability_claims("High availability is supported, and the upgrade is deferred.")
+    assert find_high_availability_claims("High availability is supported and it is deferred design work.")
+
+
+def test_claim_detector_does_not_grant_blanket_immunity_to_a_later_section() -> None:
+    text = "Higher-availability and multi-host topologies are deferred design work (PKG-10).\n\n## Proof for the two-replica shape\n\nThe two-replica Helm topology is proven end to end in kind.\n"
+
+    claims = find_high_availability_claims(text)
+
+    assert claims
+    assert any("two-replica" in claim or "proven" in claim for claim in claims)
 
 
 def test_claim_detector_deduplicates_a_repeated_phrase() -> None:

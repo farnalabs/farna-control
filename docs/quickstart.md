@@ -53,7 +53,7 @@ docker compose -f docker-compose.local.yml up -d
 This starts:
 - **PostgreSQL 16** on port `5434`
 - **Redis 8** on port `6380`
-- **`saq-runner`** (two replicas by default; set `SAQ_RUNS_WORKER_COUNT=1` in
+- **`saq-runner`** (two worker pods by default; set `SAQ_RUNS_WORKER_COUNT=1` in
   the repo-root `.env` to run one) + **`saq-system`**, the SAQ worker services
   (they need the schema step 2 creates; until then they retry and log
   connection errors)

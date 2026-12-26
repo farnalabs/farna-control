@@ -1116,10 +1116,12 @@ at the Later milestone with named requirements and a trigger to specify them;
 they are not implied by the single-host Beta shape. No Beta or v1 surface or
 claim states high availability: the copy and claim check in
 `backend/tests/architecture/test_high_availability_copy.py` scans the
-documentation and buyer-facing frontend copy, `farna.topology_support` validates
-the deferred register and rejects a declared packaging shape that states high
-availability, and a later topology ships with its own support entry and its own
-recorded proof. The register is documented in
+documentation, buyer-facing frontend copy, the Helm chart (`deploy/helm`),
+operational scripts (`scripts`) and CI workflows (`.github/workflows`),
+`farna.topology_support` validates the deferred register and rejects a declared
+packaging shape that states high availability, and a later topology ships with
+its own support entry and its own recorded proof cell reference that resolves
+to a passing proof cell declared in the version manifest. The register is documented in
 [docs/product-map/infra/deferred-topologies.md](product-map/infra/deferred-topologies.md).
 
 ### CI/CD Pipeline

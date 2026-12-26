@@ -92,14 +92,18 @@ Inside the documented contract:
 
 Outside the documented contract (expected degradation; the customer must
 operate the infrastructure that removes it):
-- A single-instance Postgres restart is not a failover. HA Postgres RTO/RPO
-  requires customer-operated Postgres HA with standby promotion and durable
-  storage. The chart ships no Postgres; its pre-upgrade snapshot PVC is a
-  cluster-local recovery point, not a database failover or off-cluster backup.
+- A single-instance Postgres restart is not a failover. Recovery targets that
+  need a standby require customer-operated PostgreSQL replication with standby
+  promotion and durable storage — deferred topology design evidence (PKG-10),
+  not a Beta or v1 supported topology. The chart ships no Postgres; its
+  pre-upgrade snapshot PVC is a cluster-local recovery point, not a database
+  failover or off-cluster backup.
 - A single-instance Redis restart without persistence loses volatile queue,
   rate-limit and coordination keys. Committed run state remains in Postgres and
   dispatcher reconcile re-dispatches pending rows. Queue durability requires
-  customer-operated Redis HA/persistence (Sentinel/Cluster/AOF).
+  customer-operated Redis replication/persistence (Sentinel/Cluster/AOF) —
+  deferred topology design evidence (PKG-10), not a Beta or v1 supported
+  topology.
 - A hard kill (SIGKILL) of a worker bypasses the graceful handback. Its
   documented backstop is the stale-heartbeat recovery path
   (2 x SAQ_JOB_HEARTBEAT = 600s) plus the reconcile window (60s) and the
@@ -129,11 +133,11 @@ REQUIRED_INFRASTRUCTURE: dict[str, str] = {
     "worker-hard-kill": ("Kubernetes; SAQ runs worker; durable Postgres for run rows; Redis queue; stale-heartbeat recovery window sized at 2 x SAQ_JOB_HEARTBEAT (600s) + 60s reconcile tick. Node must be able to restart the worker pod."),
     "node-drain": ("Kubernetes; 2+ nodes; backend replicas >=2 spread across nodes with the chart PDB (minAvailable 1) and maxSurge 1/maxUnavailable 0; preStop + termination grace; kubelet eviction support. Frontend and worker replicas evictable with their grace periods."),
     "postgres-restart": (
-        "External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standing standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does not perform a failover. The chart snapshot PVC is not a failover or off-cluster backup."
+        "External PostgreSQL 16 with durable storage. Recovery through a standby requires customer-operated PostgreSQL replication with promotion (for example managed replication or Patroni) — deferred topology design evidence (PKG-10), not a Beta or v1 supported topology; this rehearsal restarts a single instance and does not perform a failover. The chart snapshot PVC is not a failover or off-cluster backup."
     ),
-    "redis-restart": ("External Redis 8. For queue durability and availability across a Redis failure the customer must operate Redis HA/persistence (Sentinel/Cluster with AOF or equivalent). This rehearsal restarts a single volatile Redis (no persistence) and measures the app."),
+    "redis-restart": ("External Redis 8. Queue durability and availability across a Redis failure require customer-operated Redis replication/persistence (Sentinel/Cluster with AOF or equivalent) — deferred topology design evidence (PKG-10), not a Beta or v1 supported topology. This rehearsal restarts a single volatile Redis (no persistence) and measures the app."),
     "migration-db-failure": (
-        "External PostgreSQL 16 with durable storage (HA recommended); chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; separate retained snapshot PVC plus an operator-managed out-of-band pg_dump / farna-control backup before helm upgrade for cluster-loss recovery."
+        "External PostgreSQL 16 with durable storage (customer-operated replication recommended); chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; separate retained snapshot PVC plus an operator-managed out-of-band pg_dump / farna-control backup before helm upgrade for cluster-loss recovery."
     ),
 }
 
@@ -751,7 +755,7 @@ def _node_drain_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[s
 
 
 def _postgres_restart_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
-    notes = ["single-instance Postgres restart is NOT a failover; HA RTO/RPO requires customer-operated HA Postgres"]
+    notes = ["single-instance Postgres restart is NOT a failover; recovery targets that need a standby require customer-operated PostgreSQL replication — deferred topology design evidence (PKG-10), not a Beta or v1 supported topology"]
     defects: list[str] = []
     defects += _boolean_defect(facts, "recovered_within_window", "the application did not recover after the Postgres restart")
     defects += _boolean_defect(facts, "seeded_state_intact", "committed state did not survive the Postgres restart")

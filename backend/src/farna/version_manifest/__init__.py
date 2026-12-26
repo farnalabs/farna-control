@@ -21,6 +21,7 @@ be a well-formed sha256 digest.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -233,7 +234,19 @@ def _validate_version_value(label: str, key: str, value: str) -> None:
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 
-def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+def validate_passing_proof_cell(proof_cells: Mapping[str, ProofCell], proof_cell_id: str, *, label: str) -> ProofCell:
+    """Return the declared proof cell only when it is a passing proof cell with evidence."""
+    proof = proof_cells.get(proof_cell_id)
+    if proof is None:
+        raise VersionManifestError(f"{label} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    if proof.status != "passed":
+        raise VersionManifestError(f"{label} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
+    if proof.evidence is None or not proof.evidence.strip():
+        raise VersionManifestError(f"{label} proof cell {proof.id!r} has status 'passed' but records no evidence")
+    return proof
+
+
+def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: Mapping[str, ProofCell]) -> None:
     for key in TUPLE_VERSION_KEYS:
         if stack.versions.get(key) is None:
             raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
@@ -243,13 +256,9 @@ def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, Pr
     _require_text(stack.declined_outcome, f"{prefix} must record the declined outcome")
     _require_text(stack.proof_cell, f"{prefix} must record a passing proof cell")
     proof_cell_id = stack.proof_cell or ""
-    proof = proof_cells.get(proof_cell_id)
-    if proof is None:
-        raise VersionManifestError(f"{prefix} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    proof = validate_passing_proof_cell(proof_cells, proof_cell_id, label=prefix)
     if proof.stack != stack.id:
         raise VersionManifestError(f"{prefix} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
-    if proof.status != "passed":
-        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
 
 
 def _validate_declared_stack_proof(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:

@@ -1,7 +1,9 @@
 name: Real-image Helm rolling-roll rehearsal
 
-# FAR-3339. This is the weekly HA falsifier. It creates a throwaway kind
-# cluster, installs real backend/frontend/worker images against real in-cluster
+# FAR-3339. This is the weekly rolling-roll rehearsal (deferred topology design
+# evidence, PKG-10, not a Beta or v1 supported topology). It creates a throwaway
+# kind cluster, installs real backend/frontend/worker images against real
+# in-cluster
 # Postgres and Redis, runs real stub-model pipeline runs, and rolls the chart
 # while traffic is active. It is intentionally not a per-PR gate: the real image
 # build and kind run are expensive, but the workflow is available on demand.

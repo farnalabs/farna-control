@@ -10,8 +10,8 @@ This module is the single source of truth for:
 
 * the deferred topology register: why each topology is deferred, the named
   requirements that must be specified before support can be claimed, the
-  trigger to specify it, and the support-entry and proof requirement a later
-  topology ships with;
+  independent observable trigger to specify it, and the support-entry and proof
+  requirement a later topology ships with;
 * the claim detector behind the copy and claim check, which fails a surface
   that states high availability unless the wording is explicitly a deferral or
   a negation;
@@ -19,14 +19,19 @@ This module is the single source of truth for:
 
 No topology is in :data:`SUPPORTED_TOPOLOGIES` today. Adding one is the change
 that specifies the topology, and it must record its own support entry and its
-own proof.
+own proof cell reference that resolves to a passing proof cell declared in the
+version manifest.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from farna.version_manifest import ProofCell
 
 #: The milestone every deferred topology is parked in.
 DEFERRED_MILESTONE: Final[str] = "Later"
@@ -41,6 +46,25 @@ class TopologyRequirement:
 
 
 @dataclass(frozen=True, slots=True)
+class DeferredTopologyTrigger:
+    """An independent, observable trigger that reopens a deferred topology.
+
+    The trigger must be observable from outside this module: a named customer
+    or operator requirement recorded as a tracker ticket, the concrete inputs
+    that requirement must record, and an assigned owner. It never depends on
+    the proof it gates ("support proof exists" is circular).
+    """
+
+    observable_condition: str
+    required_inputs: tuple[str, ...]
+    owner_condition: str
+
+    def render(self) -> str:
+        inputs = "; ".join(self.required_inputs)
+        return f"{self.observable_condition} The requirement records {inputs}; {self.owner_condition}."
+
+
+@dataclass(frozen=True, slots=True)
 class DeferredTopology:
     """A topology recorded as deferred design work with named requirements."""
 
@@ -49,9 +73,16 @@ class DeferredTopology:
     milestone: str
     why_deferred: str
     named_requirements: tuple[TopologyRequirement, ...]
-    trigger_to_specify: str
+    trigger_to_specify: DeferredTopologyTrigger
     support_entry_requirement: str
     proof_requirement: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProofCellReference:
+    """A typed reference to a proof cell declared in the version manifest."""
+
+    proof_cell_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +91,7 @@ class SupportedTopologyEntry:
 
     topology_id: str
     support_entry: str
-    proof: str
+    proof: ProofCellReference
 
 
 class DeferredTopologyError(ValueError):
@@ -85,11 +116,31 @@ class DeferredTopologyClaimError(DeferredTopologyError):
         super().__init__(f"{context}: a Beta or v1 surface or claim cannot state high availability; found {rendered}.")
 
 
-#: The trigger to revisit both deferred topologies (PRD section 11).
-_TRIGGER_TO_SPECIFY: Final[str] = "Named topology requirements, failure model and support proof exist."
+#: Independent observable trigger for the higher-availability topology.
+_HIGHER_AVAILABILITY_TRIGGER: Final[DeferredTopologyTrigger] = DeferredTopologyTrigger(
+    observable_condition="A named customer or operator records a deferred higher-availability requirement as a tracker ticket.",
+    required_inputs=(
+        "the failure model naming which component and node failures the topology must cover",
+        "a failover test matrix that exercises each covered failure",
+        "the capacity and SLO targets the topology must meet",
+    ),
+    owner_condition="a named owner is assigned before the topology is specified",
+)
+
+#: Independent observable trigger for the multi-host topology.
+_MULTI_HOST_TRIGGER: Final[DeferredTopologyTrigger] = DeferredTopologyTrigger(
+    observable_condition="A named customer or operator records a deferred multi-host requirement as a tracker ticket.",
+    required_inputs=(
+        "the host and runner placement model",
+        "how shared services are reached across host boundaries",
+        "a host-loss test matrix that exercises each covered host failure",
+        "the capacity and SLO targets the topology must meet",
+    ),
+    owner_condition="a named owner is assigned before the topology is specified",
+)
 
 _SUPPORT_ENTRY_REQUIREMENT: Final[str] = "When specified, the topology ships with its own support entry in the support contract and its own recorded proof; it is never implied by the single-host Beta shape."
-_PROOF_REQUIREMENT: Final[str] = "A passing proof cell recorded for the named topology."
+_PROOF_REQUIREMENT: Final[str] = "A ProofCellReference naming a proof cell declared in the version manifest with status passed and recorded evidence; a failed, not_run, placeholder or undeclared proof cell is rejected."
 
 #: The two topologies the Beta reference stack records as deferred design work.
 DEFERRED_TOPOLOGIES: Final[tuple[DeferredTopology, ...]] = (
@@ -124,7 +175,7 @@ DEFERRED_TOPOLOGIES: Final[tuple[DeferredTopology, ...]] = (
                 description="Its own support entry and a passing proof cell for the named topology.",
             ),
         ),
-        trigger_to_specify=_TRIGGER_TO_SPECIFY,
+        trigger_to_specify=_HIGHER_AVAILABILITY_TRIGGER,
         support_entry_requirement=_SUPPORT_ENTRY_REQUIREMENT,
         proof_requirement=_PROOF_REQUIREMENT,
     ),
@@ -159,7 +210,7 @@ DEFERRED_TOPOLOGIES: Final[tuple[DeferredTopology, ...]] = (
                 description="Its own support entry and a passing proof cell for the named topology.",
             ),
         ),
-        trigger_to_specify=_TRIGGER_TO_SPECIFY,
+        trigger_to_specify=_MULTI_HOST_TRIGGER,
         support_entry_requirement=_SUPPORT_ENTRY_REQUIREMENT,
         proof_requirement=_PROOF_REQUIREMENT,
     ),
@@ -200,6 +251,22 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         ),
     ),
     ("uptime SLA", re.compile(r"\b(?:uptime|availability)\s+SLA\b|\bfive\s+nines\b", re.IGNORECASE)),
+    (
+        "replica topology",
+        re.compile(
+            r"\b(?:two|three|multiple|several)[- ]replicas?\b[^.;:\n]{0,80}\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|available|supported|default|redundan\w*|capacity)\b"
+            r"|\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|supported|default)\b[^.;:\n]{0,80}\b(?:two|three|multiple|several)[- ]replicas?\b"
+            r"|\b(?:two|three|multiple|several)[- ]replicas?\s+(?:shape|topology|proof|default|deployment|configuration)\b"
+            r"|\bconcurrent\s+replicas\b"
+            r"|\b(?:proven|proved|proof)\b[^.;\n]{0,40}\b(?:two|three|multiple|several)\b(?:\s+[A-Za-z][\w-]*){0,3}\s+replicas?\b"
+            r"|\b(?:proven|proved)\s+(?:end[- ]to[- ]end\s+)?in\s+kind\b"
+            r"|\blive[- ]proven\b"
+            r"|\blive\s+multi[- ]node\b"
+            r"|\b(?:rollout|rolling update|crash|replica loss|node drain)\b[^.;:\n]{0,80}\b(?:leaves?|keeps?|keep|still)\b[^.;:\n]{0,50}\b(?:serving|running|available)\b"
+            r"|\b(?:leaves?|keeps?|keep)\s+(?:a|an|the)?\s*(?:system worker|worker|backend|replica)\s+(?:serving|running|available)\b",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 #: A negation governing the claim phrase from directly before it makes it a
@@ -241,8 +308,19 @@ _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
 _SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,()\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
 
+#: An explicit deferral marker later in the same clause disclaims the phrase
+#: (for example "— deferred design work (PKG-10), not a Beta or v1 supported
+#: topology"). It never crosses a sentence edge.
+_SUFFIX_EXPLICIT_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(?:(?!\b(?:but|however|whereas)\b)[^.;\n]){0,160}"
+    r"\b(?:not\s+a\s+Beta\s+or\s+v1\s+(?:supported\s+)?(?:topology|shape|claim|surface)|not\s+a\s+support\s+claim)\b",
+    re.IGNORECASE,
+)
+
 #: A failover owned by the model-routing feature is unrelated to topology availability.
-_MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backend)?|hub)\s+$", re.IGNORECASE)
+_MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backends?)?|hub)\s+$", re.IGNORECASE)
+_MODEL_BACKEND_CONTEXT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\bmodel[- ]backends?\b", re.IGNORECASE)
+_TOPOLOGY_NOUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:nodes?|hosts?|machines?|replicas?|postgres(?:ql)?|redis|databases?|clusters?|servers?)\b", re.IGNORECASE)
 
 #: The Beta proven packaging shape is one host and one runner.
 BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one host, one runner"
@@ -251,10 +329,41 @@ BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one 
 _BLOCK_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:#|\||[-*]\s|\d+\.\s)")
 _CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+\s*|\s+(?:but|however|whereas)\s+", re.IGNORECASE)
 
+#: A support-contract entry id for a specified topology.
+_SUPPORT_ENTRY_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^support-entry:[a-z0-9]+(?:-[a-z0-9]+)*$")
+_PROOF_CELL_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_PLACEHOLDER_VALUES: Final[frozenset[str]] = frozenset({"", "tbd", "todo", "failed", "pending", "none", "n/a", "na", "proof", "pass", "passed"})
+_CIRCULAR_TRIGGER_PHRASES: Final[tuple[str, ...]] = ("support proof", "requirements exist", "proof exist")
+
 
 def _require_text(value: str, message: str) -> None:
     if not value.strip():
         raise InvalidDeferredTopologyError(message)
+
+
+def _validate_trigger(entry: DeferredTopology) -> None:
+    trigger = entry.trigger_to_specify
+    prefix = f"deferred topology {entry.id!r} trigger"
+    _require_text(trigger.observable_condition, f"{prefix} must record an observable condition")
+    lowered_condition = trigger.observable_condition.lower()
+    if "named" not in lowered_condition or not any(actor in lowered_condition for actor in ("customer", "operator", "prospect")):
+        raise InvalidDeferredTopologyError(f"{prefix} must name a customer or operator requirement")
+    if not trigger.required_inputs:
+        raise InvalidDeferredTopologyError(f"{prefix} must record the inputs that requirement must contain")
+    for required_input in trigger.required_inputs:
+        _require_text(required_input, f"{prefix} input must not be blank")
+    joined_inputs = " ".join(trigger.required_inputs).lower()
+    if "failover test matrix" not in joined_inputs and "host-loss test matrix" not in joined_inputs:
+        raise InvalidDeferredTopologyError(f"{prefix} must require a failover or host-loss test matrix")
+    if "capacity" not in joined_inputs or "slo" not in joined_inputs:
+        raise InvalidDeferredTopologyError(f"{prefix} must require capacity and SLO targets")
+    _require_text(trigger.owner_condition, f"{prefix} must record who assigns the trigger")
+    if "owner" not in trigger.owner_condition.lower():
+        raise InvalidDeferredTopologyError(f"{prefix} must name an assigned owner")
+    rendered = trigger.render().lower()
+    for circular in _CIRCULAR_TRIGGER_PHRASES:
+        if circular in rendered:
+            raise InvalidDeferredTopologyError(f"{prefix} is circular: it cannot depend on {circular!r}")
 
 
 def validate_deferred_topology(entry: DeferredTopology) -> DeferredTopology:
@@ -273,7 +382,7 @@ def validate_deferred_topology(entry: DeferredTopology) -> DeferredTopology:
         if requirement.id in requirement_ids:
             raise InvalidDeferredTopologyError(f"deferred topology {entry.id!r} repeats requirement id {requirement.id!r}")
         requirement_ids.add(requirement.id)
-    _require_text(entry.trigger_to_specify, f"deferred topology {entry.id!r} must record a trigger to specify it")
+    _validate_trigger(entry)
     _require_text(entry.support_entry_requirement, f"deferred topology {entry.id!r} must record its support-entry requirement")
     _require_text(entry.proof_requirement, f"deferred topology {entry.id!r} must record its proof requirement")
     return entry
@@ -300,19 +409,43 @@ def deferred_topology(topology_id: str) -> DeferredTopology:
     raise UnknownDeferredTopologyError(f"unknown deferred topology {topology_id!r}")
 
 
-def validate_supported_topology_entry(entry: SupportedTopologyEntry) -> SupportedTopologyEntry:
-    """A specified topology must carry its own support entry and its own proof."""
+def _declared_proof_cells() -> Mapping[str, ProofCell]:
+    """Load the proof cells declared in the packaged version manifest."""
+    from farna.version_manifest import load_manifest
+
+    return {cell.id: cell for cell in load_manifest().proof_cells}
+
+
+def validate_supported_topology_entry(
+    entry: SupportedTopologyEntry,
+    proof_cells: Mapping[str, ProofCell] | None = None,
+) -> SupportedTopologyEntry:
+    """A specified topology must carry its own support entry and a passing declared proof cell."""
     _require_text(entry.topology_id, "supported topology entry must record a topology id")
     _require_text(entry.support_entry, f"supported topology {entry.topology_id!r} must record its own support entry")
-    _require_text(entry.proof, f"supported topology {entry.topology_id!r} must record its own proof")
+    if entry.support_entry.strip().lower() in _PLACEHOLDER_VALUES or not _SUPPORT_ENTRY_ID_PATTERN.fullmatch(entry.support_entry):
+        raise InvalidDeferredTopologyError(f"supported topology {entry.topology_id!r} support entry must be a support-contract entry id (support-entry:<slug>); got {entry.support_entry!r}")
+    proof_cell_id = entry.proof.proof_cell_id.strip()
+    if not proof_cell_id or proof_cell_id.lower() in _PLACEHOLDER_VALUES or not _PROOF_CELL_ID_PATTERN.fullmatch(proof_cell_id):
+        raise InvalidDeferredTopologyError(f"supported topology {entry.topology_id!r} must record its own proof as a declared proof cell id; got {proof_cell_id!r}")
+    from farna.version_manifest import VersionManifestError, validate_passing_proof_cell
+
+    declared = proof_cells if proof_cells is not None else _declared_proof_cells()
+    try:
+        validate_passing_proof_cell(declared, proof_cell_id, label=f"supported topology {entry.topology_id!r}")
+    except VersionManifestError as exc:
+        raise InvalidDeferredTopologyError(str(exc)) from exc
     return entry
 
 
-def validate_supported_topologies(entries: tuple[SupportedTopologyEntry, ...] = SUPPORTED_TOPOLOGIES) -> tuple[SupportedTopologyEntry, ...]:
+def validate_supported_topologies(
+    entries: tuple[SupportedTopologyEntry, ...] = SUPPORTED_TOPOLOGIES,
+    proof_cells: Mapping[str, ProofCell] | None = None,
+) -> tuple[SupportedTopologyEntry, ...]:
     """Validate every supported topology entry and reject duplicate topology ids."""
     seen_ids: set[str] = set()
     for entry in entries:
-        validate_supported_topology_entry(entry)
+        validate_supported_topology_entry(entry, proof_cells)
         if entry.topology_id in seen_ids:
             raise InvalidDeferredTopologyError(f"supported topology id {entry.topology_id!r} is repeated")
         seen_ids.add(entry.topology_id)
@@ -360,10 +493,23 @@ def _clauses(text: str) -> list[str]:
     return clauses
 
 
+def _is_model_backend_failover(clause: str, match: re.Match[str]) -> bool:
+    """True when the failover phrase is the unrelated model-backend failover."""
+    phrase = match.group(0).lower()
+    if "failover" not in phrase and "failover" not in clause[match.start() : match.end()].lower():
+        return False
+    if _MODEL_FAILOVER_PREFIX.search(clause[: match.start()]):
+        return True
+    window = clause[max(0, match.start() - 100) : match.end() + 100]
+    return bool(_MODEL_BACKEND_CONTEXT_PATTERN.search(window)) and not _TOPOLOGY_NOUN_PATTERN.search(window)
+
+
 def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     before = _plain_part(clause[: match.start()])
     after = _plain_part(clause[match.end() :])
     if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
+        return True
+    if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(_plain_part(clause[match.start() :])) is not None:
         return True
     return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None
 
@@ -380,9 +526,9 @@ def find_high_availability_claims(text: str) -> tuple[str, ...]:
             for match in pattern.finditer(clause):
                 if _claim_is_disclaimed(clause, match):
                     continue
-                phrase = match.group(0).strip()
-                if phrase.lower().startswith("failover") and _MODEL_FAILOVER_PREFIX.search(clause[: match.start()]):
+                if _is_model_backend_failover(clause, match):
                     continue
+                phrase = match.group(0).strip()
                 if phrase not in claims:
                     claims.append(phrase)
     return tuple(claims)
@@ -411,7 +557,9 @@ __all__ = [
     "DeferredTopology",
     "DeferredTopologyClaimError",
     "DeferredTopologyError",
+    "DeferredTopologyTrigger",
     "InvalidDeferredTopologyError",
+    "ProofCellReference",
     "SupportedTopologyEntry",
     "TopologyRequirement",
     "UnknownDeferredTopologyError",

@@ -7,7 +7,7 @@ only, not a support claim.
 FAR-3140. This rehearsal measures what the Kubernetes reference topology does
 under the failure cases a deferred higher-availability topology depends on. It
 is executable and repeatable: `deploy/kind/failure_injection_rehearsal.py` creates a throwaway
-kind cluster, installs the Helm chart with its default two-replica backend,
+kind cluster, installs the Helm chart with its default backend pod count,
 PodDisruptionBudget, per-workload grace periods and single migration Job, seeds
 real state through the REST API, injects the failures, and writes a
 machine-readable `matrix.json`, a human `report.txt`, the redacted command
@@ -336,7 +336,7 @@ rehearsal now accepts `--cases redis-restart` and samples, during the case,
 per-replica readiness bodies (which sub-checks are `unavailable`/`degraded`),
 Service endpoints, live SAQ worker stats keys and the request loop
 (`redis-restart-timeline.json`). The targeted redis-restart case was re-run
-before and after the fix on the same two-replica topology, waiting past the
+before and after the fix on the same two-pod topology, waiting past the
 120s backend boot grace so the steady state is measured:
 
 | Metric | Before (`origin/main`) | After (FAR-3491) |

@@ -791,7 +791,7 @@ evidence for deferred topology work (PKG-10), not a Beta or v1 support claim; a
 deployment that must keep serving through a lost replica is a
 higher-availability topology and is deferred design work (PKG-10), not a Beta
 or v1 supported shape. Keep PostgreSQL `max_connections` in mind before
-considering a third replica (two replicas reached 82 of the default 100
+considering a third replica (two pods reached 82 of the default 100
 connections).
 
 ---

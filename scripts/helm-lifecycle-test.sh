@@ -236,14 +236,16 @@ PDB_TWO="$(grep -c 'kind: PodDisruptionBudget' <<<"$TWO_RENDER" || true)"
 has_pdb_for backend "$TWO_RENDER" || fail "no backend PodDisruptionBudget rendered at two replicas"
 has_pdb_for saq-system "$TWO_RENDER" || fail "no saq-system PodDisruptionBudget rendered at two replicas"
 
-# 1e. FAR-3338: saq-system is no longer a Recreate singleton. It runs with a
-#     hot standby (replicaCount 2 default) and rolls maxSurge 1 / maxUnavailable 0
-#     so a system worker is always serving; the Recreate strategy must be gone.
+# 1e. FAR-3338: saq-system is no longer a Recreate singleton. The default
+#     replica count of two is deferred topology design evidence (PKG-10), not a
+#     Beta or v1 supported topology; it rolls maxSurge 1 / maxUnavailable 0 so a
+#     replacement system worker pod is registered before the old one exits, and
+#     the Recreate strategy must be gone.
 if grep -q 'type: Recreate' <<<"$OVERLAY_RENDER"; then
-  fail "saq-system must not use the Recreate strategy (FAR-3338 two-replica HA shape)"
+  fail "saq-system must not use the Recreate strategy (FAR-3338 default pod count)"
 fi
 [[ "$(component_replicas saq-system "$REAL_RENDER")" == "2" ]] \
-  || fail "the default chart values must run two saq-system replicas (got $(component_replicas saq-system "$REAL_RENDER"))"
+  || fail "the default chart values must run two saq-system pods (got $(component_replicas saq-system "$REAL_RENDER"))"
 
 # 1f. Per-workload drain settings: backend 60s, frontend 30s, both workers 180s
 #     (above the 90s SAQ shutdown ceiling + handback). preStop on backend +
@@ -306,7 +308,7 @@ OFF_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set evidenceSign
   || fail "backend and saq-system must both roll with maxSurge 1"
 [[ "$(grep -c 'maxUnavailable: 0' <<<"$TWO_RENDER" || true)" -ge 2 ]] \
   || fail "backend and saq-system must both roll with maxUnavailable 0"
-grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-replica PDB must keep one replica available (minAvailable 1)"
+grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-pod PDB must keep one pod available (minAvailable 1)"
 
 # 1i. FAR-2675: pre-upgrade snapshot claim + Job wiring.
 grep -q 'kind: PersistentVolumeClaim' <<<"$REAL_RENDER" \
@@ -338,7 +340,7 @@ ALEMBIC_LINE="$(grep -n 'alembic upgrade heads' <<<"$REAL_RENDER" | awk -F: -v s
 [[ "$AHEAD_LINE" -lt "$SNAP_LINE" && "$SNAP_LINE" -lt "$ALEMBIC_LINE" ]] \
   || fail "the Job must check the database-ahead state first, then snapshot, then migrate (ahead=${AHEAD_LINE}, snapshot=${SNAP_LINE}, alembic=${ALEMBIC_LINE})"
 
-log "Step 1 passed: Job hooks, real runner, snapshot wiring, skip env, conditional PDB, saq-system HA rolling strategy, drain settings, shared evidence Secret, maxSurge 1"
+log "Step 1 passed: Job hooks, real runner, snapshot wiring, skip env, conditional PDB, saq-system rolling strategy, drain settings, shared evidence Secret, maxSurge 1"
 
 # ============================================================================
 # Step 2: fresh install.

@@ -172,13 +172,14 @@ redis:
 
 # -- Backend ----------------------------------------------------------------
 backend:
-  # FAR-3133: two replicas is the default HA shape. The Ed25519 evidence signing
-  # key is delivered as a shared Kubernetes Secret (see evidenceSigningKey below),
-  # so both pods read one identity even when they land on different nodes - the
-  # ReadWriteOnce PVC this replaced could not be mounted twice across nodes and
-  # deadlocked the rollout. A PodDisruptionBudget (pdb.minAvailable) renders at
-  # two or more replicas, so a node drain can evacuate one pod and still keep one
-  # serving.
+  # FAR-3133: replica scaling is deferred topology design evidence (PKG-10),
+  # not a Beta or v1 supported topology; the Beta proven shape is one host and
+  # one runner. The Ed25519 evidence signing key is delivered as a shared
+  # Kubernetes Secret (see evidenceSigningKey below), so every pod reads one
+  # identity even when pods land on different nodes - the ReadWriteOnce PVC this
+  # replaced could not be mounted twice across nodes and deadlocked the rollout.
+  # A PodDisruptionBudget (pdb.minAvailable) renders at two or more pods, so a
+  # node drain can evacuate one pod while another remains ready.
   replicaCount: 2
 
   image:
@@ -422,22 +423,22 @@ saqRunner:
 
 # -- SAQ System (scheduler + reconcile + system crons) ----------------------
 saqSystem:
-  # FAR-3338: two replicas give the scheduler/reconciler a hot standby — during
-  # a rollout and after a crash a surviving system worker keeps firing crons
-  # and running dispatcher_reconcile. Safe because every system cron is
-  # unique=True (SAQ dedupes on the fleet-wide cron:<qualname> key; all system
-  # crons are pinned unique by the unit suite), the alternate
-  # dispatcher_reconcile invoker takes the FAR-3149 Redis lease, and startup
-  # cron reconciliation preserves active/queued/due/retry registrations and
-  # atomically replaces stale future schedules (FAR-3338).
+  # FAR-3338: the default replica count of two is deferred topology design
+  # evidence (PKG-10), not a Beta or v1 supported topology. The second pod is
+  # mechanically safe because every system cron is unique=True (SAQ dedupes on
+  # the fleet-wide cron:<qualname> key; all system crons are pinned unique by
+  # the unit suite), the alternate dispatcher_reconcile invoker takes the
+  # FAR-3149 Redis lease, and startup cron reconciliation preserves
+  # active/queued/due/retry registrations and atomically replaces stale future
+  # schedules (FAR-3338).
   # Never add a non-unique system cron or raise this count without those
   # guarantees — see docs/operations/topology.md.
   replicaCount: 2
 
-  # FAR-3338 / FAR-3132: maxSurge 1 / maxUnavailable 0 keeps a system worker
-  # serving through a roll — the new pod must be Ready before the old one is
-  # removed, so there is never a scheduler gap. The PDB template renders a
-  # saq-system budget at two replicas (minAvailable 1 permits one voluntary
+  # FAR-3338 / FAR-3132: maxSurge 1 / maxUnavailable 0 rolls a new pod in
+  # before removing the old one — the new pod must be Ready before the old one
+  # is removed, so there is never a scheduler gap. The PDB template renders a
+  # saq-system budget at two or more pods (minAvailable 1 permits one voluntary
   # disruption while keeping one replica serving); at one replica the PDB is
   # omitted so a node drain is never blocked.
   strategy:
@@ -496,12 +497,12 @@ saqSystem:
 
 # -- Frontend (nginx SPA) ---------------------------------------------------
 frontend:
-  # FAR-3337: two replicas matches the backend's HA default so a frontend roll
-  # is a rolling update with no serving gap. A PodDisruptionBudget
-  # (pdb.minAvailable) renders at two or more replicas. At one replica the PDB
-  # is omitted (a one-replica PDB would block every node drain) and the
-  # RollingUpdate strategy below still brings the new pod up before removing
-  # the old one.
+  # FAR-3337: the default frontend pod count matches the backend default
+  # (deferred topology design evidence, PKG-10, not a Beta or v1 supported
+  # topology). A PodDisruptionBudget (pdb.minAvailable) renders at two or more
+  # pods. At one pod the PDB is omitted (a one-pod PDB would block every node
+  # drain) and the RollingUpdate strategy below still brings the new pod up
+  # before removing the old one.
   replicaCount: 2
 
   image:

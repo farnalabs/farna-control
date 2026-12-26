@@ -2,10 +2,9 @@
 """Coexistence rehearsal: prove a previous release and the next release can serve one database.
 
 FAR-3129. The upgrade rehearsal (``verify_compose_upgrade_rollback.py``) proves a
-single-release cutover and the recovery path. It does NOT prove the window that
-makes a rolling, zero-downtime upgrade possible: a previous release and the next
-release both serving the SAME Postgres and the SAME Redis queue at the same
-time. This harness builds that window against Docker Compose and asserts, with a
+single-release cutover and the recovery path. It does NOT prove the coexistence
+window a rolling upgrade would rely on: a previous release and the next release
+both serving the SAME Postgres and the SAME Redis queue at the same time. This harness builds that window against Docker Compose and asserts, with a
 machine-readable and human-readable pass/fail matrix, what actually holds.
 
 The assertion logic (seeding, A-D, evidence redaction, report rendering) lives in
