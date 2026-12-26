@@ -174,6 +174,15 @@
         <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
+
+      <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
+        <RunAgentProvenance
+          :provenance="agentProvenance"
+          :node-labels="runNodeLabels"
+          :can-view-agent-version="canViewAgentVersion"
+        />
+      </BaseCard>
+
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
@@ -1079,6 +1088,7 @@ import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
 import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
@@ -1088,6 +1098,7 @@ import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import { formatApiError } from '../lib/api/formatError'
+import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
 import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, type RunCapacity } from '../utils/runUtils'
@@ -1251,37 +1262,12 @@ const guardrailBuckets = computed(() => {
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
-function stateClass(state: string): string {
-  const classes: Record<string, string> = {
-    enforced: 'bg-success/10 text-success-text',
-    degraded: 'bg-warning/10 text-warning-text',
-    not_applicable: 'bg-muted text-muted-foreground',
-  }
-  return classes[state] || 'bg-muted text-muted-foreground'
-}
 
-function provenanceClass(provenance: string): string {
-  const classes: Record<string, string> = {
-    attested: 'bg-success/10 text-success-text',
-    observed: 'bg-info/10 text-info-text',
-    derived: 'bg-muted text-muted-foreground',
-    reported: 'bg-warning/10 text-warning-text',
-  }
-  return classes[provenance] || 'bg-muted text-muted-foreground'
-}
-
-function bucketClass(key: string): string {
-  const classes: Record<string, string> = {
-    evaluated: 'bg-muted text-muted-foreground',
-    passed: 'bg-success/10 text-success-text',
-    violated: 'bg-destructive/10 text-destructive-text',
-    observed: 'bg-warning/10 text-warning-text',
-    errored: 'bg-destructive/10 text-destructive-text',
-    redacted: 'bg-redaction-marker/10 text-redaction-marker-text',
-    skipped: 'bg-muted text-muted-foreground',
-  }
-  return classes[key] || 'bg-muted text-muted-foreground'
-}
+const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
+const runNodeLabels = computed<Record<string, string>>(() => {
+  const labels = runIO.value?.node_labels
+  return labels && typeof labels === 'object' ? (labels as Record<string, string>) : {}
+})
 
 function openOverrideDialog() {
   overrideInput.value = ''
@@ -1647,7 +1633,7 @@ const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 
-const { canCancelRun, canRerunRun, canRevealPrompt } = useRunSurfacePermissions()
+const { canCancelRun, canRerunRun, canRevealPrompt, canViewAgentVersion } = useRunSurfacePermissions()
 
 const canCancel = computed(() => canCancelRun.value && run.value != null && !isTerminalStatus(run.value.status))
 

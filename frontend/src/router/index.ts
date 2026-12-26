@@ -68,6 +68,7 @@ const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
 const PersonalFeaturesView = () => import('../views/PersonalFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
+const AgentVersionView = () => import('../views/AgentVersionView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -605,6 +606,11 @@ const router = createRouter({
       component: CopyPipelineWizard,
     },
     ...agentsRoutes,
+    {
+      path: '/agents/:id/version',
+      name: 'agent-version',
+      component: AgentVersionView,
+    },
     {
       path: '/pipelines',
       name: 'pipeline-list',

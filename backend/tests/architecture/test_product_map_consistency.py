@@ -655,6 +655,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents/:id/version": "frontend/src/views/AgentVersionView.vue",
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
@@ -662,6 +663,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunAgentProvenance.vue",
         "frontend/src/components/runs/RunNotProven.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",

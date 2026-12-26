@@ -100,10 +100,11 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
-from farna.core.run_field_provenance import build_run_field_provenance
+from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
+from farna.core.run_teardown import revoke_run_credentials_in_session
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
@@ -336,7 +337,17 @@ async def _do_get_run_with_gate(
         # lazy load (the factory runs autobegin=False). Applied HERE rather
         # than on the shared `_run_detail_statement` so the events /
         # schema-enforcement readers of `_do_get_run` do not pay for it.
-        run = (await session.execute(_run_detail_statement(principal, run_id).options(selectinload(Run.snapshot).load_only(PipelineSnapshot.snapshot_version)))).scalar_one_or_none()
+        run = (
+            await session.execute(
+                _run_detail_statement(principal, run_id).options(
+                    selectinload(Run.snapshot).load_only(
+                        PipelineSnapshot.snapshot_version,
+                        PipelineSnapshot.agent_pins_json,
+                        PipelineSnapshot.environment_profile_pins_json,
+                    )
+                )
+            )
+        ).scalar_one_or_none()
         if run is None:
             raise RunNotFoundError(run_id)
         # ADR 070 §4: same shared per-run clamp as ``_do_get_run`` — the detail
@@ -533,6 +544,30 @@ async def _do_get_run_outputs(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.outputs_unavailable",
+            extra={"run_id": str(run_id)},
+            exc_info=True,
+        )
+        return None
+
+
+async def _do_get_run_telemetry(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            return await read_run_telemetry(session, run_id=run_id, organisation_id=principal.organisation_id)
+    except asyncio.CancelledError:
+        raise
+    except OutputsRlsMismatch:
+        raise
+    except ProgrammingError:
+        raise
+    except (OperationalError, SA_TimeoutError):
+        _log.warning(
+            "runs.telemetry_unavailable",
             extra={"run_id": str(run_id)},
             exc_info=True,
         )
@@ -959,7 +994,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     child_cost, child_count = ctx.child_rollup.get(run.id, (_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_cost_rollup(child_cost)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
-    error_code, error_detail = present_error(run.error_code, run.error_detail, limit=200)
+    error_code, error_detail = present_error(canonicalize_run_error_code(getattr(run, "error_code", None)), run.error_detail, limit=200)
     trigger_actor = _select_trigger_actor(run, ctx.account_labels, ctx.trigger_labels)
     capacity = {
         "active_runs": ctx.active_count,
@@ -1436,6 +1471,7 @@ class RunResponse(BaseModel):
     # observed, derived with method, reported with author or unavailable with
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
+    agent_provenance: RunAgentProvenance | None = None
     # SNAP-02: the immutable mint-time binding snapshot rendered for this
     # historical read (slot adapter identity/capabilities, model identity with
     # provenance, frozen binding configuration). Read ONLY from the run's
@@ -1618,6 +1654,26 @@ def _attached_snapshot_version(run: Any) -> Any:
     return getattr(loaded, "snapshot_version", None)
 
 
+def _attached_snapshot(run: Any) -> Any | None:
+    state = sa_inspect(run, raiseerr=False)
+    if not isinstance(state, InstanceState):
+        return None
+    if "snapshot" not in state.attrs:
+        return None
+    loaded = state.attrs["snapshot"].loaded_value
+    if loaded is None or loaded is LoaderCallableStatus.NO_VALUE:
+        return None
+    return loaded
+
+
+def _snapshot_has_agent_pins(snapshot: Any) -> bool:
+    raw = getattr(snapshot, "agent_pins_json", None)
+    if not isinstance(raw, dict):
+        return False
+    nodes = raw.get("nodes")
+    return isinstance(nodes, dict) and bool(nodes)
+
+
 def _resolve_known_fixes(error_detail: Any, run: Any) -> list[dict[str, Any]]:
     """Serialise the curated known-fixes KB matches for *error_detail* (FAR-706).
 
@@ -1670,6 +1726,7 @@ def _build_run_response(
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
+    telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
@@ -1695,7 +1752,8 @@ def _build_run_response(
     child_runs_cost_usd = _quantize_cost_rollup(ctx.child_cost if ctx.child_cost is not None else _COST_ROLLUP_ZERO)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
 
-    error_code, error_detail = present_error(run.error_code, run.error_detail, limit=5000)
+    canonical_error_code = canonicalize_run_error_code(getattr(run, "error_code", None))
+    error_code, error_detail = present_error(canonical_error_code, run.error_detail, limit=5000)
     known_fixes = _resolve_known_fixes(error_detail, run)
 
     # FAR-228 / FAR-213: defensive column coercions — the JSON column could
@@ -1750,6 +1808,7 @@ def _build_run_response(
         # own copy or drift from the others.
         **run_provenance_fields(run),
         field_provenance=build_run_field_provenance(run),
+        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
         binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
@@ -2223,6 +2282,9 @@ async def get_run_status(
         )
         # FAR-147: load outputs_json for legacy agent verdict extraction
         outputs_json = await _run_with_retry(lambda: _do_get_run_outputs(factory, principal, run_id))
+        telemetry: dict[str, Any] | None = None
+        if _snapshot_has_agent_pins(_attached_snapshot(run)):
+            telemetry = await _run_with_retry(lambda: _do_get_run_telemetry(factory, principal, run_id))
     except IntegrityError:
         _log.exception(_CODE_RUNS_GET_RUN_STATUS)
         raise HTTPException(
@@ -2275,6 +2337,7 @@ async def get_run_status(
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
         outputs_json=outputs_json,
+        telemetry=telemetry,
         binding_snapshot=binding_snapshot,
     )
 
@@ -2333,8 +2396,6 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
-    from farna.core.run_teardown import revoke_run_credentials_in_session  # nosemgrep: inline-import-route-files
-
     await revoke_run_credentials_in_session(
         session,
         run_id=run_id,

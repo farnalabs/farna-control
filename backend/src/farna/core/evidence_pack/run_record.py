@@ -32,7 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.run_field_provenance import serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_record_error_code, serialize_run_field_provenance
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
 
@@ -104,6 +104,7 @@ def _json_or_none(value: Any) -> Mapping[str, Any] | list[Any] | None:
 def build_run_record(
     run: Any,
     *,
+    agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
@@ -115,7 +116,10 @@ def build_run_record(
     ``execution_origin``/``provenance`` come from the shared run-provenance
     serializer (FAR-1565 / ADR-042), never hand-written. Raw node
     outputs/telemetry are deliberately excluded: they are large, potentially
-    sensitive, and already represented in the run's audit events.
+    sensitive, and already represented in the run's audit events. The
+    optional ``agent_provenance`` block carries only the bounded, secret-masked
+    agent-pin provenance summary (derived pins, observed bootstrap/exit facts
+    and masked agent-reported output), never raw node payloads.
 
     ``binding_snapshot`` is the historical read projection rendered from the
     immutable ``run_binding_snapshots`` rows (SNAP-02) — never a live adapter,
@@ -142,7 +146,7 @@ def build_run_record(
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
         "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
-        "error_code": _str_or_none(getattr(run, "error_code", None)),
+        "error_code": canonicalize_run_record_error_code(_str_or_none(getattr(run, "error_code", None))),
         "error_detail": _str_or_none(getattr(run, "error_detail", None)),
         "work_intact": _bool_or_none(getattr(run, "work_intact", None)),
         "total_cost_usd": _decimal_or_none(getattr(run, "total_cost_usd", None)),
@@ -150,6 +154,8 @@ def build_run_record(
         "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
         "run_classification": _json_or_none(getattr(run, "run_classification", None)),
     }
+    if agent_provenance is not None:
+        record["agent_provenance"] = dict(agent_provenance)
     rendered_snapshot = _json_or_none(binding_snapshot)
     if rendered_snapshot is not None:
         record["binding_snapshot"] = rendered_snapshot
@@ -159,6 +165,7 @@ def build_run_record(
 def encode_run_record(
     run: Any,
     *,
+    agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
 ) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
@@ -167,4 +174,4 @@ def encode_run_record(
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run, binding_snapshot=binding_snapshot))
+    return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot))

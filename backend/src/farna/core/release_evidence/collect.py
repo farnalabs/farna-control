@@ -29,6 +29,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from farna.binding_snapshot.historical import load_run_binding_snapshots_in_session
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
@@ -36,10 +37,12 @@ from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
 from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
+from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.licence_gate import LicenceGateWaiver
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 
 __all__ = ["CollectedReleaseRecords", "collect_release_records"]
@@ -114,6 +117,33 @@ async def _select_runs(
             selected.append((run, refs))
             matched.update(refs)
     return selected, matched
+
+
+async def _load_run_snapshots(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_rows: Sequence[tuple[Run, tuple[str, ...]]],
+) -> dict[uuid.UUID, PipelineSnapshot]:
+    snapshot_ids = {run.snapshot_id for run, _refs in run_rows if run.snapshot_id is not None}
+    if not snapshot_ids:
+        return {}
+    stmt = (
+        select(PipelineSnapshot)
+        .options(
+            load_only(
+                PipelineSnapshot.id,
+                PipelineSnapshot.agent_pins_json,
+                PipelineSnapshot.environment_profile_pins_json,
+            )
+        )
+        .where(
+            PipelineSnapshot.organisation_id == org_id,
+            PipelineSnapshot.id.in_(list(snapshot_ids)),
+        )
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
 
 
 async def _load_check_outcomes(session: AsyncSession, *, org_id: uuid.UUID, run_ids: Sequence[uuid.UUID]) -> tuple[CheckOutcome, ...]:
@@ -238,6 +268,7 @@ async def collect_release_records(
     resolved_now = _as_utc(now) if now is not None else datetime.now(UTC)
     ticket_set = set(tickets)
     run_rows, matched = await _select_runs(session, org_id=org_id, ticket_set=ticket_set, explicit_run_ids=explicit_run_ids)
+    snapshots_by_id = await _load_run_snapshots(session, org_id=org_id, run_rows=run_rows)
     run_ids = [run.id for run, _refs in run_rows]
     snapshots_by_run = await load_run_binding_snapshots_in_session(session, org_id=org_id, run_ids=run_ids)
     run_references: list[RunReference] = []
@@ -253,7 +284,13 @@ async def collect_release_records(
                 run_id=str(run.id),
                 run_number=run.run_number,
                 status=run.status,
-                record_sha256=sha256_hex(encode_run_record(run, binding_snapshot=binding_snapshot)),
+                record_sha256=sha256_hex(
+                    encode_run_record(
+                        run,
+                        agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
+                        binding_snapshot=binding_snapshot,
+                    )
+                ),
                 matched_refs=refs,
             )
         )
