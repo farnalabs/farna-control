@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "053b1a367093830483097c557b628d9cb9e43e9e",
+  "batch_head_sha": "ffc4100cf313c4bb5889a1e6b4a60e28498cec16",
   "batch_id": "1798251153-b5f9c9c2",
   "branch": "batch/1798251153-b5f9c9c2",
   "checkpointed_at": "2026-12-26T02:12:55Z",
@@ -158,13 +158,7 @@
       ],
       "number": 4624,
       "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    }
-  ],
-  "options": {
-    "batch_size": 17,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-mcp-view-spec",
       "head_sha": "71c36247c7d18863e82fff77ceaf8ce04f91ace1",
@@ -188,7 +182,13 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 17,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3380-catalogue-lifecycle",
       "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
@@ -266,6 +266,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T04:46:19Z",
+  "updated_at": "2026-12-26T04:47:24Z",
   "version": 1
 }
