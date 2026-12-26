@@ -596,11 +596,6 @@ interface PinnedParent {
   agentName: string | null
 }
 
-/**
- * A draft's parent version may belong to another agent (created by "Start from
- * existing"). It is not among this agent's published versions, so keep its
- * pinned identity to render a matching option and label.
- */
 const pinnedParent = ref<PinnedParent | null>(null)
 const sourceVersionRequest = ref(0)
 

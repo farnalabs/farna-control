@@ -74,7 +74,6 @@ export function splitCommands(raw: string): string[] | null {
   return lines.length > 0 ? lines : null
 }
 
-/** Trim leading and trailing hyphens in linear time (no backtracking regex). */
 export function trimHyphens(value: string): string {
   let start = 0
   let end = value.length
