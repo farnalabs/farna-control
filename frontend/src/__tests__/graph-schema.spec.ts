@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   CanonicalPipelineGraphEdgeSchema,
   CanonicalPipelineGraphNodeSchema,
@@ -14,6 +16,13 @@ const node = {
   id: NODE_ID,
   node_type: 'agent',
   position: { x: 0, y: 0 },
+}
+
+function nodeFieldEntriesSource(): string {
+  const source = readFileSync(resolve(process.cwd(), 'src/types/pipeline-graph.ts'), 'utf8')
+  const match = /const\s+NODE_FIELDS\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/.exec(source)
+  if (match === null) throw new Error('NODE_FIELDS allowlist not found in pipeline-graph.ts')
+  return (match[1] ?? '').replace(/\/\/[^\n]*/g, '')
 }
 
 const edge = {
@@ -97,6 +106,25 @@ describe('canonical pipeline graph schema', () => {
       environment_profile_id: null,
     })
     expect(cleared.environment_profile_id).toBeNull()
+  })
+
+  it('accepts and preserves environment_profile_id once in the canonical node field allowlist', () => {
+    const bound = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-once',
+    })
+    expect(bound.environment_profile_id).toBe('prof-once')
+
+    const cleared = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: null,
+    })
+    expect(cleared.environment_profile_id).toBeNull()
+
+    const declarations = nodeFieldEntriesSource().match(/'environment_profile_id'/g) ?? []
+    expect(declarations).toHaveLength(1)
   })
 
   it('accepts the agent version pin and environment profile binding serialized on every node', () => {
