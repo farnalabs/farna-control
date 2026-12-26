@@ -250,6 +250,14 @@ def test_claim_detector_deduplicates_a_repeated_phrase() -> None:
     assert claims == ("High availability",)
 
 
+def test_claim_detector_handles_blank_lines_and_block_boundaries() -> None:
+    text = "\n- First line\n  continuation line\n# Heading after continuation\nnext line\n\n\nHigh availability deployment.\n\n"
+
+    claims = find_high_availability_claims(text)
+
+    assert claims == ("High availability",)
+
+
 def test_claim_detector_joins_wrapped_lines_and_respects_negation_across_them() -> None:
     text = "Runs across multiple\nhosts is supported; zero downtime cannot be\nclaimed until events are shared."
 
