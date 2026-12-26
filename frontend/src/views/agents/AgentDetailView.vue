@@ -14,9 +14,9 @@
         </template>
       </PageHeader>
       <div class="mt-6 grid gap-4 md:grid-cols-2">
-        <section class="rounded-lg border border-border bg-card p-4" data-testid="agent-detail-summary">
-          <h2 class="font-semibold">{{ $t('views.AgentDetailView.summary') }}</h2>
-          <dl class="mt-3 space-y-2 text-sm">
+        <BaseCard as="section" data-testid="agent-detail-summary">
+          <CardHeader heading-level="h2" header-class="mb-3!" :title="$t('views.AgentDetailView.summary')" />
+          <dl class="space-y-2 text-sm">
             <div>
               <dt class="text-muted-foreground">{{ $t('views.AgentDetailView.kind') }}</dt>
               <dd>{{ kindLabel(agent.kind) }}</dd>
@@ -50,11 +50,11 @@
               <dd>{{ usedByLabel }}</dd>
             </div>
           </dl>
-        </section>
-        <section class="rounded-lg border border-border bg-card p-4" data-testid="agent-detail-preview">
-          <h2 class="font-semibold">{{ $t('views.AgentDetailView.preview') }}</h2>
-          <pre class="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(previewText) }}</pre>
-        </section>
+        </BaseCard>
+        <BaseCard as="section" data-testid="agent-detail-preview">
+          <CardHeader heading-level="h2" header-class="mb-3!" :title="$t('views.AgentDetailView.preview')" />
+          <pre class="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(previewText) }}</pre>
+        </BaseCard>
       </div>
     </template>
   </div>
@@ -70,7 +70,9 @@ import BackLink from '../../components/BackLink.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import PageHeader from '../../components/shared/PageHeader.vue'
+import BaseCard from '../../components/ui/BaseCard.vue'
 import Button from '../../components/ui/Button.vue'
+import CardHeader from '../../components/ui/CardHeader.vue'
 import { usePlanStore } from '../../stores/planStore'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
 
@@ -94,9 +96,8 @@ const canUpdate = computed(() => planStore.userPermissions.includes('agent.updat
 const digest = computed(() => currentVersion.value?.bundle_digest || currentVersion.value?.resolved_digest || agent.value?.current_version_digest || '')
 const previewText = computed(() => currentVersion.value?.prompt_template ?? agent.value?.prompt_template ?? '')
 const harnessLabel = computed(() => {
-  const agentValue = agent.value
-  if (agentValue?.kind !== 'harness') return t('views.AgentsListView.inline_llm')
-  return currentVersion.value?.harness || agentValue.current_version_harness || t('common.not_available')
+  if (agent.value?.kind !== 'harness') return t('views.AgentsListView.inline_llm')
+  return currentVersion.value?.harness || agent.value.current_version_harness || t('common.not_available')
 })
 const usedByLabel = computed(() => {
   const count = agent.value?.used_by_count

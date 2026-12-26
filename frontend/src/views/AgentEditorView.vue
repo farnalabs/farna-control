@@ -37,11 +37,7 @@
       </div>
 
       <form v-else class="space-y-5" novalidate @submit.prevent="submit">
-        <div
-          v-if="catalogueSource"
-          class="rounded-lg border border-border bg-muted/30 px-4 py-3"
-          data-testid="agent-editor-catalogue-source"
-        >
+        <BaseCard v-if="catalogueSource" variant="muted" padding="md" data-testid="agent-editor-catalogue-source">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 class="text-sm font-semibold">
               {{ $t('views.AgentEditorView.catalogue_provenance_label') }}
@@ -62,7 +58,7 @@
           <p class="mt-1 text-xs text-muted-foreground">
             {{ $t('views.AgentEditorView.catalogue_provenance_note') }}
           </p>
-        </div>
+        </BaseCard>
 
         <fieldset class="space-y-4">
           <legend class="text-base font-semibold">{{ $t('views.AgentEditorView.basics') }}</legend>
@@ -502,6 +498,7 @@ import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import {
+  buildParentVersionOptions,
   computeFieldErrors,
   exampleFormFields,
   initialAgentForm,
@@ -519,6 +516,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
@@ -668,31 +666,20 @@ const sourceExampleOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
   ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
 ])
-const parentVersionOptions = computed<SelectOption[]>(() => {
-  const options: SelectOption[] = [
-    { value: '', label: t('views.AgentEditorView.parent_version_none') },
-    ...publishedAgentVersions.value.map((version) => ({
-      value: version.id,
-      label: t('views.AgentEditorView.version_option', { version: version.version_no }),
-    })),
-  ]
-  const currentParentId = parentVersionId.value
-  if (currentParentId && !options.some((option) => option.value === currentParentId)) {
-    const versionNo = basedOnParentNo.value
-    options.push({
-      value: currentParentId,
-      label:
-        versionNo != null
-          ? t('views.AgentEditorView.based_on_version', { version: versionNo })
-          : currentParentId,
-    })
-  }
-  return options
-})
+const parentVersionOptions = computed<SelectOption[]>(() =>
+  buildParentVersionOptions(
+    publishedAgentVersions.value,
+    t('views.AgentEditorView.parent_version_none'),
+    (version) => t('views.AgentEditorView.version_option', { version }),
+    parentVersionId.value,
+    basedOnParentNo.value,
+    (version) => t('views.AgentEditorView.based_on_version', { version }),
+  ),
+)
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
-    if (startMode.value !== 'existing' || !selectedAgent.value || !version || version.kind !== 'harness') return ''
+    if (startMode.value !== 'existing' || !selectedAgent.value || version?.kind !== 'harness') return ''
     return t('views.AgentEditorView.based_on', { agent: selectedAgent.value.name, version: version.version_no })
   }
   if (basedOnParentNo.value == null) return ''
@@ -1035,20 +1022,18 @@ function versionCreateBody(): AgentVersionCreate {
 
 function versionUpdateBody(): AgentVersionUpdate {
   const created = versionCreateBody()
-  return Object.assign(
-    {
-      parent_version_id: parentVersionId.value || null,
-      harness: created.harness,
-      model_class: created.model_class,
-      model_backend_id: created.model_backend_id,
-      prompt_template: created.prompt_template,
-      agent_commands: created.agent_commands,
-      required_environment_capabilities: created.required_environment_capabilities,
-      input_schema_id: created.input_schema_id,
-      output_schema_id: created.output_schema_id,
-    },
-    preservedSettingsFields(),
-  )
+  return {
+    parent_version_id: parentVersionId.value || null,
+    harness: created.harness,
+    model_class: created.model_class,
+    model_backend_id: created.model_backend_id,
+    prompt_template: created.prompt_template,
+    agent_commands: created.agent_commands,
+    required_environment_capabilities: created.required_environment_capabilities,
+    input_schema_id: created.input_schema_id,
+    output_schema_id: created.output_schema_id,
+    ...preservedSettingsFields(),
+  }
 }
 
 async function saveAgentBasics(): Promise<string | null> {

@@ -84,6 +84,26 @@ export function normalizedSlug(name: string, slug: string): string | null {
   return derived.length > 0 ? derived : null
 }
 
+export function buildParentVersionOptions(
+  published: { id: string; version_no: number }[],
+  noneLabel: string,
+  versionLabel: (versionNo: number) => string,
+  parentVersionId: string,
+  parentVersionNo: number | null,
+  pinnedLabel: (versionNo: number) => string,
+): SelectOption[] {
+  const options: SelectOption[] = [
+    { value: '', label: noneLabel },
+    ...published.map((version) => ({ value: version.id, label: versionLabel(version.version_no) })),
+  ]
+  if (!parentVersionId || options.some((option) => option.value === parentVersionId)) return options
+  options.push({
+    value: parentVersionId,
+    label: parentVersionNo != null ? pinnedLabel(parentVersionNo) : parentVersionId,
+  })
+  return options
+}
+
 export function isValidTemplateId(raw: string): boolean {
   return UUID_RE.test(raw.trim())
 }
