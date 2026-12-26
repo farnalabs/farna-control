@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
   "batch_head_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_id": "1798281038-723531f2",
@@ -29,9 +29,8 @@
       "pr_number": 4650
     }
   ],
-  "continuation_run_id": "b48b8c44-2fda-462e-b178-c79be20d37d7",
   "created_at": "2026-12-26T10:30:39Z",
-  "dispatched_at": "2026-12-26T14:48:19Z",
+  "dispatched_at": "2026-12-26T15:24:01Z",
   "excluded": [
     {
       "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
@@ -230,37 +229,6 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "failed_at": "2026-12-26T15:19:07Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160673234002,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160673284064,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160673234002,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160673284064,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51963512893
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -378,9 +346,10 @@
     "batch_size": 19,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    51959529745
+    51959529745,
+    51963512893
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -449,25 +418,8 @@
     }
   ],
   "repair_commit": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51963512893
-  },
-  "run_id": 51963512893,
-  "updated_at": "2026-12-26T15:23:58Z",
-  "validation_conclusion": "failure",
+  "run_id": 51967722121,
+  "updated_at": "2026-12-26T15:24:31Z",
   "validation_pr_number": 4783,
   "version": 1
 }
