@@ -60,6 +60,16 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
+def _merge_head_present() -> bool:
+    result = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
@@ -308,6 +318,15 @@ def _main(argv: list[str] | None = None) -> int:
         if args.diff_range:
             print(
                 f"check-migration-heads: no migration files changed in '{args.diff_range}' - OK",
+                file=sys.stderr,
+            )
+            return 0
+        if _merge_head_present():
+            # A merge commit whose migration tree matches MERGE_HEAD inherits
+            # main's migrations unchanged (including any pre-existing numeric
+            # prefix pairs on main); nothing in this merge needs renumbering.
+            print(
+                "check-migration-heads: no migration files differ from MERGE_HEAD - OK",
                 file=sys.stderr,
             )
             return 0

@@ -13122,6 +13122,18 @@ export interface components {
             slug?: string | null;
             /** Current Version Id */
             current_version_id?: string | null;
+            /** Current Version No */
+            current_version_no?: number | null;
+            /** Current Version Status */
+            current_version_status?: string | null;
+            /** Current Version Digest */
+            current_version_digest?: string | null;
+            /** Current Version Parent No */
+            current_version_parent_no?: number | null;
+            /** Current Version Harness */
+            current_version_harness?: string | null;
+            /** Used By Count */
+            used_by_count?: number | null;
             /**
              * Created By
              * Format: uuid
@@ -13352,6 +13364,8 @@ export interface components {
             kind: string;
             /** Parent Version Id */
             parent_version_id?: string | null;
+            /** Parent Version No */
+            parent_version_no?: number | null;
             /** Harness */
             harness?: string | null;
             /** Model Class */
