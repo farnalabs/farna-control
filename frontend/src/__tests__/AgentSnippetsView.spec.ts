@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createI18n } from 'vue-i18n'
 import AgentSnippetsView from '../views/agents/AgentSnippetsView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import enUS from '../locales/en-US.js'
 
 const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
@@ -74,6 +75,15 @@ function setNativeValue(testid: string, value: string) {
 
 function clickDialogButton(testid: string) {
   ;(document.querySelector(`[data-testid="${testid}"]`) as HTMLButtonElement).click()
+}
+
+function editorSelect(wrapper: ReturnType<typeof mount>, testid: string) {
+  const found = wrapper.findAllComponents(AppSelect).find((component) => {
+    const root = component.vm.$el as HTMLElement
+    return root.querySelector(`[data-testid="${testid}"]`) !== null
+  })
+  expect(found, `expected the ${testid} AppSelect`).toBeDefined()
+  return found!
 }
 
 describe('AgentSnippetsView', () => {
@@ -260,8 +270,8 @@ describe('AgentSnippetsView', () => {
 
     await wrapper.get('[data-testid="snippet-new-button"]').trigger('click')
     await flushPromises()
-    const folderOptions = Array.from(document.querySelectorAll('[data-testid="snippet-editor-folder"] option')).map((option) => option.getAttribute('value'))
-    expect(folderOptions).toContain('folder-1')
+    const folderOptions = editorSelect(wrapper, 'snippet-editor-folder').props('options') as Array<{ value: string }>
+    expect(folderOptions.map((option) => option.value)).toContain('folder-1')
   })
 
   it('renders defaults for a snippet without a version, tags or folder and updates role snippets', async () => {
@@ -279,7 +289,7 @@ describe('AgentSnippetsView', () => {
     await flushPromises()
     expect((document.querySelector('[data-testid="snippet-editor-tags"]') as HTMLInputElement).value).toBe('')
     expect((document.querySelector('[data-testid="snippet-editor-body"]') as HTMLTextAreaElement).value).toBe('')
-    expect((document.querySelector('[data-testid="snippet-editor-folder"]') as HTMLSelectElement).value).toBe('folder-1')
+    expect(editorSelect(wrapper, 'snippet-editor-folder').props('modelValue')).toBe('folder-1')
     clickDialogButton('snippet-editor-save')
     await flushPromises()
     expect(patchMock).toHaveBeenCalledWith('/api/v1/snippets/{snippet_id}', expect.objectContaining({
