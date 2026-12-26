@@ -692,7 +692,7 @@ const parentVersionOptions = computed<SelectOption[]>(() => {
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
-    if (startMode.value !== 'existing' || !selectedAgent.value || !version || version.kind !== 'harness') return ''
+    if (startMode.value !== 'existing' || !selectedAgent.value || version?.kind !== 'harness') return ''
     return t('views.AgentEditorView.based_on', { agent: selectedAgent.value.name, version: version.version_no })
   }
   if (basedOnParentNo.value == null) return ''
@@ -1058,20 +1058,18 @@ function versionCreateBody(): AgentVersionCreate {
 
 function versionUpdateBody(): AgentVersionUpdate {
   const created = versionCreateBody()
-  return Object.assign(
-    {
-      parent_version_id: parentVersionId.value || null,
-      harness: created.harness,
-      model_class: created.model_class,
-      model_backend_id: created.model_backend_id,
-      prompt_template: created.prompt_template,
-      agent_commands: created.agent_commands,
-      required_environment_capabilities: created.required_environment_capabilities,
-      input_schema_id: created.input_schema_id,
-      output_schema_id: created.output_schema_id,
-    },
-    preservedSettingsFields(),
-  )
+  return {
+    parent_version_id: parentVersionId.value || null,
+    harness: created.harness,
+    model_class: created.model_class,
+    model_backend_id: created.model_backend_id,
+    prompt_template: created.prompt_template,
+    agent_commands: created.agent_commands,
+    required_environment_capabilities: created.required_environment_capabilities,
+    input_schema_id: created.input_schema_id,
+    output_schema_id: created.output_schema_id,
+    ...preservedSettingsFields(),
+  }
 }
 
 async function saveAgentBasics(): Promise<string | null> {
