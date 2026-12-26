@@ -63,17 +63,21 @@ def _resolve_repo_root() -> str:
 _MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
 
 
+def _migration_names_from_output(stdout: str) -> list[str]:
+    names: list[str] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith(_MIGRATIONS_PREFIX) and line.endswith(".py"):
+            names.append(Path(line).name)
+    return names
+
+
 def _migration_names_from_diff(args: list[str]) -> list[str]:
     try:
         result = subprocess.run(args, capture_output=True, text=True, check=False)
     except OSError:
         return []
-    names: list[str] = []
-    for raw_line in result.stdout.splitlines():
-        line = raw_line.strip()
-        if line.startswith(_MIGRATIONS_PREFIX) and line.endswith(".py"):
-            names.append(Path(line).name)
-    return names
+    return _migration_names_from_output(result.stdout)
 
 
 def _staged_migration_names() -> list[str]:
@@ -90,43 +94,38 @@ def _merge_head_present() -> bool:
     return result.returncode == 0
 
 
+def _diff_range_migration_names(diff_range: str) -> list[str]:
+    if not _DIFF_RANGE_RE.match(diff_range):
+        print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
+        sys.exit(1)
+    result = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", diff_range],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return _migration_names_from_output(result.stdout)
+
+
+def _filter_to_merge_changed(names: list[str]) -> list[str]:
+    if not _merge_head_present():
+        return names
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return names
+    merge_changed = {Path(raw_line.strip()).name for raw_line in result.stdout.splitlines() if raw_line.strip().startswith(_MIGRATIONS_PREFIX) and raw_line.strip().endswith(".py")}
+    return [name for name in names if name in merge_changed]
+
+
 def _changed_names(diff_range: str | None) -> list[str]:
-    if diff_range:
-        if not _DIFF_RANGE_RE.match(diff_range):
-            print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
-            sys.exit(1)
-        result = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR", diff_range],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        prefix = _MIGRATIONS_PREFIX
-        names: list[str] = []
-        for raw_line in result.stdout.splitlines():
-            line = raw_line.strip()
-            if line.startswith(prefix) and line.endswith(".py"):
-                names.append(Path(line).name)
-    else:
-        names = _staged_migration_names()
-    if diff_range is None:
-        merge_head = subprocess.run(
-            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if merge_head.returncode == 0:
-            vs_merge = subprocess.run(
-                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if vs_merge.returncode == 0:
-                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(_MIGRATIONS_PREFIX) and raw_line.strip().endswith(".py")}
-                names = [name for name in names if name in merge_changed]
-    return names
+    if diff_range is not None:
+        return _diff_range_migration_names(diff_range)
+    return _filter_to_merge_changed(_staged_migration_names())
 
 
 def _read(path: str) -> str:

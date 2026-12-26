@@ -502,10 +502,8 @@ import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import {
-  MAX_SLUG_LENGTH,
-  SLUG_RE,
+  computeFieldErrors,
   initialAgentForm,
-  isValidTemplateId,
   normalizeTemplateId,
   normalizedSlug,
   slugify,
@@ -513,6 +511,7 @@ import {
   splitCommands,
   type SelectOption,
 } from '../lib/agentEditorForm'
+import { createAgentEditorLoader } from '../composables/useAgentEditorLoader'
 import { useDataFetch } from '../composables/useDataFetch'
 import { usePlanStore } from '../stores/planStore'
 import AppSelect from '../components/shared/AppSelect.vue'
@@ -893,56 +892,25 @@ watch(parentVersionId, (id) => {
   if (version) basedOnParentNo.value = version.version_no
 })
 
-const { loading, error, fetched, load: reload } = useDataFetch<null>(
-  async () => {
-    const [backendsResp, schemasResp] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-    ])
-    if (backendsResp.error) throw new Error(formatApiError(backendsResp.error))
-    if (schemasResp.error) throw new Error(formatApiError(schemasResp.error))
-    modelBackends.value = backendsResp.data?.items ?? []
-    schemas.value = schemasResp.data?.items ?? []
+const loadEditor = createAgentEditorLoader({
+  isEdit,
+  agentId,
+  startMode,
+  isHarness: () => form.kind === 'harness',
+  modelBackends,
+  schemas,
+  agentVersions,
+  draftVersionId,
+  parentVersionId,
+  basedOnParentNo,
+  applyAgent,
+  applyVersionConfig,
+  loadSourceAgents,
+  loadSourceExamples,
+  translate: (key) => t(key),
+})
 
-    if (isEdit.value) {
-      if (!agentId.value) throw new Error(t('views.AgentEditorView.load_agent_failed'))
-      const agentResp = await api.GET('/api/v1/agents/{agent_id}', {
-        params: { path: { agent_id: agentId.value } },
-      })
-      if (agentResp.error) throw new Error(formatApiError(agentResp.error))
-      applyAgent(agentResp.data)
-      if (form.kind === 'harness') {
-        const versionsResp = await api.GET('/api/v1/agents/{agent_id}/versions', {
-          params: { path: { agent_id: agentId.value }, query: { limit: 100 } },
-        })
-        if (versionsResp.error) throw new Error(formatApiError(versionsResp.error))
-        agentVersions.value = versionsResp.data?.items ?? []
-        const draft = agentVersions.value.find((version) => version.status === 'draft')
-        if (draft) {
-          draftVersionId.value = draft.id
-          applyVersionConfig(draft)
-          parentVersionId.value = draft.parent_version_id ?? ''
-          basedOnParentNo.value = draft.parent_version_no ?? null
-        } else {
-          const current = agentVersions.value.find((version) => version.id === agentResp.data.current_version_id)
-          if (current) {
-            applyVersionConfig(current)
-            parentVersionId.value = current.id
-            basedOnParentNo.value = current.version_no
-          } else {
-            parentVersionId.value = agentResp.data.current_version_id ?? ''
-            basedOnParentNo.value = null
-          }
-        }
-      }
-    } else if (startMode.value === 'existing') {
-      await loadSourceAgents()
-    } else if (startMode.value === 'seeded') {
-      await loadSourceExamples()
-    }
-    return { data: null }
-  },
-)
+const { loading, error, fetched, load: reload } = useDataFetch<null>(loadEditor)
 
 const ready = computed(() => !loading.value && !error.value && fetched.value)
 
@@ -975,50 +943,29 @@ watch(
   },
 )
 
-const fieldErrors = computed(() => {
-  if (!submitted.value) {
-    return {
-      name: '',
-      description: '',
-      slug: '',
-      prompt_template: '',
-      model_backend_id: '',
-      input_schema_id: '',
-      output_schema_id: '',
-      template_id: '',
-      harness: '',
-      model_class: '',
-    }
-  }
-  const derivedSlug = normalizedSlug(form.name, form.slug)
-  const slugError =
-    derivedSlug === null || (derivedSlug.length <= MAX_SLUG_LENGTH && SLUG_RE.test(derivedSlug))
-      ? ''
-      : t('views.AgentEditorView.slug_invalid')
-  const publishOnly = publishAttempted.value && form.kind === 'harness'
-  return {
-    name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
-    description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
-    slug: slugError,
-    prompt_template: form.prompt_template.trim() ? '' : t('views.AgentEditorView.prompt_template_required'),
-    model_backend_id: isCreate.value && !form.model_backend_id ? t('views.AgentEditorView.model_backend_required') : '',
-    input_schema_id:
-      isCreate.value && !form.input_schema_id ? t('views.AgentEditorView.input_schema_required') : '',
-    output_schema_id:
-      isCreate.value && !form.output_schema_id ? t('views.AgentEditorView.output_schema_required') : '',
-    template_id: templateIdError(form.template_id),
-    harness: publishOnly && !form.harness ? t('views.AgentEditorView.harness_required') : '',
-    model_class: publishOnly && !form.model_class.trim() ? t('views.AgentEditorView.model_class_required') : '',
-  }
-})
+const fieldErrors = computed(() =>
+  computeFieldErrors(
+    {
+      submitted: submitted.value,
+      publishAttempted: publishAttempted.value,
+      isCreate: isCreate.value,
+      kind: form.kind,
+      name: form.name,
+      description: form.description,
+      slug: form.slug,
+      prompt_template: form.prompt_template,
+      model_backend_id: form.model_backend_id,
+      input_schema_id: form.input_schema_id,
+      output_schema_id: form.output_schema_id,
+      template_id: form.template_id,
+      harness: form.harness,
+      model_class: form.model_class,
+    },
+    (key) => t(key),
+  ),
+)
 
 const hasFieldErrors = computed(() => Object.values(fieldErrors.value).some((message) => message.length > 0))
-
-function templateIdError(raw: string): string {
-  const value = raw.trim()
-  if (value.length === 0) return ''
-  return isValidTemplateId(value) ? '' : t('views.AgentEditorView.template_id_invalid')
-}
 
 function backToPipelines(): void {
   void router.push({ name: 'pipeline-list' })

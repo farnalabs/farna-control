@@ -105,3 +105,106 @@ export function normalizeTemplateId(raw: string): string | null {
   const value = raw.trim()
   return value.length > 0 ? value : null
 }
+
+export interface AgentFieldErrors {
+  name: string
+  description: string
+  slug: string
+  prompt_template: string
+  model_backend_id: string
+  input_schema_id: string
+  output_schema_id: string
+  template_id: string
+  harness: string
+  model_class: string
+}
+
+export interface AgentFieldErrorInput {
+  submitted: boolean
+  publishAttempted: boolean
+  isCreate: boolean
+  kind: string
+  name: string
+  description: string
+  slug: string
+  prompt_template: string
+  model_backend_id: string | undefined
+  input_schema_id: string | undefined
+  output_schema_id: string | undefined
+  template_id: string
+  harness: string
+  model_class: string
+}
+
+export function emptyFieldErrors(): AgentFieldErrors {
+  return {
+    name: '',
+    description: '',
+    slug: '',
+    prompt_template: '',
+    model_backend_id: '',
+    input_schema_id: '',
+    output_schema_id: '',
+    template_id: '',
+    harness: '',
+    model_class: '',
+  }
+}
+
+function requiredMessage(isValid: boolean, message: string): string {
+  return isValid ? '' : message
+}
+
+function slugError(name: string, slug: string, translate: (key: string) => string): string {
+  const derived = normalizedSlug(name, slug)
+  if (derived !== null && derived.length <= MAX_SLUG_LENGTH && SLUG_RE.test(derived)) return ''
+  return translate('views.AgentEditorView.slug_invalid')
+}
+
+export function templateIdError(raw: string, translate: (key: string) => string): string {
+  const value = raw.trim()
+  if (value.length === 0) return ''
+  if (isValidTemplateId(value)) return ''
+  return translate('views.AgentEditorView.template_id_invalid')
+}
+
+export function computeFieldErrors(
+  input: AgentFieldErrorInput,
+  translate: (key: string) => string,
+): AgentFieldErrors {
+  if (!input.submitted) return emptyFieldErrors()
+  const publishOnly = input.publishAttempted && input.kind === 'harness'
+  return {
+    name: requiredMessage(input.name.trim().length > 0, translate('views.AgentEditorView.name_required')),
+    description: requiredMessage(
+      input.description.trim().length > 0,
+      translate('views.AgentEditorView.description_required'),
+    ),
+    slug: slugError(input.name, input.slug, translate),
+    prompt_template: requiredMessage(
+      input.prompt_template.trim().length > 0,
+      translate('views.AgentEditorView.prompt_template_required'),
+    ),
+    model_backend_id: requiredMessage(
+      !input.isCreate || Boolean(input.model_backend_id),
+      translate('views.AgentEditorView.model_backend_required'),
+    ),
+    input_schema_id: requiredMessage(
+      !input.isCreate || Boolean(input.input_schema_id),
+      translate('views.AgentEditorView.input_schema_required'),
+    ),
+    output_schema_id: requiredMessage(
+      !input.isCreate || Boolean(input.output_schema_id),
+      translate('views.AgentEditorView.output_schema_required'),
+    ),
+    template_id: templateIdError(input.template_id, translate),
+    harness: requiredMessage(
+      !publishOnly || Boolean(input.harness),
+      translate('views.AgentEditorView.harness_required'),
+    ),
+    model_class: requiredMessage(
+      !publishOnly || input.model_class.trim().length > 0,
+      translate('views.AgentEditorView.model_class_required'),
+    ),
+  }
+}
