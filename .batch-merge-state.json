@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
-  "batch_head_sha": "48e269c50509e66419e2b9b990d08b95b5ebb4c8",
+  "batch_head_sha": "ae89ce0ac859b5be72fa654eb43280c63a3f86ff",
   "batch_id": "1798326872-1ae8f0d0",
   "branch": "batch/1798326872-1ae8f0d0",
   "checkpointed_at": "2026-12-26T23:14:46Z",
@@ -82,13 +82,7 @@
       ],
       "number": 4725,
       "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3578-system-orgs",
       "head_sha": "1a383384f6d8fa4d1c02f02687c00a1007bdccb7",
@@ -104,7 +98,13 @@
       ],
       "number": 4739,
       "title": "feat(FAR-3578): functional System > Organisations management screen"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3373-typescript-stack",
       "head_sha": "89eff65936e4508fa3c7e4d5e1b20753b27f5a42",
@@ -161,6 +161,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T23:33:22Z",
+  "updated_at": "2026-12-26T23:40:04Z",
   "version": 1
 }
