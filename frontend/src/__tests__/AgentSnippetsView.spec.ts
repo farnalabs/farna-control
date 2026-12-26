@@ -545,11 +545,13 @@ describe('AgentSnippetsView', () => {
     const { wrapper } = await makeWrapper()
     await wrapper.get('[data-testid="snippet-new-folder-button"]').trigger('click')
     await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-folder-save"]')?.textContent).toContain('Save folder')
     setNativeValue('snippet-folder-name', 'Security')
     clickDialogButton('snippet-folder-save')
     await flushPromises()
     expect(postMock).toHaveBeenCalledWith('/api/v1/snippet-folders', { body: { name: 'Security' } })
     expect(wrapper.find('[data-testid="snippet-folder-folder-2"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_folder_created'))
   })
 
   it('keeps the created snippet selected when the reloaded list omits it', async () => {

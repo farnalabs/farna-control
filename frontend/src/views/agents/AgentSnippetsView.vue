@@ -233,7 +233,7 @@
         <p v-if="folderError" class="text-sm text-destructive-text" role="alert" aria-live="assertive" data-testid="snippet-folder-error">{{ folderError }}</p>
         <div class="flex justify-end gap-2">
           <Button type="button" variant="secondary" data-testid="snippet-folder-cancel" @click="folderEditorOpen = false">{{ $t('views.AgentSnippetsView.cancel') }}</Button>
-          <Button type="submit" :loading="savingFolder" data-testid="snippet-folder-save">{{ $t('views.AgentSnippetsView.save') }}</Button>
+          <Button type="submit" :loading="savingFolder" data-testid="snippet-folder-save">{{ $t('views.AgentSnippetsView.save_folder') }}</Button>
         </div>
       </form>
     </ModalDialog>
@@ -496,6 +496,7 @@ async function saveFolder() {
     const response = await api.POST('/api/v1/snippet-folders', { body: { name: folderName.value } })
     if (response.error) throw response.error
     folderEditorOpen.value = false
+    statusMessage.value = t('views.AgentSnippetsView.status_folder_created')
     await loadLibrary()
   } catch (caught) {
     folderError.value = t('views.AgentSnippetsView.folder_error', { error: formatError(caught) })
