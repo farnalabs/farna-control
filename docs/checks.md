@@ -144,9 +144,12 @@ values.
   * `subset` - every element of A is in B (non-strict subset, A ⊆ B);
   * `equal` - A and B contain exactly the same distinct elements;
   * `disjoint` - A and B share no element.
-* Unknown config keys are rejected. A malformed `set_relation` config is
-  rejected at the write chokepoint (`check_definition_write.py`) with HTTP 422,
-  before the definition is persisted.
+* Unknown `function_config` keys are rejected. A malformed `set_relation`
+  config is rejected with HTTP 422 at the shared check-definition write
+  chokepoint (`check_definition_write.py`) when a definition is written through
+  the REST, MCP or feedback-publish surface. A check pin installed directly
+  from a library collection does not pass through that chokepoint; a malformed
+  pinned config still fails closed at run time.
 
 The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
 `right_field`, a value that is not a list, an empty list on either side, or a

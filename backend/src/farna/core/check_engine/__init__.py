@@ -498,9 +498,6 @@ class CheckEngine:
         so an author can write ``field: "config.credentials.api_key"`` for a
         credential guardrail and have it actually fire (FAR-208 review MAJOR-2)
         instead of silently never resolving to a value.
-
-        The implementation lives in :mod:`farna.core.check_engine.builtin_operators`
-        so deterministic operators resolve output paths with the same rules.
         """
         return resolve_output_field(output, field)
 
@@ -829,16 +826,7 @@ class CheckEngine:
         check_def: CheckDefinition,
         run_id: UUID,
     ) -> CheckResult:
-        """Evaluate using a user-defined function or a built-in deterministic operator.
-
-        The function is looked up from the ``functions`` registry passed in
-        ``check_def.config["functions"]`` — a dict of name -> callable — and,
-        when absent there, from the shipped built-in operator registry (for
-        example ``function: "set_relation"`` with ``function_config``). The
-        callable receives ``(output: dict, config: dict)`` and must return a
-        dict with keys ``passed`` (bool), ``score`` (float|None), ``detail`` (str),
-        or a typed ``outcome``/``error_code`` verdict.
-        """
+        """Evaluate a ``custom_function`` check via the registry or a built-in operator."""
         fn_name: str | None = check_def.config.get("function")
         if not fn_name:
             _log.warning("Custom check %s missing function name", check_def.id)

@@ -20,6 +20,7 @@ from farna.core.check_engine.builtin_operators import (
     SET_RELATION_FUNCTION,
     BuiltinOperatorConfigError,
     evaluate_set_relation,
+    is_dotted_path,
     resolve_output_field,
     validate_set_relation_config,
 )
@@ -122,12 +123,14 @@ class TestSetRelationCheckEngine:
     def test_set_relation_compares_canonical_json_values(self) -> None:
         engine = CheckEngine()
         unsupported = engine.evaluate({"expected": [True], "actual": [1]}, _make_check_def(_SUBSET_CONFIG))
+        int_vs_float = engine.evaluate({"expected": [1], "actual": [1.0]}, _make_check_def(_SUBSET_CONFIG))
         reordered_object = engine.evaluate(
             {"expected": [{"a": 1, "b": 2}], "actual": [{"b": 2, "a": 1}]},
             _make_check_def(_SUBSET_CONFIG),
         )
 
         assert unsupported.passed is False
+        assert int_vs_float.passed is False
         assert reordered_object.passed is True
 
     def test_set_relation_block_gate_blocks_a_failing_relation(self) -> None:
@@ -175,6 +178,9 @@ class TestSetRelationFailClosed:
             (None, "configuration must be an object"),
             ({"left_field": "a", "relation": "subset"}, "right_field"),
             ({"left_field": " ", "right_field": "b", "relation": "subset"}, "left_field"),
+            ({"left_field": "a..b", "right_field": "b", "relation": "subset"}, "left_field"),
+            ({"left_field": "a", "right_field": ".b", "relation": "subset"}, "right_field"),
+            ({"left_field": "a", "right_field": "b.", "relation": "subset"}, "right_field"),
             ({"left_field": "a", "right_field": "b", "relation": "superset"}, "relation"),
             ({"left_field": "a", "right_field": "b", "relation": 1}, "relation"),
             ({"left_field": "a", "right_field": "b", "relation": "subset", "extra": True}, "unknown key"),
@@ -219,6 +225,13 @@ class TestBuiltinOperatorHelpers:
         assert resolve_output_field({"a": {"b": 2}}, "a.b") == (True, 2)
         assert resolve_output_field({"a": {"b": 2}}, "a..b") == (False, None)
         assert resolve_output_field({"a": "scalar"}, "a.b") == (False, None)
+
+    def test_is_dotted_path_edges(self) -> None:
+        assert is_dotted_path("") is False
+        assert is_dotted_path("a.b") is True
+        assert is_dotted_path("a..b") is False
+        assert is_dotted_path(".a") is False
+        assert is_dotted_path("a.") is False
 
     def test_validate_set_relation_config_accepts_a_valid_config(self) -> None:
         assert validate_set_relation_config(_SUBSET_CONFIG) is None

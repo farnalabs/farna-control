@@ -1,20 +1,4 @@
-"""Built-in deterministic check operators.
-
-``custom_function`` checks historically resolved a callable from the
-JSON-encoded ``config["functions"]`` mapping, which cannot carry a Python
-callable through persistence — so a persisted ``custom_function`` check could
-only fail with "function not found". This module ships deterministic operators
-that are resolved by name in code instead, so a persisted check can assert a
-relationship between runtime outputs without a model and without a database
-vocabulary change.
-
-The first shipped operator is ``set_relation``: assert a relation between two
-runtime lists (``subset`` = left is a non-strict subset of right, ``equal``,
-``disjoint``). Elements are compared by their canonical JSON encoding, so
-duplicates and order are ignored and ``1``, ``1.0`` and ``true`` remain
-distinct. Empty lists, non-list values, unresolvable fields and malformed
-configurations fail CLOSED with an ``error`` verdict (never a passing verdict).
-"""
+"""Deterministic built-in operators for ``custom_function`` checks."""
 
 from __future__ import annotations
 
@@ -71,6 +55,11 @@ def resolve_output_field(output: Mapping[str, Any], field: str) -> tuple[bool, A
     return True, current
 
 
+def is_dotted_path(path: str) -> bool:
+    """Return whether ``path`` is a non-empty dotted key path."""
+    return bool(path) and "" not in path.split(".")
+
+
 def parse_set_relation_config(raw: Any) -> SetRelationConfig:
     """Validate a ``set_relation`` ``function_config``; raise on malformed input."""
     if not isinstance(raw, Mapping):
@@ -82,7 +71,7 @@ def parse_set_relation_config(raw: Any) -> SetRelationConfig:
     right_field = raw.get("right_field")
     relation = raw.get("relation")
     for name, value in (("left_field", left_field), ("right_field", right_field)):
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip() or not is_dotted_path(value):
             raise BuiltinOperatorConfigError(f"set_relation '{name}' must be a non-empty dotted field path")
     if not isinstance(relation, str) or relation not in SET_RELATIONS:
         raise BuiltinOperatorConfigError("set_relation 'relation' must be one of subset|equal|disjoint")
@@ -95,7 +84,6 @@ def validate_set_relation_config(raw: Any) -> None:
 
 
 def _error_payload(detail: str) -> dict[str, Any]:
-    """A well-formed ``error`` verdict: the operator produced no verdict."""
     return {"outcome": "error", "error_code": "judge.configuration", "detail": detail}
 
 
@@ -104,7 +92,6 @@ def _verdict_payload(passed: bool, detail: str) -> dict[str, Any]:
 
 
 def _canonical_element_key(value: Any) -> str:
-    """Canonical JSON key for one set element; rejects non-JSON values."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
@@ -178,6 +165,7 @@ __all__ = [
     "SetRelationConfig",
     "evaluate_set_relation",
     "get_builtin_operator",
+    "is_dotted_path",
     "parse_set_relation_config",
     "resolve_output_field",
     "validate_set_relation_config",

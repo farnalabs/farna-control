@@ -159,24 +159,15 @@ def validate_guardrail_request(
     _reject_destroy_without_pepper(config_json)
 
 
-# ---------------------------------------------------------------------------
-# Built-in deterministic operator config validator (set_relation)
-# ---------------------------------------------------------------------------
-
-
 def validate_builtin_operator_request(
     *,
     check_type: str,
     config_json: dict[str, Any] | None,
 ) -> None:
-    """Reject a malformed built-in deterministic operator config at authoring.
+    """Reject a malformed built-in operator ``function_config`` with HTTP 422.
 
-    ``custom_function`` checks may name a shipped built-in operator (currently
-    ``set_relation``). Resolving the operator means a typo or malformed config
-    would otherwise only fail at run time, so validate the operator's
-    ``function_config`` here, once, for every write path (REST, MCP, feedback
-    publish, config-as-code). Unknown function names are left untouched so the
-    existing in-memory registry contract does not change.
+    Applies to ``custom_function`` checks that name a shipped built-in operator;
+    unknown function names are left untouched.
 
     Raises :class:`fastapi.HTTPException` (422) on violation.
     """
@@ -501,7 +492,6 @@ async def create_or_update_check(
         existing_check_id=existing_check_id,
     )
 
-    # --- Built-in deterministic operator config gate (set_relation) ---
     validate_builtin_operator_request(check_type=check_type, config_json=config_json)
 
     # --- Branch on check type BEFORE calling validate_binding ---
