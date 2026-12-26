@@ -27,8 +27,8 @@ from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.core.conformance_kit import WireReplayResult
-from farna.core.ssrf import mock_async_client_sync
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
     BETA_SOURCE_HOST_BINDING,
@@ -178,8 +178,8 @@ def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> 
         raw_base_url = kwargs.pop("base_url", None)
         headers = kwargs.pop("headers", None)
         kwargs.pop("verify", None)
-        return mock_async_client_sync(
-            handler,
+        return injected_transport_client(
+            httpx.MockTransport(handler),
             base_url=str(raw_base_url) if raw_base_url is not None else None,
             headers=headers if isinstance(headers, Mapping) else None,
             **kwargs,
@@ -247,24 +247,39 @@ def _tracker_adapter(binding: str, handler: Callable[[httpx.Request], httpx.Resp
     raise WireReplayError(f"unknown tracker fixture binding {binding!r}")
 
 
-def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
+def _replay_record(
+    record: Mapping[str, Any],
+    *,
+    label: str,
+    adapter_factory: Callable[[Callable[[httpx.Request], httpx.Response]], Any],
+    dispatch: Callable[[Any, Mapping[str, Any]], Any],
+) -> WireReplayResult:
     captured: list[dict[str, Any]] = []
     failures: list[str] = []
     handler = _fixture_handler(record, captured, failures)
     dispatch_error: Exception | None = None
     result: Any = None
     try:
-        result = _run_async(_dispatch_tracker_operation(_tracker_adapter(binding, handler), record))
+        result = _run_async(dispatch(adapter_factory(handler), record))
     except Exception as exc:
         dispatch_error = exc
     if failures:
         raise WireReplayError(failures[0]) from dispatch_error
     if dispatch_error is not None:
-        raise WireReplayError(f"tracker fixture {record.get('name')!r} replay raised {type(dispatch_error).__name__}: {dispatch_error}") from dispatch_error
+        raise WireReplayError(f"{label} fixture {record.get('name')!r} replay raised {type(dispatch_error).__name__}: {dispatch_error}") from dispatch_error
     expected_count = _exchange_count(record)
     if len(captured) != expected_count:
-        raise WireReplayError(f"tracker fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
+        raise WireReplayError(f"{label} fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
     return WireReplayResult(request={"exchanges": captured}, response=_mapping_response(record, result))
+
+
+def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
+    return _replay_record(
+        record,
+        label="tracker",
+        adapter_factory=lambda handler: _tracker_adapter(binding, handler),
+        dispatch=_dispatch_tracker_operation,
+    )
 
 
 async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any]) -> Any:
@@ -337,23 +352,12 @@ def _source_host_adapter(binding: str, handler: Callable[[httpx.Request], httpx.
 
 
 def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_SOURCE_HOST_BINDING) -> WireReplayResult:
-    captured: list[dict[str, Any]] = []
-    failures: list[str] = []
-    handler = _fixture_handler(record, captured, failures)
-    dispatch_error: Exception | None = None
-    result: Any = None
-    try:
-        result = _run_async(_dispatch_source_host_operation(_source_host_adapter(binding, handler), record))
-    except Exception as exc:
-        dispatch_error = exc
-    if failures:
-        raise WireReplayError(failures[0]) from dispatch_error
-    if dispatch_error is not None:
-        raise WireReplayError(f"source-host fixture {record.get('name')!r} replay raised {type(dispatch_error).__name__}: {dispatch_error}") from dispatch_error
-    expected_count = _exchange_count(record)
-    if len(captured) != expected_count:
-        raise WireReplayError(f"source-host fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=_mapping_response(record, result))
+    return _replay_record(
+        record,
+        label="source-host",
+        adapter_factory=lambda handler: _source_host_adapter(binding, handler),
+        dispatch=_dispatch_source_host_operation,
+    )
 
 
 def _rule_source(record: Mapping[str, Any]) -> dict[str, str]:

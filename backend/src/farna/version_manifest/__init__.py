@@ -3,7 +3,8 @@
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the named reference-stack bindings (one default adapter per closed port),
 the named Beta proof and additional named bindings for the tracker,
-source-host and rules-projection ports, the supported-stack tuples and proof cells, the component inventory and digests,
+source-host, rules-projection, agent-runtime and model-endpoint ports, the
+supported-stack tuples and proof cells, the component inventory and digests,
 the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by

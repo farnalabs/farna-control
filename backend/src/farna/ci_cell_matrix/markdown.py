@@ -43,10 +43,8 @@ def marked_block_problems(
 ) -> list[str]:
     try:
         current = extract_marked_block(text, begin, end, error_type)
-    except Exception as exc:
-        if isinstance(exc, error_type):
-            return [str(exc)]
-        raise
+    except error_type as exc:
+        return [str(exc)]
     if current != expected:
         return [drift_message]
     return []

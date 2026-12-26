@@ -14,6 +14,7 @@ GATEWAY_WORKLOAD_ID: Final[str] = "gateway-completion-v1"
 RUNTIME_PARITY_WORKLOAD_KEY: Final[str] = "parity-workload"
 RUNTIME_PARITY_TASK: Final[str] = "parity-task"
 GATEWAY_PARITY_PROMPT: Final[str] = "parity prompt"
+_CANONICAL_GATEWAY_CONTENT: Final[str] = "local-completion:c7f8a5524a0c6b3b"
 
 
 class ReferenceWorkloadError(ValueError):
@@ -100,17 +101,14 @@ class ContractReferenceRuntimeBinding:
         }
 
 
-def _reference_completion_content(model: str, prompt: str) -> str:
-    digest = hashlib.sha256(f"{model}:{prompt}".encode()).hexdigest()[:16]
-    return f"local-completion:{digest}"
-
-
 class ContractReferenceGatewayBinding:
     def complete(self, prompt: str, *, model: str = LOCAL_GATEWAY_MODEL) -> dict[str, Any]:
+        if prompt != GATEWAY_PARITY_PROMPT:
+            raise ReferenceWorkloadError(f"contract-reference gateway binding records only the canonical workload prompt; got {prompt!r}")
         tokens = len(prompt.split())
         return {
             "model": model,
-            "content": _reference_completion_content(model, prompt),
+            "content": _CANONICAL_GATEWAY_CONTENT,
             "usage": {"prompt_tokens": tokens, "completion_tokens": 2, "total_tokens": tokens + 2},
         }
 

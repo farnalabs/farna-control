@@ -1375,9 +1375,10 @@ digest. The captured-wire fixture component is replayed through
 rules-projection, tracker (`linear`, `jira`) and source-host (`github`,
 `gitlab`) bindings against the committed synthetic reference fixture files
 through the real composition-root adapters and connectors; the CI cell matrix
-check and architecture suite execute that replay and record results with
-synthetic reference fixture provenance, making no live provider call and
-claiming no live parity.
+check and architecture suite execute that replay and compare it with the
+committed evidence block, and `scripts/generate_ci_cell_matrix.py --write`
+records the results with synthetic reference fixture provenance, making no live
+provider call and claiming no live parity.
 The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe

@@ -166,26 +166,32 @@ def _validate_run_paths(run_paths: Sequence[RunPath], closed_ports: set[str]) ->
         raise MatrixDefinitionError(f"run paths must cover every closed port; missing: {', '.join(missing)}")
 
 
+def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str]) -> list[str]:
+    problems: list[str] = []
+    if not entry.description.strip():
+        problems.append(f"live parity entry for {entry.port!r} must record a description")
+    if entry.seam not in LIVE_PARITY_SEAMS:
+        problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
+        return problems
+    expected_port = LIVE_PARITY_SEAMS[entry.seam]
+    if entry.port != expected_port:
+        if entry.port not in LIVE_PARITY_SEAMS.values():
+            problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
+        else:
+            problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
+    if entry.seam in seen_seams:
+        problems.append(f"live parity seam {entry.seam!r} is declared more than once")
+    seen_seams.add(entry.seam)
+    return problems
+
+
 def live_parity_definition_problems(entries: Sequence[LiveParityEntry]) -> list[str]:
     if not entries:
         return ["matrix definition must declare live parity checks for the runtime and gateway seams"]
     problems: list[str] = []
     seen_seams: set[str] = set()
     for entry in entries:
-        if not entry.description.strip():
-            problems.append(f"live parity entry for {entry.port!r} must record a description")
-        if entry.seam not in LIVE_PARITY_SEAMS:
-            problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
-            continue
-        expected_port = LIVE_PARITY_SEAMS[entry.seam]
-        if entry.port != expected_port:
-            if entry.port not in LIVE_PARITY_SEAMS.values():
-                problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
-            else:
-                problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
-        if entry.seam in seen_seams:
-            problems.append(f"live parity seam {entry.seam!r} is declared more than once")
-        seen_seams.add(entry.seam)
+        problems.extend(_live_parity_entry_problems(entry, seen_seams))
     missing = [seam for seam in LIVE_PARITY_SEAMS if seam not in seen_seams]
     if missing:
         problems.append(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
@@ -506,10 +512,6 @@ def _pairwise_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list
 
 
 def _run_path_cross_product_problems(path: RunPath, distinct_assignments: set[tuple[tuple[str, str], ...]]) -> list[str]:
-    # A path of one or two interacting ports has no pairwise reduction: its
-    # pairwise covering array necessarily realises the full 2- or 4-cell
-    # cross-product. The no-full-cross-product invariant is meaningful only
-    # from three ports upward.
     if len(path.ports) <= 2:
         return []
     path_port_set = set(path.ports)

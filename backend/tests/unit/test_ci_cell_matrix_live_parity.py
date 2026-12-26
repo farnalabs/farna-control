@@ -610,6 +610,8 @@ def test_contract_reference_bindings_execute_canonical_workloads(monkeypatch: py
     }
     assert gateway_binding.health() == {"status": "ok", "model": LOCAL_GATEWAY_MODEL}
     assert gateway_binding.models() == {"models": [LOCAL_GATEWAY_MODEL]}
+    with pytest.raises(ReferenceWorkloadError, match="records only the canonical workload prompt"):
+        gateway_binding.complete("other prompt")
 
 
 def test_live_parity_definition_problems_requires_entry_description(definition, live_results) -> None:

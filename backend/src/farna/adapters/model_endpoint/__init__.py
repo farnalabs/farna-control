@@ -74,6 +74,19 @@ def _valid_embedding(value: Any) -> bool:
     return not any(not _finite_number(entry) for entry in value)
 
 
+def _stream_event_content(payload_text: str) -> str | None:
+    try:
+        event = json.loads(payload_text)
+    except ValueError as exc:
+        raise ModelEndpointError("gateway.invalid_response", "gateway stream carried a non-JSON event") from exc
+    choices = event.get("choices") if isinstance(event, Mapping) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
+        raise ModelEndpointError("gateway.invalid_response", "gateway stream event has no choices")
+    delta = choices[0].get("delta")
+    content = delta.get("content") if isinstance(delta, Mapping) else None
+    return content if isinstance(content, str) else None
+
+
 class HttpModelEndpointAdapter:
     adapter_identity = LOOPBACK_GATEWAY_BINDING
 
@@ -215,6 +228,17 @@ class HttpModelEndpointAdapter:
         self._completion_cache[cache_key] = result
         return {"model": response_model, "content": content, "usage": dict(usage)}
 
+    async def _stream_http_error(self, response: httpx.Response) -> ModelEndpointError:
+        await response.aread()
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        return ModelEndpointError(
+            _error_code_from_payload(payload),
+            f"gateway stream request returned HTTP {response.status_code}",
+        )
+
     async def _stream_async(
         self,
         body: dict[str, Any],
@@ -227,15 +251,7 @@ class HttpModelEndpointAdapter:
         try:
             async with self._client(deadline_seconds) as client, client.stream("POST", "/v1/chat/completions", json=body) as response:
                 if response.status_code >= 400:
-                    await response.aread()
-                    try:
-                        payload = response.json()
-                    except ValueError:
-                        payload = None
-                    raise ModelEndpointError(
-                        _error_code_from_payload(payload),
-                        f"gateway stream request returned HTTP {response.status_code}",
-                    )
+                    raise await self._stream_http_error(response)
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -243,16 +259,8 @@ class HttpModelEndpointAdapter:
                     if payload_text == "[DONE]":
                         continue
                     saw_event = True
-                    try:
-                        event = json.loads(payload_text)
-                    except ValueError as exc:
-                        raise ModelEndpointError("gateway.invalid_response", "gateway stream carried a non-JSON event") from exc
-                    choices = event.get("choices") if isinstance(event, Mapping) else None
-                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-                        raise ModelEndpointError("gateway.invalid_response", "gateway stream event has no choices")
-                    delta = choices[0].get("delta")
-                    content = delta.get("content") if isinstance(delta, Mapping) else None
-                    if isinstance(content, str):
+                    content = _stream_event_content(payload_text)
+                    if content is not None:
                         chunks.append(content)
         except ModelEndpointError:
             raise
