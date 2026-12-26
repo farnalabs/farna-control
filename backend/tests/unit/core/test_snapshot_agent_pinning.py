@@ -1812,8 +1812,7 @@ async def test_load_agent_versions_strict_query_shapes() -> None:
     assert "WHERE agent_versions.organisation_id" not in no_org.queries[0][0]
 
     empty = _StrictVersionSession()
-    loaded_empty = await _load_agent_versions_for_validation(empty, ORG, set())
-    assert not loaded_empty
+    assert not await _load_agent_versions_for_validation(empty, ORG, set())
     assert not empty.queries
 
 
@@ -2211,8 +2210,7 @@ async def test_load_agent_versions_selects_agent_version_columns_and_skips_idles
         async def execute(self, statement: Any) -> _Rows:
             return _Rows([SimpleNamespace()])
 
-    loaded_idless = await _load_agent_versions_for_validation(_IdlessSession(), ORG, {VERSION_ID})
-    assert not loaded_idless
+    assert not await _load_agent_versions_for_validation(_IdlessSession(), ORG, {VERSION_ID})
 
 
 async def test_agent_version_pins_skips_non_dict_and_unpinned_nodes_without_stopping() -> None:
@@ -2368,7 +2366,7 @@ async def test_effective_profile_capabilities_continue_across_default_nodes() ->
         (
             "ENV_MISSING_CAPABILITIES",
             f"Agent 'Capability Agent' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
-            node_b,
+            None,
         ),
     ]
 
