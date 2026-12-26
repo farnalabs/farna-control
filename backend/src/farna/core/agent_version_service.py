@@ -330,8 +330,7 @@ async def _clean_schema_fields(  # NOSONAR S3776 - one schema reference cleaning
             continue
         raw_id = payload.get(id_key, getattr(existing, id_key) if existing is not None else None)
         schema_id = uuid.UUID(str(raw_id)) if raw_id is not None else None
-        raw_version = payload.get(version_key, getattr(existing, version_key) if existing is not None else None)
-        version = raw_version if version_present or id_present else (getattr(existing, version_key) if existing is not None else None)
+        version = payload.get(version_key, getattr(existing, version_key) if existing is not None else None)
         resolved_id, resolved_version = await _validate_schema_pair(
             session,
             org_id=org_id,
