@@ -1074,3 +1074,8 @@ backend/tests/integration/test_checkpointer_ddl_setup.py	9
 # class name imported by the test and named at its call sites - an internal
 # identifier, not brand copy. Count frozen at the five occurrences in that file.
 backend/tests/integration/test_key_lifecycle_snapshot.py	5
+
+# Added for FAR-3367 (HA claim scan): `plugins/modulo/skills/install/SKILL.md`
+# is a tracked repository path asserted by the test, an internal identifier, not
+# brand copy. Count frozen at the one occurrence in that file.
+backend/tests/architecture/test_high_availability_copy.py	1

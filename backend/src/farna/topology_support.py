@@ -523,6 +523,68 @@ def _plain_part(text: str) -> str:
     return _SPACE_PATTERN.sub(" ", _MARKUP_NOISE_PATTERN.sub(" ", text)).strip()
 
 
+def _unquote_line(raw_line: str) -> tuple[str, bool]:
+    """Return the stripped line content and whether it was a blockquote line."""
+    stripped = raw_line.lstrip()
+    is_quote = stripped.startswith(">")
+    while stripped.startswith(">"):
+        stripped = stripped[1:].lstrip()
+    return stripped.strip(), is_quote
+
+
+def _block_start_kind(line: str, is_quote: bool) -> str | None:
+    """Return the block kind a line starts, or None when it continues the current block."""
+    if is_quote:
+        return "quote"
+    if _BLOCK_START_PATTERN.match(line):
+        return "hard" if line.startswith(("#", "|")) else "soft"
+    return None
+
+
+class _BlockAccumulator:
+    """Accumulate lines into logical blocks, flushing at block boundaries."""
+
+    def __init__(self) -> None:
+        self.blocks: list[str] = []
+        self._current: list[str] = []
+        self._kind = ""
+
+    def flush(self) -> None:
+        if self._current:
+            self.blocks.append(" ".join(self._current))
+        self._current = []
+        self._kind = ""
+
+    def add_block(self, line: str, kind: str) -> None:
+        self.flush()
+        self._current = [line]
+        self._kind = kind
+
+    def append(self, line: str) -> None:
+        self._current.append(line)
+
+    def continue_line(self, line: str) -> None:
+        if self._kind in ("hard", "quote"):
+            self.flush()
+        self._current.append(line)
+        if not self._kind:
+            self._kind = "soft"
+
+    def consume(self, raw_line: str) -> None:
+        line, is_quote = _unquote_line(raw_line)
+        if not line:
+            self.flush()
+            return
+        kind = _block_start_kind(line, is_quote)
+        if kind is None:
+            self.continue_line(line)
+            return
+        if kind == "quote" and self._kind == "quote":
+            self.append(line)
+            return
+        self.add_block(line, kind)
+
+
 def _logical_blocks(text: str) -> list[str]:
     """Join continuation lines into logical blocks.
 
@@ -530,46 +592,11 @@ def _logical_blocks(text: str) -> list[str]:
     lines are hard blocks that never absorb a following plain line; consecutive
     blockquote lines join, and a plain line after a blockquote starts a new block.
     """
-    blocks: list[str] = []
-    current: list[str] = []
-    current_kind = ""
-
-    def flush() -> None:
-        nonlocal current, current_kind
-        if current:
-            blocks.append(" ".join(current))
-        current = []
-        current_kind = ""
-
+    accumulator = _BlockAccumulator()
     for raw_line in text.splitlines():
-        stripped = raw_line.lstrip()
-        is_quote = stripped.startswith(">")
-        while stripped.startswith(">"):
-            stripped = stripped[1:].lstrip()
-        line = stripped.strip()
-        if not line:
-            flush()
-            continue
-        if is_quote:
-            if current_kind == "quote":
-                current.append(line)
-                continue
-            flush()
-            current = [line]
-            current_kind = "quote"
-            continue
-        if _BLOCK_START_PATTERN.match(line):
-            flush()
-            current = [line]
-            current_kind = "hard" if line.startswith(("#", "|")) else "soft"
-            continue
-        if current_kind in ("hard", "quote"):
-            flush()
-        current.append(line)
-        if not current_kind:
-            current_kind = "soft"
-    flush()
-    return blocks
+        accumulator.consume(raw_line)
+    accumulator.flush()
+    return accumulator.blocks
 
 
 def _clause_entries(text: str) -> list[tuple[str, str]]:
@@ -580,18 +607,36 @@ def _clause_entries(text: str) -> list[tuple[str, str]]:
     """
     entries: list[tuple[str, str]] = []
     for block in _logical_blocks(text):
-        parts = _CLAUSE_SPLIT_WITH_SEPARATORS.split(block)
-        prefix = ""
-        for index in range(0, len(parts), 2):
-            separator = parts[index - 1] if index else ""
-            if index and separator[:1] in {".", "!", "?"}:
-                prefix = ""
-            clause = parts[index].strip()
-            if not clause:
-                continue
-            entries.append((clause, prefix))
-            prefix = f"{prefix} {clause}" if prefix else clause
+        entries.extend(_block_clause_entries(block))
     return entries
+
+
+def _block_clause_entries(block: str) -> list[tuple[str, str]]:
+    """Split one logical block into clause entries with their running context."""
+    parts = _CLAUSE_SPLIT_WITH_SEPARATORS.split(block)
+    entries: list[tuple[str, str]] = []
+    prefix = ""
+    for index in range(0, len(parts), 2):
+        prefix = _reset_prefix_at_sentence(parts, index, prefix)
+        clause = parts[index].strip()
+        if not clause:
+            continue
+        entries.append((clause, prefix))
+        prefix = _prepend_clause(prefix, clause)
+    return entries
+
+
+def _reset_prefix_at_sentence(parts: list[str], index: int, prefix: str) -> str:
+    """Drop the running context when the previous separator ends a sentence."""
+    before = parts[index - 1] if index else ""
+    if index and before[:1] in {".", "!", "?"}:
+        return ""
+    return prefix
+
+
+def _prepend_clause(prefix: str, clause: str) -> str:
+    """Append the current clause to the same-sentence context."""
+    return f"{prefix} {clause}" if prefix else clause
 
 
 def _is_model_backend_failover(clause: str, match: re.Match[str], context: str, context_offset: int) -> bool:
@@ -633,6 +678,27 @@ def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None
 
 
+def _clause_context(prefix: str, clause: str) -> tuple[str, int]:
+    """Return the same-sentence context and the clause's offset within it."""
+    context = f"{prefix} {clause}" if prefix else clause
+    context_offset = len(prefix) + 1 if prefix else 0
+    return context, context_offset
+
+
+def _claim_phrase(
+    clause: str,
+    match: re.Match[str],
+    context: str,
+    context_offset: int,
+) -> str | None:
+    """Return the matched claim phrase, or None when the match is disclaimed or unrelated."""
+    if _claim_is_disclaimed(clause, match):
+        return None
+    if _is_model_backend_failover(clause, match, context, context_offset):
+        return None
+    return match.group(0).strip()
+
+
 def find_high_availability_claims(text: str) -> tuple[str, ...]:
     """Return every high-availability claim phrase in *text*.
 
@@ -641,16 +707,11 @@ def find_high_availability_claims(text: str) -> tuple[str, ...]:
     """
     claims: list[str] = []
     for clause, prefix in _clause_entries(text):
-        context = f"{prefix} {clause}" if prefix else clause
-        context_offset = len(prefix) + 1 if prefix else 0
+        context, context_offset = _clause_context(prefix, clause)
         for _name, pattern in _CLAIM_PATTERNS:
             for match in pattern.finditer(clause):
-                if _claim_is_disclaimed(clause, match):
-                    continue
-                if _is_model_backend_failover(clause, match, context, context_offset):
-                    continue
-                phrase = match.group(0).strip()
-                if phrase not in claims:
+                phrase = _claim_phrase(clause, match, context, context_offset)
+                if phrase is not None and phrase not in claims:
                     claims.append(phrase)
     return tuple(claims)
 
@@ -666,10 +727,15 @@ def validate_declared_packaging_shape(packaging_shape: str) -> str:
     return packaging_shape
 
 
+def _validate_deferred_topology_register_at_import() -> None:
+    """Validate the packaged register at import so an incomplete entry fails closed."""
+    validate_deferred_topology_register()
+
+
 # Validate the packaged register at import so an incomplete entry fails closed.
 # SUPPORTED_TOPOLOGIES is validated once the version manifest module loads (it
 # owns the ProofCell passing-status contract and calls validate_supported_topologies).
-validate_deferred_topology_register()
+_validate_deferred_topology_register_at_import()
 
 __all__ = [
     "DEFERRED_MILESTONE",
