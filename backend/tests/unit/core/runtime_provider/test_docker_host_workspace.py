@@ -143,3 +143,74 @@ async def test_create_workspace_forwards_bind_mount_workdir_and_read_only_flag(t
     assert "FARNA_CONTROL_WORKSPACE_DIR=/workspace" in env
     user = config["User"]
     assert user == "1001:1001"
+
+
+def _fake_provider(created: dict[str, object]) -> DockerRuntimeProvider:
+    """Provider wired to a fake Docker client that records the create config."""
+
+    class _FakeContainer:
+        id = "cid-host-workspace"
+
+        async def start(self) -> None:
+            created["started"] = True
+
+    class _FakeContainers:
+        async def create(self, *, config: dict[str, object], name: str) -> _FakeContainer:
+            created["config"] = config
+            created["name"] = name
+            return _FakeContainer()
+
+    provider = DockerRuntimeProvider(docker_host="unix:///var/run/docker.sock")
+    provider._get_client = AsyncMock(return_value=SimpleNamespace(containers=_FakeContainers()))  # type: ignore[method-assign]  # fake Docker client in test
+    provider._ensure_image_best_effort = AsyncMock(return_value=None)  # type: ignore[method-assign]  # skip image ensure in test
+    return provider
+
+
+async def test_create_workspace_forwards_read_write_host_workspace(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    created: dict[str, object] = {}
+    provider = _fake_provider(created)
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref="runner:latest",
+        host_workspace_path=str(folder),
+        host_workspace_read_only=False,
+    )
+
+    ref = await provider.create_workspace(spec)
+
+    assert provider._workspaces[ref] == "cid-host-workspace"
+    config = created["config"]
+    assert isinstance(config, dict)
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:rw"]
+    assert host_config["Umask"] == "0002"
+    assert config["WorkingDir"] == "/workspace"
+
+
+async def test_create_workspace_forwards_daemon_mapped_host_workspace() -> None:
+    host_source = "/host/only/workspace"
+    created: dict[str, object] = {}
+    provider = _fake_provider(created)
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref="runner:latest",
+        host_workspace_path=host_source,
+        host_workspace_daemon_mapped=True,
+    )
+
+    ref = await provider.create_workspace(spec)
+
+    assert provider._workspaces[ref] == "cid-host-workspace"
+    config = created["config"]
+    assert isinstance(config, dict)
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    assert host_config["Binds"] == [f"{host_source}:/workspace:rw"]
+    env = config["Env"]
+    assert isinstance(env, list)
+    assert "FARNA_CONTROL_WORKSPACE_DIR=/workspace" in env

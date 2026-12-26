@@ -179,6 +179,9 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
         *,
         allow_root_user: bool = False,
         egress_broker_enabled: bool = False,
+        host_workspace_path: str = "",
+        host_workspace_read_only: bool = False,
+        host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         config = DockerRuntimeProvider._build_container_config(
             image,
@@ -188,6 +191,9 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
             workspace_labels,
             allow_root_user=allow_root_user,
             egress_broker_enabled=egress_broker_enabled,
+            host_workspace_path=host_workspace_path,
+            host_workspace_read_only=host_workspace_read_only,
+            host_workspace_daemon_mapped=host_workspace_daemon_mapped,
         )
         config["Entrypoint"] = ["/usr/bin/tini", "--"]
         return config
