@@ -352,10 +352,11 @@ def test_validation_boots_as_non_root_and_keeps_data_through_purge() -> None:
     assert '[[ -d "${DATA_DIR}" ]] || fail "user data dir ${DATA_DIR} was deleted by purge"' in text[purge:]
 
 
-@pytest.mark.skipif(not Path("/etc/os-release").is_file(), reason="validate-deb.sh sources /etc/os-release")
 @pytest.mark.parametrize("mode", ["deb", "installed"])
 def test_validation_installs_binutils_and_names_a_missing_readelf(tmp_path: Path, mode: str) -> None:
     """Both validation modes install binutils and report a missing readelf as a tool failure."""
+    if not Path("/etc/os-release").is_file():
+        pytest.skip("validate-deb.sh sources /etc/os-release")
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     apt_log = tmp_path / "apt.log"
