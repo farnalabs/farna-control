@@ -2,6 +2,27 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { DataTableRow } from '../components/ui/data-table'
+
+interface ApiRequestInit {
+  params?: {
+    path?: Record<string, string>
+    query?: Record<string, number>
+  }
+  body?: Record<string, unknown>
+}
+
+interface ApiResponse {
+  data?: unknown
+  error?: unknown
+}
+
+type ApiCall = (url: string, init?: ApiRequestInit) => Promise<ApiResponse>
+
+const { apiGet, apiPost } = vi.hoisted(() => ({
+  apiGet: vi.fn<ApiCall>(),
+  apiPost: vi.fn<ApiCall>(),
+}))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -30,22 +51,98 @@ vi.mock('vue-router', () => ({
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockImplementation((url: string) => {
-      if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [], error: undefined })
-      return Promise.resolve({ data: null, error: undefined })
-    }),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: apiGet,
+    POST: apiPost,
   },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
-import { api } from '../lib/api/client'
+apiGet.mockImplementation((url: string) => {
+  if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [], error: undefined })
+  return Promise.resolve({ data: null, error: undefined })
+})
+apiPost.mockResolvedValue({ data: null, error: undefined })
+
 import VariantCompareView from '../views/VariantCompareView.vue'
 import VariantGroupBuilder from '../components/variants/VariantGroupBuilder.vue'
 import PageTabs from '../components/PageTabs.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 
-const groupWithVariants = {
+interface VariantDefinitionFixture {
+  name: string
+  weight: number
+  check_definition_ids?: Array<string | number>
+}
+
+interface VariantGroupFixture {
+  id: string | number
+  name: string | null
+  pipeline_id: string
+  variants: VariantDefinitionFixture[] | null
+  run_count: number | null
+  selection_strategy?: string | null
+  degraded_checks?: boolean
+}
+
+interface RunCheckResultFixture {
+  check_id: string
+  node_id: string
+  passed: boolean
+  score: number | null
+  detail?: string | null
+}
+
+interface RunEntryFixture {
+  runId: string
+  variantName: string
+  runStatus: string
+  totalCostUsd: number | null
+  tokenConsumption: Record<string, unknown> | null
+  nodeOutputs: Record<string, unknown> | null
+  checkResults: RunCheckResultFixture[]
+}
+
+interface VariantCompareVm {
+  runEntries: Map<string, RunEntryFixture>
+  runningVariants: Set<string>
+  error: string | null
+  pollRunStatus: (runId: string, variantName: string) => Promise<void>
+  groupRows: DataTableRow[]
+  groups: VariantGroupFixture[]
+  filterPipelineId: string
+  filterSearch: string
+  selectedGroupId: string | null
+  selectedGroup: VariantGroupFixture | null
+  selectGroupRow: (row: DataTableRow) => void
+}
+
+function isVariantCompareVm(value: unknown): value is VariantCompareVm {
+  if (typeof value !== 'object' || value === null) return false
+  const vm = value as Record<string, unknown>
+  return (
+    vm.runEntries instanceof Map &&
+    vm.runningVariants instanceof Set &&
+    Array.isArray(vm.groupRows) &&
+    Array.isArray(vm.groups) &&
+    typeof vm.pollRunStatus === 'function' &&
+    typeof vm.selectGroupRow === 'function' &&
+    'error' in vm &&
+    'filterPipelineId' in vm &&
+    'filterSearch' in vm &&
+    'selectedGroupId' in vm &&
+    'selectedGroup' in vm
+  )
+}
+
+function variantCompareVm(wrapper: { vm: unknown }): VariantCompareVm {
+  const vm = wrapper.vm
+  if (!isVariantCompareVm(vm)) {
+    throw new Error('VariantCompareView vm does not expose the expected setup bindings')
+  }
+  return vm
+}
+
+const groupWithVariants: VariantGroupFixture = {
   id: 'g1',
   name: 'Group 1',
   pipeline_id: 'p1',
@@ -95,7 +192,7 @@ describe('VariantCompareView', () => {
   it('renders the pure agent return in the diff viewers with no telemetry keys', async () => {
     vi.useFakeTimers()
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [groupWithVariants], error: undefined })
       }
@@ -121,7 +218,7 @@ describe('VariantCompareView', () => {
     })
 
     let runCalls = 0
-    vi.mocked(api.POST as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups/{group_id}/run') {
         runCalls += 1
         const variantName = runCalls === 1 ? 'var-a' : 'var-b'
@@ -169,7 +266,7 @@ describe('VariantCompareView', () => {
   it('renders per-node pass/fail/partial check badges and scores side by side', async () => {
     vi.useFakeTimers()
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [groupWithVariants], error: undefined })
       }
@@ -210,7 +307,7 @@ describe('VariantCompareView', () => {
       return Promise.resolve({ data: null, error: undefined })
     })
 
-    vi.mocked(api.POST as unknown as (url: string) => Promise<unknown>).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { run_id: 'r1', variant_name: 'var-a' },
       error: undefined,
     })
@@ -244,7 +341,7 @@ describe('VariantCompareView', () => {
   it('shows per-variant cost and token totals in the summary footer', async () => {
     vi.useFakeTimers()
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [groupWithVariants], error: undefined })
       }
@@ -274,7 +371,7 @@ describe('VariantCompareView', () => {
       return Promise.resolve({ data: null, error: undefined })
     })
 
-    vi.mocked(api.POST as unknown as (url: string) => Promise<unknown>).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { run_id: 'r1', variant_name: 'var-a' },
       error: undefined,
     })
@@ -321,7 +418,7 @@ describe('VariantCompareView', () => {
     )
     hoisted.route.params.batchId = 'g1'
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [groupWithVariants], error: undefined })
       if (url === '/api/v1/variant-groups/{group_id}') return Promise.resolve({ data: groupWithVariants, error: undefined })
       if (url.startsWith('/api/v1/runs/') && url.endsWith('/io')) {
@@ -355,7 +452,7 @@ describe('VariantCompareView', () => {
     await nextTick()
     await nextTick()
 
-    const vm = wrapper.vm as unknown as { runEntries: Map<string, unknown> }
+    const vm = variantCompareVm(wrapper)
     expect(vm.runEntries.size).toBe(2)
     const text = wrapper.text()
     expect(text).toContain('var-a')
@@ -378,7 +475,7 @@ describe('VariantCompareView', () => {
     )
     hoisted.route.params.batchId = 'g1'
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [groupWithVariants], error: undefined })
       if (url === '/api/v1/variant-groups/{group_id}') return Promise.resolve({ data: groupWithVariants, error: undefined })
       if (url.startsWith('/api/v1/runs/') && url.endsWith('/io')) {
@@ -409,7 +506,7 @@ describe('VariantCompareView', () => {
     await nextTick()
     await nextTick()
 
-    const vm = wrapper.vm as unknown as { runEntries: Map<string, { checkResults: unknown[] }> }
+    const vm = variantCompareVm(wrapper)
     expect(vm.runEntries.size).toBe(2)
     expect(vm.runEntries.get('var-a')?.checkResults).toEqual([])
     expect(vm.runEntries.get('var-b')?.checkResults).toEqual([])
@@ -422,7 +519,7 @@ describe('VariantCompareView', () => {
     const olderGroup = { ...groupWithVariants, id: 'g-older', name: 'Group Older' }
     hoisted.route.params.batchId = 'g-older'
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [newGroup, olderGroup], error: undefined })
       }
@@ -440,10 +537,10 @@ describe('VariantCompareView', () => {
       await nextTick()
       await new Promise(r => setTimeout(r, 0))
       await nextTick()
-      const vm = wrapper.vm as unknown as { selectedGroupId: string | null }
+      const vm = variantCompareVm(wrapper)
       expect(vm.selectedGroupId).toBe('g-older')
     } finally {
-      vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation(
+      apiGet.mockImplementation(
         (url: string) =>
           Promise.resolve(
             url === '/api/v1/variant-groups'
@@ -462,7 +559,7 @@ describe('VariantCompareView', () => {
     hoisted.route.params.batchId = ''
     hoisted.route.query.pipeline_id = 'p-wanted'
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [otherPipeline, wantedPipeline], error: undefined })
       }
@@ -483,7 +580,7 @@ describe('VariantCompareView', () => {
       await nextTick()
       await new Promise(r => setTimeout(r, 0))
       await nextTick()
-      const vm = wrapper.vm as unknown as { selectedGroupId: string | null }
+      const vm = variantCompareVm(wrapper)
       expect(vm.selectedGroupId).toBe('g-wanted')
     } finally {
       hoisted.route.params.batchId = ''
@@ -529,7 +626,7 @@ describe('VariantCompareView', () => {
   })
 
   it('offers Retry on a failed variant-groups load and re-fetches on click (FAR-1655)', async () => {
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.reject(new Error('groups backend down'))
       }
@@ -549,7 +646,7 @@ describe('VariantCompareView', () => {
     const retry = wrapper.find('[data-testid="error-alert-retry"]')
     expect(retry.exists()).toBe(true)
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [groupWithVariants], error: undefined })
       }
@@ -576,7 +673,7 @@ describe('VariantCompareView', () => {
       selection_strategy: null,
     }
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [sparseGroup], error: undefined })
       }
@@ -611,7 +708,7 @@ describe('VariantCompareView', () => {
     vi.useFakeTimers()
     let runCalls = 0
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         runCalls += 1
         if (runCalls === 1) return Promise.resolve({ data: null, error: undefined })
@@ -631,7 +728,7 @@ describe('VariantCompareView', () => {
     })
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     vm.runEntries.set('var-a', {
       runId: 'r1',
       variantName: 'var-a',
@@ -657,7 +754,7 @@ describe('VariantCompareView', () => {
   it('does not create an entry when polling a run with no local entry', async () => {
     vi.useFakeTimers()
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: { run_id: 'r1', status: 'complete', total_cost_usd: 0, token_consumption: null },
@@ -675,7 +772,7 @@ describe('VariantCompareView', () => {
     })
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     expect(vm.runEntries.has('ghost')).toBe(false)
 
     const poll = vm.pollRunStatus('r1', 'ghost')
@@ -691,7 +788,7 @@ describe('VariantCompareView', () => {
     vi.useFakeTimers()
     let runCalls = 0
 
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         runCalls += 1
         if (runCalls === 1) {
@@ -716,7 +813,7 @@ describe('VariantCompareView', () => {
     })
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     vm.runEntries.set('var-a', {
       runId: 'r1',
       variantName: 'var-a',
@@ -733,7 +830,7 @@ describe('VariantCompareView', () => {
     await poll
 
     expect(runCalls).toBe(2)
-    expect(vm.runEntries.get('var-a').runStatus).toBe('complete')
+    expect(vm.runEntries.get('var-a')?.runStatus).toBe('complete')
     vi.useRealTimers()
   })
 
@@ -765,7 +862,7 @@ describe('VariantCompareView', () => {
   ]
 
   function mockGroupsAndPipelines() {
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: twoGroups, error: undefined })
       }
@@ -810,7 +907,7 @@ describe('VariantCompareView', () => {
     expect(text).toContain('views.variantCompare.columnDeclaredChecks')
     expect(text).toContain('views.variantCompare.degradedBadge')
 
-    const rows = (wrapper.vm as any).groupRows as Array<Record<string, unknown>>
+    const rows = variantCompareVm(wrapper).groupRows
     // Declared checks counts DISTINCT declared check ids (e1, e2, e3). It is
     // explicitly not a score count: the tooltip says so on every cell.
     expect(rows[0].declared_checks_count).toBe(3)
@@ -837,10 +934,10 @@ describe('VariantCompareView', () => {
       expect(wrapper.text()).toContain('Alpha pipeline')
     })
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     vm.filterPipelineId = 'p2'
     await nextTick()
-    expect((vm.groupRows as Array<Record<string, unknown>>).map(row => row.name)).toEqual(['Group 2'])
+    expect(vm.groupRows.map(row => row.name)).toEqual(['Group 2'])
     expect(vm.selectedGroupId).toBe('g2')
 
     vm.filterSearch = 'no such comparison'
@@ -868,7 +965,7 @@ describe('VariantCompareView', () => {
     await wrapper.find('[data-testid="variant-compare-select-g2"]').trigger('click')
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     expect(vm.selectedGroupId).toBe('g2')
     // Still on the list page: selection is in place, not a batch-detail route.
     expect(hoisted.route.params).toEqual({})
@@ -880,7 +977,7 @@ describe('VariantCompareView', () => {
   })
 
   it('asks for the 100-row page ceiling and reports the loaded count truthfully', async () => {
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: twoGroups, error: undefined })
       }
@@ -905,8 +1002,8 @@ describe('VariantCompareView', () => {
 
     // Both list reads ask for the endpoint's maximum page — the server default
     // of 20 silently truncated the comparison inventory.
-    expect(api.GET).toHaveBeenCalledWith('/api/v1/variant-groups', { params: { query: { page_size: 100 } } })
-    expect(api.GET).toHaveBeenCalledWith('/api/v1/pipelines', { params: { query: { page_size: 100 } } })
+    expect(apiGet).toHaveBeenCalledWith('/api/v1/variant-groups', { params: { query: { page_size: 100 } } })
+    expect(apiGet).toHaveBeenCalledWith('/api/v1/pipelines', { params: { query: { page_size: 100 } } })
 
     const count = wrapper.find('[data-testid="variant-compare-count"]')
     expect(count.exists()).toBe(true)
@@ -923,7 +1020,7 @@ describe('VariantCompareView', () => {
       pipeline_id: 'p1',
       run_count: 0,
     }))
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: fullPage, error: undefined })
       }
@@ -948,7 +1045,7 @@ describe('VariantCompareView', () => {
   })
 
   it('surfaces a pipeline-name read failure instead of silently showing ids', async () => {
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: twoGroups, error: undefined })
       }
@@ -976,7 +1073,7 @@ describe('VariantCompareView', () => {
   })
 
   it('offers the New comparison CTA in the empty state and opens the builder', async () => {
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: [], error: undefined })
       }
@@ -1021,7 +1118,7 @@ describe('VariantCompareView', () => {
         run_count: 3,
       },
     ]
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: sparseGroups, error: undefined })
       }
@@ -1053,8 +1150,10 @@ describe('VariantCompareView', () => {
       expect(wrapper.find('[data-testid="variant-compare-groups-table"]').exists()).toBe(true)
     })
 
-    const rows = (wrapper.vm as any).groupRows as Array<Record<string, unknown>>
-    const byId = Object.fromEntries(rows.map(row => [row.id, row]))
+    const rows = variantCompareVm(wrapper).groupRows
+    const byId: Record<string, DataTableRow> = Object.fromEntries(
+      rows.map(row => [String(row.id), row] as const),
+    )
     // A null variants list counts as zero variants and zero declared checks.
     expect(byId.g1.variants_count).toBe(0)
     expect(byId.g1.declared_checks_count).toBe(0)
@@ -1064,11 +1163,11 @@ describe('VariantCompareView', () => {
     expect(byId.g1.pipeline).toBe('p1')
     expect(byId.g2.pipeline).toBe('p-missing')
 
+    const vm = variantCompareVm(wrapper)
     // A search term combined with a null group name must not throw.
-    ;(wrapper.vm as any).filterSearch = 'group'
+    vm.filterSearch = 'group'
     await nextTick()
-    const filtered = (wrapper.vm as any).groupRows as Array<Record<string, unknown>>
-    expect(filtered.map(row => row.id)).toEqual(['g2'])
+    expect(vm.groupRows.map(row => row.id)).toEqual(['g2'])
   })
 
   it('ignores an empty or non-string row id when selecting and auto-selecting', async () => {
@@ -1088,7 +1187,7 @@ describe('VariantCompareView', () => {
         run_count: 0,
       },
     ]
-    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/variant-groups') {
         return Promise.resolve({ data: numericIdGroups, error: undefined })
       }
@@ -1111,7 +1210,7 @@ describe('VariantCompareView', () => {
       expect(wrapper.find('[data-testid="variant-compare-groups-table"]').exists()).toBe(true)
     })
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     // The row action only accepts a non-empty string id; a number or empty id is ignored.
     vm.selectGroupRow({ id: 'g2' })
     expect(vm.selectedGroupId).toBe('g2')
@@ -1139,7 +1238,7 @@ describe('VariantCompareView', () => {
       expect(wrapper.text()).toContain('Alpha pipeline')
     })
 
-    const vm = wrapper.vm as any
+    const vm = variantCompareVm(wrapper)
     const filterBar = wrapper.findComponent(FilterBar)
     expect(filterBar.exists()).toBe(true)
 
@@ -1164,15 +1263,14 @@ describe('VariantCompareView — defensive payload edges', () => {
   }
 
   function withVariantGroups(payload: unknown, run: () => Promise<void>) {
-    const getMock = vi.mocked(api.GET)
-    const original = getMock.getMockImplementation()
-    getMock.mockImplementation((url: string) =>
+    const original = apiGet.getMockImplementation()
+    apiGet.mockImplementation((url: string) =>
       url === '/api/v1/variant-groups'
         ? Promise.resolve({ data: payload, error: undefined })
         : Promise.resolve({ data: null, error: undefined }),
     )
     return run().finally(() => {
-      if (original) getMock.mockImplementation(original)
+      if (original) apiGet.mockImplementation(original)
     })
   }
 
@@ -1181,7 +1279,7 @@ describe('VariantCompareView — defensive payload edges', () => {
       const wrapper = mountView()
       await nextTick()
       await nextTick()
-      const vm = wrapper.vm as unknown as { groups: unknown[] }
+      const vm = variantCompareVm(wrapper)
       expect(vm.groups).toHaveLength(1)
       wrapper.unmount()
     })
@@ -1192,7 +1290,7 @@ describe('VariantCompareView — defensive payload edges', () => {
       const wrapper = mountView()
       await nextTick()
       await nextTick()
-      const vm = wrapper.vm as unknown as { groups: unknown[] }
+      const vm = variantCompareVm(wrapper)
       expect(vm.groups).toHaveLength(0)
       wrapper.unmount()
     })

@@ -224,11 +224,6 @@
       "count": 7
     }
   },
-  "src/__tests__/VariantCompareView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 11
-    }
-  },
   "src/__tests__/WebhookRetryUI.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
