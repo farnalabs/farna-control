@@ -22,23 +22,6 @@
       "pr_number": 4624
     }
   ],
-  "conflict_retries": {
-    "1798251153-b5f9c9c2::4739": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798251153-b5f9c9c2",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 04:15:29 GMT\",\"fly-request-id\":\"01MAR8Z4K6RMXK3J6Q7DWXBPT8-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"14794f18-c806-4f44-878d-ee971ec6f0ec\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/55d749ad-4cab-4ee6-ab42-693bdf266a59/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T04:15:30Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4739,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "0e8a4441-a480-460d-a3d2-a15c2956761c",
   "created_at": "2026-12-26T02:12:33Z",
   "dispatched_at": null,
@@ -120,6 +103,18 @@
       "number": 4725,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 04:19:38 GMT\",\"fly-request-id\":\"01MAR96RAHNVAKVCK9Z64X3D6Q-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"976b8079-d99d-4435-aa1b-c0877e48f89d\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/eca8413e-ad3c-4576-a96d-30789c76ed69/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "6e2f999d0e481313a600784f4611c237da8e3c09",
+      "number": 4739,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
     }
   ],
   "included": [
@@ -158,20 +153,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3578-system-orgs",
-      "head_sha": "6e2f999d0e481313a600784f4611c237da8e3c09",
-      "labels": [
-        "agent-generated",
-        "changelog: feature",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4739,
-      "title": "feat(FAR-3578): functional System > Organisations management screen"
-    },
     {
       "head_ref": "dist/far-3421-redaction-tombstone-recovery",
       "head_sha": "62e41433bd680b395e5a0f2e08591c4e8ef7e0a5",
@@ -288,6 +269,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T04:16:22Z",
+  "updated_at": "2026-12-26T04:19:40Z",
   "version": 1
 }
