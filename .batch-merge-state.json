@@ -15,23 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798238736-e2253b91::4725": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798238736-e2253b91",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 00:05:01 GMT\",\"fly-request-id\":\"01MAQTMGK51AY55TXEY9AF6S9C-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"3e6358b3-aca1-4cf0-b102-dee21f6bbfa9\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/60a825aa-a8ac-4fa0-85e4-4310b145325a/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T00:05:01Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4725,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "6fe2425a-c038-46cd-a7f4-d886022a4dd2",
   "created_at": "2026-12-25T22:45:36Z",
   "dispatched_at": null,
@@ -105,6 +88,18 @@
       "number": 4690,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 00:09:14 GMT\",\"fly-request-id\":\"01MAQTW7VFY5751QQCEKWJM94Z-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"99040a6a-ca33-4cc1-aa4f-b57d45d97f1a\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/f8a892c6-4af2-4c3c-844c-44a47d94dcb1/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "b2c1d63bd0c3114313b70f448d044ca83bec0da9",
+      "number": 4725,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
     }
   ],
   "included": [
@@ -129,20 +124,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3530-run-provenance",
-      "head_sha": "b2c1d63bd0c3114313b70f448d044ca83bec0da9",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: feature",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4725,
-      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
-    },
     {
       "head_ref": "deliver/far-3578-system-orgs",
       "head_sha": "8c7c1c1b51ce5e92f1482961c62c90f1d6c859c8",
@@ -264,6 +245,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T00:06:21Z",
+  "updated_at": "2026-12-26T00:09:15Z",
   "version": 1
 }
