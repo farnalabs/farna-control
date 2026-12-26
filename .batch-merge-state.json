@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "3b97bbe6626b54ef5c665844a09a286dd6827d80",
+  "batch_head_sha": "70158863d6c6879d929bac328bf841068604d137",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -81,13 +81,7 @@
       ],
       "number": 4650,
       "title": "feat(FAR-3520): harness, model and runner capability validation"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3526-snippet-library",
       "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
@@ -101,7 +95,13 @@
       ],
       "number": 4676,
       "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3527-agent-ui",
       "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
@@ -250,6 +250,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T16:34:24Z",
+  "updated_at": "2026-12-26T16:47:04Z",
   "version": 1
 }
