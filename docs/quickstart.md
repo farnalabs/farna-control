@@ -53,7 +53,7 @@ docker compose -f docker-compose.local.yml up -d
 This starts:
 - **PostgreSQL 16** on port `5434`
 - **Redis 8** on port `6380`
-- **`saq-runner`** (two worker pods by default; set `SAQ_RUNS_WORKER_COUNT=1` in
+- **`saq-runner`** (two worker processes by default; set `SAQ_RUNS_WORKER_COUNT=1` in
   the repo-root `.env` to run one) + **`saq-system`**, the SAQ worker services
   (they need the schema step 2 creates; until then they retry and log
   connection errors)
@@ -160,7 +160,7 @@ Notes:
 - `python -m saq` takes the **settings module** as its only positional arg; there is no `worker` subcommand in the pinned SAQ version (`saq==0.26.5` in `backend/pyproject.toml`).
 - A local Redis is required (`REDIS_URL`, e.g. `redis://localhost:6380/0` from the compose `redis-local` service). The compose mapping is loopback-only; do not publish Redis on `0.0.0.0` or expose port 6379 beyond the local machine.
 - `FARNA_CONTROL_SYSTEM_DATABASE_URL` (set in the step-2 `.env`) is what lets the system worker run its cross-org crons. Without it, `dispatcher_reconcile` never runs and `/healthz/ready` becomes `503` after the post-start warm-up grace.
-- The compose stack (`docker-compose.local.yml`) ships `saq-runner` + `saq-system` services: `saq-runner` defaults to two worker pods (set `SAQ_RUNS_WORKER_COUNT=1` in the repo-root `.env` to keep one) and `saq-system` runs the single system worker (**required** for local cron/triggers to fire).
+- The compose stack (`docker-compose.local.yml`) ships `saq-runner` + `saq-system` services: `saq-runner` defaults to two worker processes (set `SAQ_RUNS_WORKER_COUNT=1` in the repo-root `.env` to keep one) and `saq-system` runs the single system worker (**required** for local cron/triggers to fire).
 
 ### Check readiness
 

@@ -499,6 +499,10 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "All observed live proofs run on one host.",
         "The proof asserts from observed state.",
         "The proof's observer is widened.",
+        "Model backends are configured in the admin UI. Failover is automatic.",
+        "## Model backends\n\nFailover is automatic.",
+        "Model backends are configured in Admin.\n\nFailover is automatic.",
+        "- Model backends are configured\n- Failover is automatic.",
     ],
     ids=[
         "high-availability",
@@ -569,6 +573,10 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "observed-live-proofs",
         "proof-asserts",
         "proofs-observer",
+        "model-context-next-sentence",
+        "model-context-next-heading",
+        "model-context-next-paragraph",
+        "model-context-next-list-item",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -788,4 +796,26 @@ def test_supported_topologies_validate_without_import_cycle_when_version_manifes
     finally:
         sys.modules["farna.version_manifest"] = original
     assert version_manifest is original
+    assert sys.modules["farna.version_manifest"] is original
+
+
+def test_version_manifest_import_validates_the_current_supported_topologies(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    import sys
+
+    import farna.topology_support as topology_support
+
+    invalid = SupportedTopologyEntry(
+        topology_id="named",
+        support_entry="support-entry:named",
+        proof=ProofCellReference(proof_cell_id="TBD"),
+    )
+    monkeypatch.setattr(topology_support, "SUPPORTED_TOPOLOGIES", (invalid,))
+    original = sys.modules.pop("farna.version_manifest")
+    try:
+        with pytest.raises(InvalidDeferredTopologyError) as exc_info:
+            importlib.import_module("farna.version_manifest")
+        assert "declared proof cell id" in str(exc_info.value)
+    finally:
+        sys.modules["farna.version_manifest"] = original
     assert sys.modules["farna.version_manifest"] is original

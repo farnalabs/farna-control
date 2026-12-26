@@ -1188,7 +1188,7 @@ supervisord programs inside the `farna-control` container
 worker (`saq-system`). That is what keeps the deployment
 "all-in-one": one artifact, one environment, no duplicated credentials block.
 They run the same commands the root `docker-compose.yml` uses for its separate
-`saq-runner` (two worker pods by default since FAR-3543) / `saq-system` services. On an existing deployment
+`saq-runner` (two worker processes by default since FAR-3543) / `saq-system` services. On an existing deployment
 whose `.env` predates this, add the now-required variables before upgrading
 (`FARNA_CONTROL_DB_PASSWORD`, `SAQ_AUTH_USERNAME`, `SAQ_AUTH_PASSWORD`) - a database
 already initialized on the old `changeme` default keeps that value until you

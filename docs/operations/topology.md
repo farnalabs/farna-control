@@ -41,7 +41,7 @@ workload only when that workload's `replicaCount >= 2`; at two replicas
 another pod stays Ready. The Compose and native deployments still run one
 `saq-system` process inside supervisord; the chart's default replica count is
 design evidence for deferred topology work (PKG-10), not a Beta or v1 supported
-topology. The Compose and native defaults do run two `saq-runs` pods
+topology. The Compose and native defaults do run two `saq-runs` processes
 (FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
 image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
 `saq-runner` replicaCount stays 1 because the chart ships no Docker engine by

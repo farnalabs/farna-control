@@ -347,6 +347,7 @@ BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one 
 #: A line beginning one of these starts a new text block; continuation lines join it.
 _BLOCK_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:#|\||[-*]\s|\d+\.\s)")
 _CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+\s*|\s+(?:but|however|whereas)\s+", re.IGNORECASE)
+_CLAUSE_SPLIT_WITH_SEPARATORS: Final[re.Pattern[str]] = re.compile(r"([.!?;]+\s*|\s+(?:but|however|whereas)\s+)", re.IGNORECASE)
 
 #: A support-contract entry id for a specified topology.
 _SUPPORT_ENTRY_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^support-entry:[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -467,17 +468,22 @@ def validate_supported_topology_entry(
 
 
 def validate_supported_topologies(
-    entries: tuple[SupportedTopologyEntry, ...] = SUPPORTED_TOPOLOGIES,
+    entries: tuple[SupportedTopologyEntry, ...] | None = None,
     proof_cells: Mapping[str, ProofCell] | None = None,
 ) -> tuple[SupportedTopologyEntry, ...]:
-    """Validate every supported topology entry and reject duplicate topology ids."""
+    """Validate every supported topology entry and reject duplicate topology ids.
+
+    ``entries`` defaults to the current module-level ``SUPPORTED_TOPOLOGIES`` so an
+    entry added later is validated when the manifest loads.
+    """
+    resolved = SUPPORTED_TOPOLOGIES if entries is None else entries
     seen_ids: set[str] = set()
-    for entry in entries:
+    for entry in resolved:
         validate_supported_topology_entry(entry, proof_cells)
         if entry.topology_id in seen_ids:
             raise InvalidDeferredTopologyError(f"supported topology id {entry.topology_id!r} is repeated")
         seen_ids.add(entry.topology_id)
-    return entries
+    return resolved
 
 
 _MARKUP_NOISE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[*`]")
@@ -514,11 +520,26 @@ def _logical_blocks(text: str) -> list[str]:
     return blocks
 
 
-def _clauses(text: str) -> list[str]:
-    clauses: list[str] = []
+def _clause_entries(text: str) -> list[tuple[str, str]]:
+    """Return each clause with the same-sentence context that precedes it.
+
+    The context is reset at a sentence terminator and never crosses a block
+    boundary (blank line, heading, list item or table row).
+    """
+    entries: list[tuple[str, str]] = []
     for block in _logical_blocks(text):
-        clauses.extend(part.strip() for part in _CLAUSE_BREAK_PATTERN.split(block) if part.strip())
-    return clauses
+        parts = _CLAUSE_SPLIT_WITH_SEPARATORS.split(block)
+        prefix = ""
+        for index in range(0, len(parts), 2):
+            separator = parts[index - 1] if index else ""
+            if index and separator[:1] in {".", "!", "?"}:
+                prefix = ""
+            clause = parts[index].strip()
+            if not clause:
+                continue
+            entries.append((clause, prefix))
+            prefix = f"{prefix} {clause}" if prefix else clause
+    return entries
 
 
 def _is_model_backend_failover(clause: str, match: re.Match[str], context: str, context_offset: int) -> bool:
@@ -550,11 +571,9 @@ def find_high_availability_claims(text: str) -> tuple[str, ...]:
     deferral/negation on its own predicate is not a claim.
     """
     claims: list[str] = []
-    clauses = _clauses(text)
-    for index, clause in enumerate(clauses):
-        previous = clauses[index - 1] if index else ""
-        context = f"{previous} {clause}" if previous else clause
-        context_offset = len(previous) + 1 if previous else 0
+    for clause, prefix in _clause_entries(text):
+        context = f"{prefix} {clause}" if prefix else clause
+        context_offset = len(prefix) + 1 if prefix else 0
         for _name, pattern in _CLAIM_PATTERNS:
             for match in pattern.finditer(clause):
                 if _claim_is_disclaimed(clause, match):
