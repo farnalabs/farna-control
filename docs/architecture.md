@@ -1587,8 +1587,10 @@ Each binding passes the conformance kit, executes a canonical workload defined b
 the contract-reference canonical workload specification
 (`farna.core.conformance_kit.workloads`), and its observed output is compared
 with the contract-reference canonical workload output. These targets are local
-and in-process; no external sandbox, external model provider, external network
-or credential is exercised, and each recorded result states that limitation. A
+(the runtime executes a local subprocess and the gateway target is an in-process
+loopback HTTP service); no external sandbox, external model provider, external
+network or credential is exercised, and each recorded result states that
+limitation. A
 recorded result is validated against the contract-reference binding identifier,
 digest and canonical workload output digest. Captured-wire fixture replay
 results for the low-risk rules-projection, tracker and source-host bindings are

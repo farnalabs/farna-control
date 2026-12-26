@@ -1,11 +1,4 @@
-"""Named Beta reference bindings for the tracker, source-host and rules-projection ports.
-
-Neutral leaf shared by the concrete adapters, the run-binding snapshot builder
-and the version-manifest consistency checks. It declares the named Beta
-bindings for the tracker, source-host and rules-projection ports, plus the
-closed capability-manifest payload builder the adapters and composition-root
-manifest helpers consume.
-"""
+"""Named Beta bindings for closed ports."""
 
 from __future__ import annotations
 
@@ -37,7 +30,7 @@ REFERENCE_ADAPTER_VERSION: Final[str] = "1"
 REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
 STRUCTURAL_PROBE_CREDENTIAL: Final[str] = "structural-probe-no-credentials"
 
-REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
+REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT, Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
 TRACKER_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_TRACKER_BINDING, JIRA_TRACKER_BINDING)
 SOURCE_HOST_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_SOURCE_HOST_BINDING, GITLAB_SOURCE_HOST_BINDING)
 

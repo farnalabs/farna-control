@@ -47,11 +47,9 @@ from farna.ci_cell_matrix.live_parity import (
     LIVE_PARITY_EVIDENCE_BEGIN,
     LIVE_PARITY_EVIDENCE_END,
     captured_wire_result_problems,
-    execute_live_parity,
     live_evidence_block_problems,
     live_parity_evidence_problems,
     live_parity_problems,
-    low_risk_captured_wire_results,
 )
 from farna.core.capability_manifest import Port
 
@@ -72,6 +70,13 @@ def _load_generator():
 
 
 GENERATOR = _load_generator()
+
+
+@pytest.fixture(scope="module")
+def generator_evidence():
+    definition, manifest, matrix = GENERATOR.load_generated_matrix()
+    live_results, wire_results = GENERATOR.live_evidence_sources(definition)
+    return definition, manifest, matrix, live_results, wire_results
 
 
 def test_generated_matrix_matches_the_definition() -> None:
@@ -250,10 +255,8 @@ def test_hand_edited_execution_digest_fails_the_drift_check(tmp_path: Path) -> N
     assert problems, "a hand-edited execution digest must fail the drift check"
 
 
-def test_live_parity_and_captured_wire_evidence_matches_the_recorded_docs() -> None:
-    definition, manifest, matrix = GENERATOR.load_generated_matrix()
-    live_results = execute_live_parity(definition)
-    wire_results = low_risk_captured_wire_results()
+def test_live_parity_and_captured_wire_evidence_matches_the_recorded_docs(generator_evidence) -> None:
+    definition, manifest, matrix, live_results, wire_results = generator_evidence
     docs_text = _DOCS.read_text(encoding="utf-8")
 
     evidence_problems = live_parity_evidence_problems(live_results, wire_results, definition)
@@ -277,10 +280,10 @@ def test_live_parity_and_captured_wire_evidence_matches_the_recorded_docs() -> N
     assert all(not result.live_parity_claimed for result in wire_results)
 
 
-def test_matrix_live_parity_evidence_check_rejects_a_low_risk_claim() -> None:
-    definition, manifest, matrix = GENERATOR.load_generated_matrix()
-    live_results = list(execute_live_parity(definition))
-    wire_results = list(low_risk_captured_wire_results())
+def test_matrix_live_parity_evidence_check_rejects_a_low_risk_claim(generator_evidence) -> None:
+    definition, manifest, matrix, live_results, wire_results = generator_evidence
+    live_results = list(live_results)
+    wire_results = list(wire_results)
     runtime_result = next(result for result in live_results if result.seam == "runtime")
     low_risk_claim = replace(runtime_result, port="tracker")
     claimed_live_results = [low_risk_claim if result is runtime_result else result for result in live_results]
@@ -308,10 +311,8 @@ def test_matrix_live_parity_evidence_check_rejects_a_low_risk_claim() -> None:
     assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in wire_meta_problems)
 
 
-def test_hand_edited_live_evidence_block_fails_the_drift_check() -> None:
-    definition, _manifest, _matrix = GENERATOR.load_generated_matrix()
-    live_results = execute_live_parity(definition)
-    wire_results = low_risk_captured_wire_results()
+def test_hand_edited_live_evidence_block_fails_the_drift_check(generator_evidence) -> None:
+    _definition, _manifest, _matrix, live_results, wire_results = generator_evidence
     docs_text = _DOCS.read_text(encoding="utf-8")
     begin = docs_text.index(LIVE_PARITY_EVIDENCE_BEGIN)
     end = docs_text.index(LIVE_PARITY_EVIDENCE_END) + len(LIVE_PARITY_EVIDENCE_END)
@@ -325,9 +326,9 @@ def test_hand_edited_live_evidence_block_fails_the_drift_check() -> None:
     assert any("live parity and captured-wire evidence block is out of date" in problem for problem in problems)
 
 
-def test_generator_main_checks_live_evidence_and_rejects_low_risk_claims(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    definition, _manifest, _matrix = GENERATOR.load_generated_matrix()
-    _ = definition
+def test_generator_main_checks_live_evidence_and_rejects_low_risk_claims(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], generator_evidence) -> None:
+    _definition, _manifest, _matrix, live_results, wire_results = generator_evidence
+    monkeypatch.setattr(GENERATOR, "live_evidence_sources", lambda _definition: (tuple(live_results), tuple(wire_results)))
     assert GENERATOR.main([]) == 0
     capsys.readouterr()
 
@@ -338,17 +339,15 @@ def test_generator_main_checks_live_evidence_and_rejects_low_risk_claims(monkeyp
     assert GENERATOR.main(["--docs", str(edited_docs)]) == 1
     assert "out of date" in capsys.readouterr().err
 
-    live_results = list(execute_live_parity(definition))
-    wire_results = list(low_risk_captured_wire_results())
     runtime_result = next(result for result in live_results if result.seam == "runtime")
     claimed_live = [replace(runtime_result, port="tracker") if result is runtime_result else result for result in live_results]
     monkeypatch.setattr(GENERATOR, "live_evidence_sources", lambda _definition: (tuple(claimed_live), tuple(wire_results)))
     assert GENERATOR.main([]) == 1
     assert "live parity is not allowed for low-risk port 'tracker'" in capsys.readouterr().err
 
-    monkeypatch.undo()
     rewritten = tmp_path / "rewritten-live-evidence.md"
     rewritten.write_text(edited_block, encoding="utf-8")
+    monkeypatch.setattr(GENERATOR, "live_evidence_sources", lambda _definition: (tuple(live_results), tuple(wire_results)))
     assert GENERATOR.main(["--write", "--docs", str(rewritten)]) == 0
     capsys.readouterr()
     assert GENERATOR.main(["--docs", str(rewritten)]) == 0

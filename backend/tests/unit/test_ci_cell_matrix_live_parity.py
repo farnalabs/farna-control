@@ -1,5 +1,3 @@
-"""Unit tests for live parity evidence, reference validation and captured-wire evidence."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -99,11 +97,9 @@ def test_live_parity_executes_real_second_bindings_for_runtime_and_gateway(defin
     assert LOCAL_GATEWAY_MODEL in str(reference_workload_output(GATEWAY_SEAM))
 
 
-def test_live_parity_and_captured_wire_results_are_deterministic(definition) -> None:
-    assert low_risk_captured_wire_results() == low_risk_captured_wire_results()
-    first = execute_live_parity(definition)
-    second = execute_live_parity(definition)
-    assert first == second
+def test_live_parity_and_captured_wire_results_are_deterministic(definition, live_results, wire_results) -> None:
+    assert low_risk_captured_wire_results() == wire_results
+    assert execute_live_parity(definition) == live_results
 
 
 def test_captured_wire_results_cover_low_risk_ports_without_live_parity(wire_results) -> None:
@@ -198,6 +194,23 @@ def test_live_parity_problems_rejects_drifted_missing_and_fabricated_results(def
 
     bad_reference_output = replace(runtime, reference_output_digest="sha256:" + "1" * 64)
     assert any("reference output digest does not match" in problem for problem in live_parity_problems([bad_reference_output, gateway], definition))
+
+    bad_second_digest = replace(runtime, second_digest="sha256:" + "3" * 64)
+    assert any("must record the second binding digest" in problem for problem in live_parity_problems([bad_second_digest, gateway], definition))
+
+    bad_digest_format = replace(runtime, second_output_digest="sha256:xyz")
+    assert any("second output digest is not a sha256 digest" in problem for problem in live_parity_problems([bad_digest_format, gateway], definition))
+
+    bad_workload_id = replace(runtime, workload_id="wrong-workload")
+    assert any("must record the canonical workload id" in problem for problem in live_parity_problems([bad_workload_id, gateway], definition))
+
+    low_risk_definition = MatrixDefinition(
+        schema_version=definition.schema_version,
+        run_paths=definition.run_paths,
+        live_parity=(*definition.live_parity, LiveParityEntry(port="tracker", seam="runtime", description="low-risk entry")),
+        negative_controls=definition.negative_controls,
+    )
+    assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in live_parity_problems(live_results, low_risk_definition))
 
     bad_second_output = replace(runtime, second_output_digest="sha256:" + "2" * 64)
     assert any("second output digest does not match" in problem for problem in live_parity_problems([bad_second_output, gateway], definition))
@@ -401,3 +414,24 @@ def test_adapter_under_test_rejects_nondeterministic_workload_replay(monkeypatch
         monkeypatch.setattr(live_parity_module, "_gateway_workload_output", lambda _adapter: next(gateway_outputs))
         with pytest.raises(LiveParityError, match="gateway replay of the parity workload was not deterministic"):
             _gateway_adapter_under_test(gateway_adapter, gateway_manifest)
+
+
+def test_seams_raise_when_conformance_kit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    failed = SimpleNamespace(passed=False, failed_components=(SimpleNamespace(value="capability_probe"),))
+    monkeypatch.setattr(live_parity_module, "run_conformance_kit", lambda _adapter: failed)
+    with pytest.raises(LiveParityError, match="failed the conformance kit"):
+        live_parity_module._execute_runtime_seam()
+    with pytest.raises(LiveParityError, match="failed the conformance kit"):
+        live_parity_module._execute_gateway_seam()
+
+
+def test_runtime_live_result_records_the_actual_conformance_kit_digest() -> None:
+    from farna.core.conformance_kit import run_conformance_kit
+
+    result = live_parity_module._execute_runtime_seam()
+    adapter = build_agent_runtime_adapter()
+    kit_result = run_conformance_kit(live_parity_module._runtime_adapter_under_test(adapter, adapter.manifest()))
+    assert kit_result.passed is True
+    assert result.conformance_kit_result_digest == kit_result.kit_result_digest

@@ -66,22 +66,13 @@ from farna.ci_cell_matrix.live_parity import (
     low_risk_captured_wire_results,
     render_live_evidence_block,
 )
+from farna.ci_cell_matrix.markdown import markdown_cell, markdown_table
+from farna.composition_root import AgentRuntimeError, ModelEndpointError
+from farna.composition_root.conformance_wire_replay import WireReplayError
 from farna.version_manifest import VersionManifest, VersionManifestError, load_manifest, load_manifest_file
 
 GENERATED_BEGIN = "<!-- ci-cell-matrix:begin -->"
 GENERATED_END = "<!-- ci-cell-matrix:end -->"
-
-
-def _cell(value: str | None, fallback: str = "-") -> str:
-    if value is None or not value.strip():
-        return fallback
-    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
-
-
-def _render_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
-    lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
-    lines.extend("| " + " | ".join(row) + " |" for row in rows)
-    return lines
 
 
 def _render_assignment(cell: MatrixCell) -> str:
@@ -91,26 +82,26 @@ def _render_assignment(cell: MatrixCell) -> str:
 def _render_base(matrix: CellMatrix) -> list[str]:
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(cell.stack, "-"),
-            _cell(cell.packaging_shape, "-"),
-            _cell(cell.description, "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(cell.stack, "-"),
+            markdown_cell(cell.packaging_shape, "-"),
+            markdown_cell(cell.description, "-"),
         ]
         for cell in matrix.of_class("base")
     ]
-    return ["### Base end-to-end cell", ""] + _render_table(["ID", "Stack", "Packaging shape", "Description"], rows)
+    return ["### Base end-to-end cell", ""] + markdown_table(["ID", "Stack", "Packaging shape", "Description"], rows)
 
 
 def _render_swaps(matrix: CellMatrix) -> list[str]:
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(", ".join(cell.ports), "-"),
-            _cell(cell.description, "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(", ".join(cell.ports), "-"),
+            markdown_cell(cell.description, "-"),
         ]
         for cell in matrix.of_class("single_seam_swap")
     ]
-    return ["### Single-seam-swap cells", ""] + _render_table(["ID", "Swapped port", "Description"], rows)
+    return ["### Single-seam-swap cells", ""] + markdown_table(["ID", "Swapped port", "Description"], rows)
 
 
 def _render_envelope_diff(record: CellExecutionRecord, base: CellExecutionRecord | None) -> str:
@@ -136,16 +127,16 @@ def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[s
             unchanged = "no"
         rows.append(
             [
-                _cell(record.cell_id, "-"),
-                _cell(record.cell_class, "-"),
-                _cell("; ".join(f"{port}={level}" for port, level in record.assignment), "-"),
-                _cell(record.pipeline_definition_digest, "-"),
-                _cell(record.governance_envelope_digest, "-"),
-                _cell(_render_envelope_diff(record, base), "-"),
-                _cell(unchanged, "-"),
+                markdown_cell(record.cell_id, "-"),
+                markdown_cell(record.cell_class, "-"),
+                markdown_cell("; ".join(f"{port}={level}" for port, level in record.assignment), "-"),
+                markdown_cell(record.pipeline_definition_digest, "-"),
+                markdown_cell(record.governance_envelope_digest, "-"),
+                markdown_cell(_render_envelope_diff(record, base), "-"),
+                markdown_cell(unchanged, "-"),
             ],
         )
-    return ["### Cell execution proof", ""] + _render_table(
+    return ["### Cell execution proof", ""] + markdown_table(
         [
             "Cell ID",
             "Cell class",
@@ -162,38 +153,38 @@ def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[s
 def _render_pairwise(matrix: CellMatrix) -> list[str]:
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(", ".join(cell.ports), "-"),
-            _cell(_render_assignment(cell), "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(", ".join(cell.ports), "-"),
+            markdown_cell(_render_assignment(cell), "-"),
         ]
         for cell in matrix.of_class("pairwise")
     ]
-    return ["### Pairwise covering array", ""] + _render_table(["ID", "Alternate-binding ports", "Assignment"], rows)
+    return ["### Pairwise covering array", ""] + markdown_table(["ID", "Alternate-binding ports", "Assignment"], rows)
 
 
 def _render_live_parity(matrix: CellMatrix) -> list[str]:
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(", ".join(cell.ports), "-"),
-            _cell(cell.seam, "-"),
-            _cell(cell.description, "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(", ".join(cell.ports), "-"),
+            markdown_cell(cell.seam, "-"),
+            markdown_cell(cell.description, "-"),
         ]
         for cell in matrix.of_class("live_parity")
     ]
-    return ["### Live parity checks", ""] + _render_table(["ID", "Port", "Seam", "Description"], rows)
+    return ["### Live parity checks", ""] + markdown_table(["ID", "Port", "Seam", "Description"], rows)
 
 
 def _render_negative_controls(matrix: CellMatrix) -> list[str]:
     rows = [
         [
-            _cell(cell.id, "-"),
-            _cell(cell.kind, "-"),
-            _cell(cell.description, "-"),
+            markdown_cell(cell.id, "-"),
+            markdown_cell(cell.kind, "-"),
+            markdown_cell(cell.description, "-"),
         ]
         for cell in matrix.of_class("negative_control")
     ]
-    return ["### Negative-control checks", ""] + _render_table(["ID", "Kind", "Description"], rows)
+    return ["### Negative-control checks", ""] + markdown_table(["ID", "Kind", "Description"], rows)
 
 
 def _resolve_executions(
@@ -279,7 +270,6 @@ def check_document(
     live_results: Sequence[LiveParityResult] | None = None,
     wire_results: Sequence[CapturedWireResult] | None = None,
 ) -> list[str]:
-    """Return drift problems for *docs_path* against *matrix* and the live evidence."""
     try:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
@@ -295,7 +285,6 @@ def apply_live_evidence_block(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> str:
-    """Replace the live parity evidence block in *docs_text* with a fresh render."""
     current = extract_live_evidence_block(docs_text)
     return docs_text.replace(current, render_live_evidence_block(live_results, wire_results), 1)
 
@@ -309,7 +298,6 @@ def write_document(
     live_results: Sequence[LiveParityResult] | None = None,
     wire_results: Sequence[CapturedWireResult] | None = None,
 ) -> list[str]:
-    """Rewrite the generated and live evidence blocks in *docs_path*; return problems on failure."""
     try:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
@@ -328,7 +316,6 @@ def write_document(
 
 
 def live_evidence_sources(definition: MatrixDefinition) -> tuple[tuple[LiveParityResult, ...], tuple[CapturedWireResult, ...]]:
-    """Execute the recorded live parity workload and low-risk captured-wire replay."""
     return execute_live_parity(definition), low_risk_captured_wire_results()
 
 
@@ -376,7 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         live_results, wire_results = live_evidence_sources(definition)
-    except LiveParityError as exc:
+    except (LiveParityError, WireReplayError, AgentRuntimeError, ModelEndpointError, OSError) as exc:
         print(f"FAILED: live parity evidence could not be produced: {exc}", file=sys.stderr)
         return 1
 

@@ -1,5 +1,3 @@
-"""Unit tests for the load-bearing runtime and gateway bindings."""
-
 from __future__ import annotations
 
 import io
@@ -35,23 +33,12 @@ from farna.ci_cell_matrix.local_model_gateway import (
 )
 from farna.ci_cell_matrix.local_model_gateway import MAX_INPUT_CHARS as TARGET_MAX_INPUT_CHARS
 from farna.ci_cell_matrix.local_model_gateway import MAX_PROMPT_CHARS as TARGET_MAX_PROMPT_CHARS
-from farna.composition_root import (
-    build_agent_runtime_adapter,
-    build_model_endpoint_adapter,
-    model_endpoint_capability_manifest,
-    register_agent_runtime_adapter,
-    register_model_endpoint_adapter,
-    require_agent_runtime_binding,
-    require_model_endpoint_binding,
-)
-from farna.composition_root.agent_runtime import agent_runtime_capability_manifest
-from farna.core.conformance_kit import AdapterRegistrationBlockedError, ConformanceKitRegistry
-from farna.ports import BindingRefusedError
+from farna.composition_root import build_agent_runtime_adapter, build_model_endpoint_adapter
 
 
 def test_runtime_adapter_manifest_probe_and_capability_manifest() -> None:
     adapter = build_agent_runtime_adapter()
-    manifest = agent_runtime_capability_manifest()
+    manifest = adapter.manifest()
     probe = adapter.probe()
     assert manifest.port.value == "agent_runtime"
     assert manifest.adapter.identifier == adapter.adapter_identity
@@ -69,7 +56,6 @@ def test_runtime_adapter_manifest_probe_and_capability_manifest() -> None:
         "tool.call",
         "usage.report",
     }
-    assert agent_runtime_capability_manifest(adapter) == manifest
 
 
 def test_runtime_adapter_executes_real_subprocess_and_operations() -> None:
@@ -113,8 +99,12 @@ def test_runtime_adapter_rejects_invalid_inputs_and_closed_sessions() -> None:
         adapter.execute(session_id, " ")
     with pytest.raises(AgentRuntimeError, match=r"runtime\.task_too_long"):
         adapter.execute(session_id, "x" * (MAX_TASK_CHARS + 1))
-    with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
         adapter.execute(session_id, "task", timeout_seconds=0)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
+        adapter.execute(session_id, "timeout-task", timeout_seconds=0.000001)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "nul\x00task")
     with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
         adapter.tool_call(session_id, " ", {})
     with pytest.raises(AgentRuntimeError, match=r"runtime\.tool_denied"):
@@ -165,21 +155,18 @@ def test_runtime_adapter_probe_reports_failure(monkeypatch: pytest.MonkeyPatch) 
     assert "runtime.unavailable" in probe.detail
 
 
-def test_composition_root_runtime_binding_and_registration() -> None:
-    decision = require_agent_runtime_binding()
-    assert decision.eligible is True
-    adapter = build_agent_runtime_adapter()
-    with pytest.raises(BindingRefusedError):
-        require_agent_runtime_binding(adapter, required_capabilities=("missing.capability",))
-    registry = ConformanceKitRegistry()
-    with pytest.raises(AdapterRegistrationBlockedError):
-        register_agent_runtime_adapter(registry, adapter=adapter)
+def test_composition_root_runtime_builder_reports_missing_executable() -> None:
+    adapter = build_agent_runtime_adapter(executable="farna-missing-runtime-interpreter")
+    session_id = str(adapter.create_session("missing-executable")["session_id"])
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.unavailable"):
+        adapter.execute(session_id, "task")
+    adapter.teardown(session_id)
 
 
 def test_gateway_adapter_real_http_operations() -> None:
     with LocalModelEndpointTarget() as target:
         adapter = build_model_endpoint_adapter(target.base_url)
-        manifest = model_endpoint_capability_manifest(adapter)
+        manifest = adapter.manifest()
         assert manifest.port.value == "model_endpoint"
         assert manifest.adapter.identifier == adapter.adapter_identity
         assert adapter.adapter_identity == "loopback-http-model-endpoint"
@@ -221,11 +208,11 @@ def test_gateway_adapter_real_http_operations() -> None:
             adapter.embeddings(" ")
         with pytest.raises(ModelEndpointError, match=r"gateway\.input_too_long"):
             adapter.embeddings("x" * (MAX_INPUT_CHARS + 1))
-        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             adapter.complete("hello", timeout_seconds=0)
-        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             adapter.stream("hello", timeout_seconds=0)
-        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             build_model_endpoint_adapter(target.base_url, timeout_seconds=0)
 
 
@@ -345,6 +332,12 @@ def test_gateway_adapter_invalid_response_shapes(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": [{"embedding": [1.0]}]}))
     with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
         adapter.embeddings("text")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": [{"embedding": []}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": [{"embedding": [float("nan")]}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
 
     monkeypatch.setattr(adapter, "_request", _request_returning([]))
     with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
@@ -399,17 +392,26 @@ def test_gateway_adapter_stream_error_paths(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
         adapter.stream("prompt")
 
+    def _no_event(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": []}, request=_request)
 
-def test_composition_root_gateway_binding_and_registration() -> None:
+    monkeypatch.setattr(adapter, "_client", _stream_client(_no_event))
+    with pytest.raises(ModelEndpointError, match="carried no data events"):
+        adapter.stream("prompt")
+
+    def _compact_sse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b'data:{"choices":[{"delta":{"content":"hi"}}]}\n\ndata:[DONE]\n\n', request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_compact_sse))
+    assert adapter.stream("prompt") == {"model": DEFAULT_MODEL, "content": "hi"}
+
+
+def test_composition_root_gateway_builder_variants() -> None:
     with LocalModelEndpointTarget() as target:
-        adapter = build_model_endpoint_adapter(target.base_url)
-        assert model_endpoint_capability_manifest(adapter) == adapter.manifest()
-        assert require_model_endpoint_binding(adapter).eligible is True
-        with pytest.raises(BindingRefusedError):
-            require_model_endpoint_binding(adapter, required_capabilities=("missing.capability",))
-        registry = ConformanceKitRegistry()
-        with pytest.raises(AdapterRegistrationBlockedError):
-            register_model_endpoint_adapter(adapter, registry)
+        default_adapter = build_model_endpoint_adapter(target.base_url)
+        timed_adapter = build_model_endpoint_adapter(target.base_url, timeout_seconds=2.0, headers={"X-Test": "1"})
+        assert default_adapter.manifest() == timed_adapter.manifest()
+        assert timed_adapter.health()["status"] == "ok"
 
 
 def _fake_handler(target: LocalModelEndpointTarget, *, path: str = "/", headers: dict[str, str] | None = None, body: bytes = b"") -> tuple[Any, list[tuple[Any, ...]]]:
@@ -483,6 +485,11 @@ def test_local_model_gateway_handler_routes_and_bodies() -> None:
             _GatewayHandler.do_POST(handler)
             assert sent[0][1] == 400
             assert sent[0][2]["error"]["code"] == expected_code
+
+        forbidden_embeddings = {"model": "forbidden-model", "input": "hello"}
+        handler, sent = _fake_handler(target, path="/v1/embeddings", headers={"Content-Length": str(len(json.dumps(forbidden_embeddings)))}, body=json.dumps(forbidden_embeddings).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent == [("json", 403, {"error": {"code": "gateway.policy_denied"}})]
 
         handler, sent = _fake_handler(target, path="/unknown", headers={"Content-Length": "2"}, body=b"{}")
         _GatewayHandler.do_POST(handler)

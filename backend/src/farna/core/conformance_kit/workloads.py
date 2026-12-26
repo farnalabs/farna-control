@@ -1,15 +1,10 @@
-"""Contract-reference canonical workloads for the runtime and gateway seams.
-
-The contract reference defines what each load-bearing seam must return for one
-canonical workload. Live parity compares a second binding's observed workload
-output against these contract-reference outputs.
-"""
-
 from __future__ import annotations
 
 import hashlib
-import json
+from collections.abc import Mapping
 from typing import Any, Final
+
+from farna.canonical_json import canonical_json_bytes
 
 RUNTIME_SEAM: Final[str] = "runtime"
 GATEWAY_SEAM: Final[str] = "gateway"
@@ -23,20 +18,14 @@ LOCAL_GATEWAY_MODEL: Final[str] = "farna-local-gateway"
 
 
 class ReferenceWorkloadError(ValueError):
-    """A canonical workload seam is unknown."""
+    pass
 
 
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def canonical_digest(value: Any) -> str:
-    """Return the canonical ``sha256:<hex>`` digest of *value*."""
-    return f"sha256:{hashlib.sha256(_canonical_json(value).encode('utf-8')).hexdigest()}"
+def canonical_digest(value: Mapping[str, Any]) -> str:
+    return f"sha256:{hashlib.sha256(canonical_json_bytes(value)).hexdigest()}"
 
 
 def workload_input(seam: str) -> dict[str, Any]:
-    """Return the canonical workload inputs the reference compares on *seam*."""
     if seam == RUNTIME_SEAM:
         return {
             "workload_id": RUNTIME_WORKLOAD_ID,
@@ -53,12 +42,10 @@ def workload_input(seam: str) -> dict[str, Any]:
 
 
 def workload_digest(seam: str) -> str:
-    """Return the canonical digest of the workload inputs for *seam*."""
     return canonical_digest(workload_input(seam))
 
 
 def reference_workload_output(seam: str) -> dict[str, Any]:
-    """Return the contract-reference output for the canonical workload of *seam*."""
     if seam == RUNTIME_SEAM:
         task = str(workload_input(seam)["task"])
         return {
@@ -93,7 +80,6 @@ def reference_workload_output(seam: str) -> dict[str, Any]:
 
 
 def reference_output_digest(seam: str) -> str:
-    """Return the canonical digest of the contract-reference output for *seam*."""
     return canonical_digest(reference_workload_output(seam))
 
 

@@ -1,5 +1,3 @@
-"""Loopback HTTP model-endpoint target used by the gateway live parity harness."""
-
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final, Self, cast
 from urllib.parse import parse_qs, urlparse
 
+from farna.canonical_json import canonical_json_bytes
+
 MAX_PROMPT_CHARS: Final[int] = 4096
 MAX_INPUT_CHARS: Final[int] = 4096
 MAX_BODY_BYTES: Final[int] = 65536
@@ -19,10 +19,6 @@ MAX_DELAY_MS: Final[int] = 5000
 DEFAULT_MODEL: Final[str] = "farna-local-gateway"
 
 _log = logging.getLogger(__name__)
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _error_payload(code: str) -> dict[str, Any]:
@@ -56,7 +52,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         return cast(_GatewayHTTPServer, self.server).target
 
     def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
-        raw = _canonical_json(payload).encode("utf-8")
+        raw = canonical_json_bytes(payload)
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -68,7 +64,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
     def _send_event_stream(self, payload: Mapping[str, Any]) -> None:
         content = str(payload["choices"][0]["message"]["content"])
-        raw = f"data: {_canonical_json({'choices': [{'delta': {'content': content}}]})}\n\ndata: [DONE]\n\n".encode()
+        raw = f"data: {canonical_json_bytes({'choices': [{'delta': {'content': content}}]}).decode('utf-8')}\n\ndata: [DONE]\n\n".encode()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -150,7 +146,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             return
         content = f"echo: {prompt}"
         if body.get("response_format") is not None:
-            content = _canonical_json({"echo": prompt})
+            content = canonical_json_bytes({"echo": prompt}).decode("utf-8")
         tokens = len(prompt.split())
         usage = {"prompt_tokens": tokens, "completion_tokens": 2, "total_tokens": tokens + 2}
         self._target.record_usage(tokens + 2)
@@ -168,6 +164,9 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
     def _handle_embeddings(self, body: Mapping[str, Any]) -> None:
         model = str(body.get("model") or DEFAULT_MODEL)
+        if model == "forbidden-model":
+            self._send_json(403, _error_payload("gateway.policy_denied"))
+            return
         text = body.get("input")
         if not isinstance(text, str) or not text.strip():
             self._send_json(400, _error_payload("gateway.invalid_input"))
@@ -189,8 +188,6 @@ class _GatewayHandler(BaseHTTPRequestHandler):
 
 
 class LocalModelEndpointTarget:
-    """In-process loopback HTTP model endpoint implementing the gateway wire contract."""
-
     def __init__(self, *, response_delay_ms: int = 0) -> None:
         self._lock = threading.Lock()
         self._calls = 0
@@ -205,7 +202,6 @@ class LocalModelEndpointTarget:
 
     @property
     def base_url(self) -> str:
-        """Return the target's loopback HTTP base URL."""
         return f"http://127.0.0.1:{self._port}"
 
     def record_usage(self, tokens: int) -> None:

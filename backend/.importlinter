@@ -277,10 +277,6 @@ ignore_imports =
     # READS the same neutral core.demo gate constants/config helper (same narrow
     # category as the FAR-535 seed_demo exemption above).
     farna.db.crud.account -> farna.core.demo
-    # FAR-3517: snapshot mint materialises pinned agent versions by invoking
-    # the shared core.agent_resolution loader at the mint seam; the DB layer
-    # only invokes the read helper and all agent-resolution semantics stay in
-    # core.
     farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,

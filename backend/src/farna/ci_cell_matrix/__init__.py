@@ -557,8 +557,7 @@ def meta_check_problems(
     manifest, at least one single-seam swap cell per closed port, a pairwise
     covering array for the interacting ports, live parity cells for the runtime
     and gateway seams only, every required negative-control kind, and no full
-    cross-product job set. When recorded live parity or captured-wire evidence
-    is supplied it also rejects a live parity claim for a low-risk port.
+    cross-product job set.
     """
     ports = tuple(port.value for port in Port)
     problems = [

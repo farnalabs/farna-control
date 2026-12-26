@@ -1,15 +1,8 @@
-"""Captured-wire fixture replay for the low-risk Beta bindings.
-
-Replays the committed synthetic reference wire fixtures through the real
-composition-root adapters and connectors with an in-process
-``httpx.MockTransport``. No live provider call is made and no live parity is
-claimed.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +26,7 @@ from farna.adapters.rules_projection import (
     pinned_digest_to_dict,
     projected_rules_to_dict,
 )
+from farna.canonical_json import canonical_json_bytes
 from farna.composition_root.rules_projection import build_rules_projection_adapter
 from farna.composition_root.source_host import build_gitlab_source_host_adapter, build_source_host_adapter
 from farna.composition_root.tracker import build_jira_tracker_adapter, build_tracker_adapter
@@ -62,16 +56,15 @@ _TRACKER_FIXTURE_TOKEN: Final[str] = "lin_reference_wire_fixture"
 _JIRA_FIXTURE_TOKEN: Final[str] = "jira_reference_wire_fixture"
 _SOURCE_HOST_FIXTURE_TOKEN: Final[str] = "ghp_reference_wire_fixture"
 _GITLAB_FIXTURE_TOKEN: Final[str] = "glpat_reference_wire_fixture"
+_REPLAY_LOCK = threading.Lock()
 
 
 class WireReplayError(RuntimeError):
-    """A synthetic reference wire fixture could not be replayed or drifted."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
 class FixtureReplayObservation:
-    """One fixture's observed request and response replay shapes."""
-
     name: str
     request: Mapping[str, Any]
     response: Mapping[str, Any]
@@ -79,8 +72,6 @@ class FixtureReplayObservation:
 
 @dataclass(frozen=True, slots=True)
 class BindingFixtureReplay:
-    """Replay result for one low-risk binding's synthetic reference fixture set."""
-
     port: str
     binding: str
     fixture_file: str
@@ -93,12 +84,7 @@ class BindingFixtureReplay:
     observations: tuple[FixtureReplayObservation, ...]
 
 
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
 def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
-    """Load a committed synthetic reference fixture set and validate its provenance."""
     path = resources.files(package).joinpath(filename)
     try:
         raw = path.read_text(encoding="utf-8")
@@ -194,12 +180,14 @@ def _fixture_handler(
 
 def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.AsyncClient]:
     def _factory(*_args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        base_url = str(kwargs["base_url"]) if "base_url" in kwargs else None
-        headers = kwargs.get("headers")
+        raw_base_url = kwargs.pop("base_url", None)
+        headers = kwargs.pop("headers", None)
+        kwargs.pop("verify", None)
         return mock_async_client_sync(
             handler,
-            base_url=base_url,
+            base_url=str(raw_base_url) if raw_base_url is not None else None,
             headers=headers if isinstance(headers, Mapping) else None,
+            **kwargs,
         )
 
     return _factory
@@ -207,18 +195,23 @@ def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> 
 
 @contextmanager
 def _patched_pinned_client(module: ModuleType, handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
+    _REPLAY_LOCK.acquire()
     namespace = module.__dict__
-    original = namespace["pinned_async_client_sync"]
-    original_ssl = namespace.get("egress_ssl_context")
-    namespace["pinned_async_client_sync"] = _mock_client_factory(handler)
-    if original_ssl is not None:
-        namespace["egress_ssl_context"] = lambda *_args, **_kwargs: True
+    original: Any = None
+    original_ssl: Any = None
     try:
+        original = namespace["pinned_async_client_sync"]
+        original_ssl = namespace.get("egress_ssl_context")
+        namespace["pinned_async_client_sync"] = _mock_client_factory(handler)
+        if original_ssl is not None:
+            namespace["egress_ssl_context"] = lambda *_args, **_kwargs: True
         yield
     finally:
-        namespace["pinned_async_client_sync"] = original
+        if original is not None:
+            namespace["pinned_async_client_sync"] = original
         if original_ssl is not None:
             namespace["egress_ssl_context"] = original_ssl
+        _REPLAY_LOCK.release()
 
 
 def _run_async(coro: Any) -> Any:
@@ -269,7 +262,6 @@ def _tracker_adapter(binding: str) -> Any:
 
 
 def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
-    """Replay one synthetic tracker fixture through the real connector and adapter."""
     captured: list[dict[str, Any]] = []
     failures: list[str] = []
     handler = _fixture_handler(record, captured, failures)
@@ -346,7 +338,6 @@ def _source_host_adapter(binding: str) -> Any:
 
 
 def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_SOURCE_HOST_BINDING) -> WireReplayResult:
-    """Replay one synthetic source-host fixture through the real connector and adapter."""
     captured: list[dict[str, Any]] = []
     failures: list[str] = []
     handler = _fixture_handler(record, captured, failures)
@@ -436,7 +427,15 @@ def _replay_rules_project(record: Mapping[str, Any], stack_tuple: str) -> WireRe
 
 
 def replay_rules_record(record: Mapping[str, Any]) -> WireReplayResult:
-    """Replay one synthetic rules-projection fixture through the real adapter."""
+    try:
+        return _replay_rules_record(record)
+    except WireReplayError:
+        raise
+    except Exception as exc:
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} replay raised {type(exc).__name__}: {exc}") from exc
+
+
+def _replay_rules_record(record: Mapping[str, Any]) -> WireReplayResult:
     arguments = record.get("arguments")
     if not isinstance(arguments, Mapping):
         raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
@@ -473,11 +472,13 @@ def _replay_fixture_set(
         second = replay(record)
         expected_request = record.get("request")
         expected_response = record.get("response")
-        if _canonical_json(first.request) != _canonical_json(expected_request):
+        if not isinstance(expected_request, Mapping) or not isinstance(expected_response, Mapping):
+            raise WireReplayError(f"fixture {name!r} must declare request and response mappings")
+        if canonical_json_bytes(first.request) != canonical_json_bytes(expected_request):
             raise WireReplayError(f"fixture {name!r} replayed request drifted from the recorded synthetic fixture")
-        if _canonical_json(first.response) != _canonical_json(expected_response):
+        if canonical_json_bytes(first.response) != canonical_json_bytes(expected_response):
             raise WireReplayError(f"fixture {name!r} replayed response drifted from the recorded synthetic fixture")
-        if _canonical_json(first.request) != _canonical_json(second.request) or _canonical_json(first.response) != _canonical_json(second.response):
+        if canonical_json_bytes(first.request) != canonical_json_bytes(second.request) or canonical_json_bytes(first.response) != canonical_json_bytes(second.response):
             deterministic = False
         matched += 1
         observations.append(FixtureReplayObservation(name=name, request=dict(first.request), response=dict(first.response)))
@@ -496,7 +497,6 @@ def _replay_fixture_set(
 
 
 def replay_low_risk_bindings() -> tuple[BindingFixtureReplay, ...]:
-    """Replay every low-risk named binding's synthetic reference wire fixtures."""
     return (
         _replay_fixture_set(
             port="rules_projection",

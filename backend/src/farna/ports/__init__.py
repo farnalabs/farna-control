@@ -41,15 +41,6 @@ class CapabilityManifest(Protocol):
     supported_capabilities: frozenset[str]
 
 
-@dataclass
-class PortManifestView:
-    """Mutable view of the manifest fields the core binding decision reads."""
-
-    port: str
-    contract_version: str
-    supported_capabilities: frozenset[str]
-
-
 @dataclass(frozen=True)
 class CapabilityProbeResult:
     """What a capability probe actually observed on a bound adapter."""
@@ -157,7 +148,6 @@ __all__ = [
     "CapabilityDelta",
     "CapabilityManifest",
     "CapabilityProbeResult",
-    "PortManifestView",
     "SlotRequirement",
     "UnboundSlotError",
     "binding_refusal_message",

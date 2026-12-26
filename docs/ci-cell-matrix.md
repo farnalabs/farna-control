@@ -65,8 +65,9 @@ for the gateway seam (the HTTP model-endpoint adapter issuing real HTTP requests
 to an in-process loopback OpenAI-compatible model-endpoint target), each
 exercised live for a canonical workload and compared with the contract-reference
 canonical workload output, with a passing conformance-kit result. These live
-targets are local and in-process; no external sandbox, model provider, network
-or credential is exercised. The low-risk rules-projection, tracker and
+targets are local (a local subprocess runtime and an in-process loopback HTTP
+gateway); no external sandbox, model provider, network or credential is
+exercised. The low-risk rules-projection, tracker and
 source-host bindings record captured-wire fixture replay results using the
 committed synthetic reference fixtures replayed through the real adapters and
 connectors; no live provider call and no live parity is claimed for them. The

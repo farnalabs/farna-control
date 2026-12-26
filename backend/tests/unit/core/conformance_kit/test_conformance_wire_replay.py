@@ -1,5 +1,3 @@
-"""Tests for the composition-root captured-wire fixture replay of low-risk bindings."""
-
 from __future__ import annotations
 
 import contextlib
@@ -146,6 +144,8 @@ def test_replay_rules_record_rejects_malformed_records() -> None:
         replay_rules_record({"name": "bad", "operation": "detect_drift", "arguments": {"pinned_digest": 1}})
     with pytest.raises(WireReplayError, match="unsupported rules-projection fixture operation"):
         replay_rules_record({"name": "bad", "operation": "mystery", "arguments": {"stack_tuple": "python-uv-pytest"}})
+    with pytest.raises(WireReplayError, match="replay raised"):
+        replay_rules_record({"name": "bad", "operation": "pin_digest", "arguments": {"artefact": {"bogus": 1}}})
 
 
 def test_replay_tracker_record_rejects_malformed_and_unknown_records() -> None:
@@ -438,3 +438,19 @@ def test_patched_pinned_client_handles_module_without_ssl_context() -> None:
         assert module.pinned_async_client_sync("http://example.test") is not None
         assert "egress_ssl_context" not in module.__dict__
     assert module.pinned_async_client_sync() == "original"
+
+
+def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    provenance = {
+        "kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND,
+        "recorded_from_live_provider": False,
+        "live_parity_claimed": False,
+    }
+    bad_request = {"name": "fixture-1", "request": "not-a-mapping", "response": {"status": 200}}
+    bad_response = {"name": "fixture-1", "request": {"path": "/a"}, "response": "not-a-mapping"}
+    monkeypatch.setattr(replay_module, "load_fixture_set", lambda _package, _filename: (dict(provenance), (dict(bad_request),)))
+    with pytest.raises(WireReplayError, match="must declare request and response mappings"):
+        replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=lambda record: WireReplayResult(request=record["request"], response=record["response"]))
+    monkeypatch.setattr(replay_module, "load_fixture_set", lambda _package, _filename: (dict(provenance), (dict(bad_response),)))
+    with pytest.raises(WireReplayError, match="must declare request and response mappings"):
+        replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=lambda record: WireReplayResult(request=record["request"], response=record["response"]))

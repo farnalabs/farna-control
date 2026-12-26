@@ -1755,9 +1755,8 @@ def mock_async_client_sync(
     *,
     base_url: str | None = None,
     headers: Mapping[str, str] | None = None,
+    **client_kwargs: Any,
 ) -> httpx.AsyncClient:
-    """Build an ``AsyncClient`` backed by an injected in-process ``MockTransport``."""
-    client_kwargs: dict[str, Any] = {}
     if base_url is not None:
         client_kwargs["base_url"] = base_url
     if headers is not None:

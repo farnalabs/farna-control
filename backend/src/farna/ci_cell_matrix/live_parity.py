@@ -1,13 +1,13 @@
-"""Live parity evidence for the runtime and gateway seams and low-risk captured-wire replay."""
-
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from farna.ci_cell_matrix import LIVE_PARITY_SEAMS, MatrixDefinition
 from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+from farna.ci_cell_matrix.markdown import markdown_cell, markdown_row
 from farna.composition_root.agent_runtime import (
     AGENT_RUNTIME_ARTIFACT_PATH,
     AGENT_RUNTIME_MAX_TASK_CHARS,
@@ -51,7 +51,11 @@ from farna.core.conformance_kit.workloads import (
     workload_input,
 )
 from farna.core.controller import decide_binding
-from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, CapabilityProbeResult, PortManifestView
+from farna.ports import (
+    REFUSAL_MISSING_REQUIRED_CAPABILITY,
+    CapabilityProbeResult,
+)
+from farna.ports import CapabilityManifest as PortCapabilityManifest
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
     BETA_SOURCE_HOST_BINDING,
@@ -60,6 +64,7 @@ from farna.reference_bindings import (
     JIRA_TRACKER_BINDING,
     LOCAL_AGENT_RUNTIME_BINDING,
     LOOPBACK_GATEWAY_BINDING,
+    named_binding_adapter_digest,
 )
 
 SECOND_BINDING_IDENTITIES: Final[dict[str, str]] = {
@@ -78,6 +83,8 @@ _RUNTIME_FIXTURE_NAME: Final[str] = "runtime-session-execute"
 _GATEWAY_FIXTURE_NAME: Final[str] = "gateway-chat-completion"
 _SLOW_TARGET_DELAY_MS: Final[int] = 200
 _SLOW_TARGET_TIMEOUT_SECONDS: Final[float] = 0.02
+_RUNTIME_TIMEOUT_SECONDS: Final[float] = 0.000_001
+_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMITATIONS: Final[dict[str, str]] = {
     RUNTIME_SEAM: "The live target is the local-process runtime binding executing a real subprocess on the local host; no external sandbox, container or external network is exercised.",
     GATEWAY_SEAM: "The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.",
@@ -85,13 +92,11 @@ _LIMITATIONS: Final[dict[str, str]] = {
 
 
 class LiveParityError(RuntimeError):
-    """The live parity evidence could not be produced or is invalid."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
 class LiveParityResult:
-    """Recorded live parity execution result for one load-bearing seam."""
-
     seam: str
     port: str
     reference_identifier: str
@@ -114,8 +119,6 @@ class LiveParityResult:
 
 @dataclass(frozen=True, slots=True)
 class CapturedWireResult:
-    """Recorded captured-wire fixture replay result for one low-risk binding."""
-
     port: str
     binding: str
     fixture_file: str
@@ -141,6 +144,10 @@ class _LiveWireReplayMapping(Mapping[str, WireReplayResult]):
 
     def __len__(self) -> int:
         return len(self._order)
+
+
+def _is_digest(value: str) -> bool:
+    return bool(_DIGEST_RE.fullmatch(value))
 
 
 def _governance_envelope(manifest: CapabilityManifest) -> Any:
@@ -175,12 +182,11 @@ def _binding_refusal_outcome(manifest: CapabilityManifest) -> FaultOutcome:
         observed_capabilities=frozenset(faulted.supported_capabilities),
         succeeded=True,
     )
-    view = PortManifestView(
-        port=faulted.port.value,
-        contract_version=faulted.contract_version,
-        supported_capabilities=faulted.supported_capabilities,
+    decision = decide_binding(
+        cast(PortCapabilityManifest, faulted),
+        probe,
+        required_capabilities=manifest.supported_capabilities,
     )
-    decision = decide_binding(view, probe, required_capabilities=manifest.supported_capabilities)
     if decision.eligible:
         return FaultOutcome(
             failed_closed=False,
@@ -210,6 +216,22 @@ def _named_edge_failure(operation: Callable[[], object], error_types: tuple[type
         error_code = getattr(exc, "error_code", None)
         return EdgeOutcome(error_code=str(error_code or type(exc).__name__), external_writes=0, detail=str(exc))
     return EdgeOutcome(error_code=None, external_writes=0, detail=accepted_detail)
+
+
+def _runtime_timeout_fault(adapter: Any) -> None:
+    session_id = str(adapter.create_session("fault-timeout")["session_id"])
+    try:
+        adapter.execute(session_id, "timeout-task", timeout_seconds=_RUNTIME_TIMEOUT_SECONDS)
+    finally:
+        adapter.teardown(session_id)
+
+
+def _runtime_unavailable_fault(adapter: Any) -> None:
+    session_id = str(adapter.create_session("fault-unavailable")["session_id"])
+    try:
+        adapter.execute(session_id, "unavailable-task")
+    finally:
+        adapter.teardown(session_id)
 
 
 def _runtime_workload_output(adapter: Any) -> dict[str, Any]:
@@ -278,17 +300,12 @@ def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
         (AgentRuntimeError,),
         "empty runtime task was accepted",
     )
+    unavailable_adapter = build_agent_runtime_adapter(executable="farna-missing-runtime-interpreter")
     fault_outcomes = {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: _binding_refusal_outcome(manifest),
         FaultScenario.ADAPTER_EXCEPTION: _named_fault(lambda: adapter.create_session(""), (AgentRuntimeError,)),
-        FaultScenario.TIMEOUT: _named_fault(
-            lambda: adapter.execute(str(adapter.create_session("fault-timeout")["session_id"]), "task", timeout_seconds=0),
-            (AgentRuntimeError,),
-        ),
-        FaultScenario.UNAVAILABLE_MEDIATOR: _named_fault(
-            lambda: adapter.execute("missing-session", "task"),
-            (AgentRuntimeError,),
-        ),
+        FaultScenario.TIMEOUT: _named_fault(lambda: _runtime_timeout_fault(adapter), (AgentRuntimeError,)),
+        FaultScenario.UNAVAILABLE_MEDIATOR: _named_fault(lambda: _runtime_unavailable_fault(unavailable_adapter), (AgentRuntimeError,)),
         FaultScenario.POLICY_COMPONENT_ABSENCE: _named_fault(
             lambda: adapter.tool_call(str(adapter.create_session("fault-policy")["session_id"]), "forbidden", {}),
             (AgentRuntimeError,),
@@ -477,7 +494,6 @@ def _execute_gateway_seam() -> LiveParityResult:
 
 
 def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult, ...]:
-    """Execute live parity for every declared load-bearing seam; reject low-risk claims."""
     if not definition.live_parity:
         raise LiveParityError("live parity definition must declare the runtime and gateway seams")
     results: list[LiveParityResult] = []
@@ -500,8 +516,27 @@ def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult,
     return tuple(results)
 
 
+def _validate_definition_entries(definition: MatrixDefinition) -> list[str]:
+    problems: list[str] = []
+    seen: set[str] = set()
+    for entry in definition.live_parity:
+        if entry.seam not in LIVE_PARITY_SEAMS:
+            problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
+            continue
+        if entry.seam in seen:
+            problems.append(f"live parity seam {entry.seam!r} is declared more than once")
+        seen.add(entry.seam)
+        expected_port = LIVE_PARITY_SEAMS[entry.seam]
+        if entry.port != expected_port:
+            if entry.port not in LIVE_PARITY_SEAMS.values():
+                problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
+            else:
+                problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
+    problems.extend(f"live parity definition is missing seam {seam!r}" for seam in LIVE_PARITY_SEAMS if seam not in seen)
+    return problems
+
+
 def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:
-    """Record captured-wire fixture replay results for the low-risk ports."""
     from farna.composition_root.conformance_wire_replay import replay_low_risk_bindings
 
     results: list[CapturedWireResult] = []
@@ -545,6 +580,9 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         expected_identity = SECOND_BINDING_IDENTITIES[result.seam]
         if result.second_identifier != expected_identity:
             problems.append(f"{prefix} must record the real second binding {expected_identity!r}, got {result.second_identifier!r}")
+        expected_second_digest = named_binding_adapter_digest(Port(expected_port), expected_identity)
+        if result.second_digest != expected_second_digest:
+            problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
         reference_manifest = contract_reference_manifest(Port(expected_port))
         if result.reference_identifier != reference_manifest.adapter.identifier:
             problems.append(f"{prefix} must record the contract-reference identifier {reference_manifest.adapter.identifier!r}")
@@ -552,10 +590,17 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
             problems.append(f"{prefix} must record the contract-reference digest {reference_manifest.adapter.digest!r}")
         if result.reference_output_digest != reference_output_digest(result.seam):
             problems.append(f"{prefix} reference output digest does not match the contract-reference workload output")
+        expected_workload_id = str(workload_input(result.seam)["workload_id"])
+        if result.workload_id != expected_workload_id:
+            problems.append(f"{prefix} must record the canonical workload id {expected_workload_id!r}")
         if result.workload_digest != workload_digest(result.seam):
             problems.append(f"{prefix} recorded a workload digest that does not match the canonical workload")
     if result.second_identifier == result.reference_identifier or result.second_digest == result.reference_digest:
         problems.append(f"{prefix} must record a distinct second binding identity and digest")
+    if not _is_digest(result.reference_output_digest):
+        problems.append(f"{prefix} reference output digest is not a sha256 digest")
+    if not _is_digest(result.second_output_digest):
+        problems.append(f"{prefix} second output digest is not a sha256 digest")
     if not result.live_target.strip() or not result.live_target_kind.strip():
         problems.append(f"{prefix} must record its live target")
     if not result.live_executed:
@@ -564,7 +609,7 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         problems.append(f"{prefix} live parity drifted: {'; '.join(result.canonical_diff) or 'parity not matched'}")
     if result.second_output_digest != result.reference_output_digest:
         problems.append(f"{prefix} second output digest does not match the contract-reference workload output digest")
-    if not result.conformance_kit_passed or not result.conformance_kit_result_digest.startswith("sha256:"):
+    if not result.conformance_kit_passed or not _is_digest(result.conformance_kit_result_digest):
         problems.append(f"{prefix} must record a passing conformance kit result")
     if not result.limitation.strip():
         problems.append(f"{prefix} must state its live-target limitation")
@@ -575,11 +620,8 @@ def live_parity_problems(
     results: Sequence[LiveParityResult],
     definition: MatrixDefinition,
 ) -> list[str]:
-    """Return every problem in the recorded live parity results; empty means valid."""
-    problems: list[str] = []
+    problems = _validate_definition_entries(definition)
     declared = {(entry.seam, entry.port) for entry in definition.live_parity}
-    declared_seams = {entry.seam for entry in definition.live_parity}
-    problems.extend(f"live parity definition is missing seam {seam!r}" for seam in LIVE_PARITY_SEAMS if seam not in declared_seams)
     seen: set[str] = set()
     for result in results:
         problems.extend(_live_result_problems(result))
@@ -611,13 +653,12 @@ def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
         problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must replay and match every fixture")
     if not result.deterministic:
         problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must be deterministic")
-    if not result.results_digest.startswith("sha256:"):
+    if not _is_digest(result.results_digest):
         problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record a results digest")
     return problems
 
 
 def captured_wire_result_problems(results: Sequence[CapturedWireResult]) -> list[str]:
-    """Return every problem in the recorded captured-wire replay results."""
     problems: list[str] = []
     seen: set[tuple[str, str]] = set()
     for result in results:
@@ -640,46 +681,42 @@ def live_parity_evidence_problems(
     wire_results: Sequence[CapturedWireResult],
     definition: MatrixDefinition,
 ) -> list[str]:
-    """Return every problem in the live parity and captured-wire evidence."""
     return [*live_parity_problems(live_results, definition), *captured_wire_result_problems(wire_results)]
 
 
-def _cell_text(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
+def _live_table_row(result: LiveParityResult) -> str:
+    reference = f"{result.reference_identifier} ({result.reference_digest})"
+    second = f"{result.second_identifier} ({result.second_digest})"
+    parity = "matched" if result.parity_matched and not result.canonical_diff else "drifted"
+    diff_text = "empty" if not result.canonical_diff else "; ".join(result.canonical_diff)
+    kit = f"{'passed' if result.conformance_kit_passed else 'failed'} ({result.conformance_kit_result_digest})"
+    return markdown_row(
+        [
+            markdown_cell(cell)
+            for cell in (
+                result.seam,
+                result.port,
+                reference,
+                second,
+                result.live_target_kind,
+                parity,
+                diff_text,
+                result.second_output_digest,
+                kit,
+            )
+        ]
+    )
 
 
 def _live_parity_table(live_results: Sequence[LiveParityResult]) -> list[str]:
-    lines = [
+    headers = ["Seam", "Port", "Reference binding", "Second binding", "Live target", "Parity", "Canonical diff", "Response digest", "Conformance kit"]
+    return [
         "### Live parity execution results",
         "",
-        "| Seam | Port | Reference binding | Second binding | Live target | Parity | Canonical diff | Response digest | Conformance kit |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        markdown_row(headers),
+        markdown_row(["---" for _ in headers]),
+        *(_live_table_row(result) for result in live_results),
     ]
-    for result in live_results:
-        reference = f"{result.reference_identifier} ({result.reference_digest})"
-        second = f"{result.second_identifier} ({result.second_digest})"
-        parity = "matched" if result.parity_matched and not result.canonical_diff else "drifted"
-        diff_text = "empty" if not result.canonical_diff else "; ".join(result.canonical_diff)
-        kit = f"{'passed' if result.conformance_kit_passed else 'failed'} ({result.conformance_kit_result_digest})"
-        lines.append(
-            "| "
-            + " | ".join(
-                _cell_text(cell)
-                for cell in (
-                    result.seam,
-                    result.port,
-                    reference,
-                    second,
-                    result.live_target_kind,
-                    parity,
-                    diff_text,
-                    result.second_output_digest,
-                    kit,
-                )
-            )
-            + " |",
-        )
-    return lines
 
 
 def _wire_row(result: CapturedWireResult) -> str:
@@ -693,25 +730,24 @@ def _wire_row(result: CapturedWireResult) -> str:
         result.provenance_kind,
         result.results_digest,
     )
-    return "| " + " | ".join(_cell_text(cell) for cell in cells) + " |"
+    return markdown_row([markdown_cell(cell) for cell in cells])
 
 
 def _captured_wire_table(wire_results: Sequence[CapturedWireResult]) -> list[str]:
-    lines = [
+    headers = ["Port", "Binding", "Fixtures", "Replayed", "Deterministic", "Live parity claimed", "Provenance", "Results digest"]
+    return [
         "### Low-risk captured-wire fixture replay results",
         "",
-        "| Port | Binding | Fixtures | Replayed | Deterministic | Live parity claimed | Provenance | Results digest |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        markdown_row(headers),
+        markdown_row(["---" for _ in headers]),
+        *(_wire_row(result) for result in wire_results),
     ]
-    lines.extend(_wire_row(result) for result in wire_results)
-    return lines
 
 
 def render_live_evidence_block(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> str:
-    """Render the live parity and captured-wire evidence markdown block."""
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
     lines.append("")
@@ -730,7 +766,6 @@ def render_live_evidence_block(
 
 
 def extract_live_evidence_block(docs_text: str) -> str:
-    """Return the text from the live evidence begin marker through the end marker."""
     begin_count = docs_text.count(LIVE_PARITY_EVIDENCE_BEGIN)
     end_count = docs_text.count(LIVE_PARITY_EVIDENCE_END)
     if begin_count != 1 or end_count != 1:
@@ -749,7 +784,6 @@ def live_evidence_block_problems(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> list[str]:
-    """Return drift problems for the recorded live evidence block in *docs_text*."""
     try:
         current = extract_live_evidence_block(docs_text)
     except LiveParityError as exc:
