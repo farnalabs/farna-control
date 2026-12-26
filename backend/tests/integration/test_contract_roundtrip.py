@@ -881,6 +881,30 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
     },
     {
+        # FAR-3578 re-validated the environment-profile binding on composite
+        # publishes. A live call needs a seeded composite template, so the wire
+        # shape is pinned deterministically against ``PublishResponse``.
+        "path": "/api/v1/composite-templates/{template_id}/publish",
+        "method": "post",
+        "operation_id": "publish_composite_endpoint_api_v1_composite_templates__template_id__publish_post",
+    },
+    {
+        # FAR-3578 added the restore secret-use gate. A live call needs a seeded
+        # deleted template, so the wire shape is pinned deterministically
+        # against ``CompositeTemplateResponse``.
+        "path": "/api/v1/composite-templates/{template_id}/restore",
+        "method": "post",
+        "operation_id": "restore_composite_template_endpoint_api_v1_composite_templates__template_id__restore_post",
+    },
+    {
+        # FAR-3578 added the restore secret-use gate. A live call needs a seeded
+        # deleted pipeline, so the wire shape is pinned deterministically against
+        # ``PipelineResponse``.
+        "path": "/api/v1/pipelines/{pipeline_id}/restore",
+        "method": "post",
+        "operation_id": "restore_pipeline_endpoint_api_v1_pipelines__pipeline_id__restore_post",
+    },
+    {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
         # boundary). A live call needs a seeded connector with an encrypted
         # field and a working Redis, which a fixed-sample harness cannot seed
@@ -1838,6 +1862,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "/api/v1/pipelines/{pipeline_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
@@ -1885,6 +1930,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "version": "1.0.0",
+        "published": True,
     },
     "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
