@@ -1,17 +1,19 @@
-"""Backfill Bundled Runner capability tokens onto existing live seeded profiles.
+"""Backfill runner capability tokens onto existing live seeded profiles.
 
 FAR-3520 makes harness agent versions require the effective EnvironmentProfile
 to advertise ``harness:<target>`` plus the version's required capabilities. New
-orgs seed the Bundled Runner profile with ``harness:opencodev1`` and
-``bootstrapper:farna-bootstrapper``, but an upgraded deployment already carries
-a live seeded Bundled Runner row with ``capabilities_json = []`` (seeding is
-idempotent and skips existing rows; capabilities are operator-owned in drift and
-apply). Without this backfill the first harness agent fails at snapshot mint
-against that pre-existing default profile.
+orgs seed the Bundled Runner (Docker) and Kubernetes Runner profiles with
+``harness:opencodev1`` and ``bootstrapper:farna-bootstrapper``, but an upgraded
+deployment already carries live seeded rows with ``capabilities_json = []``
+(seeding is idempotent and skips existing rows; capabilities are operator-owned
+in drift and apply). Without this backfill the first harness agent fails at
+snapshot mint against that pre-existing default profile.
 
 The backfill unions the two shipped capability tokens into every live seeded
-Bundled Runner row, preserving existing operator-configured tokens and their
-order, deduplicating any token the operator already declared.
+runner profile row (``runner_docker`` identifies the seeded Docker template and
+the ``kubernetes`` row is seeded when it carries the ``Kubernetes Runner``
+name), preserving existing operator-configured tokens and their order,
+deduplicating any token the operator already declared.
 
 Migration numbering note: this backfill was authored on top of
 ``0393_snapshot_agent_pins``. On merge with main's concurrent migration chain
@@ -52,9 +54,11 @@ FROM (
             (CASE WHEN jsonb_typeof(existing.capabilities_json) = 'array' THEN existing.capabilities_json ELSE '[]'::jsonb END)
             || '["harness:opencodev1", "bootstrapper:farna-bootstrapper"]'::jsonb
         ) WITH ORDINALITY AS tokens(token, position)
-        WHERE existing.provider_type = 'runner_docker'
-          AND existing.name = 'Bundled Runner (Docker)'
-          AND existing.deleted_at IS NULL
+        WHERE existing.deleted_at IS NULL
+          AND (
+              existing.provider_type = 'runner_docker'
+              OR (existing.provider_type = 'kubernetes' AND existing.name = 'Kubernetes Runner')
+          )
         GROUP BY existing.id, tokens.token
     ) AS dedup
     GROUP BY dedup.id
