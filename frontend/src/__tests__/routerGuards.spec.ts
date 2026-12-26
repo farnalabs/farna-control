@@ -278,6 +278,44 @@ describe('/checks/proposals permission gate (FAR-2621)', () => {
   })
 })
 
+describe('Agents editor stays live in normal mode (FAR-3525)', () => {
+  // /agents/new and /agents/:id/edit are reachable from the pipeline editor and
+  // command palette, while the placeholder /agents list is visibility:
+  // unreleased. Their parent and Cancel target must therefore stay on a live
+  // route (/pipelines → pipeline-list), never /agents which the guard bounces
+  // to the dashboard when developer mode is off.
+  const EDITOR_PATHS = ['/agents/new', '/agents/agent-1/edit'] as const
+
+  function hydratedRoute(path: string) {
+    const resolved = router.resolve(path)
+    const route = {
+      name: resolved.name,
+      matched: resolved.matched,
+      path: resolved.path,
+      meta: {} as Record<string, unknown>,
+    }
+    hydrateManifestMeta(route as never)
+    return route
+  }
+
+  for (const path of EDITOR_PATHS) {
+    it(`${path} is admitted in normal mode and hydrates a live parent`, async () => {
+      const route = hydratedRoute(path)
+      expect(route.meta.visibility).toBeUndefined()
+      expect(route.meta.parent).toBe('pipeline-list')
+      expect(router.hasRoute('pipeline-list')).toBe(true)
+      expect(route.meta.requiredPermissions).toHaveLength(1)
+
+      planStore.devMode = false
+      planStore.userPermissions = [...(route.meta.requiredPermissions as string[])]
+      await expect(enforceRoleTierVisibility(route as never, adminToken())).resolves.toBe(true)
+
+      const parent = hydratedRoute('/pipelines')
+      await expect(enforceRoleTierVisibility(parent as never, adminToken())).resolves.toBe(true)
+    })
+  }
+})
+
 describe('enforceRoleTierVisibility', () => {
   it('sends a requiresSystemAdmin route to the locked page when the token is not a system admin', async () => {
     decodeJwtPayload.mockReturnValue({ is_system_admin: false })

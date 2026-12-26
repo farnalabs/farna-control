@@ -118,7 +118,7 @@ def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
     unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
     if unknown_top:
         raise ValueError(f"graph_json contains unknown fields: {sorted(unknown_top)}")
-    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id", "agent_version_id"}
     for kind, entries, allowed in (
         ("node", graph_json.get("nodes", []), node_fields),
         ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS),

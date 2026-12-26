@@ -68,6 +68,9 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
+SECRET_USE_PERMISSION = "secret.use"
+SNIPPET_LIST_PERMISSION = "snippet.list"
+SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -148,6 +151,7 @@ PERMISSIONS: dict[str, str] = {
     "system_map.binding.delete": "operator",
     # secrets
     "secret.manage": "operator",
+    SECRET_USE_PERMISSION: "operator",
     # triggers
     "trigger.create": "operator",
     "trigger.update": "operator",
@@ -211,6 +215,11 @@ PERMISSIONS: dict[str, str] = {
     "agent.update": "operator",
     "agent.delete": "operator",
     "agent.list": "viewer",
+    "agent.publish": "operator",
+    "agent.export": "operator",
+    # snippets
+    "snippet.list": "viewer",
+    "snippet.manage": "operator",
     # schemas
     "schema.create": "operator",
     "schema.update": "operator",

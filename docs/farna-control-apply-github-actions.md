@@ -27,16 +27,24 @@ the CLI would write – as a comment on the PR, and merging to `main` runs the
   reviewers) to an environment, every job that names it – plan jobs included –
   pauses until the rules pass, so keep rules only where you want a hold.
 - **The apply config** – the YAML file `farna-control apply -f` consumes, committed to
-  this repo (the example uses `farna-control.yaml`). A `sandbox_agent` or `composite`
-  graph node may declare `environment_profile_id` (a profile UUID); the CLI validates
-  that the profile exists in the target organisation at plan time and never creates one.
+  this repo (the example uses `farna-control.yaml`). It may declare `snippets`, `agents`,
+  `schemas`, `model_backends`, `pipelines`, `triggers` and `system_maps`. A
+  `sandbox_agent` or `composite` graph node may declare `environment_profile_id` (a
+  profile UUID); a `sandbox_agent` or `agent` graph node may reference `agent` (slug or
+  unique agent name). A node that declares `agent_version` is rejected at preflight with
+  a clear error because the base graph-node model has no exact agent-version field yet
+  (the snapshot-pinning schema owns persistence). The CLI validates profile references
+  at plan time and never creates profiles, agents, versions, MCP servers, model backends
+  or secrets.
 - **CLI installation in CI** – the `farna-control` distribution (declared in
   `backend/pyproject.toml` as `[project].name`) installs the `farna-control`
   command from `[project.scripts]`. It is published on PyPI and requires
   **Python 3.12 to 3.14** (the distribution declares `>=3.12,<3.15`); pip on an
   older or newer Python reports `No matching distribution found`. Install a
-  pinned release that ships the `apply` subcommand (0.4.9 as of 2026-12-12),
-  with either:
+  pinned release that ships the `apply`, `agents export` and `--from-farna`
+  commands (`farna-control apply --help` and `farna-control agents --help` show
+  what an installed release carries; the 0.4.9 pin predates these agent and
+  snippet commands), with either:
 
   ```bash
   pip install 'farna-control==0.4.9'
@@ -257,6 +265,165 @@ server's typed `credential_reference_error` (422), naming only the key.
 
 Set the vault entry out-of-band (the org vault / `create_secret` surface) before
 merging the config; the key itself is never committed.
+
+## Snippets, agents and `.farna` import/export
+
+`farna-control apply` applies snippets and versioned agents additively beside the
+existing entity kinds. The operator API key therefore needs the operator permissions
+for those surfaces (`snippet.list` / `snippet.manage`, `agent.list` / `agent.create` /
+`agent.update` / `agent.publish`, `agent.export`) and `secret.manage` when plan-time
+vault-reference validation runs. The apply read list endpoints (agents and versions,
+snippets, model backends, schemas, MCP servers and parameter schemas) accept the same
+org API key. Agent identity creation uses the REST `POST /agents` route and falls back
+to the MCP `create_agent` tool when that route refuses an org API key, for both harness
+and `inline_llm` agents (inline fallback still requires its prompt, model backend,
+input schema and output schema fields, and the fallback refuses declared identity fields
+the MCP tool cannot carry rather than dropping them: schema profile, token budget,
+non-latest schema versions, max input length and prompt-always-visible, including values
+derived from version 1). Existing identity metadata
+updates still use `PATCH /agents/{id}`,
+which in this base deployment accepts only a JWT; an API-key apply fails that metadata
+update loudly instead of claiming success.
+
+Snippets are keyed by `slug` plus immutable `version` (`body` and `config_json`), with
+managed `name`, `folder` (an existing folder name; apply never creates folders) and
+`tags`:
+
+```yaml
+entities:
+  snippets:
+    - slug: role-base
+      name: Base role
+      kind: role
+      tags: [python]
+      versions:
+        - version: 1
+          body: "Review the change before approving.\\n"
+```
+
+Agents are keyed by `slug` plus immutable `version`. Identity metadata is `name`,
+`description` and `kind` (`inline_llm` or `harness`). A version declares its exact
+published parent via `extends: {agent: <slug>, version: <n>}`, its `harness` and
+`model_class`, pinned snippet references, text files, MCP references, secret
+references, permissions, required capabilities and the inline fields for inline agents:
+
+```yaml
+entities:
+  snippets:
+    - slug: role-base
+      name: Base role
+      kind: role
+      versions:
+        - version: 1
+          body: "Review the change before approving.\\n"
+  agents:
+    - slug: reviewer
+      name: Reviewer
+      description: Reviews changes and reports findings.
+      kind: harness
+      versions:
+        - version: 1
+          harness: opencodev1
+          model_class: builder
+          permissions: {read: allow, shell: deny}
+          required_environment_capabilities: [harness:opencodev1]
+          snippets:
+            - snippet: role-base
+              version: 1
+          files:
+            - path: skill/review/SKILL.md
+              content: "Review checklists go here.\\n"
+          mcp_servers:
+            - name: docs-mcp
+          secret_refs:
+            - env_var: OPENAI_KEY
+              secret_key: secretref://OPENAI_KEY
+              purpose: model
+```
+
+Rules the CLI enforces:
+
+- **Canonical digest and immutability.** The declared snippet or agent version is
+  hashed canonically. A repeated declaration with the same digest is a no-op; the same
+  version number with different content is a `block` and never overwrites an immutable
+  version. (Stored secret-reference key names are masked by the API on read, so the
+  comparison of an existing version's secret bindings uses the env var, mode and
+  purpose, not the hidden vault key; publish a new agent version to change the hidden
+  vault key binding.) Existing draft agent versions are patched to the declared
+  content; harness versions are then published. Inline agent versions are created as
+  drafts because the API has no inline-version publish path in this release.
+- **Additive only.** Apply never deletes or prunes snippets, versions, agents, folders,
+  tags or pipeline nodes. Tags are additive: declared tags are added and undeclared
+  live tags are preserved. A snippet `folder` is managed only when declared (an explicit
+  `null` clears the folder binding; omitting the key leaves a live folder untouched).
+- **Preflight of every reference.** Snippet versions may be live or declared earlier in
+  the same config (with contiguous version allocation); `extends` parents must be
+  published live or declared and created in dependency order; every harness version
+  must resolve a supported harness target and model class through its own declaration
+  or `extends` chain; MCP references resolve by
+  name or UUID to an existing approved server and pin the observed `tools_hash`; secret
+  references are `secretref://KEY` (or `{{ secrets.KEY }}`, normalised to the same token)
+  and are checked against the org vault; model backends, schemas and parameter schemas
+  must exist. Apply never auto-creates MCP servers, model backends, secrets, environment
+  profiles or agent versions.
+- **Secret references and permission availability.** Literal secret values are rejected
+  at config load. Any declared agent secret reference (including a remove) requires the
+  caller's effective `secret.use` permission before planning or writing: apply fetches
+  `GET /api/v1/auth/permissions`, fails closed when the lookup is unavailable or
+  malformed, and blocks the agent when `secret.use` is absent. In this base release
+  `secret.use` is not yet in the permission registry and the permission endpoint only
+  accepts a JWT, so an operator API key without a verifiable `secret.use` grant is
+  denied rather than silently allowed; the separate secret-use work adds the
+  permission. After that gate, plan-time vault-key validation calls `list_secrets`
+  (requiring `secret.manage`) and blocks a missing key or unavailable listing. A
+  server-side permission refusal (HTTP 403) fails the entity with a message naming the
+  missing scope, and apply never grandfathers a new secret-reference write.
+- **Pipeline node references.** A node may declare `agent: <slug-or-name>`.
+  `environment_profile_id` on `sandbox_agent` and `composite` nodes is validated against
+  existing profiles. A node that declares `agent_version` is rejected explicitly at
+  preflight until the base graph model gains an exact agent-version field; apply never
+  silently drops it.
+
+### Export and import
+
+Export one published agent version to a deterministic flattened `.farna` tree:
+
+```bash
+farna-control agents export reviewer --version 1 --format farna --output .farna
+```
+
+The command calls the API export endpoint and writes the returned files plus a
+deterministic `export-manifest.json` (agent and version ids, version number, bundle
+digest, sorted file list and any MCP `tools_hash` pins). It validates that every path
+belongs to the supported `.farna` layout (commands and hooks are refused as unsupported
+resource kinds), refuses unsafe or colliding paths, symlinks in the target path,
+existing regular target files (the whole target set is preflighted before writing), and
+any file containing a secret reference or credential-shaped literal. For an agent with
+MCP resources it reads the version detail to record each server's `tools_hash` in the
+manifest and fails closed if a pin cannot be preserved.
+
+Import a `.farna` tree through the normal plan/apply flow:
+
+```bash
+farna-control apply --from-farna path/to/.farna --plan
+farna-control apply --from-farna path/to/.farna
+```
+
+Import maps `personas/<id>.yaml` to a harness agent version 1 (`displayName` to name,
+`purpose` to description, `model` to `model_class`), rules to role snippets, guidance to
+guidance snippets, skills to files, permission resources to the merged permission
+document, and MCP resources to references by the resource id (resolved against existing
+approved servers by name, then by the exported `mcp-<hex>` bundle id at apply time).
+Import requires each MCP resource to carry its `tools_hash` pin in
+`export-manifest.json` (the CLI export writes it); a tree without that pin fails loudly
+rather than silently pinning the server's current observed hash. `extends` must
+reference another harness persona in the same import, otherwise import fails rather than
+silently flattening. Unsupported resource kinds (for example commands or hooks), unknown
+files or top-level paths, unknown fields, duplicate persona ids (including a `.yaml`
+and `.yml` stem collision), duplicate resource identifiers or skill file paths, secret
+references or literal credentials anywhere in the tree, symlinks, unsafe paths,
+disallowed file extensions, oversized trees and unresolved references all fail loudly
+with the file path and reason.
 
 ## Custom endpoints (`base_url`)
 

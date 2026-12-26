@@ -76,6 +76,9 @@ class _FakeResult:
     def scalar_one_or_none(self):
         return self._values[0] if self._values else None
 
+    def all(self):
+        return list(self._values)
+
 
 def _session(
     *,

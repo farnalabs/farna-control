@@ -365,6 +365,26 @@ class TestCreateProfile:
         assert data["image_ref"] == "ubuntu:22.04"
         assert data["capabilities"] == ["docker", "gpu"]
 
+    def test_create_profile_accepts_harness_and_bootstrapper_capabilities(self, client: TestClient) -> None:
+        caps = ["harness:opencodev1", "bootstrapper:farna-bootstrapper"]
+        fake = _fake_profile(name="harness-env", provider_type="e2b", image_ref="ubuntu:22.04", capabilities=caps)
+        payload = {**self.PAYLOAD, "capabilities": caps}
+        with (
+            patch(f"{_ROUTES}.create_environment_profile", new_callable=AsyncMock, return_value=fake) as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.post(self.URL, json=payload)
+        assert resp.status_code == 201
+        assert mock_create.call_args.kwargs["capabilities"] == caps
+        assert resp.json()["capabilities"] == caps
+
+    def test_create_profile_rejects_unknown_harness_capability(self, client: TestClient) -> None:
+        payload = {**self.PAYLOAD, "capabilities": ["harness:unsupported"]}
+        with patch(f"{_ROUTES}.set_rls_org"):
+            resp = client.post(self.URL, json=payload)
+        assert resp.status_code == 422
+        assert "environment_profile_capability_invalid" in resp.text
+
     def test_create_profile_missing_provider_type_returns_422(self, client: TestClient) -> None:
         """provider_type is explicitly required ? no server-side local_docker default (FAR-587)."""
         with patch(f"{_ROUTES}.set_rls_org"):
@@ -621,6 +641,16 @@ class TestUpdateProfile:
         ):
             resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"config_json": {"sandbox": {"engine": "mxc"}}})
         assert resp.status_code == 404
+        mock_update.assert_not_awaited()
+
+    def test_update_profile_rejects_unknown_harness_capability(self, client: TestClient) -> None:
+        with (
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"capabilities": ["harness:unsupported"]})
+        assert resp.status_code == 422
+        assert "environment_profile_capability_invalid" in resp.text
         mock_update.assert_not_awaited()
 
     def test_update_profile_normalizes_capabilities_to_capabilities_json(self, client: TestClient) -> None:
@@ -940,6 +970,33 @@ class TestDeleteProfile:
         assert "hidden-pipeline" in caplog.text
         assert "hidden-template" in caplog.text
         delete.assert_not_awaited()
+
+    def test_delete_race_in_use_conflict_returns_generic_409(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        labels = ["pipeline:hidden-pipeline"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=[])),
+            patch(
+                f"{_ROUTES}.soft_delete_environment_profile",
+                new=AsyncMock(side_effect=EnvironmentProfileInUseError(_PROFILE_ID, labels)),
+            ),
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-pipeline" in caplog.text
 
 
 class TestRestoreProfile:

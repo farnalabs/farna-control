@@ -25,6 +25,7 @@ from farna.core.housekeeping import (
     delete_one_in_savepoint,
     scan_all,
 )
+from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, purge_terminal_checkpoints
 from farna.db.rls import set_rls_execution_context, set_rls_org
@@ -179,6 +180,9 @@ async def _delete_cleanup_item(
         if await delete_one_in_savepoint(session, model_cls, eid, organisation_id):
             return 1, None
         return 0, None
+    except EnvironmentProfileInUseError as exc:
+        _log.warning("environment_profile_in_use cleaning up %s %s", entity_type, exc.profile_id)
+        return 0, {"id": eid, "entity_type": entity_type, "error": "Environment profile is still in use"}
     except IntegrityError as exc:
         return 0, _integrity_error_entry(exc, entity_type, eid)
 

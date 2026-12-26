@@ -644,7 +644,7 @@ describe('AgentEditorView', () => {
     await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
 
     await wrapper.find('[data-testid="agent-editor-cancel"]').trigger('click')
-    expect(routerMock.push).toHaveBeenCalledWith({ name: 'pipelines' })
+    expect(routerMock.push).toHaveBeenCalledWith({ name: 'pipeline-list' })
     wrapper.unmount()
   })
 

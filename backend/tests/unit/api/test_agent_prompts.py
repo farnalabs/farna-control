@@ -70,6 +70,9 @@ def _make_agent() -> MagicMock:
     a.template_id = None
     a.parameter_schema_id = None
     a.schema_profile = None
+    a.kind = "inline_llm"
+    a.slug = None
+    a.current_version_id = None
     a.created_by = _USER_ID
     a.created_at = _NOW
     a.updated_at = _NOW

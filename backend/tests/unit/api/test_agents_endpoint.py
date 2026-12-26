@@ -67,6 +67,9 @@ def _make_agent() -> MagicMock:
     a.template_id = None
     a.parameter_schema_id = None
     a.schema_profile = None
+    a.kind = "inline_llm"
+    a.slug = None
+    a.current_version_id = None
     a.created_at = _NOW
     a.updated_at = _NOW
     return a
@@ -302,6 +305,9 @@ def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
         agent_commands=None,
         schema_profile=None,
         parameter_schema_id=parameter_schema_id,
+        kind="inline_llm",
+        slug=None,
+        current_version_id=None,
         prompt_version_history=[],
         created_at=_NOW,
         updated_at=_NOW,
@@ -587,13 +593,17 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
 
     from farna.db.models.agent import Agent
     from farna.db.models.agent_version import AgentVersion
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.parameter_schema import ParameterSchema
+    from farna.db.models.pipeline import Pipeline
 
     async def _setup() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Agent.__table__.create, checkfirst=True)
             await conn.run_sync(AgentVersion.__table__.create, checkfirst=True)
             await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
+            await conn.run_sync(Pipeline.__table__.create, checkfirst=True)
+            await conn.run_sync(CompositeTemplate.__table__.create, checkfirst=True)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session, session.begin():
             for row in rows:

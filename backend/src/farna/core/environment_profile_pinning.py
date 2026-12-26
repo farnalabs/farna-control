@@ -9,7 +9,8 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
+from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
+from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 from farna.util.uuid import canonical_uuid_text
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
@@ -46,6 +47,18 @@ class EnvironmentProfileBindingError(ValueError):
         super().__init__(f"{error_code}: {message}" if not message.startswith(f"{error_code}:") else message)
 
 
+class AgentVersionBindingError(EnvironmentProfileBindingError):
+    """A node's pinned agent version failed to resolve or validate at write/mint time.
+
+    Subclasses :class:`EnvironmentProfileBindingError` so every surface that
+    already maps a typed snapshot-binding fault to HTTP 422 / MCP
+    ``validation_failed`` handles agent-version pins with the same contract.
+    """
+
+    def __init__(self, message: str, *, error_code: str = NODE_AGENT_VERSION_INVALID) -> None:
+        super().__init__(message, error_code=error_code)
+
+
 def _normalise(value: Any) -> Any:
     if isinstance(value, uuid.UUID):
         return str(value)
@@ -66,20 +79,11 @@ def canonical_profile_runtime_digest(profile: Any) -> str:
 
 
 def parse_environment_profile_pins(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    leaves = raw.get("leaves")
-    if not isinstance(leaves, dict):
-        return None
-    return raw
+    return parse_pin_summary(raw, entries_key="leaves")
 
 
 def leaf_pin_for_node(pins: Any, node_id: str) -> dict[str, Any] | None:
-    parsed = parse_environment_profile_pins(pins)
-    if parsed is None:
-        return None
-    entry = parsed["leaves"].get(str(node_id))
-    return entry if isinstance(entry, dict) else None
+    return pin_entry_for_node(pins, node_id, entries_key="leaves")
 
 
 def resolve_effective_profile_scope(
@@ -158,6 +162,7 @@ async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered
     from sqlalchemy import select
 
     from farna.core.feature_flags import resolve_node_environment_profile_binding
+    from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH
     from farna.db.crud.team_scope import team_blind_org_scope
     from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.environment_profile import EnvironmentProfile
@@ -413,6 +418,8 @@ def set_run_environment_profile_pins(pins: Any) -> None:
 
 
 def is_environment_profile_team_mismatch(profile: Any, pipeline_owner_team_id: uuid.UUID | None) -> bool:
+    from farna.core.team_visibility import environment_profile_team_mismatch
+
     return environment_profile_team_mismatch(
         getattr(profile, "visibility", None),
         getattr(profile, "owner_team_id", None),

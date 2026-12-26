@@ -79,7 +79,9 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_bundles import router as agent_bundles_router
 from farna.api.routes.agent_catalogue import router as agent_catalogue_router
+from farna.api.routes.agent_versions import router as agent_versions_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -145,10 +147,13 @@ from farna.api.routes.scim import router as scim_router
 from farna.api.routes.service_accounts import router as service_accounts_router
 from farna.api.routes.setup import router as setup_router
 from farna.api.routes.slack import router as slack_router
+from farna.api.routes.snippet_folders import router as snippet_folders_router
+from farna.api.routes.snippets import router as snippets_router
 from farna.api.routes.sso import router as sso_router
 from farna.api.routes.stripe_webhook import router as stripe_webhook_router
 from farna.api.routes.system_maps import published_router as system_maps_published_router
 from farna.api.routes.system_maps import router as system_maps_router
+from farna.api.routes.tags import router as tags_router
 from farna.api.routes.teams import router as teams_router
 from farna.api.routes.templates import router as templates_router
 from farna.api.routes.triggers import pipeline_triggers_router
@@ -1599,6 +1604,11 @@ app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
 app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
+app.include_router(agent_versions_router)
+app.include_router(snippet_folders_router)
+app.include_router(snippets_router)
+app.include_router(tags_router)
+app.include_router(agent_bundles_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
 app.include_router(schemas_router)

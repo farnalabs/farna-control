@@ -39,6 +39,20 @@ from farna.core.agent_composition import (
 from farna.core.agent_resolution import resolve_agent_version
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_bundles"
+
+
+@pytest.fixture(autouse=True)
+def _model_class_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    path = tmp_path / "model-management.json"
+    path.write_text(
+        json.dumps({"classes": {"builder": {"model": "gpt-4o-mini"}, "reviewer": {"model": "gpt-4o-mini"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
+
+
 AGENT_ID = "11111111-1111-4111-8111-111111111111"
 AGENT_VERSION_ID = "22222222-2222-4222-9222-222222222222"
 TOOLS_HASH = "a" * 64

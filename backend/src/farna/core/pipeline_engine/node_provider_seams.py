@@ -490,6 +490,30 @@ async def _read_file_via_provider(
     return bytes(data).decode("utf-8", errors="replace")
 
 
+async def _exec_command_via_provider(
+    sandbox_id: str | None,
+    command: list[str],
+    *,
+    provider_type: str | None = None,
+    borrowed_provider: "RuntimeProvider | None" = None,
+    cmd_timeout: int = 30,
+) -> Any:
+    """Run one bounded collect-then-return command through the dispatch provider.
+
+    Used by runner-runtime preflight probes (wrapper/bootstrapper/node/python3)
+    on the provider-mediated sandbox path. Fails closed when no provider can be
+    resolved (same contract as the file-I/O seams); the caller maps transport
+    failures and a non-zero exit to ``bootstrap.runtime_missing``.
+    """
+    _refuse_e2b_probe_when_air_gapped("command preflight", sandbox_id, provider_type)
+    async with _file_io_provider_session(
+        sandbox_id,
+        provider_type=provider_type,
+        borrowed_provider=borrowed_provider,
+    ) as (provider, ref):
+        return await provider.exec_command(ref, list(command), cmd_timeout=cmd_timeout)
+
+
 async def _get_info_via_provider(
     sandbox_id: str | None,
     path: str | None,
