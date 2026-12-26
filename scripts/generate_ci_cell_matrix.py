@@ -57,16 +57,17 @@ from farna.ci_cell_matrix.cell_execution import (
     load_pipeline_definition,
 )
 from farna.ci_cell_matrix.live_parity import (
+    LIVE_PARITY_EVIDENCE_BEGIN,
+    LIVE_PARITY_EVIDENCE_END,
     CapturedWireResult,
     LiveParityError,
     LiveParityResult,
     execute_live_parity,
-    extract_live_evidence_block,
     live_evidence_block_problems,
     low_risk_captured_wire_results,
     render_live_evidence_block,
 )
-from farna.ci_cell_matrix.markdown import markdown_cell, markdown_table
+from farna.ci_cell_matrix.markdown import apply_marked_block, extract_marked_block, markdown_cell, markdown_table, marked_block_problems
 from farna.composition_root import AgentRuntimeError, ModelEndpointError
 from farna.composition_root.conformance_wire_replay import WireReplayError
 from farna.version_manifest import VersionManifest, VersionManifestError, load_manifest, load_manifest_file
@@ -218,16 +219,7 @@ def render_generated_block(
 
 
 def extract_generated_block(docs_text: str) -> str:
-    """Return the text from the begin marker through the end marker inclusive."""
-    begin_count = docs_text.count(GENERATED_BEGIN)
-    end_count = docs_text.count(GENERATED_END)
-    if begin_count != 1 or end_count != 1:
-        raise MatrixDefinitionError(f"expected exactly one {GENERATED_BEGIN} and one {GENERATED_END} marker, found {begin_count} begin and {end_count} end")
-    start = docs_text.index(GENERATED_BEGIN)
-    end = docs_text.index(GENERATED_END)
-    if end <= start:
-        raise MatrixDefinitionError(f"{GENERATED_END} must appear after {GENERATED_BEGIN}")
-    return docs_text[start : end + len(GENERATED_END)]
+    return extract_marked_block(docs_text, GENERATED_BEGIN, GENERATED_END, MatrixDefinitionError)
 
 
 def generated_block_problems(
@@ -236,18 +228,18 @@ def generated_block_problems(
     executions: Sequence[CellExecutionRecord] | None = None,
     pipeline_definition: PipelineDefinition | None = None,
 ) -> list[str]:
-    """Return drift problems for *docs_text* against *matrix*; empty means current."""
-    try:
-        current = extract_generated_block(docs_text)
-    except MatrixDefinitionError as exc:
-        return [str(exc)]
     try:
         expected = render_generated_block(matrix, executions, pipeline_definition)
     except (CellExecutionError, PipelineDefinitionError) as exc:
         return [f"cell execution render failed: {exc}"]
-    if current != expected:
-        return ["docs/ci-cell-matrix.md generated cells are out of date with the matrix definition; regenerate with `python scripts/generate_ci_cell_matrix.py --write`"]
-    return []
+    return marked_block_problems(
+        docs_text,
+        GENERATED_BEGIN,
+        GENERATED_END,
+        expected,
+        "docs/ci-cell-matrix.md generated cells are out of date with the matrix definition; regenerate with `python scripts/generate_ci_cell_matrix.py --write`",
+        MatrixDefinitionError,
+    )
 
 
 def apply_generated_block(
@@ -256,9 +248,8 @@ def apply_generated_block(
     executions: Sequence[CellExecutionRecord] | None = None,
     pipeline_definition: PipelineDefinition | None = None,
 ) -> str:
-    """Replace the generated block in *docs_text* with freshly rendered cells."""
-    current = extract_generated_block(docs_text)
-    return docs_text.replace(current, render_generated_block(matrix, executions, pipeline_definition), 1)
+    replacement = render_generated_block(matrix, executions, pipeline_definition)
+    return apply_marked_block(docs_text, GENERATED_BEGIN, GENERATED_END, replacement, MatrixDefinitionError)
 
 
 def check_document(
@@ -287,8 +278,13 @@ def apply_live_evidence_block(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> str:
-    current = extract_live_evidence_block(docs_text)
-    return docs_text.replace(current, render_live_evidence_block(live_results, wire_results), 1)
+    return apply_marked_block(
+        docs_text,
+        LIVE_PARITY_EVIDENCE_BEGIN,
+        LIVE_PARITY_EVIDENCE_END,
+        render_live_evidence_block(live_results, wire_results),
+        LiveParityError,
+    )
 
 
 def write_document(

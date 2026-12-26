@@ -25,7 +25,9 @@ from farna.composition_root.conformance_wire_replay import (
     replay_source_host_record,
     replay_tracker_record,
 )
+from farna.connectors._egress import egress_ssl_context
 from farna.core.conformance_kit import WireReplayResult
+from farna.core.ssrf import overridden_pinned_async_client, pinned_async_client_sync
 
 
 def _tracker_record(name: str, operation: str, *, arguments: Any = None) -> dict[str, Any]:
@@ -105,6 +107,10 @@ def test_load_fixture_set_rejects_invalid_provenance_and_fixture_shapes(monkeypa
         (
             {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": False, "live_parity_claimed": False}, "fixtures": ["not-a-mapping"]},
             "fixture 0 must be a fixture mapping",
+        ),
+        (
+            {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": False, "live_parity_claimed": False}, "fixtures": []},
+            "must contain at least one fixture",
         ),
     )
     for payload, match in cases:
@@ -307,13 +313,11 @@ def test_canonical_request_and_client_factory_cover_body_and_header_branches() -
     assert response.status_code == 200
     assert response.json() == {"ok": True}
 
-    original_client = linear_module.pinned_async_client_sync
-    original_ssl = linear_module.egress_ssl_context
-    with replay_module._patched_pinned_client(linear_module, _handler):
-        assert linear_module.pinned_async_client_sync is not original_client
-        assert linear_module.egress_ssl_context(object()) is True
-    assert linear_module.pinned_async_client_sync is original_client
-    assert linear_module.egress_ssl_context is original_ssl
+    with replay_module._replay_http_transport(_handler):
+        override_client = pinned_async_client_sync("http://example.test")
+        assert isinstance(override_client, httpx.AsyncClient)
+        assert egress_ssl_context(SimpleNamespace(_egress_ssl_context="prebuilt")) is True
+    assert egress_ssl_context(SimpleNamespace(_egress_ssl_context="prebuilt")) == "prebuilt"
 
 
 def test_fixture_handler_rejects_extra_requests_and_request_drift() -> None:
@@ -428,16 +432,15 @@ def test_rules_drift_rejects_non_mapping_arguments() -> None:
         replay_module._replay_rules_drift({"name": "bad", "arguments": "not-a-mapping"}, "python-pytest")
 
 
-def test_patched_pinned_client_handles_module_without_ssl_context() -> None:
-    module = SimpleNamespace(pinned_async_client_sync=lambda *_args, **_kwargs: "original")
+def test_overridden_client_context_still_rejects_a_supplied_transport() -> None:
+    def _factory(*_args: Any, **_kwargs: Any) -> Any:
+        return "factory"
 
     def _handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
 
-    with replay_module._patched_pinned_client(module, _handler):
-        assert module.pinned_async_client_sync("http://example.test") is not None
-        assert "egress_ssl_context" not in module.__dict__
-    assert module.pinned_async_client_sync() == "original"
+    with overridden_pinned_async_client(_factory), pytest.raises(ValueError, match="must not be passed"):
+        pinned_async_client_sync("http://example.test", transport=httpx.MockTransport(_handler))
 
 
 def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -456,13 +459,18 @@ def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch
         replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=lambda record: WireReplayResult(request=record["request"], response=record["response"]))
 
 
-def test_patched_pinned_client_releases_lock_on_missing_client() -> None:
-    module = SimpleNamespace()
+def test_overridden_client_contexts_nest_and_restore() -> None:
+    first = SimpleNamespace(transport="first")
+    second = SimpleNamespace(transport="second")
 
-    def _handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+    def _factory_first(*_args: Any, **_kwargs: Any) -> Any:
+        return first
 
-    with pytest.raises(KeyError):
-        replay_module._patched_pinned_client(module, _handler).__enter__()
-    assert replay_module._REPLAY_LOCK.acquire(blocking=False) is True
-    replay_module._REPLAY_LOCK.release()
+    def _factory_second(*_args: Any, **_kwargs: Any) -> Any:
+        return second
+
+    with overridden_pinned_async_client(_factory_first):
+        assert pinned_async_client_sync("http://example.test") is first
+        with overridden_pinned_async_client(_factory_second):
+            assert pinned_async_client_sync("http://example.test") is second
+        assert pinned_async_client_sync("http://example.test") is first

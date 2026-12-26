@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -128,8 +129,8 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.invalid_input", "execute requires a non-empty task without NUL bytes")
         if len(task) > MAX_TASK_CHARS:
             raise AgentRuntimeError("runtime.task_too_long", f"execute task exceeds {MAX_TASK_CHARS} characters")
-        if timeout_seconds <= 0:
-            raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
         session.output = None
         session.exit_code = None
         session.artifacts = {}
@@ -140,6 +141,12 @@ class LocalProcessAgentRuntimeAdapter:
             session.state = "failed"
             raise
         session.state = "running"
+        artifact_file = workspace / ARTIFACT_PATH
+        try:
+            artifact_file.unlink(missing_ok=True)
+        except OSError as exc:
+            session.state = "failed"
+            raise AgentRuntimeError("runtime.unavailable", f"could not clear the runtime artifact: {exc}") from exc
         try:
             completed = subprocess.run(  # noqa: S603 - fixed executable argv, never shell
                 [self._executable, "-c", _TASK_PROGRAM, task],
@@ -157,7 +164,6 @@ class LocalProcessAgentRuntimeAdapter:
             session.state = "failed"
             raise AgentRuntimeError("runtime.unavailable", f"execute could not start a local process: {exc}") from exc
         output = completed.stdout
-        artifact_file = workspace / ARTIFACT_PATH
         try:
             artifact_file.write_text(output, encoding="utf-8")
         except (OSError, UnicodeError) as exc:

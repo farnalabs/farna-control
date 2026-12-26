@@ -2,20 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
-from types import ModuleType
 from typing import Any, Final
 
 import httpx
 
-import farna.connectors.github as github_module
-import farna.connectors.gitlab as gitlab_module
-import farna.connectors.jira as jira_module
-import farna.connectors.linear as linear_module
 from farna.adapters.rules_projection import (
     CompiledRuleArtefact,
     DriftReport,
@@ -30,12 +24,13 @@ from farna.canonical_json import canonical_json_bytes
 from farna.composition_root.rules_projection import build_rules_projection_adapter
 from farna.composition_root.source_host import build_gitlab_source_host_adapter, build_source_host_adapter
 from farna.composition_root.tracker import build_jira_tracker_adapter, build_tracker_adapter
+from farna.connectors._egress import override_egress_ssl_context
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
 from farna.core.conformance_kit import WireReplayResult
-from farna.core.ssrf import mock_async_client_sync
+from farna.core.ssrf import mock_async_client_sync, overridden_pinned_async_client
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
     BETA_SOURCE_HOST_BINDING,
@@ -56,7 +51,6 @@ _TRACKER_FIXTURE_TOKEN: Final[str] = "lin_reference_wire_fixture"
 _JIRA_FIXTURE_TOKEN: Final[str] = "jira_reference_wire_fixture"
 _SOURCE_HOST_FIXTURE_TOKEN: Final[str] = "ghp_reference_wire_fixture"
 _GITLAB_FIXTURE_TOKEN: Final[str] = "glpat_reference_wire_fixture"
-_REPLAY_LOCK = threading.Lock()
 
 
 class WireReplayError(RuntimeError):
@@ -108,6 +102,8 @@ def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple
     fixtures = payload.get("fixtures")
     if not isinstance(fixtures, list):
         raise WireReplayError(f"{package}/{filename} must contain a list of fixtures")
+    if not fixtures:
+        raise WireReplayError(f"{package}/{filename} must contain at least one fixture")
     records: list[dict[str, Any]] = []
     for index, fixture in enumerate(fixtures):
         if not isinstance(fixture, Mapping):
@@ -194,24 +190,9 @@ def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> 
 
 
 @contextmanager
-def _patched_pinned_client(module: ModuleType, handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
-    _REPLAY_LOCK.acquire()
-    namespace = module.__dict__
-    original: Any = None
-    original_ssl: Any = None
-    try:
-        original = namespace["pinned_async_client_sync"]
-        original_ssl = namespace.get("egress_ssl_context")
-        namespace["pinned_async_client_sync"] = _mock_client_factory(handler)
-        if original_ssl is not None:
-            namespace["egress_ssl_context"] = lambda *_args, **_kwargs: True
+def _replay_http_transport(handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
+    with overridden_pinned_async_client(_mock_client_factory(handler)), override_egress_ssl_context():
         yield
-    finally:
-        if original is not None:
-            namespace["pinned_async_client_sync"] = original
-        if original_ssl is not None:
-            namespace["egress_ssl_context"] = original_ssl
-        _REPLAY_LOCK.release()
 
 
 def _run_async(coro: Any) -> Any:
@@ -265,10 +246,9 @@ def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRAC
     captured: list[dict[str, Any]] = []
     failures: list[str] = []
     handler = _fixture_handler(record, captured, failures)
-    module = linear_module if binding == BETA_TRACKER_BINDING else jira_module
     dispatch_error: Exception | None = None
     result: Any = None
-    with _patched_pinned_client(module, handler):
+    with _replay_http_transport(handler):
         try:
             result = _run_async(_dispatch_tracker_operation(_tracker_adapter(binding), record))
         except Exception as exc:
@@ -342,10 +322,9 @@ def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_
     captured: list[dict[str, Any]] = []
     failures: list[str] = []
     handler = _fixture_handler(record, captured, failures)
-    module = github_module if binding == BETA_SOURCE_HOST_BINDING else gitlab_module
     dispatch_error: Exception | None = None
     result: Any = None
-    with _patched_pinned_client(module, handler):
+    with _replay_http_transport(handler):
         try:
             result = _run_async(_dispatch_source_host_operation(_source_host_adapter(binding), record))
         except Exception as exc:

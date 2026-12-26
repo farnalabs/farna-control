@@ -107,6 +107,10 @@ def test_runtime_adapter_rejects_invalid_inputs_and_closed_sessions() -> None:
         adapter.execute(session_id, "x" * (MAX_TASK_CHARS + 1))
     with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
         adapter.execute(session_id, "task", timeout_seconds=0)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "task", timeout_seconds=float("nan"))
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, "task", timeout_seconds=float("inf"))
     with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
         adapter.execute(session_id, "timeout-task", timeout_seconds=0.000001)
     with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
@@ -231,6 +235,9 @@ def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
     for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://", "http://[::1"):
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
             HttpModelEndpointAdapter(base_url)
+    for timeout in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
+            HttpModelEndpointAdapter("http://example.test", timeout_seconds=timeout)
     assert HttpModelEndpointAdapter("http://example.test/", headers={"X-Test": "1"}).adapter_identity == "loopback-http-model-endpoint"
 
 
@@ -609,6 +616,18 @@ def test_gateway_adapter_rejects_non_finite_usage_and_done_only_stream(monkeypat
     monkeypatch.setattr(adapter, "_request", _nan_usage)
     with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
         adapter.complete("prompt")
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
+        adapter.complete("prompt", timeout_seconds=float("nan"))
+
+    def _huge_int_usage(*_args: Any, **_kwargs: Any) -> Any:
+        return {"choices": [{"message": {"content": "x"}}], "model": "m", "usage": {"prompt_tokens": 10**400}}
+
+    monkeypatch.setattr(adapter, "_request", _huge_int_usage)
+    assert adapter.complete("prompt")["usage"] == {"prompt_tokens": 10**400}
+    adapter._completion_cache.clear()
+    monkeypatch.setattr(adapter, "_request", lambda *_a, **_k: {"choices": [{"message": {"content": "x"}}], "model": "m", "usage": {"prompt_tokens": float("inf")}})
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt2")
 
     def _done_only(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: [DONE]\n\n", request=_request)
@@ -702,3 +721,30 @@ def test_runtime_adapter_maps_filesystem_failures(monkeypatch: pytest.MonkeyPatc
     monkeypatch.undo()
     if workspace is not None:
         shutil.rmtree(workspace, ignore_errors=True)
+
+
+def test_runtime_adapter_clears_stale_artifact_and_reports_unlink_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+    session_id = str(adapter.create_session("stale-artifact")["session_id"])
+    adapter.execute(session_id, "first-output")
+
+    def _timeout(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="python", timeout=1)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
+        adapter.execute(session_id, "second-output")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.artifact_not_found"):
+        adapter.artifact_read(session_id, ARTIFACT_PATH)
+    monkeypatch.undo()
+
+    unlink_adapter = LocalProcessAgentRuntimeAdapter()
+    unlink_session = str(unlink_adapter.create_session("unlink-failure")["session_id"])
+
+    def _unlink_failure(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("denied")
+
+    monkeypatch.setattr(Path, "unlink", _unlink_failure)
+    with pytest.raises(AgentRuntimeError, match="could not clear the runtime artifact"):
+        unlink_adapter.execute(unlink_session, "task")
+    assert unlink_adapter._sessions[unlink_session].state == "failed"

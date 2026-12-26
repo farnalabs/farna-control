@@ -568,3 +568,9 @@ def test_runtime_seam_executes_a_real_subprocess(monkeypatch: pytest.MonkeyPatch
     result = live_parity_module._execute_runtime_seam()
     assert calls
     assert result.parity_matched is True
+
+
+def test_binding_refusal_outcome_rejects_a_manifest_with_no_capabilities() -> None:
+    outcome = live_parity_module._binding_refusal_outcome(SimpleNamespace(supported_capabilities=frozenset()))
+    assert outcome.failed_closed is True
+    assert outcome.error_code == "missing_required_capability"

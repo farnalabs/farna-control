@@ -27,6 +27,19 @@ class ModelEndpointError(RuntimeError):
         super().__init__(f"{error_code}: {message}")
 
 
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    return True if isinstance(value, int) else math.isfinite(value)
+
+
+def _resolve_timeout(value: float | None, default: float) -> float:
+    timeout = default if value is None else value
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0 or not math.isfinite(timeout):
+        raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive and finite")
+    return float(timeout)
+
+
 def _error_code_from_payload(payload: Any) -> str:
     if isinstance(payload, Mapping):
         error = payload.get("error")
@@ -42,7 +55,7 @@ def _usage_map(value: Any) -> dict[str, Any]:
         raise ModelEndpointError("gateway.invalid_response", "gateway response has no usage mapping")
     usage: dict[str, Any] = {}
     for key, entry in value.items():
-        if isinstance(entry, int | float) and not isinstance(entry, bool) and math.isfinite(entry):
+        if _finite_number(entry):
             usage[str(key)] = entry
         else:
             raise ModelEndpointError("gateway.invalid_response", f"gateway usage field {key!r} is not numeric")
@@ -52,7 +65,7 @@ def _usage_map(value: Any) -> dict[str, Any]:
 def _valid_embedding(value: Any) -> bool:
     if not isinstance(value, list) or not value:
         return False
-    return not any(not isinstance(entry, int | float) or isinstance(entry, bool) or not math.isfinite(entry) for entry in value)
+    return not any(not _finite_number(entry) for entry in value)
 
 
 class HttpModelEndpointAdapter:
@@ -71,10 +84,8 @@ class HttpModelEndpointAdapter:
             raise ModelEndpointError("gateway.invalid_endpoint", f"gateway base URL {base_url!r} is invalid: {exc}") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
             raise ModelEndpointError("gateway.invalid_endpoint", f"gateway base URL {base_url!r} is not a plain HTTP(S) endpoint")
-        if timeout_seconds <= 0:
-            raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive")
         self._base_url = base_url.rstrip("/")
-        self._timeout_seconds = timeout_seconds
+        self._timeout_seconds = _resolve_timeout(timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
         self._headers = dict(headers) if headers is not None else {}
         self._allow_networks = ("127.0.0.1/32", "::1/128") if parsed.hostname in {"127.0.0.1", "::1", "localhost"} else None
         self._ssl_context: ssl.SSLContext | None = None
@@ -103,9 +114,7 @@ class HttpModelEndpointAdapter:
         )
 
     def _client(self, timeout_seconds: float | None) -> httpx.AsyncClient:
-        timeout = self._timeout_seconds if timeout_seconds is None else timeout_seconds
-        if timeout <= 0:
-            raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive")
+        timeout = _resolve_timeout(timeout_seconds, self._timeout_seconds)
         if self._ssl_context is None:
             self._ssl_context = httpx.create_ssl_context(verify=True, trust_env=default_trust_env())
         return pinned_async_client_sync(
@@ -177,8 +186,8 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        if timeout_seconds is not None and timeout_seconds <= 0:
-            raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive")
+        if timeout_seconds is not None:
+            _resolve_timeout(timeout_seconds, self._timeout_seconds)
         body = self._chat_body(prompt, model=model)
         cache_key = (model, prompt)
         cached = self._completion_cache.get(cache_key)
@@ -259,9 +268,7 @@ class HttpModelEndpointAdapter:
     ) -> dict[str, Any]:
         body = self._chat_body(prompt, model=model)
         body["stream"] = True
-        timeout = self._timeout_seconds if timeout_seconds is None else timeout_seconds
-        if timeout <= 0:
-            raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive")
+        timeout = _resolve_timeout(timeout_seconds, self._timeout_seconds)
         return asyncio.run(self._stream_async(body, model=model, deadline_seconds=timeout))
 
     def structured(

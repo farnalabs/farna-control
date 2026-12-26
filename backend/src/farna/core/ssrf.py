@@ -117,7 +117,8 @@ import os
 import socket
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -129,6 +130,7 @@ from httpcore._backends.base import SOCKET_OPTION
 from farna.core import egress_metrics
 
 _log = logging.getLogger(__name__)
+_CLIENT_OVERRIDE: ContextVar[Callable[..., httpx.AsyncClient] | None] = ContextVar("farna_pinned_async_client_override", default=None)
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -1729,6 +1731,9 @@ def pinned_async_client_sync(
     """
     if "transport" in client_kwargs:
         raise ValueError("pinned_async_client_sync: 'transport' must not be passed via client_kwargs — it would bypass the pinned transport. Use the pinned transport built here.")
+    override = _CLIENT_OVERRIDE.get()
+    if override is not None:
+        return override(url, **client_kwargs)
     transport = pinned_async_transport_sync(
         url,
         allow_networks=allow_networks,
@@ -1748,6 +1753,15 @@ def pinned_async_client_sync(
         follow_redirects=follow_redirects,
         **client_kwargs,
     )
+
+
+@contextlib.contextmanager
+def overridden_pinned_async_client(factory: Callable[..., httpx.AsyncClient]) -> Iterator[None]:
+    token = _CLIENT_OVERRIDE.set(factory)
+    try:
+        yield
+    finally:
+        _CLIENT_OVERRIDE.reset(token)
 
 
 def mock_async_client_sync(

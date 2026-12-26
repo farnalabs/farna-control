@@ -7,7 +7,7 @@ from typing import Any, Final, cast
 
 from farna.ci_cell_matrix import LIVE_PARITY_SEAMS, MatrixDefinition, live_parity_definition_problems
 from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
-from farna.ci_cell_matrix.markdown import markdown_cell, markdown_table
+from farna.ci_cell_matrix.markdown import extract_marked_block, markdown_cell, markdown_table, marked_block_problems
 from farna.composition_root.agent_runtime import (
     AGENT_RUNTIME_ARTIFACT_PATH,
     AGENT_RUNTIME_MAX_TASK_CHARS,
@@ -743,17 +743,7 @@ def render_live_evidence_block(
 
 
 def extract_live_evidence_block(docs_text: str) -> str:
-    begin_count = docs_text.count(LIVE_PARITY_EVIDENCE_BEGIN)
-    end_count = docs_text.count(LIVE_PARITY_EVIDENCE_END)
-    if begin_count != 1 or end_count != 1:
-        raise LiveParityError(
-            f"expected exactly one {LIVE_PARITY_EVIDENCE_BEGIN} and one {LIVE_PARITY_EVIDENCE_END} marker, found {begin_count} begin and {end_count} end",
-        )
-    start = docs_text.index(LIVE_PARITY_EVIDENCE_BEGIN)
-    end = docs_text.index(LIVE_PARITY_EVIDENCE_END)
-    if end <= start:
-        raise LiveParityError(f"{LIVE_PARITY_EVIDENCE_END} must appear after {LIVE_PARITY_EVIDENCE_BEGIN}")
-    return docs_text[start : end + len(LIVE_PARITY_EVIDENCE_END)]
+    return extract_marked_block(docs_text, LIVE_PARITY_EVIDENCE_BEGIN, LIVE_PARITY_EVIDENCE_END, LiveParityError)
 
 
 def live_evidence_block_problems(
@@ -761,14 +751,15 @@ def live_evidence_block_problems(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> list[str]:
-    try:
-        current = extract_live_evidence_block(docs_text)
-    except LiveParityError as exc:
-        return [str(exc)]
     expected = render_live_evidence_block(live_results, wire_results)
-    if current != expected:
-        return ["docs/ci-cell-matrix.md live parity and captured-wire evidence block is out of date; regenerate with scripts/generate_ci_cell_matrix.py --write"]
-    return []
+    return marked_block_problems(
+        docs_text,
+        LIVE_PARITY_EVIDENCE_BEGIN,
+        LIVE_PARITY_EVIDENCE_END,
+        expected,
+        "docs/ci-cell-matrix.md live parity and captured-wire evidence block is out of date; regenerate with scripts/generate_ci_cell_matrix.py --write",
+        LiveParityError,
+    )
 
 
 __all__ = [
