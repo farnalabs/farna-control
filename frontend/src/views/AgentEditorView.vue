@@ -628,6 +628,7 @@ const sourceError = ref<string | null>(null)
 const startFromLibraryId = ref<string | null>(null)
 const sourceAgentsLoaded = ref(false)
 const sourceExamplesLoaded = ref(false)
+let sourceVersionsRequestToken = 0
 
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),
@@ -667,13 +668,27 @@ const sourceExampleOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
   ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
 ])
-const parentVersionOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('views.AgentEditorView.parent_version_none') },
-  ...publishedAgentVersions.value.map((version) => ({
-    value: version.id,
-    label: t('views.AgentEditorView.version_option', { version: version.version_no }),
-  })),
-])
+const parentVersionOptions = computed<SelectOption[]>(() => {
+  const options: SelectOption[] = [
+    { value: '', label: t('views.AgentEditorView.parent_version_none') },
+    ...publishedAgentVersions.value.map((version) => ({
+      value: version.id,
+      label: t('views.AgentEditorView.version_option', { version: version.version_no }),
+    })),
+  ]
+  const currentParentId = parentVersionId.value
+  if (currentParentId && !options.some((option) => option.value === currentParentId)) {
+    const versionNo = basedOnParentNo.value
+    options.push({
+      value: currentParentId,
+      label:
+        versionNo != null
+          ? t('views.AgentEditorView.based_on_version', { version: versionNo })
+          : currentParentId,
+    })
+  }
+  return options
+})
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
@@ -827,6 +842,7 @@ async function loadSourceAgents(): Promise<void> {
 }
 
 async function loadSourceVersions(id: string): Promise<void> {
+  const token = ++sourceVersionsRequestToken
   sourceLoading.value = true
   sourceError.value = null
   sourceVersions.value = []
@@ -834,12 +850,14 @@ async function loadSourceVersions(id: string): Promise<void> {
     const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
       params: { path: { agent_id: id }, query: { limit: 100 } },
     })
+    if (token !== sourceVersionsRequestToken) return
     if (response.error) throw new Error(formatApiError(response.error))
     sourceVersions.value = response.data?.items ?? []
   } catch (err) {
+    if (token !== sourceVersionsRequestToken) return
     sourceError.value = formatApiError(err)
   } finally {
-    sourceLoading.value = false
+    if (token === sourceVersionsRequestToken) sourceLoading.value = false
   }
 }
 
@@ -865,6 +883,7 @@ watch(startMode, (mode) => {
   selectedAgentId.value = ''
   selectedAgentVersionId.value = ''
   selectedExampleId.value = ''
+  sourceVersionsRequestToken += 1
   sourceVersions.value = []
   sourceError.value = null
   startFromLibraryId.value = null
@@ -878,7 +897,14 @@ watch(selectedAgentId, (id) => {
   selectedAgentVersionId.value = ''
   parentVersionId.value = ''
   basedOnParentNo.value = null
-  if (id) void loadSourceVersions(id)
+  if (id) {
+    void loadSourceVersions(id)
+  } else {
+    sourceVersionsRequestToken += 1
+    sourceVersions.value = []
+    sourceError.value = null
+    sourceLoading.value = false
+  }
 })
 watch(selectedAgentVersionId, () => applySourceVersion())
 watch(selectedExampleId, () => applySourceExample())
@@ -934,6 +960,7 @@ watch(
     selectedExampleId.value = ''
     sourceAgents.value = []
     sourceVersions.value = []
+    sourceVersionsRequestToken += 1
     sourceExamples.value = []
     sourceAgentsLoaded.value = false
     sourceExamplesLoaded.value = false

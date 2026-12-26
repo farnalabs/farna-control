@@ -62,14 +62,19 @@ export function splitCommands(raw: string): string[] | null {
   return lines.length > 0 ? lines : null
 }
 
+function trimHyphens(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value[start] === '-') start += 1
+  while (end > start && value[end - 1] === '-') end -= 1
+  return value.slice(start, end)
+}
+
 export function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_SLUG_LENGTH)
-    .replace(/-+$/, '')
+  const hyphenated = trimHyphens(
+    value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+  )
+  return trimHyphens(hyphenated.slice(0, MAX_SLUG_LENGTH))
 }
 
 export function normalizedSlug(name: string, slug: string): string | null {
