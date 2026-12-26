@@ -573,6 +573,8 @@ describe('AgentSnippetsView', () => {
     clickDialogButton('snippet-editor-save')
     await flushPromises()
     expect(patchMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('no longer available')
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
   })
 
   it('does not delete when the selection disappeared before confirming deletion', async () => {
@@ -589,5 +591,7 @@ describe('AgentSnippetsView', () => {
     clickDialogButton('snippet-delete-confirm')
     await flushPromises()
     expect(deleteMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="snippet-delete-error"]')?.textContent).toContain('no longer available')
+    expect(document.querySelector('[data-testid="snippet-delete-dialog"]')).not.toBeNull()
   })
 })

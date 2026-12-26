@@ -189,15 +189,12 @@ class TestManifestLoad:
           backend's published-only filter remains pinned by
           ``tests/unit/api/test_system_maps_routes.py`` and
           ``tests/integration/test_system_maps_published_read.py``; or
-        - ``unreleased`` + ``agent.list`` - the remaining FAR-3525 Agents
-          scaffolding placeholders (``/agents``, ``/agents/:id`` and
-          ``/agents/:id/versions`` only), which stay hidden from normal
-          navigation behind ``unreleased`` until FAR-3527 delivers the UI while
-          admitting the viewer, operator and admin roles behind their dedicated
-          permission; or
-        - ``snippet.list`` - the delivered FAR-3526 ``/agents/snippets`` snippet
-          library route, which is live (not ``unreleased``) and admits the
-          viewer, operator and admin roles behind its dedicated permission.
+        - ``unreleased`` + ``agent.list`` / ``snippet.list`` - the FAR-3525
+          Agents and Snippets navigation scaffolding placeholders (``/agents``,
+          ``/agents/snippets``, ``/agents/:id`` and ``/agents/:id/versions``
+          only), which are hidden from normal navigation behind ``unreleased``
+          until FAR-3526/FAR-3527 deliver the UIs while still admitting the
+          viewer, operator and admin roles behind their dedicated permission.
 
         Every widened route must therefore carry a matching permission gate;
         no widened free route may be ``public`` any more. Mutations remain
@@ -225,21 +222,16 @@ class TestManifestLoad:
             "/system-maps": "system_maps.read",
             "/system-maps/:id": "system_maps.read",
         }
-        # FAR-3525: the remaining Agents navigation scaffolding placeholders
-        # are unreleased (hidden from normal navigation until FAR-3527 delivers
-        # the UI) and admit viewer, operator and admin behind their dedicated
-        # read permission. Pinned exactly by path and permission so no other
-        # free route may silently widen to this role set.
-        unreleased_viewer_readable_agent_routes = {
+        # FAR-3525: the Agents and Snippets navigation scaffolding placeholders
+        # are unreleased (hidden from normal navigation until FAR-3526/FAR-3527
+        # deliver the UIs) and admit viewer, operator and admin behind their
+        # dedicated read permission. Pinned exactly by path and permission so no
+        # other free route may silently widen to this role set.
+        viewer_readable_agent_routes = {
             "/agents": ["agent.list"],
+            "/agents/snippets": ["snippet.list"],
             "/agents/:id": ["agent.list"],
             "/agents/:id/versions": ["agent.list"],
-        }
-        # FAR-3526: the delivered snippet library route is live behind its
-        # dedicated snippet.list permission with the same viewer/operator/admin
-        # role floor, pinned exactly so the live route family stays closed.
-        live_viewer_readable_agent_routes = {
-            "/agents/snippets": ["snippet.list"],
         }
         viewer_visible_agent_roles = ["viewer", "operator", "admin"]
         # FAR-2356: the error dashboard is a FREE admin surface that also admits
@@ -253,8 +245,7 @@ class TestManifestLoad:
         viewer_visible_admin_routes = {"/admin/errors", "/admin/errors/:id"}
         manifest = load_manifest()
         seen_system_map_routes: set[str] = set()
-        seen_unreleased_agent_routes: set[str] = set()
-        seen_live_agent_routes: set[str] = set()
+        seen_agent_routes: set[str] = set()
         for path, route in manifest["routes"].items():
             if route.get("required_entitlement") is not None or route["required_roles"] is None:
                 continue
@@ -270,17 +261,10 @@ class TestManifestLoad:
                 assert "viewer" in route["required_roles"], f"Viewer-readable free route {path} must include the viewer role"
                 assert route.get("required_permissions") == [read_permission], f"Viewer-readable free route {path} must require only {read_permission}"
                 continue
-            if path in unreleased_viewer_readable_agent_routes:
-                agent_permissions = unreleased_viewer_readable_agent_routes[path]
-                seen_unreleased_agent_routes.add(path)
+            if path in viewer_readable_agent_routes:
+                agent_permissions = viewer_readable_agent_routes[path]
+                seen_agent_routes.add(path)
                 assert route.get("visibility") == "unreleased", f"Viewer-readable free route {path} must be unreleased (FAR-3525 hides Agents scaffolding until the UIs ship)"
-                assert route["required_roles"] == viewer_visible_agent_roles, f"Viewer-readable free route {path} must require exactly {viewer_visible_agent_roles}"
-                assert route.get("required_permissions") == agent_permissions, f"Viewer-readable free route {path} must require only {agent_permissions}"
-                continue
-            if path in live_viewer_readable_agent_routes:
-                agent_permissions = live_viewer_readable_agent_routes[path]
-                seen_live_agent_routes.add(path)
-                assert route.get("visibility") is None, f"Delivered free route {path} must not be unreleased (FAR-3526 ships the snippet library)"
                 assert route["required_roles"] == viewer_visible_agent_roles, f"Viewer-readable free route {path} must require exactly {viewer_visible_agent_roles}"
                 assert route.get("required_permissions") == agent_permissions, f"Viewer-readable free route {path} must require only {agent_permissions}"
                 continue
@@ -290,8 +274,7 @@ class TestManifestLoad:
             assert granted & dev_gate_permissions, f"Free route {path} widened roles without one of the dev-gate permissions {sorted(dev_gate_permissions)}"
             assert route["required_roles"] == ["operator", "admin"], f"Free route {path} with explicit roles must require exactly ['admin'] or the dev-gated ['operator', 'admin'] set"
         assert seen_system_map_routes == set(viewer_readable_system_map_routes), f"Both System Maps read routes must exist as viewer-readable unreleased routes; expected {sorted(viewer_readable_system_map_routes)}, saw {sorted(seen_system_map_routes)}"
-        assert seen_unreleased_agent_routes == set(unreleased_viewer_readable_agent_routes), f"All Agents scaffolding placeholder routes must exist as viewer-readable unreleased routes; expected {sorted(unreleased_viewer_readable_agent_routes)}, saw {sorted(seen_unreleased_agent_routes)}"
-        assert seen_live_agent_routes == set(live_viewer_readable_agent_routes), f"All delivered Agents UI routes must exist as live viewer-readable routes; expected {sorted(live_viewer_readable_agent_routes)}, saw {sorted(seen_live_agent_routes)}"
+        assert seen_agent_routes == set(viewer_readable_agent_routes), f"All Agents scaffolding routes must exist as viewer-readable unreleased routes; expected {sorted(viewer_readable_agent_routes)}, saw {sorted(seen_agent_routes)}"
 
     def test_admin_routes_require_admin_role(self):
         """Admin /admin routes require the admin org-role, except system_admin_only routes.

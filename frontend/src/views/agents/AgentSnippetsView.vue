@@ -1,16 +1,15 @@
 <template>
   <div class="page-wide py-8">
-    <AgentsPageHeader />
-    <PageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
+    <AgentsPageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
       <template #right>
         <Button data-testid="snippet-new-button" @click="openCreate">
           {{ $t('views.AgentSnippetsView.new_snippet') }}
         </Button>
       </template>
-    </PageHeader>
+    </AgentsPageHeader>
 
     <div class="mt-6 grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]" data-testid="snippet-library">
-      <aside class="rounded-lg border bg-card p-4" :aria-label="$t('views.AgentSnippetsView.folders_aria_label')">
+      <BaseCard as="aside" padding="md" :aria-label="$t('views.AgentSnippetsView.folders_aria_label')">
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">{{ $t('views.AgentSnippetsView.folders') }}</h2>
           <Button
@@ -53,7 +52,7 @@
         <p v-else class="mt-2 text-xs text-muted-foreground" data-testid="snippet-folders-empty">
           {{ $t('views.AgentSnippetsView.no_folders') }}
         </p>
-      </aside>
+      </BaseCard>
 
       <section class="min-w-0 space-y-4">
         <BaseCard class="flex flex-col gap-3 sm:flex-row sm:items-center" padding="md">
@@ -143,7 +142,7 @@
               <span class="flex w-full flex-col items-stretch gap-2">
                 <span class="flex items-start justify-between gap-2">
                   <span class="min-w-0 truncate text-sm font-medium">{{ snippet.name }}</span>
-                  <span class="shrink-0 text-xs text-muted-foreground">{{ snippet.kind }}</span>
+                  <span class="shrink-0 text-xs text-muted-foreground">{{ kindLabel(snippet.kind) }}</span>
                 </span>
                 <span class="flex flex-wrap gap-1">
                   <span v-for="tag in snippet.tags" :key="tag" class="rounded-full bg-muted px-2 py-0.5 text-[11px]">{{ tag }}</span>
@@ -152,10 +151,10 @@
             </Button>
           </div>
 
-          <article v-if="selected" class="rounded-lg border bg-card p-4" data-testid="snippet-viewer">
+          <BaseCard v-if="selected" as="article" padding="md" data-testid="snippet-viewer">
             <CardHeader
               :title="selected.name"
-              :description="`${selected.slug} · ${selected.kind}`"
+              :description="`${selected.slug} · ${kindLabel(selected.kind)}`"
               heading-level="h2"
               size="sm"
             >
@@ -168,9 +167,9 @@
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
             <pre class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
-          </article>
+          </BaseCard>
         </div>
-        <p v-if="statusMessage" class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
+        <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
       </section>
     </div>
 
@@ -265,7 +264,6 @@ import Textarea from '../../components/ui/Textarea.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import ModalDialog from '../../components/shared/ModalDialog.vue'
-import PageHeader from '../../components/shared/PageHeader.vue'
 import { api, type components } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 
@@ -313,6 +311,10 @@ const folderOptions = computed(() => [
 
 function formatError(value: unknown): string {
   return formatApiError(value)
+}
+
+function kindLabel(kind: string): string {
+  return kind === 'role' ? t('views.AgentSnippetsView.kind_role') : t('views.AgentSnippetsView.kind_guidance')
 }
 
 function applyQueryState(query: Record<string, unknown>): boolean {
@@ -443,6 +445,9 @@ async function saveSnippet() {
       }
       const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: selected.value.id } }, body: { tags: tagValues() } })
       if (tags.error) throw tags.error
+    } else {
+      saveError.value = t('views.AgentSnippetsView.selection_missing')
+      return
     }
     editorOpen.value = false
     statusMessage.value = editorMode.value === 'create'
@@ -486,7 +491,10 @@ function requestDelete() {
 }
 
 async function deleteSnippet() {
-  if (!selected.value) return
+  if (!selected.value) {
+    deleteError.value = t('views.AgentSnippetsView.selection_missing')
+    return
+  }
   deleting.value = true
   deleteError.value = ''
   try {

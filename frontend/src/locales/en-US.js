@@ -1667,7 +1667,8 @@ export default {
       "status_saved": "Snippet saved.",
       "status_deleted": "Snippet deleted.",
       "save_error": "Could not save the snippet: {error}",
-      "folder_error": "Could not create the folder: {error}"
+      "folder_error": "Could not create the folder: {error}",
+      "selection_missing": "This snippet is no longer available. Reload the library and try again."
     },
     "AgentDetailView": {
       "title": "Agent Details",

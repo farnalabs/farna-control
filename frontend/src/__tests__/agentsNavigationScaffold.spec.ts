@@ -94,6 +94,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['snippet.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
       '/agents/new': {
         name: 'agent-create',
