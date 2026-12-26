@@ -2238,6 +2238,20 @@ def test_supported_stack_e2e_gate_accepts_non_skipped_dedicated_test(tmp_path: P
     assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
+def test_supported_stack_e2e_gate_accepts_repeated_underscore_token_boundary(tmp_path: Path) -> None:
+    manifest = _e2e_manifest(evidence="verified by test_fake__stack__end_to_end")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake__stack__end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
 def test_supported_stack_e2e_gate_accepts_call_only_proof_body(tmp_path: Path) -> None:
     manifest = _e2e_manifest()
     _write_test_module(

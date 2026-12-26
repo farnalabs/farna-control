@@ -1450,8 +1450,8 @@ def _e2e_modules(root: Path, stack_ids: Sequence[str]) -> tuple[tuple[Path, tupl
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        lowered = text.lower()
-        if not any(normalized in lowered for normalized in normalized_ids):
+        collapsed = re.sub(r"_+", "_", text.lower())
+        if not any(normalized in collapsed for normalized in normalized_ids):
             continue
         extra_fixtures, extra_module_skip = _conftest_context(path, root, conftest_cache)
         infos = _module_e2e_functions(path, extra_fixtures, extra_module_skip)

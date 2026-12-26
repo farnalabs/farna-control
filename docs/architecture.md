@@ -1623,9 +1623,10 @@ Detection is static and conservative over the test module and ancestor
 conftest ASTs: a conditional module-level skip rejects the module rather than
 risking a false pass, while a skipped sibling in the same module is ignored.
 Constructs beyond the forms above (for example computed-name `getattr`
-reflection beyond the direct `getattr(pytest, "skip")` lookup, `functools.partial`,
-starred unpacking, or a skip helper defined in a non-conftest external module)
-are outside this static check. Together with
+reflection beyond direct constant-name `getattr(pytest, "skip")`/`"xfail"`/
+`"importorskip"` lookups, `functools.partial`, starred unpacking, or a skip
+helper defined in a non-conftest external module) are outside this static
+check. Together with
 manifest validation and the supported-stack row check, generation also
 rejects any entry marked supported that lacks a tuple version, the support
 window, the probe or declined outcome, or the proof cell, so an unproven tuple
