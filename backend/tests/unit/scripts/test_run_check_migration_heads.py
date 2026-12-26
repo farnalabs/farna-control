@@ -145,7 +145,7 @@ class TestChangedNames:
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
 
         assert mod._changed_names("main...HEAD") == ["0062_add_widget.py"]
-        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "main...HEAD"]
+        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", "main...HEAD"]
 
     def test_subprocess_os_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom(*_a, **_k):
@@ -162,6 +162,18 @@ class TestChangedNames:
 
         with pytest.raises(SystemExit) as excinfo:
             mod._changed_names("main...HEAD; rm -rf /")
+
+        assert excinfo.value.code == 1
+        assert "invalid --diff-range" in capsys.readouterr().err
+
+    def test_option_like_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        def _forbidden_run(*_args, **_kwargs):
+            raise AssertionError("git must not run for an option-like --diff-range")
+
+        monkeypatch.setattr(mod.subprocess, "run", _forbidden_run)
+
+        with pytest.raises(SystemExit) as excinfo:
+            mod._changed_names("--output=/tmp/leak.txt")
 
         assert excinfo.value.code == 1
         assert "invalid --diff-range" in capsys.readouterr().err

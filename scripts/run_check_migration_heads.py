@@ -45,7 +45,10 @@ VERSIONS_DIR = str(Path(REPO_ROOT, "backend", "src", "farna", "db", "migrations"
 _RE_REVISION = re.compile(r"(?m)^revision:\s*str\s*=\s*\"([^\"]+)\"")
 _RE_DOWN_STRING = re.compile(r"(?m)^down_revision:.*=\s*\"([^\"]+)\"")
 _RE_PREFIX = re.compile(r"^(\d{4})_")
-_DIFF_RANGE_RE = re.compile(r"^[A-Za-z0-9._~^/\-]+$")
+#: A git revision-range argument: never starts with ``-`` and admits only
+#: revision-name characters, so a caller-supplied range can never be parsed by
+#: git as an option or smuggled as a second argument (pythonsecurity:S8705).
+_DIFF_RANGE_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
 
 
 def _resolve_repo_root() -> str:
@@ -94,12 +97,25 @@ def _merge_head_present() -> bool:
     return result.returncode == 0
 
 
+def _safe_diff_range(diff_range: str) -> str | None:
+    """Return *diff_range* only when it is a safe git revision-range argument.
+
+    The returned string is the fresh ``fullmatch`` result, so the tainted argv
+    value does not reach the ``git diff`` subprocess, and the pattern cannot
+    start with ``-`` so the value can never be read as a git option
+    (pythonsecurity:S8705).
+    """
+    matched = _DIFF_RANGE_RE.fullmatch(diff_range or "")
+    return matched.group(0) if matched else None
+
+
 def _diff_range_migration_names(diff_range: str) -> list[str]:
-    if not _DIFF_RANGE_RE.match(diff_range):
+    safe_range = _safe_diff_range(diff_range)
+    if safe_range is None:
         print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
         sys.exit(1)
     result = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", diff_range],
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", safe_range],
         capture_output=True,
         text=True,
         check=False,
