@@ -133,6 +133,13 @@ from farna.core.run_context.autonomy import (
     validate_autonomy_ceiling,
 )
 from farna.core.schema_registry.rendering import SchemaProfile
+from farna.core.secret_use import (
+    SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.stdout_retention import StdoutRetentionValidatorMixin
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_TEAM_MISMATCH,
@@ -192,7 +199,7 @@ from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification_endpoint import NotificationEndpoint
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import Schema
@@ -235,6 +242,15 @@ _SnapshotVersion = Annotated[int, Path(ge=1, le=2**31 - 1)]
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/pipelines", tags=["pipelines"])
+_CLI_APPLY_HEADER = "X-Farna-Control-Apply"
+
+
+def _is_cli_apply_request(request: Request | None) -> bool:
+    """True when the write originates from the declarative ``farna-control apply`` CLI."""
+    if request is None:
+        return False
+    return (request.headers.get(_CLI_APPLY_HEADER) or "").strip().lower() == "cli"
+
 
 # Shared context dict passed to Pydantic model_validate() when re-validating
 # STORED data on graph READs.  The ``legacy_read`` flag skips per-type
@@ -493,6 +509,10 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     was advisory on save and the snapshot-introduced conflict only surfaced at
     run time.)
 
+    ``ONBOARDING_JOB_POLICY_INVALID`` is hard-blocking: a persisted
+    ``onboarding_job`` policy declaration must be valid at save time, matching
+    the run-start check so an over-scoped policy can never be authored.
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -506,6 +526,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
             "COMPENSATION_TARGET_NOT_FOUND",
             "SANDBOX_MISSING_COMMAND",
+            "ONBOARDING_JOB_POLICY_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -776,6 +797,24 @@ def _validate_max_autonomy_level_field(v: str | None) -> str | None:
     return _normalise_autonomy_level(v, "max_autonomy_level")
 
 
+def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
+    """Validate a pipeline ``config_json`` payload fail-closed at the API edge.
+
+    The optional ``onboarding_job`` safety contract is parsed here so a
+    malformed or over-scoped declaration is refused with 422 rather than
+    persisted; the same parser re-runs in GraphValidator at save and run time.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("config_json must be an object")
+    from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+
+    try:
+        parse_onboarding_job_policy(value)
+    except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    return value
+
+
 class PipelineCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
@@ -815,6 +854,10 @@ class PipelineCreate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+    )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
         None,
@@ -921,6 +964,11 @@ class PipelineCreate(TeamVisibilityMixin):
 
         return validate_stdout_retention_config(v)
 
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any]:
+        return _validate_pipeline_config_json(v)
+
 
 class PipelineUpdate(TeamVisibilityMixin):
     name: str | None = Field(None, min_length=1, max_length=255)
@@ -949,6 +997,10 @@ class PipelineUpdate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] | None = None
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+    )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default
     # check (either side may be set alone), validated in the update route.
@@ -970,6 +1022,11 @@ class PipelineUpdate(TeamVisibilityMixin):
         if v is None:
             raise ValueError("stale_run_timeout_minutes cannot be set to null. Use a value >= 1.")
         return v
+
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any]:
+        return _validate_pipeline_config_json(v)
 
     rate_limit_config: dict[str, Any] | None = Field(
         None,
@@ -1157,6 +1214,7 @@ class PipelineResponse(BaseModel):
     # FAR-1883: nullable per-pipeline capacity-queue timeout; NULL = never.
     queue_timeout_seconds: int | None = None
     run_context_defaults: dict[str, Any]
+    config_json: dict[str, Any] = Field(default_factory=dict)
     default_autonomy_level: str | None = None
     # FAR-1163: nullable ceiling (NULL = effective ceiling is the default).
     max_autonomy_level: str | None = None
@@ -1220,6 +1278,11 @@ class PipelineResponse(BaseModel):
     def _coerce_retry_policy(cls, value: Any) -> dict[str, Any]:
         # The column is non-nullable with a {} default, but legacy rows and
         # partial ORM objects may expose None — the no-policy default is {}.
+        return value if isinstance(value, dict) else {}
+
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _coerce_config_json(cls, value: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
 
     @field_validator("earned_autonomy_level", mode="before")
@@ -3556,6 +3619,7 @@ async def create_pipeline_endpoint(
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
                 queue_timeout_seconds=req.queue_timeout_seconds,
                 run_context_defaults=req.run_context_defaults,
+                config_json=req.config_json,
                 default_autonomy_level=req.default_autonomy_level,
                 max_autonomy_level=req.max_autonomy_level,
                 max_duration_seconds=req.max_duration_seconds,
@@ -3703,6 +3767,7 @@ async def _validate_graph_save(
     model_backend_pins: list[dict[str, Any]],
     environment_profile_id: uuid.UUID | None,
     pipeline_owner_team_id: uuid.UUID | None = None,
+    pipeline_config: Any,
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
@@ -3726,6 +3791,7 @@ async def _validate_graph_save(
         pipeline_id=pipeline_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
         org_id=org_id,
+        pipeline_config=pipeline_config,
     )
     _reject_graph_validation_issues(validation.issues)
     return [
@@ -4064,6 +4130,7 @@ async def _replace_graph_under_lock(
     req: PipelineGraphUpdate,
     node_data: list[dict[str, Any]],
     edge_data: list[GraphEdgeData],
+    cli_apply: bool = False,
 ) -> tuple[Any, list[GraphValidationIssue]]:
     """Run the locked full-graph replacement inside the caller's transaction.
 
@@ -4081,6 +4148,21 @@ async def _replace_graph_under_lock(
     # not persist the mask literals over the stored secrets. Echoes are
     # resolved against the stored graph before the write commits.
     node_data = merge_masked_graph_nodes(node_data, list(pipeline.graph_nodes_json or []))
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=principal.organisation_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=pipeline_id,
+        incoming_nodes=node_data,
+        stored_nodes=list(pipeline.graph_nodes_json or []),
+        pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+        stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+        operation="pipeline.graph.replace",
+        resource_type="pipeline",
+        never_grandfather=cli_apply,
+        audit_context={"pipeline_id": str(pipeline_id)},
+    )
     validator_graph = {
         "nodes": node_data,
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
@@ -4121,6 +4203,7 @@ async def _replace_graph_under_lock(
         org_id=principal.organisation_id,
         nodes=node_data,
         pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
     )
     graph = await replace_pipeline_graph(
         session,
@@ -4149,6 +4232,7 @@ async def _replace_graph_under_lock(
         model_backend_pins=model_backend_pins,
         environment_profile_id=pipeline.environment_profile_id,
         pipeline_owner_team_id=pipeline.owner_team_id,
+        pipeline_config=read_pipeline_config(pipeline),
     )
     return graph, issues
 
@@ -4161,6 +4245,7 @@ async def _replace_graph_under_lock(
 async def replace_pipeline_graph_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineGraphUpdate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: TenantPrincipal = require_permission(_CODE_PIPELINE_GRAPH_UPDATE),
     _: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),
@@ -4184,6 +4269,7 @@ async def replace_pipeline_graph_endpoint(
                 req=req,
                 node_data=node_data,
                 edge_data=edge_data,
+                cli_apply=_is_cli_apply_request(request),
             )
     except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied) as exc:
         await _handle_graph_write_denials(
@@ -4611,6 +4697,7 @@ async def _apply_graph_update(
     graph_json: PipelineGraphUpdate,
     updates: dict[str, Any],
     recording: GraphWriteRecording | None = None,
+    cli_apply: bool = False,
 ) -> tuple[list[dict[str, Any]], list[PipelineEdge], list[GraphValidationIssue]]:
     """Apply a graph replacement shipped inside a PATCH update payload.
 
@@ -4639,6 +4726,21 @@ async def _apply_graph_update(
     # PUT /graph endpoint) — a full-replace write round-tripping the masked
     # read must not persist the mask literals over the stored secrets.
     node_data = merge_masked_graph_nodes(node_data, list(existing.graph_nodes_json or []))
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=pipeline_id,
+        incoming_nodes=node_data,
+        stored_nodes=list(existing.graph_nodes_json or []),
+        pipeline_default_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
+        stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+        operation="pipeline.graph.update",
+        resource_type="pipeline",
+        never_grandfather=cli_apply,
+        audit_context={"pipeline_id": str(pipeline_id)},
+    )
     validator_graph = {
         "nodes": node_data,
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
@@ -4669,7 +4771,13 @@ async def _apply_graph_update(
     # and it must run BEFORE the write mints the edit snapshot — the snapshot
     # materializes bound nodes from the Agent row, so syncing first pins the
     # command the operator just saved.
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=node_data, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=node_data,
+        pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
+    )
     graph = await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,
@@ -4703,6 +4811,7 @@ async def _apply_graph_update(
         model_backend_pins=model_backend_pins,
         environment_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
         pipeline_owner_team_id=effective_owner_team_id,
+        pipeline_config=updates.get("config_json", read_pipeline_config(existing)),
     )
     saved_nodes, saved_edges = graph
     return saved_nodes, saved_edges, issues
@@ -4873,6 +4982,7 @@ async def _apply_pipeline_update_payload(
     has_graph: bool,
     threshold_change: bool,
     new_threshold: Decimal | None,
+    cli_apply: bool = False,
 ) -> tuple[Pipeline | None, bool]:
     """Apply a PATCH update payload inside one mutation transaction.
 
@@ -4936,7 +5046,27 @@ async def _apply_pipeline_update_payload(
             pipeline_id=pipeline_id,
             updates=updates,
         )
+        if not graph_replaced and "environment_profile_id" in updates:
+            stored_nodes = list(getattr(locked, "graph_nodes_json", None) or [])
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                incoming_nodes=stored_nodes,
+                stored_nodes=stored_nodes,
+                pipeline_default_profile_id=updates.get("environment_profile_id"),
+                stored_pipeline_default_profile_id=getattr(locked, "environment_profile_id", None),
+                operation="pipeline.environment_profile.update",
+                resource_type="pipeline",
+                never_grandfather=cli_apply,
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
         if has_graph and req.graph_json is not None:
+            if "config_json" in updates:
+                locked.config_json = updates["config_json"]
+                await session.flush()
             # A ``graph_json``-inside-``PATCH`` save is an explicit save: it
             # records the FAR-1810 edit snapshot (it always has — the flag used
             # to be hard-coded inside ``_apply_graph_update``). It declares no
@@ -4949,6 +5079,7 @@ async def _apply_pipeline_update_payload(
                 graph_json=req.graph_json,
                 updates=updates,
                 recording=GraphWriteRecording(record_snapshot=True),
+                cli_apply=cli_apply,
             )
         pipeline = await update_pipeline(
             session,
@@ -4975,6 +5106,7 @@ async def _apply_pipeline_update_payload(
 async def update_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineUpdate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential pair: declarative apply (FAR-681) updates pipelines (incl.
     # the graph_json replace) with mk_ org API keys — the permission gate and
@@ -5003,6 +5135,7 @@ async def update_pipeline_endpoint(
             has_graph=has_graph,
             threshold_change=threshold_change,
             new_threshold=new_threshold,
+            cli_apply=_is_cli_apply_request(request) or bool(getattr(principal, "via_api_key", False)),
         )
     except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied) as exc:
         await _handle_graph_write_denials(
@@ -5373,6 +5506,21 @@ async def restore_pipeline_endpoint(
             existing = await get_pipeline(session, pipeline_id, include_deleted=True, organisation_id=principal.organisation_id)
             if existing is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                incoming_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                stored_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                operation="pipeline.restore",
+                resource_type="pipeline",
+                always_required_reason="restore_requires_secret_use",
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
             # No in-txn session.refresh here (unlike archive/unarchive):
             # restore_pipeline loads the row via ``UPDATE ... RETURNING(Pipeline)``,
             # so the DB-computed ``updated_at`` is eager-loaded from the returned
@@ -5720,6 +5868,20 @@ async def _clone_pipeline_into_org(
     the window the in-txn re-check exists to close.
     """
     source = await _clone_source_or_404(session, pipeline_id=pipeline_id, org_id=org_id)
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=None,
+        incoming_nodes=list(getattr(source, "graph_nodes_json", None) or []),
+        stored_nodes=None,
+        pipeline_default_profile_id=getattr(source, "environment_profile_id", None),
+        operation="pipeline.clone",
+        resource_type="pipeline",
+        copy_or_import=True,
+        audit_context={"source_pipeline_id": str(pipeline_id)},
+    )
 
     target_name = requested_name or f"Copy of {source.name}"
     await _assert_clone_name_available(session, org_id=org_id, target_name=target_name)
@@ -5772,6 +5934,14 @@ async def _clone_pipeline_into_org(
         account_id=account_id,
         org_role=org_role,
         cloned=cloned,
+    )
+    await record_graph_secret_ref_stamps(
+        session,
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=getattr(cloned, "id", None),
+        nodes=list(getattr(cloned, "graph_nodes_json", None) or []),
+        pipeline_default_profile_id=getattr(cloned, "environment_profile_id", None),
     )
 
     await append_audit_event(
@@ -6000,6 +6170,20 @@ async def save_as_composite_endpoint(
             # refused 422 (resolve-then-reject: a clean graph passes through
             # unchanged, a fresh sentinel never lands in storage).
             sub_graph_nodes = resolve_and_reject_mask_sentinels([dict(n) for n in sub_nodes], [])
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=sub_graph_nodes,
+                stored_nodes=None,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+                operation="composite_template.save_as_composite",
+                resource_type="composite_template",
+                is_new_resource=True,
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
             # FAR-3512: saving a sub-graph as a composite template is a
             # template graph writer; run the shared node-binding validation
             # (feature flag, node type, same-org existence) before persisting.
@@ -6030,6 +6214,14 @@ async def save_as_composite_endpoint(
                 },
                 parameter_ports_json=detected_ports,
                 version="0.1.0",
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template.id,
+                nodes=sub_graph_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
             )
 
     except ProgrammingError as exc:
@@ -6619,6 +6811,20 @@ def _make_rollback_post_lock_gate(
 
     async def _gate(target: PipelineSnapshot, pipeline: Pipeline) -> None:
         snapshot_nodes = target.graph_json.get("nodes", []) if isinstance(target.graph_json, dict) else []
+        await enforce_graph_secret_use(
+            session,
+            actor=actor_from_principal(principal),
+            org_id=pipeline.organisation_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pipeline_id,
+            incoming_nodes=snapshot_nodes,
+            stored_nodes=list(getattr(pipeline, "graph_nodes_json", None) or []),
+            pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            operation="pipeline.snapshot.rollback",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": str(pipeline_id), "snapshot_id": str(getattr(target, "id", ""))},
+        )
         # Sync the bound Agent rows FIRST — never behind an early
         # return. The connector-team gate below short-circuits a graph
         # with no connector bindings, but the Agent-row sync must run
@@ -6628,6 +6834,7 @@ def _make_rollback_post_lock_gate(
             org_id=pipeline.organisation_id,
             nodes=snapshot_nodes,
             pipeline_id=pipeline_id,
+            secret_use_actor=actor_from_principal(principal),
         )
         # FAR-2008: a rollback can rewrite a SHARED Agent row's commands
         # (one Agent may be bound by several pipelines). The structured
@@ -6997,6 +7204,7 @@ async def _save_locked_graph(
     principal: TenantPrincipal,
     pipeline_owner_team_id: uuid.UUID | None,
     environment_profile_id: uuid.UUID | None = None,
+    pipeline_config: Any,
     nodes: list[dict[str, Any]],
     edges: list[Any],
     run_context_defaults: dict[str, Any] | None = None,
@@ -7058,6 +7266,22 @@ async def _save_locked_graph(
         org_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
+    existing_pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+    if existing_pipeline is not None:
+        await enforce_graph_secret_use(
+            session,
+            actor=actor_from_principal(principal),
+            org_id=org_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pipeline_id,
+            incoming_nodes=nodes,
+            stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+            pipeline_default_profile_id=environment_profile_id,
+            stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
+            operation="pipeline.node_conversion",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": str(pipeline_id)},
+        )
     graph = await _save_graph(
         session,
         pipeline_id,
@@ -7071,6 +7295,7 @@ async def _save_locked_graph(
         grants_deny_privilege=_grants_deny_privilege(principal),
         grants_deny_guardrail_admin=_grants_deny_guardrail_admin(principal),
         recording=GraphWriteRecording(record_snapshot=True),
+        secret_use_actor=actor_from_principal(principal),
     )
     if graph is None:
         return None
@@ -7084,6 +7309,7 @@ async def _save_locked_graph(
         model_backend_pins=model_backend_pins,
         environment_profile_id=environment_profile_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
+        pipeline_config=pipeline_config,
     )
     for issue in issues:
         logger.info(
@@ -7305,6 +7531,7 @@ async def convert_node_to_agent_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=read_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,
@@ -7419,6 +7646,7 @@ async def revert_node_to_manual_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=read_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,
@@ -7474,6 +7702,7 @@ async def _save_graph(
     grants_deny_privilege: bool = False,
     grants_deny_guardrail_admin: bool = False,
     recording: GraphWriteRecording | None = None,
+    secret_use_actor: Any = None,
 ) -> tuple[list[dict[str, Any]], list[Any]] | None:
     """Persist updated nodes + edges via replace_pipeline_graph.
 
@@ -7490,7 +7719,13 @@ async def _save_graph(
     # bound Agent rows BEFORE the write mints the edit snapshot, so the snapshot
     # materializes the command the operator just saved rather than the pre-sync
     # Agent-row value (a no-op when the node commands already mirror the row).
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=nodes, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=nodes,
+        pipeline_id=pipeline_id,
+        secret_use_actor=secret_use_actor,
+    )
     return await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,

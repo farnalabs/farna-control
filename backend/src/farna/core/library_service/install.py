@@ -55,6 +55,7 @@ from farna.core.licence_gate.content import entry_declares_licence_gate_baseline
 from farna.core.licence_gate.policy import LicencePolicy, default_policy
 from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
+from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
@@ -2369,6 +2370,7 @@ async def _materialise_install(
     tier_backend_mapping: TierBackendMapping | None = None,
     owner_team_id: uuid.UUID | None = None,
     licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2424,6 +2426,7 @@ async def _materialise_install(
             # org-scoped — a content leak past the very boundary the install
             # record declares.
             owner_team_id=owner_team_id,
+            secret_use_actor=secret_use_actor,
         )
     except Exception:
         logger.exception(
@@ -2549,6 +2552,7 @@ async def install_collection(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
@@ -2686,6 +2690,7 @@ async def install_collection(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_actor=secret_use_actor,
     )
     return CollectionInstallResult(install=install, already_installed=False)
 
@@ -2763,6 +2768,7 @@ async def install_library_item(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2900,6 +2906,7 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_actor=secret_use_actor,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
 
@@ -2927,6 +2934,7 @@ async def install_collection_batch(
     *,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> list[CollectionInstallBatchItem]:
     """Install N library bundles and report an independent outcome per bundle.
 
@@ -2963,6 +2971,7 @@ async def install_collection_batch(
                     created_by,
                     collection_id,
                     owner_team_id=owner_team_id,
+                    secret_use_actor=secret_use_actor,
                 )
                 install = result.install
                 # FAR-2883: the boundary covers a FRESH install too, not only a

@@ -126,6 +126,7 @@ def make_user(**overrides: object) -> MagicMock:
     user.scim_organization = overrides.get("scim_organization")
     user.scim_employee_number = overrides.get("scim_employee_number")
     user.scim_manager_value = overrides.get("scim_manager_value")
+    user.scim_unassigned = overrides.get("scim_unassigned")
     user.scim_created_at = overrides.get("scim_created_at")
     user.scim_updated_at = overrides.get("scim_updated_at")
     return user

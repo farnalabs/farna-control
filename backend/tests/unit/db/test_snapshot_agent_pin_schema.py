@@ -13,7 +13,7 @@ from farna.db.models import Base, PipelineSnapshot, SnapshotAgentPin
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0397_snapshot_agent_pins.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0393_snapshot_agent_pins.py"
 
 
 def _load_migration() -> ModuleType:
@@ -59,7 +59,7 @@ def test_snapshot_agent_pins_is_declared_org_global() -> None:
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
     assert module.revision == "0393_snapshot_agent_pins"
-    assert module.down_revision == "0390_farna_agent_schema"
+    assert module.down_revision == "0402_agent_version_purge_triggers"
     assert module._TABLE == "snapshot_agent_pins"
 
 

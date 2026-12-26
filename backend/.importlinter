@@ -101,18 +101,14 @@ source_modules =
 forbidden_modules =
     farna.api
 ignore_imports =
+    # Pre-existing narrow seams: these core modules read FastAPI dependency
+    # helpers from farna.api.dependencies (org/request context accessors) rather
+    # than reaching into routes or app wiring. The health readiness seam that
+    # used to live here was moved into core.health (FAR-1491), so the remaining
+    # entries are limited to these dependency-injection helpers.
     farna.core.feature_flags -> farna.api.dependencies
     farna.core.logging_config -> farna.api.dependencies
     farna.core.dispatch -> farna.api.dependencies
-    # FAR-1446: the readiness-degradation alert runs as a system cron (core,
-    # saq_worker) and MUST evaluate health through the SAME code the
-    # /healthz/ready route runs - reimplementing the ~14 sub-checks in a
-    # second place is exactly the drift this feature exists to prevent. The
-    # import is lazy (inside the observer function, never at core import
-    # time) and reaches only the health route module, not the FastAPI app
-    # wiring - the same lazy in-function seam shape as the three dependencies
-    # entries above.
-    farna.core.health_alerts -> farna.api.routes.health
 
 [importlinter:contract:db-does-not-import-core]
 name = DB layer has no business logic imports
@@ -201,6 +197,11 @@ ignore_imports =
     # seam) — same narrow cross-boundary category as the guardrail/policy-pin
     # exemptions above.
     farna.db.crud.pipeline_snapshot -> farna.core.model_class_registry
+    # FAR-3520 — snapshot mint loads pinned agent versions through the pure
+    # core.agent_resolution helper; the DB layer only invokes the read seam and
+    # resolution semantics stay in core (same narrow cross-boundary category as
+    # the model_class_registry seam above).
+    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-189 — the shared fenced terminal write (update_run_status / the fenced
     # variant / transition_run / request_cancellation) invokes the run-outcome
     # classifier inline, so every terminalizer that funnels through db.crud.run
@@ -267,6 +268,12 @@ ignore_imports =
     # helper (no core business logic flows into db), the same narrow
     # cross-boundary category as the pure-decision-function exemptions above.
     farna.db.seed_demo -> farna.core.demo
+    # FAR-3577 — the shared demo-account predicate (configured demo email or
+    # demo-org membership) lives in db.crud.account so the CLI recovery path and
+    # the admin system-admin grant/revoke route reuse ONE definition. It only
+    # READS the same neutral core.demo gate constants/config helper (same narrow
+    # category as the FAR-535 seed_demo exemption above).
+    farna.db.crud.account -> farna.core.demo
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,
     # templates, onboarding, library install, workflow import, clone)

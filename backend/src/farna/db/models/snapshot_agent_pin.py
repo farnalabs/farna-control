@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.agent import AGENT_KINDS
 from farna.db.models.base import JSONB_COL, OrgScoped
+from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 
 HARNESS_TARGETS: tuple[str, ...] = ("claudecode", "opencode", "opencodev1")
 CAPABILITY_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -54,21 +55,12 @@ AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT = "farna-bootstrapper>=0.5.1"
 
 def parse_agent_pins(raw: Any) -> dict[str, Any] | None:
     """Return the parsed pin summary when it has the documented shape, else None."""
-    if not isinstance(raw, dict):
-        return None
-    nodes = raw.get("nodes")
-    if not isinstance(nodes, dict):
-        return None
-    return raw
+    return parse_pin_summary(raw, entries_key="nodes")
 
 
 def agent_pin_for_node(pins: Any, node_id: str) -> dict[str, Any] | None:
     """Return the pin entry for *node_id* from a parsed ``agent_pins_json`` summary."""
-    parsed = parse_agent_pins(pins)
-    if parsed is None:
-        return None
-    entry = parsed["nodes"].get(str(node_id))
-    return entry if isinstance(entry, dict) else None
+    return pin_entry_for_node(pins, node_id, entries_key="nodes")
 
 
 def build_agent_pins_summary(pins_by_node: dict[str, dict[str, Any]]) -> dict[str, Any]:

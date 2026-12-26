@@ -1,4 +1,4 @@
-"""Migration 0395 backfills Bundled Runner capability tokens on upgraded installs."""
+"""Migration 0404 backfills Bundled Runner capability tokens on upgraded installs."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ from sqlalchemy.engine import make_url
 
 from farna.migration_gate import classify_file, classify_stop
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0400_bundled_runner_capabilities.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0404_bundled_runner_capabilities.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0395_bundled_runner_capabilities", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0404_bundled_runner_capabilities", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -69,7 +69,7 @@ def pg_url() -> Iterator[str]:
 def engine(pg_url: str) -> Iterator[sa.Engine]:
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0395_{uuid.uuid4().hex[:12]}"
+    database = f"m0404_{uuid.uuid4().hex[:12]}"
     with admin.connect() as conn:
         conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
     test_engine = sa.create_engine(base_url.set(database=database))
@@ -105,8 +105,8 @@ def _capture_upgrade_sql(monkeypatch: pytest.MonkeyPatch) -> str:
 
 def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     module = _load_migration()
-    assert module.revision == "0395_bundled_runner_capabilities"
-    assert module.down_revision == "0393_snapshot_agent_pins"
+    assert module.revision == "0404_bundled_runner_capabilities"
+    assert module.down_revision == "0395_secret_use_grandfather"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 

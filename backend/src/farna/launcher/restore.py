@@ -20,6 +20,13 @@ same transaction when the restore has a data dir, and the start's resume uses
 that row to tell a committed replay from a rolled-back one — the marker write
 after the commit cannot be atomic with the commit itself.
 
+Credential-bearing marker writes live beside the marker; after the replay
+commit, a restore that replayed a database dump also records the restored
+database's recorded revision as a durable **schema pin** (``schema-pin.json``,
+Decision D5 in the install/upgrade recovery model). The pin is the migration
+ceiling: a boot refuses to migrate above it, and only an explicit forward
+upgrade clears it.
+
 Credentials (the previous FERNET_KEY, the resolved connection URLs) ride in
 the owner-only marker (0600 on POSIX, an owner-only DACL on Windows) only until
 they are spent: the previous key is cleared when the credential-re-encryption
@@ -28,13 +35,15 @@ step completes and every credential field is cleared when the restore reaches
 ``farna-control status`` prints.
 
 Load this module without importing ``farna.cli`` / psycopg / click: the
-launcher boot reads :func:`restore_is_pending` before its heavy imports.
+launcher boot reads :func:`restore_is_pending` and :func:`load_schema_pin`
+before its heavy imports (psycopg is imported lazily inside the one reader).
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -50,6 +59,12 @@ RESTORE_PHASE_REPLAYING: Final[str] = "replaying"
 RESTORE_PHASE_POST_COMMIT: Final[str] = "post_commit"
 RESTORE_PHASE_COMPLETED: Final[str] = "completed"
 RESTORE_PHASES: Final[frozenset[str]] = frozenset({RESTORE_PHASE_REPLAYING, RESTORE_PHASE_POST_COMMIT, RESTORE_PHASE_COMPLETED})
+#: The durable post-restore schema pin (Decision D5): the restored database's
+#: recorded revision is the migration ceiling a boot refuses to cross.
+SCHEMA_PIN_FILENAME: Final[str] = "schema-pin.json"
+SCHEMA_PIN_SCHEMA_VERSION: Final[int] = 1
+SCHEMA_PIN_STATE_PINNED: Final[str] = "pinned"
+SCHEMA_PIN_STATE_CLEARED: Final[str] = "cleared"
 
 #: The ordered post-commit steps (D4). A restore records them in this order and
 #: a resume completes only the steps not yet recorded.
@@ -81,23 +96,41 @@ __all__ = [
     "RESTORE_PHASE_COMPLETED",
     "RESTORE_PHASE_POST_COMMIT",
     "RESTORE_PHASE_REPLAYING",
+    "SCHEMA_PIN_FILENAME",
+    "SCHEMA_PIN_SCHEMA_VERSION",
+    "SCHEMA_PIN_STATE_CLEARED",
+    "SCHEMA_PIN_STATE_PINNED",
     "RestoreProtocolError",
+    "SchemaPinError",
     "begin_restore",
+    "clear_schema_pin",
     "discard_restore_marker",
     "load_restore_marker",
+    "load_schema_pin",
     "mark_post_commit_step_completed",
     "mark_replay_committed",
     "marker_path",
     "pending_steps",
+    "record_schema_pin",
     "restore_commit_sentinel_sql",
     "restore_is_pending",
     "restore_status",
+    "restored_database_revision",
+    "schema_pin_path",
     "validate_marker_id",
 ]
 
 
 class RestoreProtocolError(RuntimeError):
     """The restore protocol marker is unreadable, invalid or out of order."""
+
+
+class SchemaPinError(RestoreProtocolError):
+    """The post-restore schema pin cannot be read, recorded or validated.
+
+    Subclasses :class:`RestoreProtocolError` so a restore's existing marker
+    error handler turns a pin-recording failure into the same legible refusal.
+    """
 
 
 def marker_path(data_dir: Path) -> Path:
@@ -329,7 +362,7 @@ def begin_restore(
 
 
 def mark_replay_committed(data_dir: Path, *, committed_at: float | None = None) -> Path:
-    """Update the marker AFTER the replay commit committed.
+    """Advance the marker past the replay commit and record the schema pin.
 
     Idempotent: a marker already past ``replaying`` is left untouched.
     """
@@ -337,6 +370,7 @@ def mark_replay_committed(data_dir: Path, *, committed_at: float | None = None) 
     marker = _read_raw(path)
     if marker["phase"] != RESTORE_PHASE_REPLAYING:
         return path
+    _record_restore_schema_pin(data_dir, marker)
     marker["phase"] = RESTORE_PHASE_POST_COMMIT
     marker["committed_at"] = time.time() if committed_at is None else committed_at
     _validate_marker(marker, path)
@@ -422,3 +456,143 @@ def restore_status(data_dir: Path) -> dict[str, Any] | None:
         "credentials_reencrypted": reencrypted,
         "mixed_key_pending": bool(marker["reencryption_required"] and not reencrypted and not completed),
     }
+
+
+# ── Post-restore schema pin ──────────────────────────────────────────────────
+
+
+def schema_pin_path(data_dir: Path) -> Path:
+    """The schema pin record's path inside *data_dir*."""
+    return data_dir / SCHEMA_PIN_FILENAME
+
+
+def _validate_schema_pin(payload: Any, path: Path) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise SchemaPinError(f"schema pin record {path} is not a JSON object")
+    schema_version = payload.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != SCHEMA_PIN_SCHEMA_VERSION:
+        raise SchemaPinError(f"schema pin record {path} has unsupported schema_version {schema_version!r}")
+    state = payload.get("state")
+    if state not in (SCHEMA_PIN_STATE_PINNED, SCHEMA_PIN_STATE_CLEARED):
+        raise SchemaPinError(f"schema pin record {path} has invalid state {state!r}")
+    pinned_revision = payload.get("pinned_revision")
+    if not isinstance(pinned_revision, str) or not pinned_revision:
+        raise SchemaPinError(f"schema pin record {path} has no pinned_revision")
+    pinned_at = payload.get("pinned_at")
+    if isinstance(pinned_at, bool) or not isinstance(pinned_at, (int, float)):
+        raise SchemaPinError(f"schema pin record {path} has non-numeric pinned_at")
+    if not math.isfinite(float(pinned_at)):
+        raise SchemaPinError(f"schema pin record {path} has non-finite pinned_at")
+    marker_id = payload.get("restore_marker_id")
+    if not isinstance(marker_id, str) or _MARKER_ID_RE.fullmatch(marker_id) is None:
+        raise SchemaPinError(f"schema pin record {path} has invalid restore_marker_id")
+    backup_dir = payload.get("backup_dir")
+    if not isinstance(backup_dir, str) or not backup_dir:
+        raise SchemaPinError(f"schema pin record {path} has no backup_dir")
+    return payload
+
+
+def _read_schema_pin(data_dir: Path) -> dict[str, Any] | None:
+    path = schema_pin_path(data_dir)
+    if not path.exists():
+        return None
+    try:
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SchemaPinError(f"schema pin record {path} is unreadable: {exc.strerror or type(exc).__name__}") from exc
+    except ValueError as exc:
+        raise SchemaPinError(f"schema pin record {path} is not valid JSON: {exc}") from exc
+    return _validate_schema_pin(decoded, path)
+
+
+def load_schema_pin(data_dir: Path) -> dict[str, Any] | None:
+    """The active schema pin record, or ``None`` when no pin is active."""
+    record = _read_schema_pin(data_dir)
+    if record is None or record["state"] != SCHEMA_PIN_STATE_PINNED:
+        return None
+    return record
+
+
+def record_schema_pin(
+    data_dir: Path,
+    *,
+    pinned_revision: str,
+    restore_marker_id: str,
+    backup_dir: str,
+    pinned_at: float | None = None,
+) -> Path:
+    """Record *pinned_revision* as the durable migration ceiling (idempotent)."""
+    from farna.launcher.upgrade import _write_private_json
+
+    safe_marker_id = validate_marker_id(restore_marker_id)
+    if not isinstance(pinned_revision, str) or not pinned_revision:
+        raise SchemaPinError("a schema pin needs a non-empty restored revision")
+    path = schema_pin_path(data_dir)
+    try:
+        existing = _read_schema_pin(data_dir)
+    except SchemaPinError:
+        existing = None
+    if existing is not None and existing["pinned_revision"] == pinned_revision and existing["restore_marker_id"] == safe_marker_id and existing["backup_dir"] == backup_dir:
+        return path
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_PIN_SCHEMA_VERSION,
+        "state": SCHEMA_PIN_STATE_PINNED,
+        "pinned_revision": pinned_revision,
+        "pinned_at": time.time() if pinned_at is None else pinned_at,
+        "restore_marker_id": safe_marker_id,
+        "backup_dir": backup_dir,
+    }
+    _validate_schema_pin(payload, path)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _write_private_json(path, payload)
+    return path
+
+
+def clear_schema_pin(data_dir: Path) -> bool:
+    """Clear the active post-restore schema pin; returns whether one was cleared."""
+    from farna.launcher.upgrade import _write_private_json
+
+    path = schema_pin_path(data_dir)
+    try:
+        record = _read_schema_pin(data_dir)
+    except SchemaPinError:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+    if record is None or record["state"] != SCHEMA_PIN_STATE_PINNED:
+        return False
+    cleared = dict(record)
+    cleared["state"] = SCHEMA_PIN_STATE_CLEARED
+    _validate_schema_pin(cleared, path)
+    _write_private_json(path, cleared)
+    return True
+
+
+def restored_database_revision(db_url: str) -> str:
+    """The restored database's recorded revision; fails closed unless exactly one is recorded."""
+    from farna.launcher import upgrade
+
+    try:
+        revisions = upgrade._database_revisions(db_url, strict=True)
+    except upgrade.UpgradeError as exc:
+        raise SchemaPinError(f"could not read the restored database's recorded revision to pin the schema: {exc}") from exc
+    if len(revisions) != 1:
+        found = f"{len(revisions)} alembic revisions ({', '.join(revisions)})" if revisions else "no alembic revision"
+        raise SchemaPinError(f"the restored database records {found}; a schema pin needs exactly one restored revision")
+    return revisions[0]
+
+
+def _record_restore_schema_pin(data_dir: Path, marker: dict[str, Any]) -> Path | None:
+    from farna.launcher.upgrade import _DUMP_NAME
+
+    if not (Path(marker["backup_dir"]) / _DUMP_NAME).is_file():  # NOSONAR S6549 - fixed archive database dump filename under the local 0600 restore marker
+        return None
+    revision = restored_database_revision(marker["db_url"])
+    return record_schema_pin(
+        data_dir,
+        pinned_revision=revision,
+        restore_marker_id=marker["marker_id"],
+        backup_dir=marker["backup_dir"],
+    )

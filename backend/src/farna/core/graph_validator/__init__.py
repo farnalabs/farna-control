@@ -69,6 +69,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.db.models.pipeline import read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
 from farna.db.models.snapshot_agent_pin import (
@@ -640,13 +641,9 @@ async def _load_agent_versions_for_validation(
     org_id: uuid.UUID | None,
     version_ids: set[uuid.UUID],
 ) -> dict[uuid.UUID, AgentVersion]:
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if org_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == org_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+    from farna.core.agent_resolution import load_agent_versions
+
+    return await load_agent_versions(session, org_id, version_ids)
 
 
 #: Node key the save overlay uses to carry the label of the Agent whose
@@ -1911,6 +1908,7 @@ class GraphValidator:
             agent_pins_json=getattr(snapshot, "agent_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
+            pipeline_config=read_pipeline_config(snapshot),
         )
 
     async def validate_definition(
@@ -1928,6 +1926,7 @@ class GraphValidator:
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
         org_id: uuid.UUID | None = None,
+        pipeline_config: Any = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -1937,10 +1936,17 @@ class GraphValidator:
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
         registry's pipeline map with real per-pipeline facts (FAR-1743).
+        *pipeline_config*, when provided, is the persisted pipeline config (the
+        snapshot's ``config_json`` at run time, the live pipeline's
+        ``config_json`` at save time); an optional ``onboarding_job``
+        declaration in it is validated and a config without one behaves exactly
+        as before.
         Returns warnings and errors. Errors block execution; warnings are
         advisory.
         """
         result = ValidationResult()
+
+        self._check_onboarding_job_policy(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -2153,6 +2159,8 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
+
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
         # graph) so a snapshot restored/imported with a stale field fails here
@@ -2160,6 +2168,19 @@ class GraphValidator:
         self._check_unknown_graph_fields(snapshot.graph_json, result)
 
         return self._strip_warnings(result)
+
+    @staticmethod
+    def _check_onboarding_job_policy(pipeline_config: Any, result: ValidationResult) -> None:
+        from farna.core.onboarding_jobs import (
+            ONBOARDING_JOB_POLICY_ERROR_CODE,
+            OnboardingJobPolicyError,
+            parse_onboarding_job_policy,
+        )
+
+        try:
+            parse_onboarding_job_policy(pipeline_config)
+        except OnboardingJobPolicyError as exc:
+            result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""
@@ -3398,7 +3419,7 @@ class GraphValidator:
                     node_id,
                 )
 
-    async def _check_agent_version_pins(
+    async def _check_agent_version_pins(  # NOSONAR S3776 - one agent-version pin validation contract over node, version and pin arms
         self,
         graph_json: dict[str, Any],
         session: AsyncSession,
@@ -3822,7 +3843,7 @@ class GraphValidator:
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_key)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,

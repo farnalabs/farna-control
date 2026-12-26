@@ -79,7 +79,9 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_bundles import router as agent_bundles_router
 from farna.api.routes.agent_catalogue import router as agent_catalogue_router
+from farna.api.routes.agent_versions import router as agent_versions_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -145,10 +147,13 @@ from farna.api.routes.scim import router as scim_router
 from farna.api.routes.service_accounts import router as service_accounts_router
 from farna.api.routes.setup import router as setup_router
 from farna.api.routes.slack import router as slack_router
+from farna.api.routes.snippet_folders import router as snippet_folders_router
+from farna.api.routes.snippets import router as snippets_router
 from farna.api.routes.sso import router as sso_router
 from farna.api.routes.stripe_webhook import router as stripe_webhook_router
 from farna.api.routes.system_maps import published_router as system_maps_published_router
 from farna.api.routes.system_maps import router as system_maps_router
+from farna.api.routes.tags import router as tags_router
 from farna.api.routes.teams import router as teams_router
 from farna.api.routes.templates import router as templates_router
 from farna.api.routes.triggers import pipeline_triggers_router
@@ -157,6 +162,7 @@ from farna.api.routes.variant_batches import router as variant_batches_router
 from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
+from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
@@ -1598,6 +1604,11 @@ app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
 app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
+app.include_router(agent_versions_router)
+app.include_router(snippet_folders_router)
+app.include_router(snippets_router)
+app.include_router(tags_router)
+app.include_router(agent_bundles_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
 app.include_router(schemas_router)
@@ -1609,6 +1620,7 @@ app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
 app.include_router(detection_only_router)
+app.include_router(workspace_rules_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
@@ -1853,18 +1865,13 @@ def _is_api_path(path: str) -> bool:
     return path.lstrip("/").split("/", 1)[0] == "api"
 
 
-class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+def _is_scim_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the SCIM surface."""
+    return path.lstrip("/").split("/", 1)[0] == "scim"
 
-    The fallback is scoped to the SPA's own path space. ``/api`` is the
-    application's JSON surface, so an unmatched API path must NOT be answered
-    with the SPA shell: re-raising lets the application's HTTP-exception handler
-    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
-    which is what makes a client typo visibly a 404 instead of a 200 success
-    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
-    raises it before the fallback is reached, and non-404 statuses still
-    propagate.
-    """
+
+class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
+    """StaticFiles whose 404s outside /api and /scim fall back to index.html."""
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
@@ -1872,7 +1879,7 @@ class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            if _is_api_path(path):
+            if _is_api_path(path) or _is_scim_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

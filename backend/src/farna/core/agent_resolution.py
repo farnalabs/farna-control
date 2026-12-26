@@ -174,7 +174,7 @@ def _node_field(node: Any, name: str, default: Any = None) -> Any:
     return getattr(node, name, default)
 
 
-def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion], *, require_uuid_node_id: bool) -> None:
+def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion], *, require_uuid_node_id: bool) -> None:  # NOSONAR S3776 - one node-binding validation contract over documented pin arms
     raw_version = _node_field(node, "agent_version_id")
     node_id = str(_node_field(node, "id") or "")
     node_type = str(_node_field(node, "node_type") or "")
@@ -209,7 +209,7 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
             raise _binding_error(node_id, exc.code, exc.detail) from None
 
 
-async def validate_node_agent_version_bindings(
+async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph binding validation sweep over node kinds
     session: Any,
     nodes: list[Any],
     org_id: uuid.UUID,

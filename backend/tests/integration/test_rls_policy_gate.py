@@ -161,11 +161,13 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # Migration 0386's R1 expand-only Eval->Check migration adds six org-scoped
 # Check tables alongside the retained legacy tables (111 = 105 + 6).
 # Migration 0389 adds ``policy_decisions`` and migration 0393 adds
-# ``ticket_to_pr_deliveries``, both org-scoped with RLS (113 = 111 + 2).
-# Migration 0390 adds the ten Farna Agents tables (snippets/versions/tags and
-# agent versions/children), all org-scoped with RLS (123 = 113 + 10).
-# Migration 0393 adds ``snapshot_agent_pins`` (org-scoped with RLS) (124 = 123 + 1).
-_EXPECTED_TENANT_TABLE_COUNT = 124
+# ``ticket_to_pr_deliveries`` and ``snapshot_agent_pins``, all org-scoped with
+# RLS (114 = 111 + 3); migration 0394 adds ``agent_bundle_grants`` and
+# migration 0395 adds ``secret_ref_grandfathers`` (org-scoped with RLS)
+# (116 = 114 + 2).
+# Migration 0399 adds the ten Farna Agents tables (snippets/versions/tags and
+# agent versions/children), all org-scoped with RLS (126 = 116 + 10).
+_EXPECTED_TENANT_TABLE_COUNT = 126
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -667,7 +669,7 @@ async def _load_census_from(conn: AsyncConnection) -> dict[str, TablePolicies]:
 
 @pytest_asyncio.fixture(scope="session")
 async def tenant_policy_census(db_engine: AsyncEngine) -> dict[str, TablePolicies]:
-    """Session-cached census so the 102-table sweep queries the catalog once."""
+    """Session-cached census so the tenant-table sweep queries the catalog once."""
     return await _load_tenant_policy_census(db_engine)
 
 
@@ -935,7 +937,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 113-table
+    but are keyed by another tenant column, so they sit outside the tenant
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than

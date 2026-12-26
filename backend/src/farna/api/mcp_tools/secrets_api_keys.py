@@ -73,6 +73,7 @@ from farna.auth.api_key import (
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY, org_role_level
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.secret_use import key_grant_has_secret_use
 
 
 @mcp.tool(description="Create or update a secret in the organisation vault. Secrets are encrypted at rest and scoped to the organisation. Returns the created secret details.")
@@ -256,6 +257,7 @@ async def _enforce_api_key_mint_cap(
     account_id: uuid.UUID,
     org_id: uuid.UUID,
     requested_role: str,
+    caller_role: str | None = None,
 ) -> None:
     """Enforce the API-key role-cap: never mint above the caller's LIVE role.
 
@@ -275,12 +277,19 @@ async def _enforce_api_key_mint_cap(
             extra={"requested_role": requested_role, "live_role": None},
         )
         raise MCPAuthorizationError("Active organisation membership required to manage API keys")
-    if org_role_level(requested_role) > org_role_level(live_role):
+    effective_level = org_role_level(live_role)
+    effective_role = live_role
+    if caller_role is not None:
+        caller_level = org_role_level(caller_role)
+        if caller_level < effective_level:
+            effective_level = caller_level
+            effective_role = caller_role
+    if org_role_level(requested_role) > effective_level:
         _log.warning(
             _CODE_PERMISSION_API_KEY_ROLE_CAP,
-            extra={"requested_role": requested_role, "live_role": live_role},
+            extra={"requested_role": requested_role, "live_role": effective_role},
         )
-        raise MCPAuthorizationError(f"Cannot use role '{requested_role}' for an API key while your live role is '{live_role}'")
+        raise MCPAuthorizationError(f"Cannot use role '{requested_role}' for an API key while your live role is '{effective_role}'")
 
 
 async def _require_admin_for_team_key(org_id: uuid.UUID) -> None:
@@ -482,18 +491,29 @@ async def _mint_api_key_txn(
     team_uuid: uuid.UUID | None,
     parsed_expires_at: datetime | None,
     grants: list[str] | None,
+    caller_grants: frozenset[str] | None = None,
+    caller_role: str | None = None,
 ) -> tuple[Any, str] | dict[str, Any]:
     """Mint the API key inside its own session (caps + break-glass denial).
 
     Returns ``(key, full_key)`` on success, or an error envelope when a mint
     cap refuses the request.
     """
+    if grants is None and caller_grants is not None:
+        raise MCPAuthorizationError("A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions")
     async with _session(org_id) as s:
         await _deny_break_glass_mint(s, account_id)
-        await _enforce_api_key_mint_cap(s, account_id, org_id, role)
+        await _enforce_api_key_mint_cap(s, account_id, org_id, role, caller_role=caller_role)
         if grants is not None:
             try:
-                await enforce_grants_mint_cap_for(s, account_id, org_id, grants)
+                await enforce_grants_mint_cap_for(
+                    s,
+                    account_id,
+                    org_id,
+                    grants,
+                    caller_grants=caller_grants,
+                    caller_role=caller_role,
+                )
             except FastAPIHTTPException as exc:
                 if exc.status_code == 422:
                     return {"error": "validation_error", "status": 422, "detail": str(exc.detail)}
@@ -537,6 +557,7 @@ def _api_key_created_audit_payload(
         "key_scope": "org",
         "lookup_prefix": f"mk_{key.lookup_prefix}****",
         **({"grants": sorted(grants)} if grants is not None else {}),
+        **({"secret_use_granted": True} if key_grant_has_secret_use(role, grants) else {}),
     }
 
 
@@ -599,6 +620,8 @@ async def create_api_key(
         if isinstance(args, dict):
             return args
 
+        from farna.api.mcp_tools._patch_surface import _ctx_key_grants_val
+
         outcome = await _mint_api_key_txn(
             org_id=org_id,
             account_id=account_id,
@@ -607,6 +630,8 @@ async def create_api_key(
             team_uuid=args.team_id,
             parsed_expires_at=args.expires_at,
             grants=grants,
+            caller_grants=_ctx_key_grants_val(),
+            caller_role=_ctx_role_val(),
         )
         if isinstance(outcome, dict):
             return outcome

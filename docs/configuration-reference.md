@@ -170,7 +170,7 @@ detection work.
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | **CLI-only**. Shared secret for `farna-control migrate` CLI auth bypass (not part of the Settings class; read directly by the CLI tool). `FARNA_CONTROL_ADMIN_SECRET` is the only spelling read; there is no legacy alias. |
 | `FARNA_CONTROL_ADMIN_TOKEN` | No | – | **CLI-only**. Admin JWT for `farna-control migrate` CLI (alternative to env; not part of the Settings class). The `--token` flag takes precedence. |
-| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `vault`, or `aws` |
+| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `openbao`, `vault`, or `aws` |
 | `GUARDRAIL_DESTROY_PEPPER` | For destroy-mode redaction | `""` | HMAC pepper used by guardrails in `destroy` redaction mode to key replacement tokens. Empty (the default) leaves it unset, and a guardrail that declares a destroy-mode redaction rule then fails closed - the rule is rejected at save time and the block is terminal at the edge. Never logged. Rotating it breaks cross-run linkage of already-destroyed tokens by design. |
 | `INVITATION_EXPIRY_HOURS` | No | `72` | How long an in-app invitation token stays consumable |
 
@@ -425,7 +425,7 @@ the configured policy), and `capacity_recovered` when it drops back. If the
 | `SAQ_NEVER_DISPATCHED_WINDOW` | No | `300` | Legacy never-dispatched sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_LOST_WINDOW` | No | `600` | Legacy worker-lost sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_DB_POOL_SIZE` | No | `65` in Settings; `20` in the shipped native launcher (every SAQ worker) and Compose files (every SAQ worker) | SAQ worker Postgres pool size (per worker). The effective pool is floored at `SAQ_WORKER_CONCURRENCY * 3 + 5` (max() in `saq_worker._effective_db_pool_size`; each concurrent run draws multiple DB connections, +5 reserve for the watchdog terminalize writes and shared system-cron connections). Settings defaults to 65 (sized for Fly's 300-connection Postgres); the native launcher defaults EVERY native SAQ worker (the two runs workers plus the `saq-system` worker) to 20, and the root, local, prod and coexistence Compose files set every SAQ worker to 20 (the concurrency-5 floor). Both the native and the Compose/all-in-one stacks therefore give two runs workers + one system worker (3 × 20 = 60) plus the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled Postgres `max_connections=100`, leaving headroom for the system cron engine pool (30-connection ceiling, ~1 real connection). An operator value in `config.env` (native) or the environment overrides the native default. Operators on a small Postgres tier may lower it further; raise only with a matching `max_connections` override. |
-| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on two distinct kind nodes are live-proven over one filtered Docker socket proxy and over one TLS-only remote Docker engine by `scripts/helm-runner-replicas-test.sh`, and two releases sharing Postgres/Redis/the runs queue/machine id with a `saqRunnerOnly` runner-only release are live-proven on two distinct nodes against distinct Docker engines by the same script's `--mode distinct-engines`, while separate physical machines and distinct engines inside one release remain unproven) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
+| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on two distinct kind nodes are live-proven over one filtered Docker socket proxy and over one TLS-only remote Docker engine by `scripts/helm-runner-replicas-test.sh`, and two releases sharing Postgres/Redis/the runs queue/machine id with a `saqRunnerOnly` runner-only release are live-proven on two distinct nodes against distinct Docker engines by the same script's `--mode distinct-engines`; its `--mode separate-hosts` harness and unit tests exist for two explicit Linux SSH hosts at the same clean checkout revision and tree but have not been run live because no second independent Docker host is available, and distinct engines inside one release remain unsupported) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
 | `SAQ_RUNS_WORKER_INDEX` | No | `0` | Per-worker index (0-based) the native launcher sets on each `runs` worker child and the all-in-one supervisord sets on `saq-runs` (0) and `saq-runs-2` (1). Together with `SAQ_RUNS_WORKER_COUNT` it splits the deployment-wide `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` total across runs workers instead of multiplying it. Not an operator setting. |
 | `DB_POOL_RECYCLE_SECONDS` | No | `1500` | Recycle age (seconds) for pooled connections on the app's long-lived Postgres engines (the shared engine plus the system-role, reports, SAQ-hook and break-glass engines). MUST stay strictly below the HAProxy session window in front of Postgres (`timeout client/server 30m` = 1800 s in Fly's `/fly/haproxy.cfg`) - the field rejects values ≥ 1800 at load (fail-fast), so a pooled connection is always recycled by SQLAlchemy before the proxy can silently close it (FAR-1524; `pool_pre_ping` remains on as the checkout-time safety net). The 60 s floor exists because recycling more often than that buys nothing - connections already recirculate constantly under normal load - while adding needless reconnect churn; below ~60 s the churn cost dominates any benefit. |
 | `SAQ_REDIS_POOL_SIZE` | No | `20` | SAQ Redis client pool size (Upstash connection budget). The effective pool is floored at `SAQ_WORKER_CONCURRENCY + 5` (max() in `saq_worker._effective_redis_pool_size`; blocking dequeue holds one connection per concurrent slot, +5 reserve for upkeep ops). Prod pins `50` in `fly.toml`; staging pins `10` in `deploy/fly/fly.staging.toml` (2026-09 Redis-usage audit right-size). Operators on a small Redis tier may lower it further. |
@@ -461,7 +461,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates Docker+Local dispatches only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
+| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates host-resource dispatches (Docker+Local+Kubernetes) only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
 | `RUNNER_CAPACITY_LOCK_TIMEOUT_MS` | No | `2000` | Lock timeout in milliseconds for the runner capacity gate transaction. SQLSTATE 55P03 degrades to a retryable capacity denial. Min 100, max 30000. |
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
@@ -469,10 +469,25 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. On Helm with more than one `saq-runner` replica and a Docker engine, set the same value on the `backend`, `saqRunner` and `saqSystem` env maps so the orphan sweep sees workspaces created by every pod. |
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
-install runs one `saq-runs` worker set in one process, with the org cap and the
-local runner limit both applying inside it. The proof separates deterministic
-assertions (from the product's own database/engine records) from sampled
-observations:
+launcher starts TWO `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT`
+unset, Settings default 2; child names `saq-runs` and `saq-runs-2`). The
+deployment-wide local-agent concurrency total
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`, default 2) is split across them by
+`effective_local_concurrency`: with count 2 and total 2 each worker's effective
+limit is 1, so the host total is 2 (the sum across the workers), not one
+process-wide semaphore of 2. The proof asserts the topology and the split from
+runtime product evidence: `farna-control status --json` reports both runs
+workers alive with distinct pids; each worker's `/proc/<pid>/environ` carries
+`SAQ_RUNS_WORKER_COUNT=2`, its own `SAQ_RUNS_WORKER_INDEX` (0/1) and no
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` override; and the shipped split resolves
+to an effective per-worker limit of 1 for each, host total 2. The matrix pins
+`SAQ_WORKER_CONCURRENCY=3` (an operator setting; default 5) so the two workers
+offer 6 SAQ job slots: all five runs in the cap-absent scenario are claimed at
+once (live markers reach 5), while no single worker can hold more than 3, so by
+pigeonhole BOTH workers provably take work and the two per-worker semaphores of
+1 give a deterministic host execution peak of 2. The proof separates
+deterministic assertions (from the product's own database/engine records) from
+sampled observations:
 
 - **Org cap 2, two local MXC profiles, four `sandbox_agent` nodes:** the runs are
   triggered in two stages so the cap binds deterministically. An admission batch
@@ -485,11 +500,16 @@ observations:
   - *Sampled maxima (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
     population reached 2 and was never sampled above 2; at most 2 real bundled
     MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
-    overlapping. These are samples, not a zero-tolerance claim.
+    overlapping, and no single worker parent pid ever overlapped more than its
+    effective per-worker limit of 1. These are samples, not a zero-tolerance
+    claim. Both admission runs may land on the same worker (whose per-worker
+    semaphore of 1 then serialises them), so this scenario asserts the org-cap
+    UPPER bound only; the exact host total of 2 is proved by the cap-absent
+    scenario below, where both workers are forced to hold work.
   - *Read from product records (deterministic):* the overflow runs were waited
     into `runs.status='pending'` with `runs.error_code='org_capacity_limited'`
     (the claim-time admission demotion). That state persists for the re-dispatch
-    TTL (`SAQ_RUN_TTL=300s`), so the wait reads a sustained record, not a timed
+    TTL (the hard-coded 300s `SAQ_RUN_TTL` in `dispatch.py`), so the wait reads a sustained record, not a timed
     sample. After completion, every parked run had `claim_count >= 2` and the
     admission batch had `claim_count == 1`, so the parked set is exactly the
     re-claimed set; every run recorded exactly one execution-attempt row (the
@@ -499,25 +519,35 @@ observations:
     survived the terminal transition.
   - *Marker sweep:* a deliberately-seeded stale terminal dispatch marker was
     cleared within 180s on the installed app without operator action. The
-    installed `saq-system` worker's 60s `dispatcher_reconcile` cron is the only
-    clear path for a stale terminal marker; the test asserts the clearance, not
-    the cron invocation itself.
+    shipped `reconcile_runner_dispatch_markers` sweep runs in both the 60s
+    `dispatcher_reconcile` cron and the 5-minute `runner_marker_sweep` cron, so
+    either can clear it; the test asserts the clearance, not the cron
+    invocation itself.
   - *Recovery attribution:* the capacity-parked runs completed after roughly
-    300s. The shipped `dispatcher_reconcile` cron owns re-dispatch, and its
-    per-row `q.job()` gate skips a run while the denied attempt's finished SAQ
-    job record still exists (`SAQ_RUN_TTL=300s`, finish-origin), so the
-    ~300s wait matches that TTL plus the 60s tick. The test asserts the parked
-    and re-claimed records and the completed end state; it does not observe the
-    cron invocation.
-- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
-  sampled live dispatch-marker population reached 4, no capacity denial or park
-  was recorded, and no run recorded a `capacity.org` reset. Every run's
-  `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
-  was observed bounded by the local provider's semaphore at
-  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
-  The semaphore contract itself (shared per event loop and configured limit,
-  abort-aware queue wait, no slot leak) is pinned deterministically by the
-  local-provider unit tests.
+    300s. The fast re-dispatch path is the shipped `dispatcher_reconcile` cron
+    (60s tick), whose per-row `q.job()` gate skips a run while the denied
+    attempt's finished SAQ job record still exists (the hard-coded 300s
+    `SAQ_RUN_TTL` in `dispatch.py`,
+    finish-origin), matching the ~300s wait; `stale_run_recovery_sweep` is a
+    slower backstop (5-minute sweep, 12-minute stranded-redispatch TTL, so up
+    to ~17 minutes). The test asserts the parked and re-claimed records and the
+    completed end state; it does not observe the cron invocation.
+- **Org cap absent (key removed, flag off) - the two-worker host-total proof:**
+  the org gate is OFF - the sampled live dispatch-marker population reached 5
+  (above the absent-key default of 4, so a flag-on default cap would have parked
+  one run), no capacity denial or park was recorded, and no run recorded a
+  `capacity.org` reset. Every run's `claim_count` stayed 1 (product record: no
+  run was re-claimed). With `SAQ_WORKER_CONCURRENCY=3` and five runs, the five
+  runs were claimed by the two distinct runs-worker identities (runs'
+  `claimed_by` records match the two runs-worker pids; the status-reported
+  runs-worker pids are the supervisor shim PIDs whose child is the worker
+  PID), so both workers were
+  working; each worker's effective local semaphore of 1 bounded its overlapping
+  bundled executor processes at 1 (parent-pid attribution), and the host
+  sampled `/proc` peak reached exactly 2 with the two distinct worker parent
+  pids - the sum of the two per-worker limits. The semaphore contract itself
+  (shared per event loop and configured limit, abort-aware queue wait, no slot
+  leak) is pinned deterministically by the local-provider unit tests.
 - **Docker runner on the native install:** the launcher discovered the local
   Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; Runners status
   reported `engine_configured`, `local_runner_proven` and
@@ -548,10 +578,12 @@ built from the protected ref. It runs **post-merge only**: on push to `main`
 touching the workflow, proof scripts/tests or product inputs the matrix
 exercises; on the weekly schedule; and on manual `workflow_dispatch` on `main`.
 It never runs on `pull_request`, and the `bundle` job that receives the signing
-secret is gated to `refs/heads/main`. The smoke installs through the trusted
-checked-out `scripts/install.sh --from-file` (never an installer extracted from
-the tarball), so the signed manifest is verified against the repo's trusted
-key.
+secret is gated to `refs/heads/main`. A manual `workflow_dispatch` from any
+other ref is rejected by a standalone `dispatch-guard` job, so the run fails
+instead of concluding success with the bundle and matrix jobs skipped. The
+smoke installs through the trusted checked-out `scripts/install.sh --from-file`
+(never an installer extracted from the tarball), so the signed manifest is
+verified against the repo's trusted key.
 
 ---
 
@@ -641,7 +673,7 @@ Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) 
 | `FARNA_CONTROL_KUBERNETES_ENABLED` | For Kubernetes | – | Registers the `kubernetes`/`k8s` runtime provider when set to any value except an explicit negative (`0`, `false`, `no`, `off`); unset/falsy leaves it unregistered. In-cluster auth is used when `KUBERNETES_SERVICE_HOST` is set, otherwise the standard kubeconfig chain (`KUBECONFIG` / default path). |
 | `FARNA_CONTROL_KUBERNETES_NAMESPACE` | No | `modulo` | Namespace the provider creates workspace pods in. |
 | `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT` | No | `default` | ServiceAccount the workspace pods run under. |
-| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). This is the deployment-wide total: runs workers split it across `SAQ_RUNS_WORKER_COUNT` workers. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets `total // count` plus one for the first `total % count` workers; with no index (identical Compose replicas share one environment) each worker gets the floor `total // count`, so replicas do not exceed the total while the total is at least the worker count. Every worker is clamped to at least 1, so a total below the worker count yields one per worker; lower `SAQ_RUNS_WORKER_COUNT` to reduce it. Each worker's effective bound is an `asyncio.Semaphore` keyed per event loop and configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
+| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). This is the deployment-wide total: runs workers split it across `SAQ_RUNS_WORKER_COUNT` workers. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets `total // count` plus one for the first `total % count` workers; with no index (identical Compose replicas share one environment) each worker gets the floor `total // count`, so replicas do not exceed the total while the total is at least the worker count. Every worker is clamped to at least 1, so a total below the worker count yields one per worker; lower `SAQ_RUNS_WORKER_COUNT` to reduce it. An invalid value at a resolution rung is skipped in favour of the next source (runtime override, environment, Settings, default 2); the admin runtime-config route rejects non-integers and values below 1. Each worker's bound is an `asyncio.Semaphore` keyed per event loop and per-worker configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
 | `E2B_SANDBOX_USD_PER_HOUR` | No | `0.13` | Hourly USD rate for an E2B sandbox, used to estimate per-run agent runtime cost from wall-clock time; default reflects the opencode template (2 vCPU / 2 GiB) rate; set to your E2B sandbox rate. |
 | `RUN_API_KEY_DEFAULT_TTL_SECONDS` | No | `900` | Per-run agent runtime API key TTL floor (min 300, max 86400) |
 | `SANDBOX_PROVISIONING_TIMEOUT_SECONDS` | No | `90` | Timeout for sandbox workspace provisioning (min 15, max 600) |
@@ -697,7 +729,7 @@ LOAD.
 | `FARNA_CONTROL_ARTIFACTS_DIR` | No | `""` | Base directory for artifact files. Empty defaults to `<backend>/.data/artifacts` resolved by the store factory. |
 | `FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED` | No | `false` | Managed workspace inputs (MWI) kill-switch. When OFF (default), a `sandbox_agent` node that declares `workspace_inputs` short-circuits with `sandbox.workspace_inputs_disabled` and provisions nothing; existing sandbox behavior is unchanged. Operators enable it explicitly once MWI is ready for production use |
 | `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` | No | unset | Optional containment root for the named-stack repository probe (`POST /api/v1/onboarding/repository-probe`, STACK-03). When set, the probe declines with `repository_path_not_allowed` for any repository path that resolves outside this directory; when unset, an operator-supplied path is probed as given. The probe reads only fixed root-level configuration file names and returns discovered commands and named decline reasons, never file contents |
-| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault) for credential references rather than risk a cross-org read |
+| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault or AWS Secrets Manager) for credential references rather than risk a cross-org read; the `openbao` backend is org-scoped by path prefix |
 | `FARNA_CONTROL_SCHEMA_VALIDATOR_MODE` | No | `lenient` | Schema-validator strictness, one of `lenient` or `strict`; any other value resolves to `lenient`. Read directly from the environment as a **first-boot seed only**: once the effective setting exists in the DB (per-org `settings_json`, then the instance-wide `system_config` row) that value wins. See [`docs/configuration-precedence.md`](./configuration-precedence.md) |
 
 > Minting a licence key that carries `product_analytics_required`, and why it only sets a default an operator can override (including OFF), is documented in [`docs/operations/product-analytics-licensing.md`](./operations/product-analytics-licensing.md).
@@ -766,7 +798,7 @@ via the admin API. Unknown/absent keys default to safe values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped `dispatcher_reconcile` sweep when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
+| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent; reads as `4` with `is_default=true` when the key is absent | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. An ABSENT key always reads as the Docker-tier default of `4` with `is_default=true` (the admin GET reports 4 in both flag states); the flag only decides whether that default is enforced: with the default flag OFF an absent key means NO gate, with the flag ON it gates host-resource providers only. A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped reconciliation sweeps (`dispatcher_reconcile` is the fast path) when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
 | `run_concurrency_limit` | `int` (1–100) or `null` | `null` (unlimited) | Max concurrently executing/claimed runs for the org across ALL pipelines (sandbox-agent and otherwise). Runs dispatched while the org is at this cap are deferred back to `pending` with `error_code='org_capacity_limited'` and retried by the background accelerator. Independent of `sandbox_concurrency_limit` – both are org-wide caps, and both produce the same `org_capacity_limited` marker on deferred runs. Managed via `GET`/`PUT /api/v1/admin/org/run-concurrency`. |
 | `work_item_agent_minting_enabled` | `bool` | `false` (fail-closed) | Allow agent-sourced work-item refs to mint journey rows at run finalize. When off, agent refs are only confirmed against existing journey rows and never mint; a missing row is counted as a suppressed mint. When on, a missing row mints with `provenance='agent'` while the per-org budget (`FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` / `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES`) allows it. Any read error resolves to off. Managed via `GET`/`PUT /api/v1/admin/org/work-item-agent-minting`. |
 | `hitl_review_window_seconds` | `int` (60–604800) or `null` | `null` (instance default) | Org default HITL review window: how long a fired review may sit unclaimed/undecided before the run is terminalized `cancelled` / `hitl_review_expired`. A pipeline-level `hitl_review_window_seconds` wins over this; `null` clears the key and inherits the instance default. The terminalizer itself has no per-org opt-out and no "0 = disabled". Managed via `GET`/`PUT /api/v1/admin/org/hitl-review-window`, where an omitted field is a 422 and only an explicit `null` clears the org default |
@@ -871,17 +903,21 @@ now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
 with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
 answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
-still not offered in a normal deployment. It is planned for Beta; turning it on
-before then is an explicit opt-in for development and validation only. The
-`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
-without it answers HTTP `402` with the SCIM error envelope.
+still not offered in a normal deployment. On the native single-port installer
+the SPA fallback also excludes the `/scim` path space (a first path segment
+equal to `scim`, not lookalikes such as `/scimfoo`), so an unmatched `/scim`
+path answers `404` JSON/SCIM error rather than `index.html` whether SCIM is
+enabled or disabled. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only. The `scim` feature flag is
+granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
+`402` with the SCIM error envelope.
 
 The surface is self-hosted and single-organisation only: one shared bearer token
 targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,
-capability status and known gaps.
+capability status and deliberate non-goals.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -1005,41 +1041,49 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are
 `userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
-Group attributes are `displayName`, `externalId` and `id`. Malformed or
-unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
-`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
-and value filters, and rejects unknown or read-only paths with `400`
-(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
-Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
-with exact `totalResults`.
+Group attributes are `displayName`, `externalId` and `id`. `emails.value`
+matches every stored SCIM email value (case-insensitively), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when emails is explicitly unassigned. Malformed or unsupported filters return
+`400` with `scimType: invalidFilter`. PATCH accepts `add`, `replace` and
+`remove` case-insensitively, including sub-attribute paths and value filters,
+and rejects unknown or read-only paths with `400` (`invalidPath` or
+`mutability`) and unsupported verbs with `invalidSyntax`. Attribute names are
+case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
+accept mixed-case attribute keys — including nested `name` and `emails` entry
+keys, extension objects and their attributes, and `members` entry keys — and
+persist and render canonical attribute-name case while attribute values keep
+their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
+to 100 (default 20), with exact `totalResults`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
 `primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
 `created`, `lastModified`, `location`; no `version`). Enterprise extension
 attributes: `department`, `division`, `organization`, `employeeNumber` and
-`manager` (`value` plus a resolved `displayName` when the manager is a member;
-`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
-`$ref`, `type`), `externalId` and `meta`. Group member references must be live
-human users in the target organisation (never break-glass or service accounts);
-a new team membership is created with the role `viewer`.
+`manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
+a manager value is stored, and a resolved `displayName` only when the manager is
+an organisation member with a display name of its own (not merely the userName
+fallback); `manager.$ref` is also accepted on write).
+Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
+`externalId` and `meta`. Group member references must be live human users in the
+target organisation (never break-glass or service accounts); a new team
+membership is created with the role `viewer`.
 
-### SCIM non-goals and known gaps
+### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
 (`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
-Known gaps:
-
-- Additional stored emails are echoed on the User resource, but `emails.value`
-  filters only the primary account email.
-- The enterprise manager echoes `value` and a resolved `displayName`, but
-  `manager.$ref` is not echoed.
-- Mixed-case attribute keys are honoured case-insensitively, but write payloads
-  are not rewritten to canonical attribute-name case.
-- On the native single-port installer, an unmatched `/scim` path falls through
-  to the SPA fallback when SCIM is disabled.
+The four supported-subset gaps previously recorded for SCIM are closed:
+`emails.value` filters every stored SCIM email value, `manager.$ref` is echoed
+as the URI of the manager User resource (and accepted on write), mixed-case
+write attribute keys are persisted and rendered in canonical attribute-name
+case, and the native single-port SPA fallback excludes `/scim` whether SCIM is
+enabled or disabled. The surface remains a supported subset, not full RFC 7643
+or RFC 7644 coverage; unimplemented RFC 7643 attributes and the non-goals above
+stay outside it.
 
 ---
 
@@ -1047,6 +1091,13 @@ Known gaps:
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
+| `OPENBAO_ADDR` | For OpenBao | – | OpenBao server address (Vault-API compatible). Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_TOKEN` | For OpenBao | – | OpenBao token authentication. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_ROLE_ID` | For OpenBao | – | OpenBao AppRole role ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_SECRET_ID` | For OpenBao | – | OpenBao AppRole secret ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_MOUNT_POINT` | No | `secret` | KV v2 mount path the OpenBao backend reads and writes under. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_PATH_PREFIX` | No | `farna-control/secrets` | Path prefix inside the KV mount; a stored key resolves as `<prefix>/<organisation_id>/<key>`. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_NAMESPACE` | No | – | Optional base OpenBao namespace (`X-Vault-Namespace`). Read directly by `OpenBaoSecretsBackend` |
 | `VAULT_ADDR` | For Vault | – | HashiCorp Vault server address |
 | `VAULT_TOKEN` | For Vault | – | Vault authentication token |
 | `VAULT_ROLE_ID` | For Vault | – | Vault AppRole role ID |
@@ -1058,9 +1109,9 @@ Known gaps:
 | `AWS_REGION` | No | `us-east-1` | AWS region for Secrets Manager |
 | `AWS_PROFILE` | No | – | AWS profile name for Secrets Manager |
 
-See [`docs/security/secret-management.md`](./security/secret-management.md) for Vault and AWS Secrets Manager configuration.
+See [`docs/security/secret-management.md`](./security/secret-management.md) for OpenBao, Vault and AWS Secrets Manager configuration and the OpenBao/Vault licensing note.
 
-Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `vault`, `aws`).
+Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `openbao`, `vault`, `aws`).
 
 ---
 

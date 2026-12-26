@@ -13,19 +13,18 @@ The backfill unions the two shipped capability tokens into every live seeded
 Bundled Runner row, preserving existing operator-configured tokens and their
 order, deduplicating any token the operator already declared.
 
-Migration numbering note: the current branch head is ``0393_snapshot_agent_pins``.
-Sibling Farna Agents branches also introduce a ``0394`` migration, so this
-backfill is numbered ``0395`` to avoid a filename/revision-prefix collision and
-parents ``0393``. Whichever branch merges second renumbers and re-parents onto
-the then-current head per the concurrent-migration convention.
+Migration numbering note: this backfill was authored on top of
+``0393_snapshot_agent_pins``. On merge with main's concurrent migration chain
+its numbering and parent were reconciled: it is now numbered ``0404`` and
+parents main's head ``0395_secret_use_grandfather``.
 
 Downgrade: intentionally a no-op. The union cannot be reversed losslessly
 because an operator may already have advertised either token before this
 upgrade, and removing a capability token from a live profile could strand an
 agent or runner that now relies on it.
 
-Revision ID: 0395_bundled_runner_capabilities
-Revises: 0393_snapshot_agent_pins
+Revision ID: 0404_bundled_runner_capabilities
+Revises: 0395_secret_use_grandfather
 Create Date: 2026-12-22
 """
 
@@ -33,8 +32,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0395_bundled_runner_capabilities"
-down_revision: str | None = "0393_snapshot_agent_pins"
+revision: str = "0404_bundled_runner_capabilities"
+down_revision: str | None = "0395_secret_use_grandfather"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

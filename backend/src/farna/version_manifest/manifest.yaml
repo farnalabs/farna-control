@@ -132,9 +132,17 @@ bindings:
     adapter: linear
     role: beta_proof
     contract_version: "1.0"
+  - port: tracker
+    adapter: jira
+    role: additional_named
+    contract_version: "1.0"
   - port: source_host
     adapter: github
     role: beta_proof
+    contract_version: "1.0"
+  - port: source_host
+    adapter: gitlab
+    role: additional_named
     contract_version: "1.0"
   - port: rules_projection
     adapter: python-workspace-rules
@@ -151,6 +159,16 @@ capabilities:
     optional: []
     status: supported
     proof: "conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0"
+  - port: tracker
+    adapter: jira
+    contract_version: "1.0"
+    required:
+      - ticket.link
+      - ticket.read
+      - ticket.write
+    optional: []
+    status: supported
+    proof: "conformance-kit:tracker:sha256:6bc1590aad9d3a1df74a860e6f0957a7ce3e5f1ccaaea6b705a4bf0fa74c47d7:1.0"
   - port: source_host
     adapter: github
     contract_version: "1.0"
@@ -164,6 +182,19 @@ capabilities:
       - repo.write
     status: supported
     proof: "conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0"
+  - port: source_host
+    adapter: gitlab
+    contract_version: "1.0"
+    required:
+      - branch.create
+      - commit.create
+      - pull_request.create
+      - pull_request.read
+      - repo.read
+    optional:
+      - repo.write
+    status: supported
+    proof: "conformance-kit:source_host:sha256:c17866920dbae22c2afd428d0a643e04ae7f503340aa262c70213826bf850b8a:1.0"
   - port: rules_projection
     adapter: python-workspace-rules
     contract_version: "1.0"
@@ -180,5 +211,11 @@ capability_deltas:
     adapter: linear
     capability: work_item.list
     requirement: optional
-    reason: "The Linear tracker binding is bound by issue reference and does not list work items."
+    reason: "The tracker binding is bound by issue reference and does not list work items."
+    effect: "The run proceeds without work-item listing; ticket read, link and write remain available."
+  - port: tracker
+    adapter: jira
+    capability: work_item.list
+    requirement: optional
+    reason: "The tracker binding is bound by issue reference and does not list work items."
     effect: "The run proceeds without work-item listing; ticket read, link and write remain available."

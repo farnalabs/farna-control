@@ -72,8 +72,8 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, text
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import ColumnElement, select, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,7 +101,10 @@ from farna.api.scim.patch import (
     normalize_emails,
 )
 from farna.api.scim.validation import (
+    canonicalize_named_keys,
+    canonicalize_resource_payload,
     find_attribute_value,
+    manager_value_from_ref,
     validate_patch_schemas,
     validate_resource_request,
 )
@@ -156,6 +159,7 @@ from farna.db.crud.scim import (
 )
 from farna.db.crud.team import get_team_by_name
 from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
@@ -170,10 +174,19 @@ from farna.scim.schema import (
     SCIM_PATH_PREFIX,
     SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_NAME,
+    UNASSIGNED_NAME_FAMILY,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
     USER_SCHEMA,
     ScimAttribute,
     ScimSchema,
     assert_renderers,
+    attribute_is_unassigned,
     bound_display_name,
     find_schema_by_urn,
     group_member_ref,
@@ -533,16 +546,63 @@ def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) ->
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
 
+def _is_unassigned(context: _UserContext, name: str) -> bool:
+    return attribute_is_unassigned(context.attributes.unassigned, name)
+
+
 def _render_display_name(context: _UserContext) -> object:
-    """Render ``displayName``: stored value, else the account display name."""
+    """Render ``displayName``: stored value, else account display name, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_DISPLAY_NAME):
+        return _OMIT
     if context.attributes.display_name is not None:
         return context.attributes.display_name
     display_name = context.account.display_name
     return display_name if display_name is not None else _OMIT
 
 
-def _render_name(context: _UserContext) -> dict[str, object]:
-    """Render ``name`` from stored SCIM name parts, falling back to the account display name."""
+def _name_part_or_none(context: _UserContext, marker: str, value: str | None) -> str | None:
+    if _is_unassigned(context, marker):
+        return None
+    return value
+
+
+def _stored_name_values(context: _UserContext) -> dict[str, object]:
+    attributes = context.attributes
+    given = _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, attributes.name_given or "")
+    middle = _name_part_or_none(context, UNASSIGNED_NAME_MIDDLE, attributes.name_middle)
+    family = _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, attributes.name_family or "")
+    derived = " ".join(part for part in (given, family) if part)
+    source = attributes.name_formatted if attributes.name_formatted is not None else derived
+    formatted = _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, source)
+    return {
+        "formatted": formatted,
+        "givenName": given,
+        "middleName": middle,
+        "familyName": family,
+    }
+
+
+def _account_name_values(context: _UserContext) -> dict[str, object]:
+    display_name = context.account.display_name
+    parts = (display_name or "").split(" ")
+    given_value = parts[0] if display_name else ""
+    family_value = " ".join(parts[1:]) if len(parts) > 1 else ""
+    return {
+        "formatted": _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
+        "givenName": _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
+        "middleName": None,
+        "familyName": _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
+    }
+
+
+def _render_name(context: _UserContext) -> object:
+    """Render ``name`` from stored parts (falling back to account display name), or omit when unassigned.
+
+    An explicitly unassigned name sub-attribute renders as null within the
+    remaining name object.
+    """
+    if _is_unassigned(context, UNASSIGNED_NAME):
+        return _OMIT
     attributes = context.attributes
     stored = (
         attributes.name_given,
@@ -550,36 +610,14 @@ def _render_name(context: _UserContext) -> dict[str, object]:
         attributes.name_family,
         attributes.name_formatted,
     )
-    if any(value is not None for value in stored):
-        given = attributes.name_given or ""
-        middle = attributes.name_middle
-        family = attributes.name_family or ""
-        formatted = attributes.name_formatted if attributes.name_formatted is not None else " ".join(part for part in (given, family) if part)
-    else:
-        display_name = context.account.display_name
-        parts = (display_name or "").split(" ")
-        given = parts[0] if display_name else ""
-        middle = None
-        family = " ".join(parts[1:]) if len(parts) > 1 else ""
-        formatted = display_name
-    values: dict[str, object] = {
-        "formatted": formatted,
-        "givenName": given,
-        "middleName": middle,
-        "familyName": family,
-    }
+    values = _stored_name_values(context) if any(value is not None for value in stored) else _account_name_values(context)
     return {sub.name: values.get(sub.name) for sub in context.schema.find("name").sub_attributes if sub.implemented}
 
 
-def _render_emails(context: _UserContext) -> list[dict[str, object]]:
-    """Render ``emails``: the stored multi-valued list, else a primary work address from userName.
-
-    When the membership stores no email list, the single work/primary entry is
-    derived from the account email (the SCIM ``userName``), so the resource
-    always carries a primary email. Additional stored emails are echoed but are
-    not matched by the ``emails.value`` filter, which matches the account
-    ``userName`` email only.
-    """
+def _render_emails(context: _UserContext) -> object:
+    """Render ``emails``: stored list, derived primary, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_EMAILS):
+        return _OMIT
     emails = context.schema.find("emails")
     stored = context.attributes.emails
     if stored:
@@ -602,6 +640,12 @@ def _render_emails(context: _UserContext) -> list[dict[str, object]]:
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
 
 
+def _render_active(context: _UserContext) -> object:
+    if _is_unassigned(context, UNASSIGNED_ACTIVE):
+        return _OMIT
+    return context.active
+
+
 def _render_groups(context: _UserContext) -> list[dict[str, object]]:
     """Render the read-only ``groups`` entries computed from team memberships."""
     groups_attribute = context.schema.find("groups")
@@ -617,11 +661,14 @@ def _render_groups(context: _UserContext) -> list[dict[str, object]]:
 
 
 def _render_manager(context: _UserContext) -> object:
-    """Render the enterprise manager: ``{value}`` plus resolved displayName."""
+    """Render the enterprise manager value, its User ``$ref`` and resolved displayName."""
     value = context.attributes.manager_value
     if value is None:
         return _OMIT
-    manager: dict[str, object] = {"value": value}
+    manager: dict[str, object] = {
+        "value": value,
+        "$ref": f"{context.base_url}{USER_SCHEMA.endpoint}/{value}",
+    }
     if context.manager_display_name:
         manager["displayName"] = context.manager_display_name
     return manager
@@ -648,7 +695,7 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "name": _render_name,
         "emails": _render_emails,
         "groups": _render_groups,
-        "active": lambda context: context.active,
+        "active": _render_active,
     }
 )
 
@@ -1035,6 +1082,8 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     enterprise = _enterprise_payload(payload)
     manager = find_attribute_value(enterprise, "manager")
     manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    if manager_value is None and isinstance(manager, Mapping):
+        manager_value = manager_value_from_ref(find_attribute_value(manager, "$ref"))
     raw_emails = find_attribute_value(payload, "emails")
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
@@ -1080,6 +1129,48 @@ def _manager_display_from_map(manager_value: str | None, resolved: Mapping[str, 
     return resolved.get(key)
 
 
+async def _drop_user_name_fallback_manager_display_names(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    manager_map: dict[str, str],
+) -> dict[str, str]:
+    if not manager_map:
+        return manager_map
+    manager_ids: list[uuid.UUID] = []
+    for value in manager_map:
+        try:
+            manager_ids.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    if not manager_ids:
+        return manager_map
+    stmt = (
+        select(
+            Account.id,
+            Account.email,
+            Account.display_name,
+            OrgMembership.scim_display_name,
+            OrgMembership.scim_name_given,
+            OrgMembership.scim_name_family,
+            OrgMembership.scim_name_formatted,
+        )
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            Account.id.in_(manager_ids),
+        )
+    )
+    rows = (await session.execute(stmt)).all()
+    for account_id, email, display_name, stored_display, name_given, name_family, name_formatted in rows:
+        if isinstance(stored_display, str) and stored_display:
+            continue
+        if any(isinstance(part, str) and part for part in (name_given, name_family, name_formatted)):
+            continue
+        if isinstance(email, str) and isinstance(display_name, str) and display_name == bound_display_name(email):
+            manager_map.pop(str(account_id), None)
+    return manager_map
+
+
 async def _load_user_projection(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1089,6 +1180,7 @@ async def _load_user_projection(
     """Resolve a single user's read-only groups and manager displayName."""
     groups_map = await scim_user_groups_map(session, org_id, [account.id])
     manager_map = await scim_user_manager_display_map(session, org_id, [attributes.manager_value])
+    manager_map = await _drop_user_name_fallback_manager_display_names(session, org_id, manager_map)
     return groups_map.get(account.id, []), _manager_display_from_map(attributes.manager_value, manager_map)
 
 
@@ -1102,10 +1194,15 @@ async def _load_page_projection(
     manager_values = [scim_user_attributes_from_account(account).manager_value for account in accounts]
     groups_map = await scim_user_groups_map(session, org_id, account_ids)
     manager_map = await scim_user_manager_display_map(session, org_id, manager_values)
+    manager_map = await _drop_user_name_fallback_manager_display_names(session, org_id, manager_map)
     return groups_map, manager_map
 
 
 # ── Request / Response models ────────────────────────────────────────
+
+
+_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({"schemas": "schemas", "operations": "Operations"})
+_PATCH_OPERATION_KEYS: Mapping[str, str] = MappingProxyType({"op": "op", "path": "path", "value": "value"})
 
 
 class ScimName(BaseModel):
@@ -1140,7 +1237,8 @@ class ScimUserRequest(BaseModel):
     registry validation can reject a client-supplied readOnly attribute and
     ignore an unknown/unimplemented one instead of losing them to Pydantic.
     ``userName`` is optional here because the registry validation enforces the
-    required attribute with the SCIM error envelope.
+    required attribute with the SCIM error envelope. Attribute keys are
+    canonicalised case-insensitively (RFC 7643 section 2.1) before validation.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -1153,6 +1251,13 @@ class ScimUserRequest(BaseModel):
     active: bool = True
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+
 
 class ScimGroupRequest(BaseModel):
     """A SCIM Group create/replace body (see :class:`ScimUserRequest`)."""
@@ -1163,6 +1268,13 @@ class ScimGroupRequest(BaseModel):
     displayName: str | None = None
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, GROUP_SCHEMA)
 
 
 class ScimPatchOperation(BaseModel):
@@ -1176,6 +1288,17 @@ class ScimPatchRequest(BaseModel):
 
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        canonical = canonicalize_named_keys(data, _PATCH_REQUEST_KEYS)
+        operations = canonical.get("Operations")
+        if isinstance(operations, list):
+            canonical["Operations"] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
+        return canonical
 
 
 class ScimListResponse(BaseModel):

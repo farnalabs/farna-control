@@ -7,10 +7,10 @@ import json
 import uuid
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
 from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
+from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 from farna.util.uuid import canonical_uuid_text
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
@@ -79,20 +79,11 @@ def canonical_profile_runtime_digest(profile: Any) -> str:
 
 
 def parse_environment_profile_pins(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    leaves = raw.get("leaves")
-    if not isinstance(leaves, dict):
-        return None
-    return raw
+    return parse_pin_summary(raw, entries_key="leaves")
 
 
 def leaf_pin_for_node(pins: Any, node_id: str) -> dict[str, Any] | None:
-    parsed = parse_environment_profile_pins(pins)
-    if parsed is None:
-        return None
-    entry = parsed["leaves"].get(str(node_id))
-    return entry if isinstance(entry, dict) else None
+    return pin_entry_for_node(pins, node_id, entries_key="leaves")
 
 
 def resolve_effective_profile_scope(
@@ -114,10 +105,13 @@ def resolve_effective_profile_scope(
 
 
 def canonical_profile_id_text(value: Any) -> str | None:
-    """Return canonical UUID text for a profile id, preserving unknown text.
+    """Return the canonical UUID text for a profile id; preserve unknown text.
 
-    Template and import JSON may spell a UUID uppercase, braced or padded.
-    Non-UUID text is preserved (stripped) so malformed references are reported.
+    FAR-3512 review: template/import JSON can spell a UUID uppercase, braced or
+    padded. Reference guards look rows up by canonical ``str(uuid.UUID)`` so a
+    non-canonical spelling must normalise to the same key or the guard misses a
+    live reference. Non-UUID text is preserved (stripped) so malformed
+    references are still reported rather than silently dropped.
     """
     return canonical_uuid_text(value)
 
@@ -132,11 +126,16 @@ def _binding_node_field(node: Any, field_name: str) -> Any:
     return getattr(node, field_name, None)
 
 
+BindingWriteMode = Literal["pipeline", "composite_template"]
+
+
 async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered validation contract across node types, workspaces and nested composites
     session: Any,
     nodes: list[Any],
     org_id: uuid.UUID,
     pipeline_owner_team_id: uuid.UUID | None,
+    *,
+    mode: BindingWriteMode = "pipeline",
 ) -> None:
     """Validate declared per-node/composite environment-profile bindings.
 
@@ -151,10 +150,19 @@ async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered
     (including nested composites) is validated against the CONSUMING
     pipeline's owner team — a template saved under another team context must
     not smuggle a team-private profile into a different team's graph.
+
+    ``mode="composite_template"`` validates an org-wide composite template
+    write: the caller must pass ``pipeline_owner_team_id=None`` (templates
+    have no owner team, so team-private profiles are refused), and the
+    server-reserved ``_resolved_environment_profile_id`` stamp is rejected at
+    the template writer's edge. Traversal of nested composite templates and
+    the profile/team visibility checks are identical to pipeline writes so the
+    two surfaces cannot drift.
     """
     from sqlalchemy import select
 
     from farna.core.feature_flags import resolve_node_environment_profile_binding
+    from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH
     from farna.db.crud.team_scope import team_blind_org_scope
     from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.environment_profile import EnvironmentProfile
@@ -166,6 +174,12 @@ async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered
         node = queue.pop(0)
         if node is None:
             continue
+        if mode == "composite_template" and isinstance(node, dict) and RESOLVED_ENVIRONMENT_PROFILE_FIELD in node:
+            node_id = str(node.get("id") or "")
+            raise EnvironmentProfileBindingError(
+                f"_resolved_environment_profile_id is server-reserved and cannot be supplied by clients (node '{node_id}')",
+                error_code=NODE_ENV_PROFILE_INVALID,
+            )
         all_nodes.append(node)
         node_type = str(_binding_node_field(node, "node_type") or "")
         raw_ref = _binding_node_field(node, "composite_ref")
@@ -253,8 +267,12 @@ async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered
                 error_code=NODE_ENV_PROFILE_INVALID,
             )
         if is_environment_profile_team_mismatch(profile, pipeline_owner_team_id):
+            if mode == "composite_template":
+                detail = f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and cannot be bound in an org-wide composite template"
+            else:
+                detail = f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and not owned by this pipeline's owner team"
             raise EnvironmentProfileBindingError(
-                f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and not owned by this pipeline's owner team",
+                detail,
                 error_code=ENVIRONMENT_PROFILE_TEAM_MISMATCH,
             )
 
@@ -400,6 +418,8 @@ def set_run_environment_profile_pins(pins: Any) -> None:
 
 
 def is_environment_profile_team_mismatch(profile: Any, pipeline_owner_team_id: uuid.UUID | None) -> bool:
+    from farna.core.team_visibility import environment_profile_team_mismatch
+
     return environment_profile_team_mismatch(
         getattr(profile, "visibility", None),
         getattr(profile, "owner_team_id", None),

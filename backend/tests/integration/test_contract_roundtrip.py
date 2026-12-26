@@ -69,6 +69,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -84,6 +85,12 @@ from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_clai
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+_SAMPLE_MODEL_BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _write_org_backend_id(org_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"contract-write-org-backend/{org_id}")
+
 
 #: Sentinel returned by ``_ts_operation_response_type`` when a route's success
 #: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
@@ -225,6 +232,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
         "path": "/api/v1/agents/catalogue",
         "method": "get",
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
@@ -253,6 +265,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "detection_only_run",
     },
     {
+        # RULES-01/02/03: the read-only Workspace rules surface answers 200 with
+        # reported provenance and detection-only wording (source_missing on a
+        # fresh org).
+        "path": "/api/v1/workspace-rules",
+        "method": "get",
+        "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
@@ -265,7 +285,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
         "method": "post",
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
-        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "request_json": {
+            "name": "Contract Roundtrip Pipeline",
+            "description": "Created from the library template",
+            "model_backend_id": str(_SAMPLE_MODEL_BACKEND_ID),
+        },
         "expected_status": 201,
     },
     {
@@ -522,6 +546,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/model-backends/{backend_id}",
         "method": "get",
         "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}/health-check",
+        "method": "post",
+        "operation_id": "recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post",
     },
     {
         # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
@@ -1208,6 +1237,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
     },
     {
+        "path": "/api/v1/admin/users/{user_id}/system-admin",
+        "method": "put",
+        "operation_id": "admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put",
+    },
+    {
         # FAR-3137 added the opt-in version-notification admin surface. Every
         # route is system-admin gated and reads/writes persisted ``system_config``
         # plus optionally fetches/verifies a signed manifest over the network, so
@@ -1387,6 +1421,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/checks/{check_id}/mute-policy", "method": "patch", "operation_id": "update_mute_policy_api_v1_checks__check_id__mute_policy_patch"},
     {"path": "/api/v1/checks/{check_id}/policy-gate/toggle", "method": "patch", "operation_id": "toggle_policy_gate_api_v1_checks__check_id__policy_gate_toggle_patch"},
     {"path": "/api/v1/agents/{agent_id}/prompts/{version}/apply", "method": "post", "operation_id": "apply_optimized_prompt_api_v1_agents__agent_id__prompts__version__apply_post"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/rollback/{version}", "method": "put", "operation_id": "rollback_prompt_api_v1_agents__agent_id__prompts_rollback__version__put"},
     {"path": "/api/v1/agents/{agent_id}/prompts/{version}/optimize", "method": "post", "operation_id": "optimize_prompt_api_v1_agents__agent_id__prompts__version__optimize_post"},
     {"path": "/api/v1/check-datasets", "method": "post", "operation_id": "create_check_dataset_api_v1_check_datasets_post"},
     {"path": "/api/v1/check-suites", "method": "post", "operation_id": "create_check_suite_api_v1_check_suites_post"},
@@ -1425,7 +1460,155 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
+    {
+        # RULES-02: historical reads resolve the compiled rule digest from a
+        # seeded run snapshot, so pin the deterministic wire shape.
+        "path": "/api/v1/runs/{run_id}/workspace-rules",
+        "method": "get",
+        "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "get",
+        "operation_id": "list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "post",
+        "operation_id": "create_agent_version_endpoint_api_v1_agents__agent_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "get",
+        "operation_id": "get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "patch",
+        "operation_id": "update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/publish",
+        "method": "post",
+        "operation_id": "publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/archive",
+        "method": "post",
+        "operation_id": "archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/preview",
+        "method": "get",
+        "operation_id": "preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/export",
+        "method": "get",
+        "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "get",
+        "operation_id": "list_snippet_folders_endpoint_api_v1_snippet_folders_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "post",
+        "operation_id": "create_snippet_folder_endpoint_api_v1_snippet_folders_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "get",
+        "operation_id": "get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "get",
+        "operation_id": "list_snippets_endpoint_api_v1_snippets_get",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "post",
+        "operation_id": "create_snippet_endpoint_api_v1_snippets_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "get",
+        "operation_id": "get_snippet_endpoint_api_v1_snippets__snippet_id__get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_endpoint_api_v1_snippets__snippet_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/tags",
+        "method": "put",
+        "operation_id": "set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "get",
+        "operation_id": "list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "post",
+        "operation_id": "create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions/{version}",
+        "method": "get",
+        "operation_id": "get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "get",
+        "operation_id": "list_tags_endpoint_api_v1_tags_get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "post",
+        "operation_id": "create_tag_endpoint_api_v1_tags_post",
+        "status": "201",
+    },
 )
+
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
 #: with a non-2xx status and declare only that status. There is no response
@@ -1478,7 +1661,8 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI and generated-frontend-type checks validate the full wire shape.
 _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "running_version": "1.0.0",
-    "enabled": False,
+    "egress_allowed": False,
+    "auto_check_enabled": False,
     "feed_url": "",
     "interval_seconds": 86400,
     "last_check_at": None,
@@ -1487,7 +1671,7 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "latest_version": None,
     "update_available": None,
     "state": "disabled",
-    "message": "Update check disabled, latest unknown",
+    "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
 }
 
@@ -1784,6 +1968,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "algorithm": "ed25519",
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
+    },
+    "/api/v1/admin/audit/verify": {
+        "valid": True,
+        "total_events": 0,
+        "checked_events": 0,
+        "continuity": {
+            "status": "unverified",
+            "reason": "no audit events have been recorded for this organisation yet",
+            "last_verified_at": None,
+            "last_event_at": None,
+            "continuous_since": None,
+            "gap": None,
+            "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+        },
     },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
@@ -2385,6 +2583,84 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/connectors/{connector_id}/code-source": {
+        "provider": "github",
+        "capabilities": ["list_repositories", "list_branches", "read_file"],
+        "terminology": {
+            "repository": "repository",
+            "pull_request": "pull request",
+            "review": "review",
+        },
+    },
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 10,
+                "name": "owner/repo",
+                "url": "https://github.com/owner/repo",
+                "default_branch": "main",
+                "commit_sha": None,
+                "protected": None,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        "provider": "github",
+        "items": [
+            {
+                "id": None,
+                "name": "main",
+                "url": None,
+                "default_branch": None,
+                "commit_sha": "abc123",
+                "protected": False,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 12,
+                "name": None,
+                "url": "https://github.com/owner/repo/pull/12",
+                "default_branch": None,
+                "commit_sha": None,
+                "protected": None,
+                "number": 12,
+                "title": "Fix",
+                "state": "open",
+                "source_branch": "feature",
+                "target_branch": "main",
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        "operation": "get_repository",
+        "result": {
+            "id": 10,
+            "name": "owner/repo",
+            "url": "https://github.com/owner/repo",
+            "default_branch": "main",
+        },
+    },
     "/api/v1/model-backends": {
         "items": [
             {
@@ -2395,6 +2671,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "provider": "openai",
                 "model_id": "gpt-4",
                 "has_credentials": True,
+                "status": "active",
                 "base_url": None,
                 "default_params": {},
                 "visibility": "org",
@@ -2420,6 +2697,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "provider": "openai",
         "model_id": "gpt-4",
         "has_credentials": True,
+        "status": "active",
         "base_url": None,
         "default_params": {},
         "visibility": "org",
@@ -2431,6 +2709,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2025-01-01T00:00:00Z",
         "validation_level": None,
         "pipeline_count": 3,
+    },
+    "/api/v1/model-backends/{backend_id}/health-check": {
+        "status": "healthy",
+        "detail": None,
+        "reason_code": None,
+        "checked_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
@@ -2764,12 +3048,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
-    "get /api/v1/agents": {
-        "items": [],
-        "total": 0,
-        "page": 1,
-        "page_size": 20,
-    },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
     # (``schema_profile``) are omitted so the declared shape is proven, and
@@ -2797,6 +3075,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": "00000000-0000-0000-0000-000000000055",
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -2816,6 +3095,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "agent_commands": None,
                 "required_environment_capabilities": [],
                 "connector_type_refs": [],
+                "target_stack_tuple": "python-uv-pytest",
+                "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
             }
         ],
         "total": 1,
@@ -2843,6 +3124,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "catalogue_source": {
             "identifier": "persona-pull-request-reviewer",
             "version": "1.0.0",
@@ -2881,6 +3163,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "catalogue_source": {
                 "identifier": "persona-specification-implementer",
                 "version": "1.0.0",
@@ -2925,12 +3208,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": ""},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so
@@ -3075,6 +3359,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
+    "/api/v1/workspace-rules": {
+        "stack_tuple": "python-uv-pytest",
+        "repository_source": {
+            "url": "https://github.com/farnalabs/farna-control",
+            "ref": "main",
+            "files": [{"path": ".farna/resources/rules/house.md", "content": "House rule."}],
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_artefact": {
+            "stack_tuple": "python-uv-pytest",
+            "source_digest": "sha256:" + "a" * 64,
+            "digest": "sha256:" + "b" * 64,
+            "source_digests": [{"path": ".farna/resources/rules/house.md", "digest": "sha256:" + "c" * 64}],
+            "documents": [{"target_path": "AGENTS.md"}],
+            "read_only": True,
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_at": "2026-12-24T12:00:00Z",
+        "drift": {
+            "state": "in_sync",
+            "label": "In sync",
+            "source_digest": "sha256:" + "a" * 64,
+            "compiled_digest": "sha256:" + "b" * 64,
+            "detail": "repository rule source and compiled rule artefact are in sync",
+        },
+        "projected_files": [
+            {
+                "path": "AGENTS.md",
+                "content": "House rule.",
+                "content_digest": "sha256:" + "d" * 64,
+                "author": "python-workspace-rules",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+            }
+        ],
+        "detection_only_outputs": [],
+        "provenance": {
+            "provenance_class": "reported",
+            "author": "python-workspace-rules",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "slot": "rules_projection",
+        "compiled_artefact_digest": "sha256:" + "b" * 64,
+        "snapshot_available": True,
+        "resolved_from": "run_snapshot",
+        "digest_provenance": "derived",
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -3193,6 +3541,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3230,10 +3579,43 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
         "diverged_from_source": False,
+    },
+    "/api/v1/agents/{agent_id}/prompts/rollback/{version}": {
+        "agent": {
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+            "name": "contract-roundtrip",
+            "description": None,
+            "is_executable": False,
+            "input_schema_id": None,
+            "input_schema_version": None,
+            "output_schema_id": None,
+            "output_schema_version": None,
+            "prompt_template": "contract-roundtrip",
+            "prompt_version_history": [],
+            "model_backend_id": None,
+            "connector_type_refs": [],
+            "checks": None,
+            "retry_policy": {},
+            "token_budget": None,
+            "max_input_length": None,
+            "library_id": None,
+            "prompt_always_visible": False,
+            "required_environment_capabilities": [],
+            "template_id": None,
+            "agent_commands": None,
+            "kind": "inline_llm",
+            "created_by": "contract-roundtrip",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "diverged_from_source": False,
+        },
+        "message": "contract-roundtrip",
     },
     "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
         "suggested_prompt": "contract-roundtrip",
@@ -3343,6 +3725,216 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "get /api/v1/agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000051",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Agent",
+                "description": None,
+                "is_executable": True,
+                "input_schema_id": "00000000-0000-0000-0000-000000000052",
+                "input_schema_version": "latest",
+                "output_schema_id": "00000000-0000-0000-0000-000000000053",
+                "output_schema_version": "latest",
+                "prompt_template": "You are a contract round-trip agent.",
+                "prompt_version_history": [],
+                "model_backend_id": "00000000-0000-0000-0000-000000000054",
+                "connector_type_refs": [],
+                "checks": None,
+                "retry_policy": {},
+                "token_budget": None,
+                "max_input_length": None,
+                "library_id": None,
+                "prompt_always_visible": False,
+                "required_environment_capabilities": [],
+                "template_id": None,
+                "agent_commands": None,
+                "kind": "inline_llm",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "diverged_from_source": False,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/agents/{agent_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents/{agent_id}/versions": {"items": [], "total": 0, "has_more": False},
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "published",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/archive": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "archived",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/preview": {
+        "resolved_json": {},
+        "resolved_digest": "a" * 64,
+        "bundle_digest": "b" * 64,
+        "provenance": {},
+    },
+    "/api/v1/agents/{agent_id}/export": {
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "agent_version_id": "00000000-0000-0000-0000-000000000061",
+        "version_no": 1,
+        "format": "farna",
+        "bundle_digest": "b" * 64,
+        "files": [],
+    },
+    "/api/v1/snippet-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippet-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Review guidance",
+            "parent_id": None,
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/snippet-folders/{folder_id}": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "/api/v1/snippets/{snippet_id}": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/tags": {
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "tags": [],
+    },
+    "/api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets/{snippet_id}/versions": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/versions/{version}": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/tags": {
+        "id": "00000000-0000-0000-0000-000000000091",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "python",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/tags": [
+        {
+            "id": "00000000-0000-0000-0000-000000000091",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "python",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
 }
 
 
@@ -3388,7 +3980,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
                 "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
                 "'{}'::json, 'enabled', 'org', 'native')",
             ),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+            {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
 
@@ -5082,6 +5674,8 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     request_json = sample.get("request_json")
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
+        request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -5165,12 +5759,25 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
 
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline":
+        agent_ids = [entity["entity_id"] for entity in body["installed_entities"] if entity["entity_type"] == "agent"]
+        assert agent_ids, "onboarding install returned no agent entities"
+        async with db_engine.connect() as conn:
+            for agent_id in agent_ids:
+                bound_backend = (await conn.execute(sqlalchemy.text("SELECT model_backend_id FROM agents WHERE id = :id"), {"id": agent_id})).scalar_one()
+                assert str(bound_backend) == str(_write_org_backend_id(org_id))
+
     if sample["path"] == "/api/v1/admin/audit/evidence-pack":
         # A real run now backs the sample, so the pack must carry that run's
         # signed delivery record as an extra file (FAR-2814) - a SEMANTIC claim
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/admin/audit/verify":
+        assert isinstance(body.get("continuity"), dict), body
+        assert body["continuity"]["status"] in {"verified", "lapse_detected", "broken_chain", "unverified"}, body
+        assert "expected_activity" in body["continuity"], body
 
     if sample["path"] == "/api/v1/auth/login":
         # The login success body is inline ``unknown`` (the handler returns a
@@ -5440,6 +6047,30 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "delete_profile_api_v1_environment_profiles__profile_id__delete",
         "response_shape": "empty",
         "seed": "environment_profile",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "request_path": "/api/v1/snippets/{snippet_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_endpoint_api_v1_snippets__snippet_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "request_path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet_folder",
+    },
+    {
+        "path": "/api/v1/tags/{tag_id}",
+        "request_path": "/api/v1/tags/{tag_id}",
+        "method": "delete",
+        "operation_id": "delete_tag_endpoint_api_v1_tags__tag_id__delete",
+        "response_shape": "empty",
+        "seed": "tag",
     },
 )
 
@@ -5980,6 +6611,30 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet":
+        seeded = await integration_client.post(
+            "/api/v1/snippets",
+            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{snippet_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet_folder":
+        seeded = await integration_client.post(
+            "/api/v1/snippet-folders",
+            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{folder_id}", seeded.json()["id"])
+    elif sample.get("seed") == "tag":
+        seeded = await integration_client.post(
+            "/api/v1/tags",
+            json={"name": f"contract-tag-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{tag_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

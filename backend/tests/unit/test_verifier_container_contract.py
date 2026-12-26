@@ -403,7 +403,7 @@ def test_attestation_verify_pins_the_image_repo_and_signer_workflow() -> None:
 def test_dockerfile_builds_from_pinned_slim_python_installs_the_pinned_wheel_and_runs_non_root() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
     lines = [line.strip() for line in text.splitlines()]
-    assert re.fullmatch(r"FROM python:3\.12-slim@sha256:[0-9a-f]{64}", lines[0]), lines[0]
+    assert re.fullmatch(r"FROM python:3\.14-slim@sha256:[0-9a-f]{64}", lines[0]), lines[0]
     assert text.count("FROM ") == 1
     assert "COPY " not in text
     assert "ARG VERIFIER_VERSION" in lines

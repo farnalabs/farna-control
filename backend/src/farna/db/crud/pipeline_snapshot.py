@@ -41,7 +41,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
@@ -683,7 +683,7 @@ def _agent_version_mint_error(node_id: str, error_code: str, detail: str) -> Age
     return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
 
 
-def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:
+def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:  # NOSONAR S3776 - one node agent-version validation contract over pin and kind arms
     node_id = str(node.get("id") or "")
     node_type = str(node.get("node_type") or "")
     version_id = str(version.id)
@@ -723,16 +723,12 @@ async def _load_pinned_agent_versions(
     version_ids: set[uuid.UUID],
     organisation_id: uuid.UUID | None,
 ) -> dict[uuid.UUID, AgentVersion]:
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if organisation_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == organisation_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+    from farna.core.agent_resolution import load_agent_versions
+
+    return await load_agent_versions(session, organisation_id, version_ids)
 
 
-async def _materialize_agent_fields(
+async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass over pinned agent fields and overrides
     session: AsyncSession,
     nodes: list[dict[str, Any]],
     *,
@@ -1656,6 +1652,7 @@ async def _insert_snapshot_once(
     # Only live, enabled gates are pinned (criterion 14);
     # disabled gates are excluded from the pin set at creation.
     policy_gate_pins, policy_gate_pins_fingerprint = await _policy_gate_pin_set(session, pipeline)
+    pipeline_config = read_pipeline_config(pipeline)
 
     snapshot = PipelineSnapshot(
         organisation_id=pipeline.organisation_id,
@@ -1673,6 +1670,7 @@ async def _insert_snapshot_once(
         guardrail_pins_fingerprint=guardrail_pins_fingerprint,
         policy_gate_pins_json=policy_gate_pins,
         policy_gate_pins_fingerprint=policy_gate_pins_fingerprint,
+        config_json=copy.deepcopy(pipeline_config) if pipeline_config is not None else {},
         run_context_defaults=copy.deepcopy(pipeline.run_context_defaults),
         default_autonomy_level=pipeline.default_autonomy_level,
         max_autonomy_level=pipeline.max_autonomy_level,
