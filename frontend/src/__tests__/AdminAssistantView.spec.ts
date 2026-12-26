@@ -12,6 +12,7 @@ import {
   section,
   skill,
 } from './helpers/adminAssistantViewHarness'
+import type { components } from '../lib/api/schema'
 
 vi.mock('../components/FeatureGate.vue', () => ({
   default: { template: '<div><slot /></div>' },
@@ -19,19 +20,46 @@ vi.mock('../components/FeatureGate.vue', () => ({
 
 vi.mock('../lib/api/client', async () => (await import('./helpers/adminAssistantViewApi')).adminAssistantApiMock())
 
-interface RecordedPutBody {
-  [key: string]: unknown
-  access_list?: { org_roles: string[] }
-  model_backend_id?: string
-}
+type AssistantConfigUpdate = components['schemas']['AssistantConfigUpdate']
+type SkillUpdate = components['schemas']['SkillUpdate']
+type ContextSourceModeUpdate = components['schemas']['ContextSourceModeUpdate']
 
-interface RecordedPutRequest {
-  body?: RecordedPutBody
+type RecordedPutBody = AssistantConfigUpdate | SkillUpdate | ContextSourceModeUpdate
+
+interface RecordedPutRequest<Body extends RecordedPutBody> {
+  body?: Body
   params?: { path?: Record<string, string> }
 }
 
-function putRequest(call: unknown[]): RecordedPutRequest {
-  return call[1] as RecordedPutRequest
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string')
+}
+
+function putRequest<Body extends RecordedPutBody>(call: readonly unknown[]): RecordedPutRequest<Body> {
+  const init = call[1]
+  if (!isRecord(init)) {
+    return {}
+  }
+  const body = isRecord(init.body) ? (init.body as Body) : undefined
+  const params = isRecord(init.params) ? init.params : undefined
+  const path = params !== undefined && isStringRecord(params.path) ? params.path : undefined
+  return { body, params: path !== undefined ? { path } : undefined }
+}
+
+function errorResponse(detail: string) {
+  return {
+    error: {
+      type: 'urn:problem:modulo:validation_error',
+      title: 'Validation Error',
+      status: 422,
+      detail,
+    },
+    response: new Response(null, { status: 422 }),
+  }
 }
 
 describe('AdminAssistantView', () => {
@@ -114,13 +142,13 @@ describe('AdminAssistantView — save flows', () => {
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
     // the toggle stuck: org_roles now ['admin', 'operator']
-    expect((put[1] as any).body.access_list.org_roles).toEqual(['admin', 'operator'])
+    expect(putRequest<AssistantConfigUpdate>(put).body?.access_list?.org_roles).toEqual(['admin', 'operator'])
     wrapper.unmount()
   })
 
   it('shows an access-list save failure inline', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'acl_denied' } } as any)
+    vi.mocked(api.PUT).mockResolvedValue(errorResponse('acl_denied'))
     const wrapper = await mountAssistant()
 
     const access = section(wrapper, 'Access List')!
@@ -149,7 +177,7 @@ describe('AdminAssistantView — save flows', () => {
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect((put[1] as any).body).toEqual({
+    expect(putRequest<AssistantConfigUpdate>(put).body).toEqual({
       default_provider: 'anthropic',
       default_model: 'claude-sonnet-4',
       default_context_window: 128000,
@@ -178,7 +206,7 @@ describe('AdminAssistantView — save flows', () => {
       label: 'Use the first configured model backend',
     })
 
-    await (select!.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', '')
+    await select!.emit('update:modelValue', '')
     await flushPromises()
     const model = section(wrapper, 'Default Model Configuration')!
     const save = model.findAll('button').find((b) => b.text().includes('Save Model Config'))
@@ -186,7 +214,7 @@ describe('AdminAssistantView — save flows', () => {
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect(putRequest(put).body?.model_backend_id).toBe('')
+    expect(putRequest<AssistantConfigUpdate>(put).body?.model_backend_id).toBe('')
     wrapper.unmount()
   })
 
@@ -203,7 +231,7 @@ describe('AdminAssistantView — save flows', () => {
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect(putRequest(put).body?.model_backend_id).toBe(backendId)
+    expect(putRequest<AssistantConfigUpdate>(put).body?.model_backend_id).toBe(backendId)
     wrapper.unmount()
   })
 
@@ -234,7 +262,7 @@ describe('AdminAssistantView — save flows', () => {
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect((put[1] as any).body).toEqual({ system_prompt: 'You are Assistant.' })
+    expect(putRequest<AssistantConfigUpdate>(put).body).toEqual({ system_prompt: 'You are Assistant.' })
     wrapper.unmount()
   })
 
@@ -249,7 +277,7 @@ describe('AdminAssistantView — save flows', () => {
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect((put[1] as any).body).toEqual({ additional_guidance: 'Always cite sources.' })
+    expect(putRequest<AssistantConfigUpdate>(put).body).toEqual({ additional_guidance: 'Always cite sources.' })
     wrapper.unmount()
   })
 
@@ -268,13 +296,13 @@ describe('AdminAssistantView — save flows', () => {
 
     // flip product_primer (first row) to tool via its PrimeVue Select
     const select = rows[0].findComponent({ name: 'Select' })
-    await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'tool')
+    await select.emit('update:modelValue', 'tool')
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
     expect(put[0]).toBe('/api/v1/admin/assistant/context-sources/{source_key}')
-    expect((put[1] as any).params.path).toEqual({ source_key: 'product_primer' })
-    expect((put[1] as any).body).toEqual({ source_mode: 'tool' })
+    expect(putRequest<ContextSourceModeUpdate>(put).params?.path).toEqual({ source_key: 'product_primer' })
+    expect(putRequest<ContextSourceModeUpdate>(put).body).toEqual({ source_mode: 'tool' })
     wrapper.unmount()
   })
 
@@ -292,14 +320,14 @@ describe('AdminAssistantView — save flows', () => {
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
     expect(put[0]).toBe('/api/v1/admin/assistant/skills/{skill_id}')
-    expect((put[1] as any).body).toEqual({ active: false })
+    expect(putRequest<SkillUpdate>(put).body).toEqual({ active: false })
     wrapper.unmount()
   })
 
   it('shows a skill toggle failure inline', async () => {
     const { api } = await import('../lib/api/client')
     const wrapper = await mountAssistant({ skills: [skill()] })
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'skill_locked' } } as any)
+    vi.mocked(api.PUT).mockResolvedValue(errorResponse('skill_locked'))
 
     await wrapper.find('[data-testid^="assistant-skill-toggle-"]').trigger('click')
     await flushPromises()
@@ -316,12 +344,12 @@ describe('AdminAssistantView — save flows', () => {
     expect(skillsAsKnowledge).toBeTruthy()
 
     const select = skillsAsKnowledge!.findAllComponents({ name: 'Select' })[0]
-    await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'off')
+    await select.emit('update:modelValue', 'off')
     await flushPromises()
 
     const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
-    expect((put[1] as any).params.path).toEqual({ source_key: 'skill-1' })
-    expect((put[1] as any).body).toEqual({ source_mode: 'off' })
+    expect(putRequest<ContextSourceModeUpdate>(put).params?.path).toEqual({ source_key: 'skill-1' })
+    expect(putRequest<ContextSourceModeUpdate>(put).body).toEqual({ source_mode: 'off' })
     wrapper.unmount()
   })
 
