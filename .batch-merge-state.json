@@ -285,8 +285,8 @@
       "title": "chore(deps): update dependency rollup to v5.2.1"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T02:12:55Z",
+  "updated_at": "2026-12-26T02:13:01Z",
   "version": 1
 }
