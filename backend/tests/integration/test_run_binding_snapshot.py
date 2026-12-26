@@ -47,6 +47,7 @@ from farna.db.background import apply_background_grant
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
+from tests.integration._agent_cleanup import delete_agent_rows
 
 pytestmark = pytest.mark.integration
 
@@ -1144,7 +1145,7 @@ async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_de
         node_runner._conformance_ctx_cv.set(None)
         clear_run_binding_snapshot()
         async with db_engine.begin() as conn:
-            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await delete_agent_rows(conn, org_id=org_id, agent_ids=[agent_id])
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
 
 
@@ -1473,3 +1474,75 @@ async def test_historical_reads_resolve_from_snapshot_after_live_config_update_a
             await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
             await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
+
+
+async def test_workspace_rules_compiled_digest_is_pinned_in_run_snapshot_and_survives_live_source_edits(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RULES-02: the run snapshot records the compiled rules digest and historical reads keep it."""
+    compiled_digest = "sha256:" + "d" * 64
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="e2b")
+    graph = {"nodes": [{"id": "node-1", "node_type": "manual", "position": {"x": 0, "y": 0}}], "edges": []}
+    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph, environment_profile_id=profile_id)
+    rules_state = {
+        "repository_url": "https://github.com/farnalabs/farna-control",
+        "repository_ref": "main",
+        "source_files": {".farna/resources/rules/house.md": "original source"},
+        "compiled_artefact": {"stack_tuple": "python-uv-pytest", "digest": compiled_digest},
+        "compiled_artefact_digest": compiled_digest,
+        "pinned_digest": compiled_digest,
+        "compiled_at": "2026-12-24T12:00:00+00:00",
+    }
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE organisations SET workspace_rules_json = CAST(:rules AS json) WHERE id = :oid"),
+            {"oid": str(org_id), "rules": json.dumps(rules_state)},
+        )
+    try:
+        run_id = await _create_minted_run(
+            db_engine,
+            org_id,
+            account_id,
+            pipeline_id,
+            snapshot_id,
+            input_payload={},
+            monkeypatch=monkeypatch,
+            provider_type="e2b",
+        )
+        factory = async_sessionmaker(db_engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            rows = (
+                (
+                    await session.execute(
+                        text("SELECT binding_config FROM run_binding_snapshots WHERE run_id = :rid AND slot = 'rules_projection'"),
+                        {"rid": str(run_id)},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        assert len(rows) == 1
+        recorded = rows[0]["binding_config"]
+        if isinstance(recorded, str):
+            recorded = json.loads(recorded)
+        assert recorded["compiled_artefact_digest"] == compiled_digest
+
+        changed_state = {**rules_state, "source_files": {".farna/resources/rules/house.md": "changed repository source"}}
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE organisations SET workspace_rules_json = CAST(:rules AS json) WHERE id = :oid"),
+                {"oid": str(org_id), "rules": json.dumps(changed_state)},
+            )
+        from farna.binding_snapshot import load_run_binding_snapshot_in_session
+
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        assert snapshots is not None
+        rules_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "rules_projection")
+        assert rules_slot.binding_config["compiled_artefact_digest"] == compiled_digest
+    finally:
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, None)

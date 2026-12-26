@@ -101,18 +101,14 @@ source_modules =
 forbidden_modules =
     farna.api
 ignore_imports =
+    # Pre-existing narrow seams: these core modules read FastAPI dependency
+    # helpers from farna.api.dependencies (org/request context accessors) rather
+    # than reaching into routes or app wiring. The health readiness seam that
+    # used to live here was moved into core.health (FAR-1491), so the remaining
+    # entries are limited to these dependency-injection helpers.
     farna.core.feature_flags -> farna.api.dependencies
     farna.core.logging_config -> farna.api.dependencies
     farna.core.dispatch -> farna.api.dependencies
-    # FAR-1446: the readiness-degradation alert runs as a system cron (core,
-    # saq_worker) and MUST evaluate health through the SAME code the
-    # /healthz/ready route runs - reimplementing the ~14 sub-checks in a
-    # second place is exactly the drift this feature exists to prevent. The
-    # import is lazy (inside the observer function, never at core import
-    # time) and reaches only the health route module, not the FastAPI app
-    # wiring - the same lazy in-function seam shape as the three dependencies
-    # entries above.
-    farna.core.health_alerts -> farna.api.routes.health
 
 [importlinter:contract:db-does-not-import-core]
 name = DB layer has no business logic imports
@@ -132,6 +128,11 @@ ignore_imports =
     farna.db.crud.run -> farna.core.exceptions
     farna.db.settings_resolver -> farna.core.exceptions
     farna.db.crud.pipeline_snapshot -> farna.core.composite_engine.expander
+    # FAR-3519 snapshot agent version pinning: the snapshot builder resolves the
+    # pinned agent version payloads through core.agent_resolution (the shared
+    # resolver seam) while persisting the snapshot; the resolution logic stays
+    # in core, the same narrow read-time seam as the composite expander above.
+    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     farna.db.crud.sso_provider -> farna.core.audit_logger
     farna.db.crud.pipeline -> farna.core.audit_logger
     farna.db.crud.pipeline_snapshot_versioning -> farna.core.audit_logger

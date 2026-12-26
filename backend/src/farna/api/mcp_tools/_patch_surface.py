@@ -151,6 +151,16 @@ def _ctx_user_id_val(*args: Any, **kwargs: Any) -> Any:
     return _resolve("_ctx_user_id_val")(*args, **kwargs)
 
 
+def _ctx_key_grants_val() -> Any:
+    """Return the current MCP request's API-key grant-set (or None)."""
+    return _resolve("_ctx_key_grants").get(None)
+
+
+def _ctx_team_id_val() -> Any:
+    """Return the current MCP request's team boundary (or None)."""
+    return _resolve("_ctx_team_id").get(None)
+
+
 def _get_doc_index(*args: Any, **kwargs: Any) -> Any:
     """Forward to ``farna.api.mcp_server._get_doc_index`` at call time (live patch target)."""
     return _resolve("_get_doc_index")(*args, **kwargs)

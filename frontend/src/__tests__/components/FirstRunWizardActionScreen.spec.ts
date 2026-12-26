@@ -45,12 +45,15 @@ const existingBackend = {
   display_name: 'My Anthropic',
   provider: 'anthropic',
   model_id: 'claude',
+  has_credentials: true,
   visibility: 'org',
   status: 'active',
   tier: 'native',
   default_params: {},
   base_url: null,
 }
+
+const healthy = { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }
 
 const createdBackend = {
   ...existingBackend,
@@ -62,7 +65,6 @@ const createdBackend = {
 function mountScreen(over: Record<string, unknown> = {}) {
   return mount(FirstRunWizardActionScreen, {
     props: {
-      modelBackendConfigured: false,
       runnerReadiness: { state: 'ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
       dismissing: false,
       dismissError: null,
@@ -88,6 +90,7 @@ beforeEach(() => {
   })
   postMock.mockImplementation(async (url: string) => {
     if (url === '/api/v1/model-backends') return { data: createdBackend, error: undefined }
+    if (url.includes('/health-check')) return { data: healthy, error: undefined }
     return { data: null, error: undefined }
   })
 })
@@ -133,10 +136,15 @@ describe('FirstRunWizardActionScreen', () => {
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-runner-fact"]').text()).toContain('bundled-runner')
     expect(wrapper.find('[data-testid="first-run-wizard-pipeline-summary"]').text()).toContain('Simplest Workflow')
-    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Not configured')
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
   })
 
   it('passes provider options derived from the curated presets endpoint to the shared form', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
     const wrapper = mountScreen()
     await settle()
     const providerSelect = wrapper.findAllComponents(AppSelect)[0]
@@ -162,12 +170,12 @@ describe('FirstRunWizardActionScreen', () => {
   })
 
   it('disables Run it when the spec is empty', async () => {
-    const wrapper = mountScreen({ modelBackendConfigured: true, spec: '   ' })
+    const wrapper = mountScreen({ spec: '   ' })
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeDefined()
   })
 
-  it('shows the generic configured summary without inferring a name from the backend list', async () => {
+  it('reuses an active backend silently and shows its summary with a choice when several are configured', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
       if (url === '/api/v1/model-backends') {
@@ -181,72 +189,92 @@ describe('FirstRunWizardActionScreen', () => {
       }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
-    expect(wrapper.text()).toContain('Model backend configured')
-    expect(wrapper.text()).not.toContain('My Anthropic')
-    expect(wrapper.text()).not.toContain('Another Backend')
-    expect(getMock).not.toHaveBeenCalledWith('/api/v1/model-backends', expect.anything())
+    expect(wrapper.find('[data-testid="first-run-wizard-model-backend-choice"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('My Anthropic — anthropic · claude')
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
   })
 
   it('falls back to the backend name when display_name is blank', async () => {
-    postMock.mockResolvedValue({ data: { ...createdBackend, display_name: '', name: 'fallback-name' }, error: undefined })
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends') {
+        return { data: { ...createdBackend, display_name: '', name: 'fallback-name' }, error: undefined }
+      }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
+      return { data: null, error: undefined }
+    })
     const wrapper = mountScreen()
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-model-name"]').setValue('fallback-name')
     await wrapper.find('[data-testid="first-run-wizard-model-model-id"]').setValue('gpt-4o')
     await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-key')
     await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-model-submit"]').trigger('click')
+    await settle()
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: 'fallback-name' }]])
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-2', modelBackendName: 'fallback-name' }]])
   })
 
-  it('renders the configured summary without depending on a backend list response', async () => {
-    getMock.mockImplementation(async (url: string) => {
-      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
-      if (url === '/api/v1/model-backends') throw new Error('backend lookup must not run')
-      return { data: null, error: undefined }
-    })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
-    await settle()
-    expect(wrapper.text()).toContain('Model backend configured')
-    expect(getMock).not.toHaveBeenCalledWith('/api/v1/model-backends', expect.anything())
-  })
-
-  it('only creates the backend when configured is false and the form is complete', async () => {
+  it('does not report the model configured until the bounded health check passes', async () => {
+    let resolveHealth: ((value: unknown) => void) | null = null
+    postMock.mockImplementation(() => new Promise((resolve) => {
+      resolveHealth = resolve
+    }))
     const wrapper = mountScreen()
     await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Not configured')
+    expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeDefined()
+
+    resolveHealth!({ data: healthy, error: undefined })
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
+    expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows the shared form only when no active backend exists and disables Run for an empty spec', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
+    const wrapper = mountScreen({ spec: '' })
+    await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-provider"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="first-run-wizard-spec-input"]').setValue('')
-    await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeDefined()
   })
 
-  it('retries loading presets after a presets error', async () => {
-    let presetsCalls = 0
+  it('retries loading the backend list after a list error', async () => {
+    let listCalls = 0
     getMock.mockImplementation(async (url: string) => {
-      if (url === '/api/v1/model-backends/presets') {
-        presetsCalls += 1
-        if (presetsCalls === 1) return { data: undefined, error: { detail: 'presets offline' } }
-        return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') {
+        listCalls += 1
+        if (listCalls === 1) return { data: undefined, error: { detail: 'list offline' } }
+        return { data: { total: 1, items: [existingBackend] }, error: undefined }
       }
       return { data: null, error: undefined }
     })
     const wrapper = mountScreen()
     await settle()
-    const error = wrapper.find('[data-testid="first-run-wizard-presets-error"]')
+    const error = wrapper.find('[data-testid="first-run-wizard-model-list-error"]')
     expect(error.exists()).toBe(true)
-    expect(error.text()).toContain('Could not load the model provider presets.')
-    expect(error.text()).not.toContain('presets offline')
-    await wrapper.find('[data-testid="first-run-wizard-presets-retry"]').trigger('click')
+    expect(error.text()).toContain('Could not load the configured model backends.')
+    await wrapper.find('[data-testid="first-run-wizard-model-retry"]').trigger('click')
     await settle()
-    expect(presetsCalls).toBe(2)
-    expect(wrapper.find('[data-testid="first-run-wizard-presets-error"]').exists()).toBe(false)
+    expect(listCalls).toBe(2)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('My Anthropic — anthropic · claude')
   })
 
   it('shows a collapsed summary with Change when a backend is already configured', async () => {
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
     expect(wrapper.find('[data-testid="first-run-wizard-model-change"]').exists()).toBe(true)
@@ -258,15 +286,20 @@ describe('FirstRunWizardActionScreen', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
   })
 
-  it('omits an inferred producer name when an already-configured backend is used', async () => {
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+  it('emits the selected active backend id and name when an already-configured backend is used', async () => {
+    const wrapper = mountScreen()
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-1', modelBackendName: 'My Anthropic' }]])
   })
 
-  it('creates the model backend on Run it and emits only the display name', async () => {
+  it('saves and health-checks a new backend before Run emits its id and display name', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
     const wrapper = mountScreen()
     await settle()
     const runButton = wrapper.find('[data-testid="first-run-wizard-run"]')
@@ -277,28 +310,41 @@ describe('FirstRunWizardActionScreen', () => {
     await wrapper.find('[data-testid="first-run-wizard-model-model-id"]').setValue('gpt-4o')
     await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-secret-key')
     await nextTick()
-    expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeUndefined()
-
-    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await wrapper.find('[data-testid="first-run-wizard-model-submit"]').trigger('click')
     await settle()
 
     expect(postMock).toHaveBeenCalledWith('/api/v1/model-backends', expect.objectContaining({
       body: expect.objectContaining({ name: 'my-backend', display_name: 'My Model Backend', api_key: 'sk-secret-key' }),
     }))
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: 'My Model Backend' }]])
+    expect(postMock).toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', {
+      params: { path: { backend_id: 'backend-2' } },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await settle()
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-2', modelBackendName: 'My Model Backend' }]])
     expect(JSON.stringify(wrapper.emitted('run'))).not.toContain('sk-secret-key')
   })
 
   it('runs directly against an already-configured backend without creating another', async () => {
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()
-    expect(postMock).not.toHaveBeenCalled()
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends', expect.anything())
+    expect(postMock).toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', {
+      params: { path: { backend_id: 'backend-1' } },
+    })
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-1', modelBackendName: 'My Anthropic' }]])
   })
 
   it('keeps the api key out of emitted events and zeros it from the form state on exit', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
     const wrapper = mountScreen()
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-live-secret')
@@ -331,6 +377,11 @@ describe('FirstRunWizardActionScreen', () => {
   })
 
   it('shows the form error when creating the backend fails and does not emit run', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
     postMock.mockResolvedValue({ data: undefined, error: { detail: 'bad key' } })
     const wrapper = mountScreen()
     await settle()
@@ -339,7 +390,7 @@ describe('FirstRunWizardActionScreen', () => {
     await wrapper.find('[data-testid="first-run-wizard-model-model-id"]').setValue('gpt-4o')
     await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-bad')
     await nextTick()
-    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await wrapper.find('[data-testid="first-run-wizard-model-submit"]').trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-error"]').exists()).toBe(true)
     expect(wrapper.emitted('run')).toBeUndefined()
@@ -382,9 +433,10 @@ describe('FirstRunWizardActionScreen', () => {
     }
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') return { data: probePass, error: undefined }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -423,9 +475,10 @@ describe('FirstRunWizardActionScreen', () => {
           error: undefined,
         }
       }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/unknown')
@@ -446,9 +499,10 @@ describe('FirstRunWizardActionScreen', () => {
   it('shows the repository probe error and does not claim a pass when the probe request fails', async () => {
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') return { data: undefined, error: { detail: 'probe offline' } }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -461,7 +515,7 @@ describe('FirstRunWizardActionScreen', () => {
   })
 
   it('shows the generic repository probe error when the probe returns no data', async () => {
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -474,9 +528,10 @@ describe('FirstRunWizardActionScreen', () => {
   it('shows the repository probe error when the probe request throws', async () => {
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') throw new Error('network down')
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -516,9 +571,10 @@ describe('FirstRunWizardActionScreen', () => {
           error: undefined,
         }
       }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -526,15 +582,16 @@ describe('FirstRunWizardActionScreen', () => {
     await settle()
 
     expect(wrapper.find('[data-testid="first-run-wizard-repository-pass"]').text()).toContain('python-uv-pytest')
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-1', modelBackendName: 'My Anthropic' }]])
   })
 
   it('does not emit run when the repository probe fails during Run it', async () => {
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') return { data: undefined, error: { detail: 'probe offline' } }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
@@ -561,9 +618,10 @@ describe('FirstRunWizardActionScreen', () => {
           error: undefined,
         }
       }
+      if (url.includes('/health-check')) return { data: healthy, error: undefined }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelBackendConfigured: true })
+    const wrapper = mountScreen()
     await settle()
 
     await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/unknown')

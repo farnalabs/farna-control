@@ -1,7 +1,8 @@
-"""Pure logic for the python-scim conformance gate (FAR-3553).
+"""Pure logic for the strict python-scim conformance gate (FAR-3553, FAR-3574).
 
-Expected-failure markers are keyed per ticket in ``KNOWN_FAILURE_MARKERS``;
-delete a ticket's markers when its fix lands so the check must pass.
+Every ERROR, DEVIATION or CRITICAL result is an unexpected failure. There is no
+expected-failure registry or marker mechanism: only the declared-unsupported
+protocol capabilities are excluded (and asserted unsupported).
 """
 
 from __future__ import annotations
@@ -17,11 +18,6 @@ SKIPPED_STATUS = "SKIPPED"
 SCIM_MEDIA_TYPE = "application/scim+json"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
-KNOWN_TICKETS: dict[str, str] = {
-    "FAR-3549": "active=false lifecycle: deactivation must stay readable, separate from DELETE",
-    "FAR-3550": "attributes / excludedAttributes response projection",
-    "FAR-3552": "POST /.search must answer 501 (not 404) and scimType error codes",
-}
 
 
 @dataclass(frozen=True)
@@ -54,163 +50,6 @@ class CheckOutcome:
         return not self.passed and not self.skipped
 
 
-_REFERENCE_PATCH_TITLES = frozenset({"check_add_attribute", "check_replace_attribute"})
-_REFERENCE_DISPLAY_KEY = "displayName"
-_REFERENCE_ANCHOR_KEYS = frozenset({"value", "$ref"})
-
-
-def _dump_model_value(value: Any) -> Any:
-    """Serialise a scim2-models value to plain data when it supports model_dump."""
-    dump = getattr(value, "model_dump", None)
-    return dump() if callable(dump) else value
-
-
-def _only_extra_reference_display(expected: Any, actual: Any) -> bool:
-    """True when *actual* equals *expected* except for a reference's displayName.
-
-    scim2-models parses an embedded reference (for example ``manager`` with
-    ``value`` and ``$ref``) into a model whose server-resolved read-only
-    ``displayName`` appears in the actual value but not in the sent patch
-    value. RFC 7643 section 2.4 lets the server fill ``display``, and
-    scim2-tester's ``fields_equality`` tolerates that on references - but only
-    when the reference is the top-level value, not nested inside a resource
-    object. This comparison applies the same tolerance one level deeper without
-    accepting any other difference.
-    """
-    expected = _dump_model_value(expected)
-    actual = _dump_model_value(actual)
-    if isinstance(expected, list) or isinstance(actual, list):
-        return isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual) and all(_only_extra_reference_display(e, a) for e, a in zip(expected, actual, strict=True))
-    if isinstance(expected, Mapping) or isinstance(actual, Mapping):
-        if not (isinstance(expected, Mapping) and isinstance(actual, Mapping)):
-            return False
-        if set(expected) - set(actual):
-            return False
-        extra = set(actual) - set(expected)
-        if extra == {_REFERENCE_DISPLAY_KEY} and any(key in expected for key in _REFERENCE_ANCHOR_KEYS):
-            return all(_only_extra_reference_display(value, actual[key]) for key, value in expected.items())
-        if extra:
-            return False
-        return all(_only_extra_reference_display(value, actual[key]) for key, value in expected.items())
-    return expected == actual
-
-
-def is_reference_display_only_mismatch(title: str | None, data: Any) -> bool:
-    """Whether a PATCH add/replace error is only a server-filled displayName.
-
-    Requires the tester result's ``expected`` and ``modify_actual`` (or
-    ``actual``) payloads and a mismatch confined to a reference's read-only
-    ``displayName``; any other raw value difference returns False.
-    """
-    if title not in _REFERENCE_PATCH_TITLES or not isinstance(data, Mapping):
-        return False
-    expected = data.get("expected")
-    actual = data.get("modify_actual")
-    if actual is None:
-        actual = data.get("actual")
-    if expected is None or actual is None:
-        return False
-    return _only_extra_reference_display(expected, actual)
-
-
-@dataclass(frozen=True)
-class ExpectedFailureMarker:
-    """A narrow, ticket-keyed expectation for a known failing check."""
-
-    ticket: str
-    titles: frozenset[str] = frozenset()
-    resource_types: frozenset[str] = frozenset()
-    attributes: frozenset[str] = frozenset()
-    statuses: frozenset[str] = frozenset({"ERROR", "CRITICAL", "DEVIATION"})
-    reason_any: tuple[str, ...] = ()
-    reason_all: tuple[str, ...] = ()
-
-    def matches(self, outcome: CheckOutcome) -> bool:
-        if outcome.status not in self.statuses:
-            return False
-        if self.titles and outcome.title not in self.titles:
-            return False
-        if self.resource_types and (outcome.resource_type or "") not in self.resource_types:
-            return False
-        if self.attributes and (outcome.attribute or "") not in self.attributes:
-            return False
-        reason = outcome.reason.lower()
-        if any(needle.lower() not in reason for needle in self.reason_all):
-            return False
-        return not self.reason_any or any(needle.lower() in reason for needle in self.reason_any)
-
-
-_PROJECTION_TITLES = frozenset(
-    {
-        "object_query_with_attributes",
-        "object_query_with_excluded_attributes",
-        "object_list_with_attributes",
-        "object_list_with_excluded_attributes",
-    }
-)
-_SEARCH_TITLES = frozenset({"search_with_attributes", "search_with_excluded_attributes"})
-_PATCH_TITLES = frozenset({"check_add_attribute", "check_remove_attribute", "check_replace_attribute"})
-_VANISHABLE_TITLES = (
-    _PROJECTION_TITLES
-    | _PATCH_TITLES
-    | frozenset(
-        {
-            "object_creation",
-            "object_creation_without_required_attribute",
-            "object_query",
-            "object_query_without_id",
-            "object_replacement",
-            "object_replacement_without_required_attribute",
-        }
-    )
-)
-
-KNOWN_FAILURE_MARKERS: tuple[ExpectedFailureMarker, ...] = (
-    ExpectedFailureMarker(
-        ticket="FAR-3549",
-        titles=_VANISHABLE_TITLES,
-        reason_any=("not found", "is not in the response"),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3549",
-        titles=frozenset({"check_add_attribute", "check_replace_attribute", "object_replacement"}),
-        attributes=frozenset({"active"}),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3550",
-        titles=_PROJECTION_TITLES | _SEARCH_TITLES,
-        reason_any=(": unexpected ", ": missing "),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3552",
-        titles=_SEARCH_TITLES,
-        reason_any=("not found", "not implemented", "not supported", "404", "501"),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3552",
-        titles=frozenset({"object_creation_with_invalid_syntax", "object_replacement_with_invalid_syntax"}),
-        statuses=frozenset({"DEVIATION"}),
-        reason_any=("invalidsyntax", "invalid syntax"),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3552",
-        titles=frozenset({"check_remove_required_attribute"}),
-        statuses=frozenset({"DEVIATION"}),
-        reason_any=("mutability",),
-    ),
-)
-
-
-def marker_for(outcome: CheckOutcome, markers: Sequence[ExpectedFailureMarker] = KNOWN_FAILURE_MARKERS) -> str | None:
-    """Return the ticket id of the first marker matching a failed outcome, else None."""
-    if not outcome.failed:
-        return None
-    for marker in markers:
-        if marker.matches(outcome):
-            return marker.ticket
-    return None
-
-
 @dataclass
 class ClassifiedSuite:
     """Classification summary for one ``scim2-tester`` run."""
@@ -218,28 +57,19 @@ class ClassifiedSuite:
     suite: str
     passed: int = 0
     skipped: int = 0
-    expected_by_ticket: dict[str, int] = field(default_factory=dict)
     unexpected: list[CheckOutcome] = field(default_factory=list)
     total: int = 0
-
-    @property
-    def expected_total(self) -> int:
-        return sum(self.expected_by_ticket.values())
 
     @property
     def ok(self) -> bool:
         return not self.unexpected
 
-    def add_expected(self, ticket: str) -> None:
-        self.expected_by_ticket[ticket] = self.expected_by_ticket.get(ticket, 0) + 1
-
 
 def classify_outcomes(
     suite: str,
     outcomes: Iterable[CheckOutcome],
-    markers: Sequence[ExpectedFailureMarker] = KNOWN_FAILURE_MARKERS,
 ) -> ClassifiedSuite:
-    """Classify every outcome as pass, skip, expected (ticket-keyed) or unexpected."""
+    """Classify every outcome as pass, skip or unexpected failure."""
     report = ClassifiedSuite(suite=suite)
     for outcome in outcomes:
         report.total += 1
@@ -249,11 +79,7 @@ def classify_outcomes(
         if outcome.skipped:
             report.skipped += 1
             continue
-        ticket = marker_for(outcome, markers)
-        if ticket is not None:
-            report.add_expected(ticket)
-        else:
-            report.unexpected.append(outcome)
+        report.unexpected.append(outcome)
     return report
 
 
@@ -261,11 +87,8 @@ def format_suite_report(report: ClassifiedSuite) -> str:
     """Render the human-readable counts for one suite."""
     lines = [
         f"=== scim2-tester {report.suite} ===",
-        (f"total={report.total} passed={report.passed} expected={report.expected_total} skipped={report.skipped} unexpected={len(report.unexpected)}"),
+        (f"total={report.total} passed={report.passed} skipped={report.skipped} unexpected={len(report.unexpected)}"),
     ]
-    if report.expected_by_ticket:
-        expected = ", ".join(f"{ticket}={count}" for ticket, count in sorted(report.expected_by_ticket.items()))
-        lines.append(f"expected by ticket: {expected}")
     for outcome in report.unexpected:
         reason = outcome.reason.replace("\n", " ")[:500]
         lines.append(f"UNEXPECTED [{outcome.status}] {outcome.identifier} reason={reason}")

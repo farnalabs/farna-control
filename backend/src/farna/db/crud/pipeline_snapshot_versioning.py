@@ -53,6 +53,7 @@ _PORT_CHANGE_KIND_EDGE_PORT = "edge_port"
 _SNAPSHOT_INTERNAL_NODE_FIELDS = (
     "_resolved_environment_profile_id",
     "_environment_profile_scope_source",
+    "_resolved_agent_version_id",
 )
 
 
@@ -76,6 +77,7 @@ def _strip_snapshot_internal_node_fields(nodes: Any) -> list[dict[str, Any]]:
 # editor position, and port declarations are handled separately below.
 _BEHAVIOUR_NODE_FIELDS = (
     "agent_id",
+    "agent_version_id",
     "label",
     "role",
     "node_type",
@@ -811,6 +813,7 @@ def _rebuild_graph(snapshot: PipelineSnapshot) -> dict[str, Any]:
             {
                 "id": n["id"],
                 "agent_id": n.get("agent_id"),
+                "agent_version_id": n.get("agent_version_id"),
                 "label": n.get("label"),
                 "role": n.get("role"),
                 "node_type": n.get("node_type", "agent"),

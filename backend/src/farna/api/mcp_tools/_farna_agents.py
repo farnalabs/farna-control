@@ -8,7 +8,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from functools import wraps
-from typing import Any
+from typing import Any, ParamSpec
 
 from fastapi import HTTPException
 from sqlalchemy.exc import ProgrammingError
@@ -18,13 +18,47 @@ from farna.core.agent_bundle import AgentBundleError
 from farna.core.agent_composition import AgentCompositionError
 from farna.core.audit_denials import append_permission_denied_fresh, permission_denied_payload
 from farna.core.mcp.scope_validator import TOOL_SCOPE_REQUIREMENTS, MCPAuthorizationError
+from farna.core.secret_use import SecretUseActor, SecretUseDenied
 from farna.db.crud.agent_errors import AgentConflictError, AgentNotFoundError, AgentValidationError
 
 _log = logging.getLogger(__name__)
+_P = ParamSpec("_P")
+
+
+def secret_use_actor_from_mcp() -> SecretUseActor | None:
+    """Build the secret-use actor from the live MCP request context."""
+    from farna.api.mcp_server import McpAuthContextError
+    from farna.api.mcp_tools._patch_surface import (
+        _ctx_key_grants_val,
+        _ctx_org_id_val,
+        _ctx_role_val,
+        _ctx_team_id_val,
+        _ctx_user_id_val,
+    )
+
+    try:
+        organisation_id = _ctx_org_id_val()
+    except McpAuthContextError:
+        return None
+    try:
+        account_id = _ctx_user_id_val()
+    except Exception:
+        account_id = None
+    return SecretUseActor(
+        organisation_id=organisation_id,
+        account_id=account_id,
+        org_role=_ctx_role_val(),
+        key_grants=_ctx_key_grants_val(),
+        surface="mcp",
+        credential="api_key",
+        team_id=_ctx_team_id_val(),
+    )
 
 
 def agent_mcp_error(exc: Exception) -> dict[str, Any] | None:
     """Map a Farna Agents domain failure to a specific MCP error payload."""
+    if isinstance(exc, SecretUseDenied):
+        return {"error": "secret_use_required", "detail": exc.detail}
     if isinstance(exc, AgentNotFoundError):
         return {"error": "not_found", "detail": str(exc)}
     if isinstance(exc, AgentConflictError):
@@ -101,12 +135,12 @@ async def _record_mcp_permission_denial(
         _log.warning("agent_mcp_tool.denial_audit_failed tool=%s", tool_name, exc_info=True)
 
 
-def agent_mcp_tool[**P](tool_name: str, failure_message: str) -> Callable[[Callable[P, Awaitable[dict[str, Any]]]], Callable[P, Awaitable[dict[str, Any]]]]:
+def agent_mcp_tool(tool_name: str, failure_message: str) -> Callable[[Callable[_P, Awaitable[dict[str, Any]]]], Callable[_P, Awaitable[dict[str, Any]]]]:
     """Enforce auth and map Farna Agents domain failures to specific MCP error payloads."""
 
-    def decorator(func: Callable[P, Awaitable[dict[str, Any]]]) -> Callable[P, Awaitable[dict[str, Any]]]:
+    def decorator(func: Callable[_P, Awaitable[dict[str, Any]]]) -> Callable[_P, Awaitable[dict[str, Any]]]:
         @wraps(func)
-        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> dict[str, Any]:
+        async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> dict[str, Any]:
             from farna.api.mcp_server import (
                 _MSG_DB_MIGRATION_REQUIRED,
                 _MSG_TOKEN_REVOKED,

@@ -461,7 +461,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates Docker+Local dispatches only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
+| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates host-resource dispatches (Docker+Local+Kubernetes) only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
 | `RUNNER_CAPACITY_LOCK_TIMEOUT_MS` | No | `2000` | Lock timeout in milliseconds for the runner capacity gate transaction. SQLSTATE 55P03 degrades to a retryable capacity denial. Min 100, max 30000. |
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
@@ -469,10 +469,25 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. On Helm with more than one `saq-runner` replica and a Docker engine, set the same value on the `backend`, `saqRunner` and `saqSystem` env maps so the orphan sweep sees workspaces created by every pod. |
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
-install runs one `saq-runs` worker set in one process, with the org cap and the
-local runner limit both applying inside it. The proof separates deterministic
-assertions (from the product's own database/engine records) from sampled
-observations:
+launcher starts TWO `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT`
+unset, Settings default 2; child names `saq-runs` and `saq-runs-2`). The
+deployment-wide local-agent concurrency total
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`, default 2) is split across them by
+`effective_local_concurrency`: with count 2 and total 2 each worker's effective
+limit is 1, so the host total is 2 (the sum across the workers), not one
+process-wide semaphore of 2. The proof asserts the topology and the split from
+runtime product evidence: `farna-control status --json` reports both runs
+workers alive with distinct pids; each worker's `/proc/<pid>/environ` carries
+`SAQ_RUNS_WORKER_COUNT=2`, its own `SAQ_RUNS_WORKER_INDEX` (0/1) and no
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` override; and the shipped split resolves
+to an effective per-worker limit of 1 for each, host total 2. The matrix pins
+`SAQ_WORKER_CONCURRENCY=3` (an operator setting; default 5) so the two workers
+offer 6 SAQ job slots: all five runs in the cap-absent scenario are claimed at
+once (live markers reach 5), while no single worker can hold more than 3, so by
+pigeonhole BOTH workers provably take work and the two per-worker semaphores of
+1 give a deterministic host execution peak of 2. The proof separates
+deterministic assertions (from the product's own database/engine records) from
+sampled observations:
 
 - **Org cap 2, two local MXC profiles, four `sandbox_agent` nodes:** the runs are
   triggered in two stages so the cap binds deterministically. An admission batch
@@ -485,11 +500,16 @@ observations:
   - *Sampled maxima (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
     population reached 2 and was never sampled above 2; at most 2 real bundled
     MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
-    overlapping. These are samples, not a zero-tolerance claim.
+    overlapping, and no single worker parent pid ever overlapped more than its
+    effective per-worker limit of 1. These are samples, not a zero-tolerance
+    claim. Both admission runs may land on the same worker (whose per-worker
+    semaphore of 1 then serialises them), so this scenario asserts the org-cap
+    UPPER bound only; the exact host total of 2 is proved by the cap-absent
+    scenario below, where both workers are forced to hold work.
   - *Read from product records (deterministic):* the overflow runs were waited
     into `runs.status='pending'` with `runs.error_code='org_capacity_limited'`
     (the claim-time admission demotion). That state persists for the re-dispatch
-    TTL (`SAQ_RUN_TTL=300s`), so the wait reads a sustained record, not a timed
+    TTL (the hard-coded 300s `SAQ_RUN_TTL` in `dispatch.py`), so the wait reads a sustained record, not a timed
     sample. After completion, every parked run had `claim_count >= 2` and the
     admission batch had `claim_count == 1`, so the parked set is exactly the
     re-claimed set; every run recorded exactly one execution-attempt row (the
@@ -499,25 +519,35 @@ observations:
     survived the terminal transition.
   - *Marker sweep:* a deliberately-seeded stale terminal dispatch marker was
     cleared within 180s on the installed app without operator action. The
-    installed `saq-system` worker's 60s `dispatcher_reconcile` cron is the only
-    clear path for a stale terminal marker; the test asserts the clearance, not
-    the cron invocation itself.
+    shipped `reconcile_runner_dispatch_markers` sweep runs in both the 60s
+    `dispatcher_reconcile` cron and the 5-minute `runner_marker_sweep` cron, so
+    either can clear it; the test asserts the clearance, not the cron
+    invocation itself.
   - *Recovery attribution:* the capacity-parked runs completed after roughly
-    300s. The shipped `dispatcher_reconcile` cron owns re-dispatch, and its
-    per-row `q.job()` gate skips a run while the denied attempt's finished SAQ
-    job record still exists (`SAQ_RUN_TTL=300s`, finish-origin), so the
-    ~300s wait matches that TTL plus the 60s tick. The test asserts the parked
-    and re-claimed records and the completed end state; it does not observe the
-    cron invocation.
-- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
-  sampled live dispatch-marker population reached 4, no capacity denial or park
-  was recorded, and no run recorded a `capacity.org` reset. Every run's
-  `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
-  was observed bounded by the local provider's semaphore at
-  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
-  The semaphore contract itself (shared per event loop and configured limit,
-  abort-aware queue wait, no slot leak) is pinned deterministically by the
-  local-provider unit tests.
+    300s. The fast re-dispatch path is the shipped `dispatcher_reconcile` cron
+    (60s tick), whose per-row `q.job()` gate skips a run while the denied
+    attempt's finished SAQ job record still exists (the hard-coded 300s
+    `SAQ_RUN_TTL` in `dispatch.py`,
+    finish-origin), matching the ~300s wait; `stale_run_recovery_sweep` is a
+    slower backstop (5-minute sweep, 12-minute stranded-redispatch TTL, so up
+    to ~17 minutes). The test asserts the parked and re-claimed records and the
+    completed end state; it does not observe the cron invocation.
+- **Org cap absent (key removed, flag off) - the two-worker host-total proof:**
+  the org gate is OFF - the sampled live dispatch-marker population reached 5
+  (above the absent-key default of 4, so a flag-on default cap would have parked
+  one run), no capacity denial or park was recorded, and no run recorded a
+  `capacity.org` reset. Every run's `claim_count` stayed 1 (product record: no
+  run was re-claimed). With `SAQ_WORKER_CONCURRENCY=3` and five runs, the five
+  runs were claimed by the two distinct runs-worker identities (runs'
+  `claimed_by` records match the two runs-worker pids; the status-reported
+  runs-worker pids are the supervisor shim PIDs whose child is the worker
+  PID), so both workers were
+  working; each worker's effective local semaphore of 1 bounded its overlapping
+  bundled executor processes at 1 (parent-pid attribution), and the host
+  sampled `/proc` peak reached exactly 2 with the two distinct worker parent
+  pids - the sum of the two per-worker limits. The semaphore contract itself
+  (shared per event loop and configured limit, abort-aware queue wait, no slot
+  leak) is pinned deterministically by the local-provider unit tests.
 - **Docker runner on the native install:** the launcher discovered the local
   Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; Runners status
   reported `engine_configured`, `local_runner_proven` and
@@ -548,10 +578,12 @@ built from the protected ref. It runs **post-merge only**: on push to `main`
 touching the workflow, proof scripts/tests or product inputs the matrix
 exercises; on the weekly schedule; and on manual `workflow_dispatch` on `main`.
 It never runs on `pull_request`, and the `bundle` job that receives the signing
-secret is gated to `refs/heads/main`. The smoke installs through the trusted
-checked-out `scripts/install.sh --from-file` (never an installer extracted from
-the tarball), so the signed manifest is verified against the repo's trusted
-key.
+secret is gated to `refs/heads/main`. A manual `workflow_dispatch` from any
+other ref is rejected by a standalone `dispatch-guard` job, so the run fails
+instead of concluding success with the bundle and matrix jobs skipped. The
+smoke installs through the trusted checked-out `scripts/install.sh --from-file`
+(never an installer extracted from the tarball), so the signed manifest is
+verified against the repo's trusted key.
 
 ---
 
@@ -641,7 +673,7 @@ Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) 
 | `FARNA_CONTROL_KUBERNETES_ENABLED` | For Kubernetes | – | Registers the `kubernetes`/`k8s` runtime provider when set to any value except an explicit negative (`0`, `false`, `no`, `off`); unset/falsy leaves it unregistered. In-cluster auth is used when `KUBERNETES_SERVICE_HOST` is set, otherwise the standard kubeconfig chain (`KUBECONFIG` / default path). |
 | `FARNA_CONTROL_KUBERNETES_NAMESPACE` | No | `modulo` | Namespace the provider creates workspace pods in. |
 | `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT` | No | `default` | ServiceAccount the workspace pods run under. |
-| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). This is the deployment-wide total: runs workers split it across `SAQ_RUNS_WORKER_COUNT` workers. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets `total // count` plus one for the first `total % count` workers; with no index (identical Compose replicas share one environment) each worker gets the floor `total // count`, so replicas do not exceed the total while the total is at least the worker count. Every worker is clamped to at least 1, so a total below the worker count yields one per worker; lower `SAQ_RUNS_WORKER_COUNT` to reduce it. Each worker's effective bound is an `asyncio.Semaphore` keyed per event loop and configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
+| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). This is the deployment-wide total: runs workers split it across `SAQ_RUNS_WORKER_COUNT` workers. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets `total // count` plus one for the first `total % count` workers; with no index (identical Compose replicas share one environment) each worker gets the floor `total // count`, so replicas do not exceed the total while the total is at least the worker count. Every worker is clamped to at least 1, so a total below the worker count yields one per worker; lower `SAQ_RUNS_WORKER_COUNT` to reduce it. An invalid value at a resolution rung is skipped in favour of the next source (runtime override, environment, Settings, default 2); the admin runtime-config route rejects non-integers and values below 1. Each worker's bound is an `asyncio.Semaphore` keyed per event loop and per-worker configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
 | `E2B_SANDBOX_USD_PER_HOUR` | No | `0.13` | Hourly USD rate for an E2B sandbox, used to estimate per-run agent runtime cost from wall-clock time; default reflects the opencode template (2 vCPU / 2 GiB) rate; set to your E2B sandbox rate. |
 | `RUN_API_KEY_DEFAULT_TTL_SECONDS` | No | `900` | Per-run agent runtime API key TTL floor (min 300, max 86400) |
 | `SANDBOX_PROVISIONING_TIMEOUT_SECONDS` | No | `90` | Timeout for sandbox workspace provisioning (min 15, max 600) |
@@ -766,7 +798,7 @@ via the admin API. Unknown/absent keys default to safe values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped `dispatcher_reconcile` sweep when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
+| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent; reads as `4` with `is_default=true` when the key is absent | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. An ABSENT key always reads as the Docker-tier default of `4` with `is_default=true` (the admin GET reports 4 in both flag states); the flag only decides whether that default is enforced: with the default flag OFF an absent key means NO gate, with the flag ON it gates host-resource providers only. A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped reconciliation sweeps (`dispatcher_reconcile` is the fast path) when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
 | `run_concurrency_limit` | `int` (1–100) or `null` | `null` (unlimited) | Max concurrently executing/claimed runs for the org across ALL pipelines (sandbox-agent and otherwise). Runs dispatched while the org is at this cap are deferred back to `pending` with `error_code='org_capacity_limited'` and retried by the background accelerator. Independent of `sandbox_concurrency_limit` – both are org-wide caps, and both produce the same `org_capacity_limited` marker on deferred runs. Managed via `GET`/`PUT /api/v1/admin/org/run-concurrency`. |
 | `work_item_agent_minting_enabled` | `bool` | `false` (fail-closed) | Allow agent-sourced work-item refs to mint journey rows at run finalize. When off, agent refs are only confirmed against existing journey rows and never mint; a missing row is counted as a suppressed mint. When on, a missing row mints with `provenance='agent'` while the per-org budget (`FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` / `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES`) allows it. Any read error resolves to off. Managed via `GET`/`PUT /api/v1/admin/org/work-item-agent-minting`. |
 | `hitl_review_window_seconds` | `int` (60–604800) or `null` | `null` (instance default) | Org default HITL review window: how long a fired review may sit unclaimed/undecided before the run is terminalized `cancelled` / `hitl_review_expired`. A pipeline-level `hitl_review_window_seconds` wins over this; `null` clears the key and inherits the instance default. The terminalizer itself has no per-org opt-out and no "0 = disabled". Managed via `GET`/`PUT /api/v1/admin/org/hitl-review-window`, where an omitted field is a 422 and only an explicit `null` clears the org default |
@@ -1031,7 +1063,8 @@ Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 attributes: `department`, `division`, `organization`, `employeeNumber` and
 `manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
 a manager value is stored, and a resolved `displayName` only when the manager is
-a member of the organisation; `manager.$ref` is also accepted on write).
+an organisation member with a display name of its own (not merely the userName
+fallback); `manager.$ref` is also accepted on write).
 Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
 `externalId` and `meta`. Group member references must be live human users in the
 target organisation (never break-glass or service accounts); a new team

@@ -10,7 +10,7 @@ from farna.api.mcp_server import (
     _RETRY_DB,
     mcp,
 )
-from farna.api.mcp_tools._farna_agents import agent_mcp_tool
+from farna.api.mcp_tools._farna_agents import agent_mcp_tool, secret_use_actor_from_mcp
 from farna.api.mcp_tools._patch_surface import (
     _ctx_org_id_val,
     _ctx_user_id_val,
@@ -186,6 +186,7 @@ async def create_snippet(
             body=snippet_body,
             config_json=config_json,
             tags=tags,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(snippet)
         if version is not None:
@@ -269,6 +270,7 @@ async def create_snippet_version(
             snippet=snippet,
             body=snippet_body,
             config_json=config_json,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
         return _snippet_version_dict(version)

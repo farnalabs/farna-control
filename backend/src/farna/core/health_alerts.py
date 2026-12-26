@@ -10,11 +10,11 @@ Design decisions (each mirrors something the repo already does rather than
 inventing a mechanism):
 
 * **Reuse, not reimplement.** The health evaluation is
-  ``farna.api.routes.health.evaluate_readiness`` — the SAME code the
+  ``farna.core.health.evaluate_readiness`` — the SAME code the
   ``/healthz/ready`` route runs — imported lazily inside the default observer
-  (a ``core`` module must not import ``api`` at module-import time:
-  ``api.routes.health`` imports ``core.cron_helpers``). The alert therefore
-  describes exactly what readiness reports, sub-check by sub-check.
+  (both are core modules since FAR-1491 moved the readiness evaluation out of
+  the API layer). The alert therefore describes exactly what readiness
+  reports, sub-check by sub-check.
 * **Durable dedup state in Redis**, one JSON document at ``STATE_KEY``: the
   last state we notified plus the pending-confirmation counters, so dedup
   survives process restarts and is read from the store on every tick (never
@@ -101,7 +101,7 @@ inventing a mechanism):
   callback (``file:line``) for a detected stall window — or ``None`` when
   the window holds nothing of OURS to blame (an idle/parked loop, or an
   oversleep from CPU steal / GC / a VM pause). It does not log: the caller
-  (``api.routes.health``) emits the ONE ``event-loop stall detected``
+  (``core.health``) emits the ONE ``event-loop stall detected``
   WARNING for the event, carrying the attribution when there is one, so a
   detected stall never produces two warning lines. The knob is off by
   default: no thread, no loop debug flags, zero per-tick cost.
@@ -164,11 +164,11 @@ _MAX_PERSISTED_CONDITIONS = 50
 
 #: Advisory checks whose non-``ok`` result is REAL breakage and must alert
 #: (FAR-1571). Single source of truth for the classification — the readiness
-#: aggregate in ``api.routes.health`` excludes all advisory checks, so these
+#: aggregate in ``core.health`` excludes all advisory checks, so these
 #: dead/erroring sweeps would otherwise emit nothing in-app.
 #:
 #: These are exactly the advisory sweep/probe checks from the readiness
-#: ``checks`` dict (``api.routes.health`` is the taxonomy). Deliberately
+#: ``checks`` dict (``core.health`` is the taxonomy). Deliberately
 #: EXCLUDED as benign/other-channel:
 #:   * ``event_loop_lag`` — transient stall diagnostic; sub-severe readings
 #:     (250ms to 1s) must not page on their own, and are never listed as a
@@ -188,7 +188,7 @@ _MAX_PERSISTED_CONDITIONS = 50
 #: gates the aggregate at its ``unavailable`` tier (a silently dead reconcile
 #: cron); only its ``degraded`` tier (a last_run_at older than 180s — 3x the
 #: 60s cadence, so a single missed tick never reads stale) is advisory —
-#: see the aggregation in ``api.routes.health``. Both routes merge into the
+#: see the aggregation in ``core.health``. Both routes merge into the
 #: same binary ``observed_state``, so an incident there still yields exactly
 #: ONE alert email and ONE recovery email (never double-counted, no second
 #: edge — the state machine has one unhealthy edge regardless of which route
@@ -246,7 +246,7 @@ BENIGN_NON_TRIGGERING_CHECKS: frozenset[str] = frozenset({"break_glass", "event_
 #: listed among failing checks. Below it the check stays benign: visible in
 #: the readiness payload, never a page. The bands:
 #:
-#: * < 250ms (``api.routes.health``'s ``_LOOP_LAG_DEGRADED_MS``): check
+#: * < 250ms (``core.health``'s ``_LOOP_LAG_DEGRADED_MS``): check
 #:   status ``ok`` — quiet everywhere.
 #: * 250ms to 1s: status ``degraded`` — visible in the payload, benign here.
 #: * >= 1s: status ``degraded`` + alert-triggering (this constant).
@@ -567,7 +567,7 @@ def report_event_loop_stall_attribution(*, window_start: float, window_end: floa
     in its log ``extra``).
 
     Deliberately logs NOTHING (FAR-1771 review m4): the caller — the
-    readiness path in ``api.routes.health`` — emits the ONE ``event-loop
+    readiness path in ``core.health`` — emits the ONE ``event-loop
     stall detected`` WARNING per detected stall, carrying this attribution
     when it is not ``None``. Logging here as well would emit two warnings
     for the same event, and a second one without the ``FAR-1439`` context
@@ -676,10 +676,11 @@ class HealthObservation:
 async def _observe_readiness() -> HealthObservation:
     """Default observer: the SAME evaluation the /healthz/ready route runs.
 
-    Imported lazily to keep the core -> api dependency inside a function
-    (``api.routes.health`` imports ``core.cron_helpers`` at module level).
+    Imported lazily so this module's alert-state machinery stays independent of
+    the readiness evaluation's own import graph (the evaluation lives in
+    ``farna.core.health`` since FAR-1491 — no core -> api import).
     """
-    from farna.api.routes.health import evaluate_readiness
+    from farna.core.health import evaluate_readiness
 
     response = await evaluate_readiness()
     return HealthObservation(

@@ -60,4 +60,5 @@ async def test_health_check_uses_api_key_header():
         base_url="https://my-resource.openai.azure.com",
         api_key=None,
         extra_headers={"api-key": "test-key"},
+        model_id="gpt-4-deployment",
     )

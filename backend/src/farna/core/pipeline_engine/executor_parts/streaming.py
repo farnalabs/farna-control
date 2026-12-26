@@ -620,6 +620,22 @@ class StreamingMixin(_ExecutorHost):
                 error_detail,
                 node_token_usage,
             )
+        from farna.core.agent_bundle_grants import AgentBundleGrantError
+        from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code
+
+        if isinstance(exc, AgentBundleGrantError):
+            error_detail = _ref("_sanitize_detail")(str(exc), limit=None)
+            _log.warning(
+                "pipeline.agent_bundle_bootstrap_failed",
+                extra={"run_id": str(run_id), "error_code": map_bootstrap_error_code(getattr(exc, "code", None))},
+            )
+            return _terminal_outcome(
+                broker,
+                "failed",
+                map_bootstrap_error_code(getattr(exc, "code", None)),
+                error_detail,
+                node_token_usage,
+            )
         return None
 
     async def _stream_exception_outcome(

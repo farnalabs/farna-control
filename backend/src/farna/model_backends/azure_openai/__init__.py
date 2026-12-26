@@ -42,6 +42,7 @@ class AzureOpenAIBackend(LangChainChatForwardingMixin, ModelBackendBase):
         self._backend_id = f"azure_openai/{model_id}"
         self._azure_endpoint = azure_endpoint.rstrip("/")
         self._api_version = api_version
+        self._model_id = model_id
         self._api_key = api_key
 
     @property
@@ -64,4 +65,5 @@ class AzureOpenAIBackend(LangChainChatForwardingMixin, ModelBackendBase):
             base_url=self._azure_endpoint,
             api_key=None,
             extra_headers={"api-key": self._api_key},
+            model_id=self._model_id,
         )

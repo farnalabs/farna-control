@@ -159,6 +159,11 @@
       "note": "FAR-3256 trial: nightly property-based UI fuzz of the read-only demo (04:30 UTC). Two intervals of 1440 min plus an hour of slack."
     },
     {
+      "workflow": "native-runner-matrix.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only; a non-main dispatch fails the standalone dispatch-guard job instead of concluding success with the bundle and matrix jobs skipped) and on push to main touching the proof, its dispatch guard or the product inputs named in the workflow's push.paths filter. Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
+    },
+    {
       "workflow": "failure-injection-rehearsal.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly failure-injection rehearsal on the kind/Helm reference topology (Monday 05:47). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
@@ -172,11 +177,6 @@
       "workflow": "real-roll-rehearsal.yml",
       "expected_max_silence_minutes": 12000,
       "note": "Weekly real-image Helm rolling-roll rehearsal (Monday 04:23 UTC); eight days plus slack for one missed tick."
-    },
-    {
-      "workflow": "native-runner-matrix.yml",
-      "expected_max_silence_minutes": 11520,
-      "note": "Weekly native runner matrix proof (Sunday 04:20). Eight days so one skipped tick is not an alert."
     }
   ]
 }

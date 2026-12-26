@@ -51,6 +51,8 @@ from farna.core.library_service.install import (
     compute_entity_fingerprint,
     create_check_from_pin,
 )
+from farna.core.secret_use import SecretUseActor, enforce_agent_row_secret_use
+from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
 from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
@@ -683,6 +685,8 @@ async def detect_collection_update(
     org_id: uuid.UUID,
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
+    *,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Detect whether an installed collection has a newer published version.
 
@@ -853,6 +857,7 @@ async def _reconcile_agent_entity(
     content: dict[str, Any],
     schema_slug_map: dict[str, uuid.UUID],
     warnings: list[str],
+    secret_use_actor: SecretUseActor | None = None,
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
 
@@ -876,6 +881,17 @@ async def _reconcile_agent_entity(
         warnings.append(f"Agent entity {entity_id} prompt rejected by git-content check; skipped: {exc}")
         return False
 
+    await enforce_agent_row_secret_use(
+        session,
+        actor=secret_use_actor,
+        org_id=org_id,
+        agent_id=entity_id,
+        updates={
+            "prompt_template": prompt,
+            "connector_type_refs": fields["connector_type_refs"] or [],
+            "token_budget": fields["token_budget"],
+        },
+    )
     agent.prompt_template = prompt
     agent.description = fields["description"]
     agent.connector_type_refs = fields["connector_type_refs"] or []
@@ -889,6 +905,7 @@ async def _reconcile_agent_entity(
     output_slug = fields["output_schema_slug"]
     if isinstance(output_slug, str) and output_slug in schema_slug_map:
         agent.output_schema_id = schema_slug_map[output_slug]
+    await append_published_version(session, agent, source="library")
     return True
 
 
@@ -926,6 +943,7 @@ class _CollectionReconciler:
         *,
         created_by: uuid.UUID,
         pipeline_id: str | None,
+        secret_use_actor: SecretUseActor | None = None,
     ) -> None:
         self._session = session
         self._org_id = org_id
@@ -935,6 +953,7 @@ class _CollectionReconciler:
         self._new_fingerprints = new_fingerprints
         self._created_by = created_by
         self._pipeline_id = pipeline_id
+        self._secret_use_actor = secret_use_actor
         self.warnings: list[str] = []
         self.reconciled: list[dict[str, str]] = []
         self.preserved: list[dict[str, str]] = []
@@ -1083,6 +1102,7 @@ class _CollectionReconciler:
                 new_prim.content_json or {},
                 self._schema_map,
                 self.warnings,
+                secret_use_actor=self._secret_use_actor,
             )
             if ok:
                 await self._fingerprint_and_record("agent", ent["entity_id"], slug)
@@ -1123,7 +1143,15 @@ class _CollectionReconciler:
         if idx < 0:
             self.warnings.append(f"Embedded agent {ent['entity_id']} of pin '{slug}' not aligned; skipped.")
             return False
-        return await _reconcile_agent_entity(self._session, self._org_id, eid, embedded[idx], self._schema_map, self.warnings)
+        return await _reconcile_agent_entity(
+            self._session,
+            self._org_id,
+            eid,
+            embedded[idx],
+            self._schema_map,
+            self.warnings,
+            secret_use_actor=self._secret_use_actor,
+        )
 
     async def _reconcile_embedded_schema(self, ent: dict[str, Any], slug: str, eid: uuid.UUID, new_prim: LibraryPrimitive) -> bool:
         embedded_schemas = _embedded_schema_contents(new_prim)
@@ -1237,6 +1265,8 @@ async def upgrade_collection(
     created_by: uuid.UUID,
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
+    *,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Upgrade an installed collection to its newest published version.
 
@@ -1292,6 +1322,7 @@ async def upgrade_collection(
         new_fingerprints,
         created_by=created_by,
         pipeline_id=(install.resolved_manifest or {}).get("pipeline_id"),
+        secret_use_actor=secret_use_actor,
     )
     await reconciler.reconcile_delta(delta)
 

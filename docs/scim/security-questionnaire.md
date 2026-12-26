@@ -269,7 +269,8 @@ every stored SCIM email value (falling back to the account `userName` email only
 when no email list is stored and matching nothing when emails is explicitly
 unassigned); `manager.$ref` is echoed as the URI of the manager User resource
 whenever a manager value is stored and is accepted on write, with
-`manager.displayName` resolved only for an organisation member;
+`manager.displayName` resolved only for an organisation member with a display
+name of its own (not merely the userName fallback);
 mixed-case write attribute keys are persisted and rendered in canonical
 attribute-name case while values keep their case; and the native single-port
 SPA fallback excludes the `/scim` path space so an unmatched `/scim` path is a

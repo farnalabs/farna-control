@@ -165,6 +165,7 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
         "pre-enrollment read-only invite token probe (the token IS the credential; never answers 401)",
     ),
     PreAuthRoute("POST", "/api/v1/auth/refresh", "refresh-token rotation (httpOnly refresh cookie is the credential)"),
+    PreAuthRoute("GET", "/api/v1/agent-versions/{version_id}/bundle", "runner bundle fetch (a dedicated per-attempt agent bundle-fetch grant IS the credential; broad API keys and JWTs are refused)"),
     PreAuthRoute("POST", "/api/v1/auth/logout", "logout (httpOnly refresh cookie is the credential; nothing to authorise)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs/{provider_id}", "SAML assertion consumer service (IdP-authenticated via the assertion)"),

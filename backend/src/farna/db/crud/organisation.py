@@ -252,6 +252,7 @@ async def delete_organisation(
     # still references a live org backend would abort the hard org delete.
     # Delete the binding rows explicitly FIRST so teardown is unconditional.
     from farna.db.crud.agent_runner_binding import delete_org_binding_rows
+    from farna.db.crud.agent_version import purge_org_agent_data, purge_org_snippet_data
     from farna.db.crud.policy_gate_decision import purge_org_decision_records
 
     await set_rls_org(session, org_id)
@@ -264,6 +265,8 @@ async def delete_organisation(
     # present raises IntegrityError → raw 500.  Shared helper with Path 3
     # (org_deletion.py confirm_org_deletion).
     await purge_org_decision_records(session, org_id)
+    await purge_org_agent_data(session, org_id=org_id)
+    await purge_org_snippet_data(session, org_id=org_id)
 
     await session.delete(org)
     await session.flush()

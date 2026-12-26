@@ -37,10 +37,15 @@ from farna.ports.tracker import (
 from farna.reference_bindings import (
     BETA_SOURCE_HOST_BINDING,
     BETA_TRACKER_BINDING,
+    GITLAB_SOURCE_HOST_BINDING,
+    JIRA_TRACKER_BINDING,
     REFERENCE_ADAPTER_VERSION,
+    SOURCE_HOST_BINDING_IDENTIFIERS,
     STRUCTURAL_PROBE_CREDENTIAL,
+    TRACKER_BINDING_IDENTIFIERS,
     binding_adapter_digest,
     binding_manifest_payload,
+    named_binding_degraded_modes,
     reference_degraded_modes,
 )
 
@@ -244,6 +249,104 @@ def probe_source_host_connector(
     )
 
 
+def _connector_type_id(connector: Any) -> str:
+    target = _probe_target(connector)
+    raw_type = getattr(target, "connector_type", None)
+    return str(getattr(raw_type, "value", raw_type) or "").strip().lower()
+
+
+def _provider_connector_available(connector: Any, expected_type_id: str) -> bool:
+    """Whether *connector* is the named provider connector with query/write dispatchers."""
+    if _connector_type_id(connector) != expected_type_id:
+        return False
+    connector_type = type(_probe_target(connector))
+    return _method_overridden(connector_type, "query", base_modules=_SOURCE_HOST_BASE_MODULES) and _method_overridden(
+        connector_type,
+        "write",
+        base_modules=_SOURCE_HOST_BASE_MODULES,
+    )
+
+
+def _probe_provider_connector(
+    connector: Any | None,
+    supported_capabilities: Iterable[str],
+    *,
+    port: str,
+    contract_version: str,
+    capability_operations: Mapping[str, str],
+    expected_type_id: str,
+    missing_detail: str,
+    acl: ConnectorACL | None = None,
+) -> CapabilityProbeResult:
+    if connector is None:
+        return CapabilityProbeResult(
+            port=port,
+            contract_version=contract_version,
+            observed_capabilities=frozenset(),
+            succeeded=False,
+            detail=missing_detail,
+        )
+    try:
+        available = _provider_connector_available(connector, expected_type_id)
+        observed = frozenset(capability for capability in supported_capabilities if available and _acl_permits(acl, capability, capability_operations=capability_operations))
+    except Exception as exc:
+        return CapabilityProbeResult(
+            port=port,
+            contract_version=contract_version,
+            observed_capabilities=frozenset(),
+            succeeded=False,
+            detail=f"{port.rsplit('_', 1)[-1]} capability probe raised {type(exc).__name__}: {exc}",
+        )
+    succeeded = bool(observed)
+    return CapabilityProbeResult(
+        port=port,
+        contract_version=contract_version,
+        observed_capabilities=observed,
+        succeeded=succeeded,
+        detail="" if succeeded else missing_detail,
+    )
+
+
+def probe_jira_tracker_connector(
+    connector: Any | None,
+    supported_capabilities: Iterable[str],
+    *,
+    contract_version: str = TRACKER_CONTRACT_VERSION,
+    acl: ConnectorACL | None = None,
+) -> CapabilityProbeResult:
+    """Observe the tracker capabilities the Jira connector exposes."""
+    return _probe_provider_connector(
+        connector,
+        supported_capabilities,
+        port=TRACKER_PORT,
+        contract_version=contract_version,
+        capability_operations=_TRACKER_CAPABILITY_ACL_OPERATIONS,
+        expected_type_id=JIRA_TRACKER_BINDING,
+        missing_detail="Jira tracker connector is unavailable or exposes no tracker capability",
+        acl=acl,
+    )
+
+
+def probe_gitlab_source_host_connector(
+    connector: Any | None,
+    supported_capabilities: Iterable[str],
+    *,
+    contract_version: str = SOURCE_HOST_CONTRACT_VERSION,
+    acl: ConnectorACL | None = None,
+) -> CapabilityProbeResult:
+    """Observe the source-host capabilities the GitLab connector exposes."""
+    return _probe_provider_connector(
+        connector,
+        supported_capabilities,
+        port=SOURCE_HOST_PORT,
+        contract_version=contract_version,
+        capability_operations=_SOURCE_HOST_CAPABILITY_ACL_OPERATIONS,
+        expected_type_id=GITLAB_SOURCE_HOST_BINDING,
+        missing_detail="GitLab source-host connector is unavailable or exposes no source-host capability",
+        acl=acl,
+    )
+
+
 def _load_capability_manifest(payload: Mapping[str, Any]) -> Any:
     import importlib
 
@@ -327,18 +430,30 @@ def build_source_host_manifest(
     )
 
 
-def _configured_tracker_connector() -> Any:
+def _configured_tracker_connector(binding_identifier: str) -> Any:
     import importlib
 
+    if binding_identifier == JIRA_TRACKER_BINDING:
+        connector_class = importlib.import_module("farna.connectors.jira").JiraConnector
+        return connector_class(instance="structural-probe.invalid", creds={"token": STRUCTURAL_PROBE_CREDENTIAL})
     connector_class = importlib.import_module("farna.connectors.linear").LinearConnector
     return connector_class(token=STRUCTURAL_PROBE_CREDENTIAL)
 
 
-def _configured_source_host_connector() -> Any:
+def _configured_source_host_connector(binding_identifier: str) -> Any:
     import importlib
 
+    if binding_identifier == GITLAB_SOURCE_HOST_BINDING:
+        connector_class = importlib.import_module("farna.connectors.gitlab").GitLabConnector
+        return connector_class(token=STRUCTURAL_PROBE_CREDENTIAL)
     connector_class = importlib.import_module("farna.connectors.github").GitHubConnector
     return connector_class(token=STRUCTURAL_PROBE_CREDENTIAL)
+
+
+def _normalized_connector_type(connector_type_id: object) -> str:
+    if not isinstance(connector_type_id, str):
+        return ""
+    return connector_type_id.strip().lower()
 
 
 def probe_satisfies_required_capabilities(
@@ -354,16 +469,29 @@ def build_configured_tracker_binding(
     connector_surface: Mapping[str, Any] | None = None,
 ) -> ConfiguredSlotBinding | None:
     """Build the eligible configured tracker binding for a connector type, or None."""
-    if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
+    binding_identifier = _normalized_connector_type(connector_type_id)
+    if binding_identifier not in TRACKER_BINDING_IDENTIFIERS:
         return None
-    manifest = build_tracker_manifest()
-    acl = connector_acl_for_surface(BETA_TRACKER_BINDING, connector_surface)
-    probe = probe_tracker_connector(
-        _configured_tracker_connector(),
-        manifest.supported_capabilities,
-        contract_version=manifest.contract_version,
-        acl=acl,
+    manifest = build_tracker_manifest(
+        adapter_identity=binding_identifier,
+        degraded_modes=named_binding_degraded_modes(Port.TRACKER, binding_identifier),
     )
+    acl = connector_acl_for_surface(binding_identifier, connector_surface)
+    connector = _configured_tracker_connector(binding_identifier)
+    if binding_identifier == JIRA_TRACKER_BINDING:
+        probe = probe_jira_tracker_connector(
+            connector,
+            manifest.supported_capabilities,
+            contract_version=manifest.contract_version,
+            acl=acl,
+        )
+    else:
+        probe = probe_tracker_connector(
+            connector,
+            manifest.supported_capabilities,
+            contract_version=manifest.contract_version,
+            acl=acl,
+        )
     if not probe_satisfies_required_capabilities(probe, TRACKER_REQUIRED_CAPABILITIES):
         return None
     return ConfiguredSlotBinding(manifest, probe)
@@ -374,16 +502,29 @@ def build_configured_source_host_binding(
     connector_surface: Mapping[str, Any] | None = None,
 ) -> ConfiguredSlotBinding | None:
     """Build the eligible configured source-host binding for a connector type, or None."""
-    if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
+    binding_identifier = _normalized_connector_type(connector_type_id)
+    if binding_identifier not in SOURCE_HOST_BINDING_IDENTIFIERS:
         return None
-    manifest = build_source_host_manifest()
-    acl = connector_acl_for_surface(BETA_SOURCE_HOST_BINDING, connector_surface)
-    probe = probe_source_host_connector(
-        _configured_source_host_connector(),
-        manifest.supported_capabilities,
-        contract_version=manifest.contract_version,
-        acl=acl,
+    manifest = build_source_host_manifest(
+        adapter_identity=binding_identifier,
+        degraded_modes=named_binding_degraded_modes(Port.SOURCE_HOST, binding_identifier),
     )
+    acl = connector_acl_for_surface(binding_identifier, connector_surface)
+    connector = _configured_source_host_connector(binding_identifier)
+    if binding_identifier == GITLAB_SOURCE_HOST_BINDING:
+        probe = probe_gitlab_source_host_connector(
+            connector,
+            manifest.supported_capabilities,
+            contract_version=manifest.contract_version,
+            acl=acl,
+        )
+    else:
+        probe = probe_source_host_connector(
+            connector,
+            manifest.supported_capabilities,
+            contract_version=manifest.contract_version,
+            acl=acl,
+        )
     if not probe_satisfies_required_capabilities(probe, SOURCE_HOST_REQUIRED_CAPABILITIES):
         return None
     return ConfiguredSlotBinding(manifest, probe)
@@ -400,6 +541,8 @@ __all__ = [
     "build_source_host_manifest",
     "build_tracker_manifest",
     "connector_acl_for_surface",
+    "probe_gitlab_source_host_connector",
+    "probe_jira_tracker_connector",
     "probe_satisfies_required_capabilities",
     "probe_source_host_connector",
     "probe_tracker_connector",

@@ -37,7 +37,7 @@ async def test_health_check_exception_is_redacted_before_persisting() -> None:
     backend.id = uuid.uuid4()
 
     with patch.object(model_backends, "_build_backend", return_value=_EchoingBackend()):
-        status_, detail = await model_backends._run_health_check_on_save_and_persist(
+        outcome = await model_backends._run_health_check_on_save_and_persist(
             session,
             backend,
             "openai",
@@ -49,8 +49,8 @@ async def test_health_check_exception_is_redacted_before_persisting() -> None:
             org_role="admin",
         )
 
-    assert status_ == "unhealthy"
-    assert detail is not None
-    assert _SENTINEL not in detail
+    assert outcome.status == "unhealthy"
+    assert outcome.detail is not None
+    assert _SENTINEL not in outcome.detail
     assert row.last_health_check_error is not None
     assert _SENTINEL not in row.last_health_check_error

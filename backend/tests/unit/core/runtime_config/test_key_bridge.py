@@ -228,10 +228,12 @@ class TestApplyLogLevel:
 class TestConsumerWiring:
     """Prove-the-fix: the registered consumers actually read the override."""
 
-    def test_local_provider_reads_concurrency_override(self) -> None:
+    def test_local_provider_reads_concurrency_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.runtime_config.store import get_runtime_config_store
         from farna.core.runtime_provider.local import create_local_provider_from_env
 
+        monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
         get_runtime_config_store().set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
         provider = create_local_provider_from_env()
         assert provider._max_concurrency == 5

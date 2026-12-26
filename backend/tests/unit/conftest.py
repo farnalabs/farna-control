@@ -75,14 +75,8 @@ def _isolated_audit_session(request: pytest.FixtureRequest, monkeypatch: pytest.
     See ``tests.helpers.audit_session`` for why the double exists and why
     integration tests are deliberately left to exercise the genuine append.
 
-    Installs the double through a scoped ``monkeypatch.context()`` and yields
-    from inside it, so the unpatch of ``_shared_session_factory`` runs as this
-    fixture's teardown - after the test body - rather than during ordinary
-    finalization while in-flight ``fail_closed=True`` destroy routes are still
-    finalizing.
-
-    GATED (same shape as ``_patch_verify_identity``'s auth-stack gate): the
-    STRING target ``install_audit_session_double`` resolves by importing
+    GATED (same shape as ``_patch_verify_identity``'s auth-stack gate):
+    ``install_audit_session_double`` lazily imports
     ``farna.core.audit_coverage`` (fastapi + sqlalchemy + db.models; ~1.8-3.8
     s measured 2026-10-13), and paying that for every unit test dragged
     pure-logic packages onto the app import stack they never touch. The
@@ -93,15 +87,16 @@ def _isolated_audit_session(request: pytest.FixtureRequest, monkeypatch: pytest.
     and logs-and-continues — so the predicate is pinned per-module by
     ``tests/architecture/test_unit_audit_double_gate.py``). The skip path
     still yields (a generator fixture must yield exactly once per invocation)
-    but installs nothing; the ``monkeypatch.context()`` + yield teardown
-    ordering above is unchanged on the install path.
+    but installs nothing.
     """
     if not _audit_session_double_needed(request):
         yield
         return
-    with monkeypatch.context() as scoped:
-        install_audit_session_double(scoped)
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
         yield
+    finally:
+        uninstall()
 
 
 @pytest.fixture(autouse=True)

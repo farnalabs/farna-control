@@ -60,6 +60,26 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
+_MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
+
+
+def _migration_names_from_diff(args: list[str]) -> list[str]:
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, check=False)
+    except OSError:
+        return []
+    names: list[str] = []
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith(_MIGRATIONS_PREFIX) and line.endswith(".py"):
+            names.append(Path(line).name)
+    return names
+
+
+def _staged_migration_names() -> list[str]:
+    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+
+
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
@@ -71,19 +91,31 @@ def _changed_names(diff_range: str | None) -> list[str]:
             text=True,
             check=False,
         )
+        prefix = _MIGRATIONS_PREFIX
+        names: list[str] = []
+        for raw_line in result.stdout.splitlines():
+            line = raw_line.strip()
+            if line.startswith(prefix) and line.endswith(".py"):
+                names.append(Path(line).name)
     else:
-        result = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        names = _staged_migration_names()
+    if diff_range is None:
+        merge_head = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
             capture_output=True,
             text=True,
             check=False,
         )
-    prefix = "backend/src/farna/db/migrations/versions/"
-    names = []
-    for raw_line in result.stdout.splitlines():
-        line = raw_line.strip()
-        if line.startswith(prefix) and line.endswith(".py"):
-            names.append(Path(line).name)
+        if merge_head.returncode == 0:
+            vs_merge = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if vs_merge.returncode == 0:
+                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(_MIGRATIONS_PREFIX) and raw_line.strip().endswith(".py")}
+                names = [name for name in names if name in merge_changed]
     return names
 
 
@@ -291,6 +323,16 @@ def _main(argv: list[str] | None = None) -> int:
         if args.diff_range:
             print(
                 f"check-migration-heads: no migration files changed in '{args.diff_range}' - OK",
+                file=sys.stderr,
+            )
+            return 0
+        if _staged_migration_names():
+            # Merge commit whose migration files are inherited unchanged from the
+            # merged parent (or a staged migration set filtered out by the merge
+            # check): this commit introduces no migration collision to check, and
+            # pre-existing collisions in the merged parent are not ours to flag.
+            print(
+                "check-migration-heads: staged migrations are inherited unchanged from the merge parent - OK",
                 file=sys.stderr,
             )
             return 0

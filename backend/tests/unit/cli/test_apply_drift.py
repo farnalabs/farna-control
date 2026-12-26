@@ -673,3 +673,42 @@ def test_system_map_drift_reports_modified_fields() -> None:
         {"updated": [{"kind": "system_map", "name": "alpha"}]},
     )
     assert detail == {"system_map:alpha": {"fields": {"added": [], "removed": [], "modified": ["description"]}}}
+
+
+def test_managed_current_view_unknown_kind_returns_none() -> None:
+    assert _managed_current_view("unknown", "x", {}, {"unknown": {"x": {}}}) is None
+
+
+def test_managed_current_view_new_kinds() -> None:
+    from farna.cli.apply.plan import KIND_AGENT, KIND_SNIPPET
+
+    snippet_desired = {"name": "Role", "kind": "role", "tags": ["python"], "versions": [{"version": 1, "body": "x\n", "config_json": {}}]}
+    snippet_current = {
+        KIND_SNIPPET: {
+            "role": {
+                "name": "Role",
+                "kind": "role",
+                "folder_id": "folder",
+                "tags": ["python", "extra"],
+                "versions": {1: {"view": {"version": 1, "body": "x\n", "config_json": {}}}},
+            }
+        }
+    }
+    snippet_view = _managed_current_view(KIND_SNIPPET, "role", snippet_desired, snippet_current)
+    assert snippet_view is not None
+    assert snippet_view["tags"] == ["python"]
+    assert "folder_id" not in snippet_view
+    agent_desired = {"name": "A", "description": "D", "kind": "inline_llm", "versions": [{"version": 1}]}
+    agent_current = {
+        KIND_AGENT: {
+            "a": {
+                "name": "A",
+                "description": "D",
+                "kind": "inline_llm",
+                "versions": {1: {"view": {"version": 1, "published": False}}},
+            }
+        }
+    }
+    agent_view = _managed_current_view(KIND_AGENT, "a", agent_desired, agent_current)
+    assert agent_view is not None
+    assert "published" not in agent_view["versions"][0]

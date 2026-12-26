@@ -49,4 +49,5 @@ async def test_health_check_uses_goog_api_key_header():
         base_url=GEMINI_BASE_URL,
         api_key=None,
         extra_headers={"x-goog-api-key": "test-key"},
+        model_id="gemini-2.0-flash",
     )

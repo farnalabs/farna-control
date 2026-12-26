@@ -256,6 +256,9 @@ describe('CommandPalette', () => {
     const labels = resultLabels()
     expect(labels).not.toContain('Agents')
     expect(labels).not.toContain('Snippets')
+    // The ungated Agent Catalogue route must not borrow the Agents label,
+    // which would surface an "Agents" entry to a caller without agent.list.
+    expect(labels).toContain('Agents catalogue')
   })
 
   it('hides the placeholder Agents and Snippets routes while dev mode is off', async () => {

@@ -759,7 +759,7 @@ def test_generator_write_document_reports_write_error(tmp_path: Path, monkeypatc
 
 def test_manifest_names_beta_proof_tracker_and_source_host_bindings() -> None:
     manifest = load_manifest()
-    bindings = {binding.port: binding for binding in manifest.bindings}
+    bindings = {binding.port: binding for binding in manifest.bindings if binding.role == "beta_proof"}
     assert set(bindings) == {"tracker", "source_host", "rules_projection"}
     assert bindings["tracker"].adapter == "linear"
     assert bindings["tracker"].role == "beta_proof"
@@ -770,17 +770,30 @@ def test_manifest_names_beta_proof_tracker_and_source_host_bindings() -> None:
     assert bindings["rules_projection"].adapter == "python-workspace-rules"
     assert bindings["rules_projection"].role == "beta_proof"
     assert bindings["rules_projection"].contract_version == "1.0"
-    capabilities = {entry.port: entry for entry in manifest.capabilities}
-    assert capabilities["tracker"].status == "supported"
-    assert capabilities["source_host"].status == "supported"
-    assert capabilities["rules_projection"].status == "supported"
-    assert capabilities["rules_projection"].required == (
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    assert capabilities[("tracker", "linear")].status == "supported"
+    assert capabilities[("source_host", "github")].status == "supported"
+    assert capabilities[("rules_projection", "python-workspace-rules")].status == "supported"
+    assert capabilities[("rules_projection", "python-workspace-rules")].required == (
         "rules.compile",
         "rules.digest.pin",
         "rules.drift.detect",
         "rules.project",
     )
-    assert not capabilities["rules_projection"].optional
+    assert not capabilities[("rules_projection", "python-workspace-rules")].optional
+
+
+def test_manifest_names_additional_tracker_and_source_host_bindings() -> None:
+    manifest = load_manifest()
+    additional = {(binding.port, binding.adapter): binding for binding in manifest.bindings if binding.role == "additional_named"}
+    assert set(additional) == {("tracker", "jira"), ("source_host", "gitlab")}
+    assert additional[("tracker", "jira")].contract_version == "1.0"
+    assert additional[("source_host", "gitlab")].contract_version == "1.0"
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    assert capabilities[("tracker", "jira")].status == "supported"
+    assert capabilities[("tracker", "jira")].proof.startswith("conformance-kit:tracker:sha256:")
+    assert capabilities[("source_host", "gitlab")].status == "supported"
+    assert capabilities[("source_host", "gitlab")].proof.startswith("conformance-kit:source_host:sha256:")
 
 
 def test_manifest_requires_beta_proof_tracker_and_source_host_bindings() -> None:
@@ -826,13 +839,29 @@ def test_binding_validation_rejects_blank_unknown_duplicate_and_unmatched_entrie
         validate_manifest_data(data)
 
 
+def test_binding_validation_rejects_duplicate_beta_proof_binding_for_one_port() -> None:
+    data = _manifest_data()
+    data["bindings"].append(
+        {
+            "port": "tracker",
+            "adapter": "other",
+            "role": "beta_proof",
+            "contract_version": "1.0",
+        },
+    )
+    with pytest.raises(VersionManifestError, match="duplicates a Beta proof binding"):
+        validate_manifest_data(data)
+
+
 def test_generated_block_renders_beta_proof_bindings_and_capability_delta() -> None:
     manifest = load_manifest()
     rendered = render_generated_block(manifest)
 
-    assert "### Beta proof bindings" in rendered
+    assert "### Named bindings" in rendered
     assert "| beta_proof | tracker | linear | 1.0 |" in rendered
+    assert "| additional_named | tracker | jira | 1.0 |" in rendered
     assert "| beta_proof | source_host | github | 1.0 |" in rendered
+    assert "| additional_named | source_host | gitlab | 1.0 |" in rendered
     assert "| beta_proof | rules_projection | python-workspace-rules | 1.0 |" in rendered
     assert "| tracker | linear | work_item.list | optional |" in rendered
     assert "conformance-kit:tracker:" in rendered

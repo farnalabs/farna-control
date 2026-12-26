@@ -63,6 +63,7 @@ class OpenAICompatibleBackend(ModelBackendBase):
             **chat_kwargs,
         )
         self._backend_id = f"{provider}/{model_id}"
+        self._model_id = model_id
         self._api_key = resolved_api_key
 
     async def aclose(self) -> None:
@@ -91,6 +92,7 @@ class OpenAICompatibleBackend(ModelBackendBase):
         return await openai_compatible_health_check(
             base_url=self._base_url or "https://api.openai.com/v1",
             api_key=self._api_key,
+            model_id=self._model_id,
         )
 
     def _gateway_error_context(self) -> str:

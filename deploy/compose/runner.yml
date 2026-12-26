@@ -112,8 +112,9 @@ services:
     # here is for operators who self-build the pinned version:
     #   docker compose -f deploy/compose/runner.yml --profile runner build bundled-runner
     build:
-      context: ../docker
-      dockerfile: runner-opencode.Dockerfile
+      context: ../..
+      dockerfile: deploy/docker/runner-opencode.Dockerfile
+
     image: ghcr.io/farnalabs/farna-control/runner-opencode:opencode
     restart: "no"
     entrypoint: ["/usr/bin/tini", "--", "true"]

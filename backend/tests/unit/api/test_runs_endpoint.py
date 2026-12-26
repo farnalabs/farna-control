@@ -955,6 +955,36 @@ def test_cancel_run_returns_202(client: TestClient) -> None:
     mock_cancel.assert_awaited_once()
 
 
+def test_cancel_run_revokes_run_credentials_in_the_cancel_transaction(client: TestClient) -> None:
+    run = _make_run(status="running")
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=run),
+        patch("farna.api.routes.runs.request_cancellation"),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock) as revoke,
+    ):
+        resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
+
+    assert resp.status_code == 202
+    revoke.assert_awaited_once()
+    assert revoke.await_args.kwargs["run_id"] == _RUN_ID
+
+
+def test_cancel_run_credential_revoke_failure_is_fail_closed(client: TestClient) -> None:
+    run = _make_run(status="running")
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=run),
+        patch("farna.api.routes.runs.request_cancellation"),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock, side_effect=RuntimeError("revoke failed")),
+    ):
+        resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
+
+    assert resp.status_code == 500
+
+
 def test_cancel_run_already_terminal_returns_409(client: TestClient) -> None:
     run = _make_run(status="complete")
 

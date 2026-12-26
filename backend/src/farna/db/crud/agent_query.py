@@ -26,8 +26,8 @@ async def list_agents_by_kind(
         session,
         org_id=org_id,
         kind=kind,
-        catalogue_only=catalogue_only,
         page=page,
         page_size=page_size,
         cursor=cursor,
+        catalogue_only=catalogue_only,
     )

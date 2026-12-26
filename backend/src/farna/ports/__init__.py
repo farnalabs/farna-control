@@ -81,14 +81,22 @@ class BindingDecision:
 class BindingRefusedError(RuntimeError):
     """Named fail-closed refusal raised for an ineligible binding."""
 
+    detail: str | None = None
+
     def __init__(self, decision: BindingDecision, *, adapter_identity: str) -> None:
         self.decision = decision
         self.adapter_identity = adapter_identity
         self.code = decision.refusal_code or REFUSAL_MISSING_REQUIRED_CAPABILITY
+        self.detail = None
         missing = ", ".join(decision.missing_required) if decision.missing_required else "none"
         super().__init__(
             f"Binding refused ({self.code}) for adapter '{adapter_identity}' on port '{decision.port}'; missing required capabilities: {missing}",
         )
+
+    def __str__(self) -> str:
+        if self.detail:
+            return self.detail
+        return super().__str__()
 
 
 def binding_refusal_message(decision: BindingDecision) -> str:

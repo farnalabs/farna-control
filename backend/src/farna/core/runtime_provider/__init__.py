@@ -1032,15 +1032,6 @@ def build_hub(max_local_concurrency: int | None = None) -> RuntimeProviderHub:
     process-global state and provider-owned clients are released explicitly
     via :meth:`RuntimeProviderHub.aclose` (per-provision disposal, ADR 029).
 
-    ``max_local_concurrency`` defaults (``None``) to the configured limit
-    resolved by
-    :func:`farna.core.runtime_provider.local.resolve_max_local_concurrency`
-    (runtime override > ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`` > Settings,
-    default 2). Every production builder leaves it unset so they all pass the
-    SAME limit to :class:`LocalRuntimeProvider` and thereby share one
-    local-sandbox semaphore per event loop (a provider built with a different
-    limit gets its own independent bound).
-
     Registration matrix (env-gated, operator opt-in = consent):
 
     - ``local`` — always registered (the OS-sandboxed local tier: every

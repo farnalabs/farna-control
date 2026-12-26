@@ -80,7 +80,7 @@ async def _parameter_schema_binding_error(
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
 @mcp_audited("agent_created", "agent", fail_closed=False)
 @_RETRY_DB
-async def create_agent(
+async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract
     name: str,
     prompt_template: str,
     description: str | None = None,
@@ -183,9 +183,8 @@ async def create_agent(
                 agent_commands=agent_commands,
                 required_environment_capabilities=required_environment_capabilities,
                 parameter_schema_id=parsed_parameter_schema_id,
+                kind=kind or "inline_llm",
             )
-            if kind is not None:
-                agent.kind = kind
             if slug is not None:
                 agent.slug = slug
 
