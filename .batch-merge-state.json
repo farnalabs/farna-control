@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "f10fd0c6c48ac2059c243c3995fc3f498df9e9c9",
+  "batch_head_sha": "18b1a88340cb461c0d4568986ca283889c65db77",
   "batch_id": "1798281038-723531f2",
   "branch": "batch/1798281038-723531f2",
   "checkpointed_at": "2026-12-26T10:31:03Z",
@@ -330,13 +330,7 @@
       ],
       "number": 4776,
       "title": "chore(deps): update javascript dependencies"
-    }
-  ],
-  "options": {
-    "batch_size": 19,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/ci-tooling",
       "head_sha": "c97e9e80a9f47b4adc72a33bef077dd691a99d19",
@@ -349,8 +343,13 @@
       "title": "chore(deps): update dependency pnpm to v12.31.0"
     }
   ],
+  "options": {
+    "batch_size": 19,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T14:08:23Z",
+  "updated_at": "2026-12-26T14:12:34Z",
   "version": 1
 }
