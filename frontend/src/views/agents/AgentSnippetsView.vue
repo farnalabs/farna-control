@@ -173,7 +173,7 @@
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
-            <pre tabindex="0" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre> <!-- NOSONAR (Web:S6845): a named, focusable scroll region is required for WCAG 2.1.1 keyboard scrolling (axe scrollable-region-focusable); the rule does not model scrollable containers, and removing tabindex would trade that a11y requirement for the smell. Pinned by AgentSnippetsView.spec.ts. -->
+            <pre tabindex="0" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre> <!-- NOSONAR (Web:S6845): a focusable scroll region is required for WCAG 2.1.1 keyboard scrolling (axe scrollable-region-focusable); the rule does not model scrollable containers, and removing tabindex would trade that a11y requirement for the smell. Pinned by AgentSnippetsView.spec.ts. -->
           </BaseCard>
         </div>
         <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
