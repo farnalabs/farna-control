@@ -21,13 +21,16 @@ fails closed with exit 1.
 from __future__ import annotations
 
 import argparse
+import ast
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_SRC = REPO_ROOT / "backend" / "src"
 DOCS_PATH = REPO_ROOT / "docs" / "version-manifest.md"
+TESTS_ROOT = REPO_ROOT / "backend" / "tests"
 
 if str(BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(BACKEND_SRC))
@@ -39,6 +42,7 @@ from farna.version_manifest import (
     StackTuple,
     VersionManifest,
     VersionManifestError,
+    is_exact_version,
     load_manifest,
     load_manifest_file,
 )
@@ -68,22 +72,107 @@ def _render_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list
     return lines
 
 
-def supported_stack_rows(manifest: VersionManifest) -> tuple[tuple[StackTuple, ProofCell], ...]:
-    """Return ``(stack, proof_cell)`` rows for supported stacks with a passing proof cell.
+def _require_supported_stack_evidence(stack: StackTuple, proofs: Mapping[str, ProofCell]) -> ProofCell:
+    prefix = f"supported stack {stack.id!r}"
+    missing = [key for key in TUPLE_VERSION_KEYS if not (stack.versions.get(key) or "").strip()]
+    if missing:
+        raise VersionManifestError(f"{prefix} is missing exact version(s) for: {', '.join(missing)}")
+    for key in TUPLE_VERSION_KEYS:
+        value = stack.versions.get(key)
+        if value is not None and not is_exact_version(value):
+            raise VersionManifestError(f"{prefix} {key} version {value!r} is not an exact numeric version")
+    if not (stack.support_window or "").strip():
+        raise VersionManifestError(f"{prefix} must record a support window")
+    if not (stack.repository_probe or "").strip():
+        raise VersionManifestError(f"{prefix} must record the repository probe outcome")
+    if not (stack.declined_outcome or "").strip():
+        raise VersionManifestError(f"{prefix} must record the declined outcome")
+    if not (stack.proof_cell or "").strip():
+        raise VersionManifestError(f"{prefix} must record a passing proof cell")
+    proof = proofs.get(stack.proof_cell or "")
+    if proof is None or proof.status != "passed" or proof.stack != stack.id:
+        raise VersionManifestError(f"{prefix} has no passing proof cell and must not be listed as supported")
+    return proof
 
-    A stack marked ``supported`` without a declared passing proof cell for that
-    same stack is an inconsistent claim and fails generation with a named error.
+
+def supported_stack_rows(manifest: VersionManifest) -> tuple[tuple[StackTuple, ProofCell], ...]:
+    """Return ``(stack, proof_cell)`` rows for supported stacks with full evidence.
+
+    The supported-stack generation check rejects any entry marked ``supported``
+    that lacks an exact version for every tuple tool, a support window, the
+    repository probe and declined outcomes, or a passing proof cell owned by that
+    same stack. A tuple missing any of those fails generation with a named error
+    instead of being rendered as supported.
     """
     proofs = {cell.id: cell for cell in manifest.proof_cells}
     rows: list[tuple[StackTuple, ProofCell]] = []
     for stack in manifest.supported_stacks:
         if stack.status != "supported":
             continue
-        proof = proofs.get(stack.proof_cell or "")
-        if proof is None or proof.status != "passed" or proof.stack != stack.id:
-            raise VersionManifestError(f"supported stack {stack.id!r} has no passing proof cell and must not be listed as supported")
-        rows.append((stack, proof))
+        rows.append((stack, _require_supported_stack_evidence(stack, proofs)))
     return tuple(rows)
+
+
+def _test_function_names(path: Path) -> tuple[str, ...]:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return ()
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if not node.name.startswith("test_"):
+            continue
+        if "end_to_end" not in node.name and "e2e" not in node.name:
+            continue
+        decorators = " ".join(ast.unparse(decorator) for decorator in node.decorator_list)
+        if "skip" in decorators or "xfail" in decorators:
+            continue
+        names.append(node.name)
+    return tuple(names)
+
+
+def _module_test_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def supported_stack_e2e_test_problems(manifest: VersionManifest, tests_root: Path | None = None) -> list[str]:
+    """Return missing dedicated end-to-end-test problems for supported stacks.
+
+    Each supported tuple must ship its own end-to-end test: a test module under
+    the test root that names the stack tuple, defines a non-skipped
+    ``end_to_end``/``e2e`` test function, and has that function named in the
+    tuple's proof cell evidence. An added tuple without that test fails the gate.
+    """
+    root = TESTS_ROOT if tests_root is None else tests_root
+    proofs = {cell.id: cell for cell in manifest.proof_cells}
+    test_modules = [(path, _module_test_text(path)) for path in sorted(root.rglob("test_*.py")) if path.is_file()]
+    problems: list[str] = []
+    for stack in manifest.supported_stacks:
+        if stack.status != "supported":
+            continue
+        proof = proofs.get(stack.proof_cell or "")
+        if proof is None:
+            problems.append(f"supported stack {stack.id!r} has no declared proof cell to bind an end-to-end test")
+            continue
+        evidence = proof.evidence or ""
+        matched = False
+        for path, text in test_modules:
+            if stack.id not in text:
+                continue
+            names = _test_function_names(path)
+            if any(re.search(rf"\b{re.escape(name)}\b", evidence) for name in names):
+                matched = True
+                break
+        if not matched:
+            problems.append(
+                f"supported stack {stack.id!r} proof cell {proof.id!r} has no dedicated end-to-end test naming the stack in a test module and the test function in its evidence",
+            )
+    return problems
 
 
 def _render_reference_stack(manifest: VersionManifest) -> list[str]:
@@ -160,11 +249,6 @@ def _render_supported_tuple_table(manifest: VersionManifest) -> list[str]:
         return lines
     rows: list[list[str]] = []
     for stack, proof in supported:
-        missing = [key for key in TUPLE_VERSION_KEYS if not (stack.versions.get(key) or "").strip()]
-        if missing:
-            raise VersionManifestError(f"supported stack {stack.id!r} is missing exact version(s) for: {', '.join(missing)}")
-        if stack.support_window is None or not stack.support_window.strip():
-            raise VersionManifestError(f"supported stack {stack.id!r} must record a support window")
         rows.append(
             [
                 _cell(stack.name, stack.id),
@@ -444,6 +528,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         manifest = _load_manifest(args.manifest)
     except VersionManifestError as exc:
         print(f"FAILED: version manifest is invalid: {exc}", file=sys.stderr)
+        return 1
+
+    e2e_problems = supported_stack_e2e_test_problems(manifest)
+    if e2e_problems:
+        for problem in e2e_problems:
+            print(f"FAILED: {problem}", file=sys.stderr)
         return 1
 
     if args.write:

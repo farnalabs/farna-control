@@ -1592,6 +1592,16 @@ root. An architecture copy check
 (`backend/tests/architecture/test_repository_probe_copy.py`) rejects arbitrary
 repository support wording in buyer-facing copy and templates.
 
+A named supported stack tuple is added only as a full versioned tuple with
+exact language, toolchain, package manager, test and lint versions, a support
+window, recorded repository probe and declined outcomes, a passing proof cell,
+and its own dedicated end-to-end test named in the proof cell evidence
+(`backend/tests/architecture/test_version_manifest_tables.py`). The
+supported-stack generation check in `scripts/generate_version_manifest_tables.py`
+rejects any entry marked supported that lacks a tuple version, the support
+window, the probe or declined outcome, the proof cell, or the dedicated
+end-to-end test, so an unproven tuple is never rendered as supported.
+
 ### Detection-only hooks and projected rules
 
 In-harness hooks and projected rule files are detection or reported data only;

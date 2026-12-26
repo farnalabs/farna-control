@@ -227,8 +227,13 @@ def _require_text(value: str | None, message: str) -> None:
         raise VersionManifestError(message)
 
 
+def is_exact_version(value: str) -> bool:
+    """Return whether *value* is an exact numeric version with no surrounding whitespace."""
+    return value == value.strip() and _EXACT_VERSION_RE.fullmatch(value) is not None
+
+
 def _validate_version_value(label: str, key: str, value: str) -> None:
-    if value != value.strip() or not _EXACT_VERSION_RE.fullmatch(value):
+    if not is_exact_version(value):
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 

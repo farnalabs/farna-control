@@ -1203,6 +1203,118 @@ def test_supported_stack_rows_rejects_a_constructed_unproven_supported_stack() -
         GENERATOR.supported_stack_rows(manifest)
 
 
+def test_supported_stack_rows_rejects_each_missing_required_evidence_field() -> None:
+    for key in TUPLE_VERSION_KEYS:
+        data = _manifest_data()
+        _promote_stack(data)
+        data["supported_stacks"][0]["versions"][key] = None
+        manifest = version_manifest.VersionManifest.model_validate(data)
+        with pytest.raises(VersionManifestError, match="is missing exact version"):
+            GENERATOR.supported_stack_rows(manifest)
+
+    for field, message in (
+        ("support_window", "must record a support window"),
+        ("repository_probe", "must record the repository probe outcome"),
+        ("declined_outcome", "must record the declined outcome"),
+    ):
+        data = _manifest_data()
+        _promote_stack(data)
+        data["supported_stacks"][0][field] = "  "
+        manifest = version_manifest.VersionManifest.model_validate(data)
+        with pytest.raises(VersionManifestError, match=message):
+            GENERATOR.supported_stack_rows(manifest)
+
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["proof_cell"] = None
+    manifest = version_manifest.VersionManifest.model_validate(data)
+    with pytest.raises(VersionManifestError, match="must record a passing proof cell"):
+        GENERATOR.supported_stack_rows(manifest)
+
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["versions"]["language"] = "latest"
+    manifest = version_manifest.VersionManifest.model_validate(data)
+    with pytest.raises(VersionManifestError, match="is not an exact numeric version"):
+        GENERATOR.supported_stack_rows(manifest)
+
+
+def _append_supported_stack(
+    data: dict[str, Any],
+    *,
+    stack_id: str = "fake-stack",
+    proof_cell_id: str = "fake-stack-base",
+    evidence: str = "verified by test_fake_stack_end_to_end",
+) -> None:
+    for existing in data["supported_stacks"]:
+        if existing["status"] == "supported":
+            existing["status"] = "not_yet_supported"
+            existing["pending_reason"] = "not under test"
+    data["supported_stacks"].append(
+        {
+            "id": stack_id,
+            "name": "Fake supported stack",
+            "milestone": "v1",
+            "status": "supported",
+            "versions": dict.fromkeys(TUPLE_VERSION_KEYS, "1.2.3"),
+            "support_window": "Version 1.2 through 1.x",
+            "repository_probe": "Pass: the fake probe discovers commands with provenance",
+            "declined_outcome": "Decline with a named reason shown in the wizard",
+            "proof_cell": proof_cell_id,
+            "pending_reason": None,
+        },
+    )
+    data["proof_cells"].append(
+        {
+            "id": proof_cell_id,
+            "kind": "base_end_to_end",
+            "stack": stack_id,
+            "status": "passed",
+            "evidence": evidence,
+            "note": None,
+        },
+    )
+
+
+def test_supported_stack_e2e_test_gate_requires_dedicated_cited_non_skipped_test(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file = tmp_path / "test_fake_stack.py"
+    test_file.write_text(
+        "def test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file.write_text(
+        "import pytest\n\n\n@pytest.mark.skip(reason='not run')\ndef test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file.write_text(
+        "def test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    uncited = _manifest_data()
+    _append_supported_stack(uncited, evidence="recorded passing base end-to-end cell")
+    assert GENERATOR.supported_stack_e2e_test_problems(validate_manifest_data(uncited), tests_root=tmp_path)
+
+
+def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest)
+    manifest_path = _write_manifest(data, tmp_path)
+
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(DOCS_PATH)]) == 1
+
+
 def test_generated_block_renders_empty_proof_cells_state() -> None:
     data = _manifest_data()
     data["proof_cells"] = []

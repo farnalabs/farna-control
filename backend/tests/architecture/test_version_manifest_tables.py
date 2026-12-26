@@ -141,6 +141,64 @@ def test_unproven_tuple_marked_supported_fails_generation(tmp_path: Path) -> Non
     assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(_DOCS)]) == 1
 
 
+def test_every_supported_stack_has_a_dedicated_end_to_end_test() -> None:
+    manifest = load_manifest()
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest)
+
+    assert not problems, "\n".join(problems)
+
+
+def test_supported_stack_end_to_end_test_gate_rejects_missing_and_accepts_dedicated_test(tmp_path: Path) -> None:
+    data: dict[str, Any] = yaml.safe_load(_MANIFEST_PATH.read_text(encoding="utf-8"))
+    data = copy.deepcopy(data)
+    for existing in data["supported_stacks"]:
+        if existing["status"] == "supported":
+            existing["status"] = "not_yet_supported"
+            existing["pending_reason"] = "not under test"
+    data["supported_stacks"].append(
+        {
+            "id": "fake-stack",
+            "name": "Fake supported stack",
+            "milestone": "v1",
+            "status": "supported",
+            "versions": {
+                "language": "1.2.3",
+                "toolchain": "1.2.3",
+                "package_manager": "1.2.3",
+                "test": "1.2.3",
+                "lint": "1.2.3",
+            },
+            "support_window": "Version 1.2 through 1.x",
+            "repository_probe": "Pass: the fake probe discovers commands with provenance",
+            "declined_outcome": "Decline with a named reason shown in the wizard",
+            "proof_cell": "fake-stack-base",
+            "pending_reason": None,
+        },
+    )
+    data["proof_cells"].append(
+        {
+            "id": "fake-stack-base",
+            "kind": "base_end_to_end",
+            "stack": "fake-stack",
+            "status": "passed",
+            "evidence": "verified by test_fake_stack_end_to_end",
+            "note": None,
+        },
+    )
+    manifest = validate_manifest_data(data)
+    test_file = tmp_path / "test_fake_stack.py"
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+    assert problems, "a supported stack without a dedicated end-to-end test must fail generation"
+
+    test_file.write_text(
+        "def test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
 def test_product_version_components_reference_pyproject_without_duplicating_version() -> None:
     manifest = load_manifest()
     components = {component.id: component for component in manifest.components}
