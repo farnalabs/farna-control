@@ -404,18 +404,35 @@ def _getattr_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -
     return isinstance(attribute, ast.Constant) and attribute.value in {"skip", "xfail", "importorskip"}
 
 
+def _lambda_parameter_names(node: ast.Lambda) -> tuple[str, ...]:
+    arguments = node.args
+    names = [argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]
+    if arguments.vararg is not None:
+        names.append(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.append(arguments.kwarg.arg)
+    return tuple(names)
+
+
 def _lambda_body_skips(
     node: ast.Lambda,
     aliases: Mapping[str, tuple[str, ...]],
     alias_candidates: Mapping[str, frozenset[tuple[str, ...]]] | None = None,
+    skipping_helpers: frozenset[str] = frozenset(),
 ) -> bool:
     for sub in ast.walk(node.body):
         if isinstance(sub, ast.Call):
             if alias_candidates is not None:
                 if _call_skips_with_candidates(sub, aliases, alias_candidates):
                     return True
-            elif _call_skips(sub, aliases):
-                return True
+                if any(chain and chain[-1] in skipping_helpers for chain in _resolve_chain_candidates(sub.func, alias_candidates)):
+                    return True
+            else:
+                if _call_skips(sub, aliases):
+                    return True
+                chain = _resolve_chain(sub.func, aliases)
+                if chain and chain[-1] in skipping_helpers:
+                    return True
         if isinstance(sub, ast.Raise):
             if alias_candidates is not None:
                 if _raise_skips_with_candidates(sub, alias_candidates):
@@ -564,6 +581,8 @@ class _ModuleScopeCollector(ast.NodeVisitor):
             arguments = _pytestmark_mutation_arguments(node, self._pytestmark_names, self._mutator_aliases)
             if arguments is not None:
                 self.pytestmark_values.extend(arguments)
+        if isinstance(node.func, ast.Lambda):
+            self.visit(node.func.body)
         self.generic_visit(node)
 
     def visit_Raise(self, node: ast.Raise) -> None:
@@ -887,12 +906,13 @@ def _helper_parameter_mutation_targets(
     params = set(_function_parameter_names(function))
     if not params:
         return frozenset()
+    local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
     mutated: set[str] = set()
     for child in _body_nodes(function):
         if isinstance(child, ast.Call):
-            chain = _attribute_chain(child.func)
-            if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Name) and child.func.value.id in params and any(_expr_skips(argument, aliases, local_skips) for argument in child.args):
-                mutated.add(child.func.value.id)
+            for chain in _resolve_chain_candidates(child.func, local_aliases):
+                if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and chain[0] in params and any(_expr_skips(argument, aliases, local_skips) for argument in child.args):
+                    mutated.add(chain[0])
         elif isinstance(child, ast.Assign):
             if not _expr_skips(child.value, aliases, local_skips):
                 continue
@@ -938,6 +958,7 @@ def _parameter_mutating_helper_specs(
                 continue
             existing = specs.get(function.name)
             mutated = set(existing[1]) if existing is not None else set()
+            local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
             for child in _body_nodes(function):
                 if not isinstance(child, ast.Call):
                     continue
@@ -951,8 +972,11 @@ def _parameter_mutating_helper_specs(
                 bound = _bound_call_arguments(child, callee_params)
                 for param in callee_mutated:
                     value = bound.get(param)
-                    if isinstance(value, ast.Name) and value.id in params:
-                        mutated.add(value.id)
+                    if not isinstance(value, ast.Name):
+                        continue
+                    for resolved in _resolve_chain_candidates(value, local_aliases):
+                        if len(resolved) == 1 and resolved[0] in params:
+                            mutated.add(resolved[0])
             if mutated and (existing is None or frozenset(mutated) != existing[1]):
                 specs[function.name] = (params, frozenset(mutated))
                 changed = True
@@ -992,6 +1016,7 @@ def _pytestmark_mutating_helpers(
             if function.name in helpers:
                 continue
             local_containers, local_mutators = _function_pytestmark_aliases(function, pytestmark_names, mutator_aliases)
+            local_aliases = _function_local_aliases(function, _single_alias_candidates(aliases))
             for child in _body_nodes(function):
                 if not isinstance(child, ast.Call):
                     continue
@@ -1009,9 +1034,14 @@ def _pytestmark_mutating_helpers(
                 bound = _bound_call_arguments(child, callee_params)
                 for param in callee_mutated:
                     value = bound.get(param)
-                    if isinstance(value, ast.Name) and (value.id in local_containers or value.id in local_mutators):
-                        helpers.add(function.name)
-                        changed = True
+                    if not isinstance(value, ast.Name):
+                        continue
+                    for resolved in _resolve_chain_candidates(value, local_aliases):
+                        if len(resolved) == 1 and (resolved[0] in local_containers or resolved[0] in local_mutators):
+                            helpers.add(function.name)
+                            changed = True
+                            break
+                    if function.name in helpers:
                         break
                 if function.name in helpers:
                     break
@@ -1029,6 +1059,7 @@ def _helper_parameter_mutates_pytestmark(
     specs = _parameter_mutating_helper_specs(tree, aliases, skip_names)
     if not specs:
         return False
+    module_aliases = _module_alias_candidates(tree)
     for call in calls:
         chain = _resolve_chain(call.func, aliases)
         if not chain:
@@ -1040,8 +1071,11 @@ def _helper_parameter_mutates_pytestmark(
         bound = _bound_call_arguments(call, params)
         for param in mutated:
             value = bound.get(param)
-            if isinstance(value, ast.Name) and (value.id in pytestmark_names or value.id in mutator_aliases):
-                return True
+            if not isinstance(value, ast.Name):
+                continue
+            for resolved in _resolve_chain_candidates(value, module_aliases):
+                if len(resolved) == 1 and (resolved[0] in pytestmark_names or resolved[0] in mutator_aliases):
+                    return True
     return False
 
 
@@ -1411,21 +1445,28 @@ def _skipping_helper_names(
     module_constants = _module_string_constants(tree)
     module_aliases = _module_alias_candidates(tree)
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
-    skipping: set[str] = set()
+    lambda_assignments: list[tuple[str, ast.Lambda]] = []
     for statement in _iter_module_scope_statements(tree.body):
         if not isinstance(statement, ast.Assign | ast.AnnAssign):
             continue
         for target_el, assigned_el in _assignment_pairs(statement):
-            if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Lambda) and _lambda_body_skips(assigned_el, aliases, module_aliases):
-                skipping.add(target_el.id)
-    for name, lambda_node, _autouse in _module_fixture_assignments(tree, aliases):
-        if _lambda_body_skips(lambda_node, aliases, module_aliases):
-            skipping.add(name)
+            if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Lambda):
+                lambda_assignments.append((target_el.id, assigned_el))
+    lambda_assignments.extend((name, lambda_node) for name, lambda_node, _autouse in _module_fixture_assignments(tree, aliases))
+    skipping: set[str] = set()
     changed = True
     while changed:
         changed = False
         active_helpers = frozenset(skipping)
         active_fixtures = frozenset(name for name in skipping if name in fixture_names) | extra_fixtures
+        for name, lambda_node in lambda_assignments:
+            if name in skipping:
+                continue
+            parameter_depends = name in fixture_names and any(param in active_fixtures for param in _lambda_parameter_names(lambda_node))
+            body_depends = _lambda_body_skips(lambda_node, aliases, module_aliases, active_helpers | active_fixtures)
+            if parameter_depends or body_depends:
+                skipping.add(name)
+                changed = True
         for function in functions:
             if function.name in skipping:
                 continue
