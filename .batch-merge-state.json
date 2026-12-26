@@ -157,8 +157,8 @@
       "title": "feat(FAR-3367): keep high-availability claims out of Beta and v1 surfaces"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T23:14:46Z",
+  "updated_at": "2026-12-26T23:14:54Z",
   "version": 1
 }
