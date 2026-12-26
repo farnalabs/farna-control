@@ -87,7 +87,7 @@
         </div>
         <div v-if="version.published_at" data-testid="agent-version-view-published">
           <dt class="font-medium text-foreground">{{ $t('views.AgentVersionView.published_label') }}</dt>
-          <dd class="break-words text-muted-foreground">{{ version.published_at }}</dd>
+          <dd class="break-words text-muted-foreground">{{ formatDateShort(version.published_at) }}</dd>
         </div>
       </dl>
 
@@ -105,6 +105,7 @@ import { useI18n } from 'vue-i18n'
 import { api, type components } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
+import { formatDateShort } from '../lib/formatDate'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import PageHeader from '../components/shared/PageHeader.vue'

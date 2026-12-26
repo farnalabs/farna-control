@@ -221,7 +221,7 @@
           <p v-if="output.pr_url" class="mt-0.5 break-words text-muted-foreground">
             {{ $t('components.RunAgentProvenance.reported_output_pr') }}:
             <a
-              v-if="isSafeHttpUrl(output.pr_url)"
+              v-if="safeExternalUrl(output.pr_url) !== null"
               :href="output.pr_url"
               target="_blank"
               rel="noopener noreferrer"
@@ -245,12 +245,12 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { shortId } from '../../utils/format'
 import { fieldProvenanceBadgeClass } from '../../lib/fieldProvenance'
+import { safeExternalUrl } from '../../lib/safeUrl'
 import {
   agentDisplayName,
   agentVersionLabel,
   agentVersionLink,
   isKnownBootstrapStage,
-  isSafeHttpUrl,
   shortDigest,
   type AgentBootstrapFailure,
   type AgentObservedExit,
