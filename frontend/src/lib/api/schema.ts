@@ -3750,26 +3750,6 @@ export interface paths {
         patch: operations["update_agent_endpoint_api_v1_agents__agent_id__patch"];
         trace?: never;
     };
-    "/api/v1/agents/{agent_id}/versions/{version_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Agent Version Endpoint
-         * @description Read one agent version's immutable metadata (viewer-level `agent.list`).
-         */
-        get: operations["get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
         parameters: {
             query?: never;
@@ -36533,40 +36513,6 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentVersionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                agent_id: string;
-                version_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
                 headers: {
                     [name: string]: unknown;
                 };

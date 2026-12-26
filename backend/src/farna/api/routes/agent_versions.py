@@ -28,12 +28,10 @@ from farna.core.agent_version_service import (
 )
 from farna.core.audit_coverage import audited
 from farna.core.secret_use import actor_from_principal
-from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
     children_for_version,
     children_for_versions,
-    get_agent_version,
     list_agent_versions,
 )
 from farna.db.crud.agent_version import (
@@ -346,25 +344,6 @@ async def create_agent_version_endpoint(
             secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
-        return _version_response(version, children)
-
-
-@router.get("/{agent_id}/versions/{version_id}")
-@handle_db_errors("agents.get_version")
-@handle_agent_errors
-async def get_agent_version_endpoint(
-    agent_id: uuid.UUID,
-    version_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
-) -> AgentVersionResponse:
-    async with session.begin():
-        await set_rls_org(session, principal.organisation_id)
-        await set_rls_user_context(session, principal.account_id, principal.org_role)
-        version = await get_agent_version(session, version_id, org_id=principal.organisation_id)
-        if version is None or version.agent_id != agent_id:
-            raise AgentNotFoundError("Agent version not found")
-        children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
         return _version_response(version, children)
 
 
