@@ -650,7 +650,7 @@ const parentVersionOptions = computed<SelectOption[]>(() => [
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
-    if (startMode.value !== 'existing' || !selectedAgent.value || !version) return ''
+    if (startMode.value !== 'existing' || !selectedAgent.value || !version || version.kind !== 'harness') return ''
     return t('views.AgentEditorView.based_on', { agent: selectedAgent.value.name, version: version.version_no })
   }
   if (basedOnParentNo.value == null) return ''
@@ -721,8 +721,9 @@ function applySourceVersion(): void {
   if (!version.model_backend_id && agent.model_backend_id) form.model_backend_id = agent.model_backend_id
   if (!version.input_schema_id && agent.input_schema_id) form.input_schema_id = agent.input_schema_id
   if (!version.output_schema_id && agent.output_schema_id) form.output_schema_id = agent.output_schema_id
-  parentVersionId.value = version.id
-  basedOnParentNo.value = version.version_no
+  const pinsParent = version.kind === 'harness'
+  parentVersionId.value = pinsParent ? version.id : ''
+  basedOnParentNo.value = pinsParent ? version.version_no : null
   startFromLibraryId.value = null
 }
 

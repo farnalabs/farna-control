@@ -803,6 +803,50 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
+  it('does not show based-on or pin a parent for an inline agent source version', async () => {
+    route.query = { start_from: 'existing' }
+    apiPOST.mockResolvedValue({ data: { id: 'new-inline' }, error: undefined })
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
+      }
+      if (url.includes('/model-backends')) {
+        return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }] }, error: undefined })
+      }
+      if (url.includes('/schemas')) {
+        return Promise.resolve({ data: { items: [{ id: 'schema-1', name: 'Input' }] }, error: undefined })
+      }
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({
+          data: { items: [{ id: 'agent-inline', name: 'Inline Source', description: 'Desc', kind: 'inline_llm', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: { items: [{ id: 'ver-inline', version_no: 3, status: 'published', kind: 'inline_llm', prompt_template: 'Inline version', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await choose(wrapper, 'agent-editor-start-agent', 'agent-inline')
+    await vi.waitFor(() => expect(optionCount(wrapper, 'agent-editor-start-version')).toBe(2))
+    await choose(wrapper, 'agent-editor-start-version', 'ver-inline')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('Inline version')
+
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(1))
+    expect(apiPOST.mock.calls[0][0]).toBe('/api/v1/agents')
+    expect(apiPOST.mock.calls[0][1].body.kind).toBe('inline_llm')
+    wrapper.unmount()
+  })
+
   it('starts from a seeded library example and links its library origin', async () => {
     route.query = { start_from: 'seeded' }
     apiPOST.mockResolvedValue({ data: { id: 'seeded-new' }, error: undefined })
