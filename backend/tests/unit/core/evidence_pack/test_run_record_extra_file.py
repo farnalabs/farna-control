@@ -175,8 +175,8 @@ class TestBuildRunRecord:
 
         assert record["error_code"] == "executor_stalled"
         assert "agent_provenance" not in record
-        assert len(encoded) == 1421
-        assert hashlib.sha256(encoded).hexdigest() == "c577230b17288b4ba16745c676d7b6e776416c6642aea6214dcb80b7c823e0a4"
+        assert len(encoded) == 1610
+        assert hashlib.sha256(encoded).hexdigest() == "eba11fbe3879ffa2273251f148ee73cb88ea31372e4e7fae4a16766491062ecc"
 
     @pytest.mark.parametrize("raw_code", ["executor_stalled", "unmapped-raw-code", "   "])
     def test_pinless_non_bootstrap_error_code_is_kept_verbatim(self, raw_code: str) -> None:

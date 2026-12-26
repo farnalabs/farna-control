@@ -168,26 +168,17 @@
       />
 
       <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
-
       <!-- FAR-3410: per-field provenance classes for the run record. -->
       <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
         <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
-
-      <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
-        <RunAgentProvenance
-          :provenance="agentProvenance"
-          :node-labels="runNodeLabels"
-          :can-view-agent-version="canViewAgentVersion"
-        />
-      </BaseCard>
+      <RunAgentProvenanceCard :provenance="run.agent_provenance" :node-labels="runIO?.node_labels" :can-view-agent-version="canViewAgentVersion" />
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
         {{ formatMoney(liveCostTotal, currencyCode, 4) }}<span v-if="liveTokenTotal > 0"> · {{ formatTokenCount(liveTokenTotal) }} {{ $t('views.RunDetailView.tokens') }}</span>
       </div>
-
       <!-- Live node progress strip -->
       <div
         v-if="nodeProgressChips.length > 0"
@@ -1087,7 +1078,7 @@ import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
-import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
+import RunAgentProvenanceCard from '../components/runs/RunAgentProvenanceCard.vue'
 import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
@@ -1260,12 +1251,6 @@ const guardrailBuckets = computed(() => {
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
-
-const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
-const runNodeLabels = computed<Record<string, string>>(() => {
-  const labels = runIO.value?.node_labels
-  return labels && typeof labels === 'object' ? (labels as Record<string, string>) : {}
-})
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
     enforced: 'bg-success/10 text-success-text',

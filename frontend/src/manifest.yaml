@@ -8642,12 +8642,6 @@ elements:
         type: element
         dynamic_testid: false
     /agents/:id/versions:
-      - testid: agent-versions-back-link
-        type: link
-        dynamic_testid: false
-      - testid: agent-versions-placeholder
-        type: element
-        dynamic_testid: false
       - testid: agent-version-view-title
         type: element
         dynamic_testid: false

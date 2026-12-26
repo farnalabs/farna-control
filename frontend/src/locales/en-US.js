@@ -1633,13 +1633,6 @@ export default {
       "placeholder_title": "Agent details",
       "placeholder_description": "Agent detail is not yet available on this page."
     },
-    "AgentVersionsView": {
-      "title": "Agent Versions",
-      "subtitle": "Review the agent's published versions and compare their resolved configuration.",
-      "back_to_agents": "Back to agents",
-      "placeholder_title": "Agent versions",
-      "placeholder_description": "Agent version history is not yet available on this page."
-    },
     "AgentEditorView": {
       "create_title": "New Agent",
       "create_subtitle": "Define an agent once, then bind it to agent and runner nodes across your pipelines.",

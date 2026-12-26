@@ -16,7 +16,7 @@ import { getNavGroups, isNavItemVisible, type NavVisibilityContext } from '../co
 import AgentsListView from '../views/agents/AgentsListView.vue'
 import AgentSnippetsView from '../views/agents/AgentSnippetsView.vue'
 import AgentDetailView from '../views/agents/AgentDetailView.vue'
-import AgentVersionsView from '../views/agents/AgentVersionsView.vue'
+import AgentVersionView from '../views/AgentVersionView.vue'
 
 interface ManifestRouteEntry {
   name?: string
@@ -61,7 +61,7 @@ async function mountAt(path: string, component: object) {
       { path: '/agents', name: 'agent-list', component: AgentsListView },
       { path: '/agents/snippets', name: 'agent-snippets', component: AgentSnippetsView },
       { path: '/agents/:id', name: 'agent-detail', component: AgentDetailView },
-      { path: '/agents/:id/versions', name: 'agent-versions', component: AgentVersionsView },
+      { path: '/agents/:id/versions', name: 'agent-versions', component: AgentVersionView },
     ],
   })
   await router.push(path)
@@ -119,7 +119,6 @@ describe('Agents navigation and route scaffolding', () => {
       '/agents/:id/versions': {
         name: 'agent-versions',
         parent: '/agents',
-        required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['agent.list'],
         product_map: ['feat-agents'],
         visibility: 'unreleased',
@@ -205,7 +204,7 @@ describe('Agents navigation and route scaffolding', () => {
       meta: {} as { breadcrumb?: string; parent?: string },
     }
     hydrateManifestMeta(versionsMeta as never)
-    expect(versionsMeta.meta.breadcrumb).toBe('Agent Versions')
+    expect(versionsMeta.meta.breadcrumb).toBe('Agent Version')
     expect(versionsMeta.meta.parent).toBe('agent-list')
   })
 
@@ -242,13 +241,10 @@ describe('Agents navigation and route scaffolding', () => {
     wrapper.unmount()
   })
 
-  it('renders the agent versions placeholder with a heading and back link', async () => {
-    const wrapper = await mountAt('/agents/agent-1/versions', AgentVersionsView)
-    expect(wrapper.find('[data-testid="agent-versions-placeholder"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Agent Versions')
-    const back = wrapper.get('[data-testid="agent-versions-back-link"]')
-    expect(back.attributes('href')).toBe('/agents')
-    expect(back.text()).toContain('Back to agents')
+  it('renders the agent version read view when no version is specified', async () => {
+    const wrapper = await mountAt('/agents/agent-1/versions', AgentVersionView)
+    expect(wrapper.find('[data-testid="agent-version-view-no-version"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-versions-placeholder"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

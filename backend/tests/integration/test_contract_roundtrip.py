@@ -3587,6 +3587,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/agent-versions/{version_id}/bundle": {"schemaVersion": 1},
     "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents/{agent_id}/versions/{version_id}": {
         "id": "00000000-0000-0000-0000-0000000000a1",
         "agent_id": "00000000-0000-0000-0000-0000000000a2",
         "agent_name": "PR Reviewer",
