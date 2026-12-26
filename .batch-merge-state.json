@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "45fdd539e29b27b65d181e924f99a37c58af8637",
+  "batch_head_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_id": "1798281038-723531f2",
   "branch": "batch/1798281038-723531f2",
   "checkpointed_at": "2026-12-26T10:31:03Z",
@@ -437,11 +437,36 @@
       "group_total": 6,
       "partial": false,
       "sha": "45fdd539e29b27b65d181e924f99a37c58af8637"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854"
     }
   ],
-  "repair_commit": "45fdd539e29b27b65d181e924f99a37c58af8637",
+  "repair_commit": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: new issues gate (SonarCloud)"
+    ],
+    "run_id": 51963512893
+  },
   "run_id": 51963512893,
-  "updated_at": "2026-12-26T15:19:07Z",
+  "updated_at": "2026-12-26T15:23:58Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4783,
   "version": 1
