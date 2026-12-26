@@ -1421,7 +1421,8 @@ read and branch-create resources for the source-host port). Each adapter exposes
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for all four named bindings with synthetic reference
+absent. The conformance kit runs for all four tracker and source-host named
+bindings with synthetic reference
 wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
 for the Beta bindings, `jira_reference_wire_fixtures.json` and
 `gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
@@ -1588,8 +1589,9 @@ Each binding passes the conformance kit, executes a canonical workload defined b
 the contract-reference canonical workload specification
 (`farna.core.conformance_kit.workloads`), and its observed output is compared
 with the contract-reference canonical workload output. The loopback target
-computes its deterministic completion independently of the contract-reference
-implementation, so the parity comparison detects drift between the two. These
+computes its deterministic completion in its own gateway implementation rather
+than importing the contract-reference helper, so a unilateral drift between the
+two implementations fails parity. These
 targets are local (the runtime executes a local subprocess and the gateway
 target is an in-process loopback HTTP service); no external sandbox, external
 model provider, external network or credential is exercised, and each recorded

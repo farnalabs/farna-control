@@ -15,11 +15,14 @@ Usage::
     python scripts/generate_ci_cell_matrix.py            # drift check
     python scripts/generate_ci_cell_matrix.py --write    # regenerate
 
-The check exits 0 only when the generated matrix passes the meta-check and the
-cell execution proof, and the committed generated block equals a fresh render of
-the definition. A missing marker, a malformed definition or manifest, a
-meta-check failure, a cell execution proof failure or a hand-edited cell fails
-closed with exit 1.
+The check exits 0 only when the generated matrix passes the meta-check with the
+recorded live parity and captured-wire evidence, the cell execution proof
+passes, and both the committed generated block and the committed live parity
+and captured-wire evidence block equal fresh renders of the definition and
+executed evidence. A missing marker, a malformed definition or manifest, a
+meta-check or evidence failure, a cell execution proof failure, a live parity
+claim for a low-risk port or a hand-edited cell or evidence block fails closed
+with exit 1.
 """
 
 from __future__ import annotations

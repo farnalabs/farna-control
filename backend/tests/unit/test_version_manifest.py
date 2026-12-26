@@ -826,7 +826,7 @@ def test_manifest_records_both_second_bindings_with_matching_adapter_manifests()
         capability = capabilities[key]
         assert capability.status == "supported"
         assert capability.required == tuple(sorted(adapter_manifest.required_capabilities))
-        assert capability.proof == f"conformance-kit:{port}:{adapter_manifest.adapter.digest}:1.0"
+        assert capability.proof == f"conformance-kit:{port}:{adapter_manifest.adapter.digest}:{adapter_manifest.contract_version}"
 
 
 def test_manifest_requires_beta_proof_tracker_and_source_host_bindings() -> None:

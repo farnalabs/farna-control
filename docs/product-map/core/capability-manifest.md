@@ -63,7 +63,7 @@ capability.
 
 ## Known Gaps
 
-- Concrete adapter manifests for the remaining Beta reference-stack ports are registered by the binding tickets that follow this contract schema. The execution-environment, agent-runtime (`local-process-runtime`), model-endpoint (`loopback-http-model-endpoint`), tracker (`linear`), source-host (`github`) and rules-projection (`python-workspace-rules`) manifests are registered.
+- Concrete adapter manifests for the remaining Beta reference-stack ports are registered by the binding tickets that follow this contract schema. The execution-environment, agent-runtime (`local-process-runtime`), model-endpoint (`loopback-http-model-endpoint`), tracker (`linear`, `jira`), source-host (`github`, `gitlab`) and rules-projection (`python-workspace-rules`) manifests are registered.
 
 ## QA History
 

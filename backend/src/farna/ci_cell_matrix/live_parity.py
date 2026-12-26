@@ -597,6 +597,76 @@ def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:
     return tuple(results)
 
 
+def _live_result_declaration_problems(
+    result: LiveParityResult,
+    prefix: str,
+    expected_port: str,
+    expected_identity: str,
+    expected_second_digest: str,
+) -> list[str]:
+    problems: list[str] = []
+    if result.port != expected_port:
+        problems.append(f"{prefix} must use port {expected_port!r}, got {result.port!r}")
+    if result.second_identifier != expected_identity:
+        problems.append(f"{prefix} must record the real second binding {expected_identity!r}, got {result.second_identifier!r}")
+    if result.second_digest != expected_second_digest:
+        problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
+    expected_kit_digest = _expected_second_binding_kit_digest(expected_port, expected_identity, expected_second_digest)
+    if result.conformance_kit_result_digest != expected_kit_digest:
+        problems.append(f"{prefix} must record the passing conformance kit result digest for the second binding")
+    reference_manifest = contract_reference_manifest(Port(expected_port))
+    if result.reference_identifier != reference_manifest.adapter.identifier:
+        problems.append(f"{prefix} must record the contract-reference identifier {reference_manifest.adapter.identifier!r}")
+    if result.reference_digest != reference_manifest.adapter.digest:
+        problems.append(f"{prefix} must record the contract-reference digest {reference_manifest.adapter.digest!r}")
+    if result.reference_output_digest != reference_output_digest(result.seam):
+        problems.append(f"{prefix} reference output digest does not match the contract-reference workload output")
+    expected_workload_id = str(workload_input(result.seam)["workload_id"])
+    if result.workload_id != expected_workload_id:
+        problems.append(f"{prefix} must record the canonical workload id {expected_workload_id!r}")
+    if result.workload_digest != workload_digest(result.seam):
+        problems.append(f"{prefix} recorded a workload digest that does not match the canonical workload")
+    return problems
+
+
+def _live_result_digest_problems(result: LiveParityResult, prefix: str) -> list[str]:
+    problems: list[str] = []
+    if result.second_identifier == result.reference_identifier or result.second_digest == result.reference_digest:
+        problems.append(f"{prefix} must record a distinct second binding identity and digest")
+    if not _is_digest(result.reference_output_digest):
+        problems.append(f"{prefix} reference output digest is not a sha256 digest")
+    if not _is_digest(result.second_output_digest):
+        problems.append(f"{prefix} second output digest is not a sha256 digest")
+    if result.second_output_digest != result.reference_output_digest:
+        problems.append(f"{prefix} second output digest does not match the contract-reference workload output digest")
+    return problems
+
+
+def _live_result_target_problems(result: LiveParityResult, prefix: str) -> list[str]:
+    problems: list[str] = []
+    if not result.live_target.strip() or not result.live_target_kind.strip():
+        problems.append(f"{prefix} must record its live target")
+    elif result.seam in LIVE_PARITY_SEAMS:
+        if result.live_target_kind != _LIVE_TARGET_KINDS[result.seam]:
+            problems.append(f"{prefix} must record live target kind {_LIVE_TARGET_KINDS[result.seam]!r}")
+        if result.live_target != _LIVE_TARGETS[result.seam]:
+            problems.append(f"{prefix} must record its expected live target")
+    if not result.limitation.strip() or (result.seam in LIVE_PARITY_SEAMS and result.limitation != _LIMITATIONS[result.seam]):
+        problems.append(f"{prefix} must state its live-target limitation")
+    return problems
+
+
+def _live_result_execution_problems(result: LiveParityResult, prefix: str) -> list[str]:
+    problems: list[str] = []
+    if not result.live_executed:
+        problems.append(f"{prefix} did not execute live")
+    if result.canonical_diff or not result.parity_matched:
+        problems.append(f"{prefix} live parity drifted: {'; '.join(result.canonical_diff) or 'parity not matched'}")
+    if not result.conformance_kit_passed or not _is_digest(result.conformance_kit_result_digest):
+        problems.append(f"{prefix} must record a passing conformance kit result")
+    return problems
+
+
 def _live_result_problems(result: LiveParityResult) -> list[str]:
     prefix = f"live parity result for seam {result.seam!r}"
     problems: list[str] = []
@@ -606,52 +676,20 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         problems.append(f"{prefix} names unknown seam")
     else:
         expected_port = LIVE_PARITY_SEAMS[result.seam]
-        if result.port != expected_port:
-            problems.append(f"{prefix} must use port {expected_port!r}, got {result.port!r}")
         expected_identity = SECOND_BINDING_IDENTITIES[result.seam]
-        if result.second_identifier != expected_identity:
-            problems.append(f"{prefix} must record the real second binding {expected_identity!r}, got {result.second_identifier!r}")
         expected_second_digest = named_binding_adapter_digest(Port(expected_port), expected_identity)
-        if result.second_digest != expected_second_digest:
-            problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
-        expected_kit_digest = _expected_second_binding_kit_digest(expected_port, expected_identity, expected_second_digest)
-        if result.conformance_kit_result_digest != expected_kit_digest:
-            problems.append(f"{prefix} must record the passing conformance kit result digest for the second binding")
-        reference_manifest = contract_reference_manifest(Port(expected_port))
-        if result.reference_identifier != reference_manifest.adapter.identifier:
-            problems.append(f"{prefix} must record the contract-reference identifier {reference_manifest.adapter.identifier!r}")
-        if result.reference_digest != reference_manifest.adapter.digest:
-            problems.append(f"{prefix} must record the contract-reference digest {reference_manifest.adapter.digest!r}")
-        if result.reference_output_digest != reference_output_digest(result.seam):
-            problems.append(f"{prefix} reference output digest does not match the contract-reference workload output")
-        expected_workload_id = str(workload_input(result.seam)["workload_id"])
-        if result.workload_id != expected_workload_id:
-            problems.append(f"{prefix} must record the canonical workload id {expected_workload_id!r}")
-        if result.workload_digest != workload_digest(result.seam):
-            problems.append(f"{prefix} recorded a workload digest that does not match the canonical workload")
-    if result.second_identifier == result.reference_identifier or result.second_digest == result.reference_digest:
-        problems.append(f"{prefix} must record a distinct second binding identity and digest")
-    if not _is_digest(result.reference_output_digest):
-        problems.append(f"{prefix} reference output digest is not a sha256 digest")
-    if not _is_digest(result.second_output_digest):
-        problems.append(f"{prefix} second output digest is not a sha256 digest")
-    if not result.live_target.strip() or not result.live_target_kind.strip():
-        problems.append(f"{prefix} must record its live target")
-    elif result.seam in LIVE_PARITY_SEAMS:
-        if result.live_target_kind != _LIVE_TARGET_KINDS[result.seam]:
-            problems.append(f"{prefix} must record live target kind {_LIVE_TARGET_KINDS[result.seam]!r}")
-        if result.live_target != _LIVE_TARGETS[result.seam]:
-            problems.append(f"{prefix} must record its expected live target")
-    if not result.live_executed:
-        problems.append(f"{prefix} did not execute live")
-    if result.canonical_diff or not result.parity_matched:
-        problems.append(f"{prefix} live parity drifted: {'; '.join(result.canonical_diff) or 'parity not matched'}")
-    if result.second_output_digest != result.reference_output_digest:
-        problems.append(f"{prefix} second output digest does not match the contract-reference workload output digest")
-    if not result.conformance_kit_passed or not _is_digest(result.conformance_kit_result_digest):
-        problems.append(f"{prefix} must record a passing conformance kit result")
-    if not result.limitation.strip() or (result.seam in LIVE_PARITY_SEAMS and result.limitation != _LIMITATIONS[result.seam]):
-        problems.append(f"{prefix} must state its live-target limitation")
+        problems.extend(
+            _live_result_declaration_problems(
+                result,
+                prefix,
+                expected_port,
+                expected_identity,
+                expected_second_digest,
+            )
+        )
+    problems.extend(_live_result_digest_problems(result, prefix))
+    problems.extend(_live_result_target_problems(result, prefix))
+    problems.extend(_live_result_execution_problems(result, prefix))
     return problems
 
 
@@ -673,16 +711,14 @@ def live_parity_problems(
     return problems
 
 
-def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
-    from farna.composition_root.conformance_wire_replay import (
-        SYNTHETIC_FIXTURE_PROVENANCE_KIND,
-        WireReplayError,
-        load_fixture_set,
-        low_risk_fixture_spec,
-    )
+def _captured_wire_metadata_problems(
+    result: CapturedWireResult,
+    expected_bindings: tuple[str, ...] | None,
+    prefix: str,
+) -> list[str]:
+    from farna.composition_root.conformance_wire_replay import SYNTHETIC_FIXTURE_PROVENANCE_KIND
 
     problems: list[str] = []
-    expected_bindings = CAPTURED_WIRE_BINDINGS.get(result.port)
     if expected_bindings is None:
         problems.append(f"captured-wire replay results are only recorded for low-risk ports; got {result.port!r}")
     elif result.binding not in expected_bindings:
@@ -690,39 +726,57 @@ def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
     if result.live_parity_claimed:
         problems.append(f"live parity is not allowed for low-risk port {result.port!r}")
     if result.provenance_kind != SYNTHETIC_FIXTURE_PROVENANCE_KIND:
-        problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record synthetic reference wire fixture provenance")
+        problems.append(f"{prefix} must record synthetic reference wire fixture provenance")
     if not result.fixture_file.strip() or not result.fixture_file.startswith("farna.adapters."):
-        problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record its committed fixture file")
+        problems.append(f"{prefix} must record its committed fixture file")
     if result.fixture_count <= 0 or result.replayed != result.fixture_count or result.matched != result.fixture_count:
-        problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must replay and match every fixture")
+        problems.append(f"{prefix} must replay and match every fixture")
     if not result.deterministic:
-        problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must be deterministic")
+        problems.append(f"{prefix} must be deterministic")
     if not _is_digest(result.results_digest):
-        problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record a results digest")
-    elif expected_bindings is not None and result.binding in expected_bindings:
-        spec = low_risk_fixture_spec(result.port, result.binding)
-        if spec is None:
-            problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} has no committed fixture set")
-        else:
-            package, filename = spec
-            expected_file = f"{package}/{filename}"
-            if result.fixture_file != expected_file:
-                problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record its committed fixture file {expected_file!r}")
-            try:
-                provenance, records = load_fixture_set(package, filename)
-            except WireReplayError as exc:
-                problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} has an unreadable committed fixture set: {exc}")
-            else:
-                if result.fixture_count != len(records):
-                    problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} must record the committed fixture count {len(records)}")
-                expected_digest = _captured_wire_results_digest(
-                    port=result.port,
-                    binding=result.binding,
-                    provenance_kind=str(provenance.get("kind", "")),
-                    observations=[{"name": str(record.get("name", "")), "request": record.get("request"), "response": record.get("response")} for record in records],
-                )
-                if result.results_digest != expected_digest:
-                    problems.append(f"captured-wire replay result for {result.port!r}/{result.binding!r} results digest does not match the committed fixture replay")
+        problems.append(f"{prefix} must record a results digest")
+    return problems
+
+
+def _captured_wire_fixture_problems(result: CapturedWireResult, prefix: str) -> list[str]:
+    from farna.composition_root.conformance_wire_replay import (
+        WireReplayError,
+        load_fixture_set,
+        low_risk_fixture_spec,
+    )
+
+    spec = low_risk_fixture_spec(result.port, result.binding)
+    if spec is None:
+        return [f"{prefix} has no committed fixture set"]
+    package, filename = spec
+    problems: list[str] = []
+    expected_file = f"{package}/{filename}"
+    if result.fixture_file != expected_file:
+        problems.append(f"{prefix} must record its committed fixture file {expected_file!r}")
+    try:
+        provenance, records = load_fixture_set(package, filename)
+    except WireReplayError as exc:
+        problems.append(f"{prefix} has an unreadable committed fixture set: {exc}")
+        return problems
+    if result.fixture_count != len(records):
+        problems.append(f"{prefix} must record the committed fixture count {len(records)}")
+    expected_digest = _captured_wire_results_digest(
+        port=result.port,
+        binding=result.binding,
+        provenance_kind=str(provenance.get("kind", "")),
+        observations=[{"name": str(record.get("name", "")), "request": record.get("request"), "response": record.get("response")} for record in records],
+    )
+    if result.results_digest != expected_digest:
+        problems.append(f"{prefix} results digest does not match the committed fixture replay")
+    return problems
+
+
+def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
+    prefix = f"captured-wire replay result for {result.port!r}/{result.binding!r}"
+    expected_bindings = CAPTURED_WIRE_BINDINGS.get(result.port)
+    problems = _captured_wire_metadata_problems(result, expected_bindings, prefix)
+    if _is_digest(result.results_digest) and expected_bindings is not None and result.binding in expected_bindings:
+        problems.extend(_captured_wire_fixture_problems(result, prefix))
     return problems
 
 
