@@ -41,6 +41,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.agent_version_transfer import materialize_agent_version, plan_agent_version_import
 from farna.core.check_engine.check_definition_write import _apply_check_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
@@ -54,6 +55,7 @@ from farna.core.library_service.install import (
 from farna.core.secret_use import SecretUseActor, enforce_agent_row_secret_use
 from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -850,6 +852,86 @@ async def _reconcile_schema_entity(
     return True
 
 
+class _AgentReconcileSkipError(Exception):
+    """Internal: an agent pin was rejected before writes; roll back the savepoint."""
+
+
+async def _reconcile_agent_version(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent: Agent,
+    content: dict[str, Any],
+    created_by: uuid.UUID | None,
+    warnings: list[str],
+    *,
+    secret_use_allowed: bool = False,
+) -> bool:
+    """Materialise a newly-versioned pin definition onto the installed agent.
+
+    Planning runs without writes and its validation errors are skipped with a
+    warning. Publication failures are NOT caught: the caller's savepoint rolls
+    back every agent/version write and the upgrade aborts before advancing the
+    install snapshot.
+    """
+    raw_version = content.get("agent_version")
+    if raw_version is None:
+        return True
+    if not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1:
+        warnings.append(f"Agent entity {agent.id} declares an invalid agent_version; skipped.")
+        return False
+    existing = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.version_no == raw_version,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} already exists and was preserved.")
+        return True
+    resolved_fields = {
+        "kind": getattr(agent, "kind", None),
+        "input_schema_id": getattr(agent, "input_schema_id", None),
+        "input_schema_version": getattr(agent, "input_schema_version", None),
+        "output_schema_id": getattr(agent, "output_schema_id", None),
+        "output_schema_version": getattr(agent, "output_schema_version", None),
+        "prompt_template": getattr(agent, "prompt_template", None),
+        "agent_commands": getattr(agent, "agent_commands", None),
+        "token_budget": getattr(agent, "token_budget", None),
+        "schema_profile": getattr(agent, "schema_profile", None),
+        "required_environment_capabilities": list(getattr(agent, "required_environment_capabilities", None) or []),
+        "model_backend_id": getattr(agent, "model_backend_id", None),
+    }
+    try:
+        plan = await plan_agent_version_import(
+            session,
+            org_id,
+            getattr(agent, "name", "Agent"),
+            content,
+            created_by=created_by,
+            resolved_agent_fields=resolved_fields,
+            secret_use_allowed=secret_use_allowed,
+        )
+    except ValueError as exc:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} could not be reconciled; skipped: {exc}")
+        return False
+    if plan is None:
+        return True
+    await materialize_agent_version(
+        session,
+        org_id=org_id,
+        created_by=created_by,
+        agent=agent,
+        ad=content,
+        resolved_agent_fields=resolved_fields,
+        warnings=warnings,
+        plan=plan,
+    )
+    return True
+
+
 async def _reconcile_agent_entity(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -857,6 +939,9 @@ async def _reconcile_agent_entity(
     content: dict[str, Any],
     schema_slug_map: dict[str, uuid.UUID],
     warnings: list[str],
+    *,
+    created_by: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
@@ -892,20 +977,37 @@ async def _reconcile_agent_entity(
             "token_budget": fields["token_budget"],
         },
     )
-    agent.prompt_template = prompt
-    agent.description = fields["description"]
-    agent.connector_type_refs = fields["connector_type_refs"] or []
-    agent.checks = fields["checks"]
-    agent.retry_policy = fields["retry_policy"] or {}
-    agent.token_budget = fields["token_budget"]
+    try:
+        async with session.begin_nested():
+            agent.prompt_template = prompt
+            agent.description = fields["description"]
+            agent.connector_type_refs = fields["connector_type_refs"] or []
+            agent.checks = fields["checks"]
+            agent.retry_policy = fields["retry_policy"] or {}
+            agent.token_budget = fields["token_budget"]
 
-    input_slug = fields["input_schema_slug"]
-    if isinstance(input_slug, str) and input_slug in schema_slug_map:
-        agent.input_schema_id = schema_slug_map[input_slug]
-    output_slug = fields["output_schema_slug"]
-    if isinstance(output_slug, str) and output_slug in schema_slug_map:
-        agent.output_schema_id = schema_slug_map[output_slug]
-    await append_published_version(session, agent, source="library")
+            input_slug = fields["input_schema_slug"]
+            if isinstance(input_slug, str) and input_slug in schema_slug_map:
+                agent.input_schema_id = schema_slug_map[input_slug]
+            output_slug = fields["output_schema_slug"]
+            if isinstance(output_slug, str) and output_slug in schema_slug_map:
+                agent.output_schema_id = schema_slug_map[output_slug]
+            if not await _reconcile_agent_version(
+                session,
+                org_id,
+                agent,
+                content,
+                created_by,
+                warnings,
+                secret_use_allowed=secret_use_allowed,
+            ):
+                raise _AgentReconcileSkipError
+            if content.get("agent_version") is None:
+                await append_published_version(session, agent, source="library")
+    except _AgentReconcileSkipError:
+        return False
+    except ValueError as exc:
+        raise CollectionUpgradeError(f"Agent entity {entity_id} reconciliation failed: {exc}") from exc
     return True
 
 
@@ -943,6 +1045,7 @@ class _CollectionReconciler:
         *,
         created_by: uuid.UUID,
         pipeline_id: str | None,
+        secret_use_allowed: bool = False,
         secret_use_actor: SecretUseActor | None = None,
     ) -> None:
         self._session = session
@@ -953,6 +1056,7 @@ class _CollectionReconciler:
         self._new_fingerprints = new_fingerprints
         self._created_by = created_by
         self._pipeline_id = pipeline_id
+        self._secret_use_allowed = secret_use_allowed
         self._secret_use_actor = secret_use_actor
         self.warnings: list[str] = []
         self.reconciled: list[dict[str, str]] = []
@@ -1102,6 +1206,8 @@ class _CollectionReconciler:
                 new_prim.content_json or {},
                 self._schema_map,
                 self.warnings,
+                created_by=self._created_by,
+                secret_use_allowed=self._secret_use_allowed,
                 secret_use_actor=self._secret_use_actor,
             )
             if ok:
@@ -1150,6 +1256,8 @@ class _CollectionReconciler:
             embedded[idx],
             self._schema_map,
             self.warnings,
+            created_by=self._created_by,
+            secret_use_allowed=self._secret_use_allowed,
             secret_use_actor=self._secret_use_actor,
         )
 
@@ -1266,6 +1374,7 @@ async def upgrade_collection(
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
     *,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Upgrade an installed collection to its newest published version.
@@ -1322,6 +1431,7 @@ async def upgrade_collection(
         new_fingerprints,
         created_by=created_by,
         pipeline_id=(install.resolved_manifest or {}).get("pipeline_id"),
+        secret_use_allowed=secret_use_allowed,
         secret_use_actor=secret_use_actor,
     )
     await reconciler.reconcile_delta(delta)

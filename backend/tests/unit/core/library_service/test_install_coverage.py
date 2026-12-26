@@ -1336,3 +1336,148 @@ class TestConnectorBindingResolution:
         with pytest.raises(ConnectorBindingUnresolvedError, match="no connector type") as excinfo:
             await resolve_connector_types_for_nodes(session, _ORG_ID, nodes, item_name="T")
         assert "Mystery" in str(excinfo.value)
+
+
+class TestAgentVersionLibraryBundleEntries:
+    def test_agent_bundle_entry_includes_version_snippets_and_files(self) -> None:
+        pid = uuid.uuid4()
+        schema_id = str(uuid.uuid4())
+        pin = _prim(
+            pid,
+            primitive_type="agent",
+            name="Versioned",
+            slug="versioned",
+            source="registry",
+            content_json={
+                "input_schema": "in",
+                "output_schema": "out",
+                "input_schema_version": "2.0",
+                "output_schema_version": "3.0",
+                "prompt_template": "pt",
+                "kind": "harness",
+                "agent_version": 2,
+                "agent_version_source": "library",
+                "agent_version_status": "draft",
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "agent_commands": ["opencode run"],
+                "schema_profile": "verbatim",
+                "required_environment_capabilities": ["harness:opencodev1"],
+                "permissions_json": {"read": "allow"},
+                "snippet_refs": [{"slug": "role", "version": 1, "mode": "include", "target_key": "role", "ordinal": 0}],
+                "snippets": [{"slug": "role", "kind": "role", "version": 1, "body": "b\n", "config_json": {}}],
+                "files": [{"path": "skill/x/SKILL.md", "mode": "include", "content": "---\n---\n"}],
+                "mcp_servers": [{"mcp_server_name": "m", "mode": "include"}],
+                "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+            },
+        )
+        entry = install_mod._agent_bundle_entry(pin, {"in": schema_id, "out": schema_id})
+        assert entry["kind"] == "harness"
+        assert entry["agent_version"] == 2
+        assert entry["agent_version_source"] == "library"
+        assert entry["agent_version_status"] == "draft"
+        assert entry["harness"] == "opencodev1"
+        assert entry["model_class"] == "builder"
+        assert entry["agent_commands"] == ["opencode run"]
+        assert entry["schema_profile"] == "verbatim"
+        assert entry["required_environment_capabilities"] == ["harness:opencodev1"]
+        assert entry["permissions_json"] == {"read": "allow"}
+        assert entry["snippets"][0]["slug"] == "role"
+        assert entry["files"][0]["path"] == "skill/x/SKILL.md"
+        assert entry["mcp_servers"][0]["mcp_server_name"] == "m"
+        assert entry["secret_refs"][0]["secret_key"] == "secretref://API_KEY"
+        assert entry["input_schema_id"] == schema_id
+        assert entry["output_schema_id"] == schema_id
+        assert entry["input_schema_version"] == "2.0"
+        assert entry["output_schema_version"] == "3.0"
+
+    def test_agent_bundle_entry_rejects_invalid_agent_version(self) -> None:
+        pin = _prim(
+            uuid.uuid4(),
+            primitive_type="agent",
+            name="Bad",
+            slug="bad",
+            content_json={"agent_version": "one"},
+        )
+        with pytest.raises(CollectionInstallError, match="invalid agent_version"):
+            install_mod._agent_bundle_entry(pin, {})
+
+    def test_template_agent_entry_preserves_version_fields(self) -> None:
+        pid = uuid.uuid4()
+        pin = _prim(
+            pid,
+            primitive_type="pipeline_template",
+            name="Tpl",
+            slug="tpl",
+            content_json={
+                "agents": [
+                    {
+                        "name": "Harness Template Agent",
+                        "prompt_template": "pt",
+                        "kind": "harness",
+                        "agent_version": 1,
+                        "agent_version_source": "library",
+                        "agent_version_status": "draft",
+                        "harness": "opencodev1",
+                        "model_class": "builder",
+                        "agent_commands": ["opencode run"],
+                        "schema_profile": "verbatim",
+                        "required_environment_capabilities": ["harness:opencodev1"],
+                        "permissions_json": {"read": "allow"},
+                        "snippet_refs": [{"slug": "role", "version": 1, "mode": "include", "target_key": "role", "ordinal": 0}],
+                        "snippets": [{"slug": "role", "kind": "role", "version": 1, "body": "b\n", "config_json": {}}],
+                        "files": [{"path": "skill/x/SKILL.md", "mode": "include", "content": "x"}],
+                        "mcp_servers": [],
+                        "secret_refs": [],
+                        "slug": "harness-template-agent",
+                    }
+                ],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+        )
+        bundle = install_mod._build_bundle_from_pins([pin])
+        entry = bundle["agents"][0]
+        assert entry["kind"] == "harness"
+        assert entry["agent_version"] == 1
+        assert entry["agent_version_status"] == "draft"
+        assert entry["harness"] == "opencodev1"
+        assert entry["model_class"] == "builder"
+        assert entry["agent_commands"] == ["opencode run"]
+        assert entry["schema_profile"] == "verbatim"
+        assert entry["required_environment_capabilities"] == ["harness:opencodev1"]
+        assert entry["permissions_json"] == {"read": "allow"}
+        assert entry["snippet_refs"][0]["slug"] == "role"
+        assert entry["snippets"][0]["slug"] == "role"
+        assert entry["files"][0]["path"] == "skill/x/SKILL.md"
+        assert entry["slug"] == "harness-template-agent"
+
+
+class TestTemplateAgentInvalidVersionLabel:
+    def test_template_agent_invalid_version_raises_collection_error_not_attribute_error(self) -> None:
+        pid = uuid.uuid4()
+        pin = _prim(
+            pid,
+            primitive_type="pipeline_template",
+            name="Tpl",
+            slug="tpl",
+            content_json={
+                "agents": [{"name": "Bad Template Agent", "prompt_template": "pt", "agent_version": "one"}],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+        )
+        with pytest.raises(CollectionInstallError, match="invalid agent_version") as excinfo:
+            install_mod._build_bundle_from_pins([pin])
+        assert "Bad Template Agent" in str(excinfo.value)
+        assert "Tpl" not in str(excinfo.value)
+        for bad_version in (True, False, 0, -1):
+            bad_pin = _prim(
+                uuid.uuid4(),
+                primitive_type="agent",
+                name="Bad Bool",
+                slug="bad-bool",
+                content_json={"agent_version": bad_version},
+            )
+            with pytest.raises(CollectionInstallError, match="invalid agent_version"):
+                install_mod._agent_bundle_entry(bad_pin, {})

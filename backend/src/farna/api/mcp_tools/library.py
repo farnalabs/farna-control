@@ -64,6 +64,7 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import team_membership_exists
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, has_effective_permission
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.grant import (
@@ -660,6 +661,12 @@ async def _run_bundle_install(
             viewer_team_id=viewer_team_id,
             create_triggers=create_triggers,
             trigger_presets=trigger_presets,
+            secret_use_allowed=has_effective_permission(
+                _ctx_role_val(),
+                _ctx_key_grants.get(None),
+                SECRET_USE_PERMISSION,
+                kill_switch_eligible=False,
+            ),
             secret_use_actor=secret_use_actor,
         )
     except CollectionNotPublishedError as exc:
@@ -842,6 +849,8 @@ async def install_bundle(
         )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except PermissionDenied as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: caught OUTSIDE the install transaction so the refusal rolls
         # back any flushed CollectionInstall/primitive rows before returning the
@@ -898,6 +907,12 @@ async def preflight_bundle(
                 viewer_team_id=viewer_team_id,
                 role=role,
                 grants=grants,
+                secret_use_allowed=has_effective_permission(
+                    role,
+                    grants,
+                    SECRET_USE_PERMISSION,
+                    kill_switch_eligible=False,
+                ),
             )
             payload = report.to_dict()
 

@@ -3819,6 +3819,22 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "format": "farna",
         "bundle_digest": "b" * 64,
         "files": [],
+        "provenance": {
+            "source": "authored",
+            "agent_version": {"id": "00000000-0000-0000-0000-000000000061", "version": 1},
+            "snippets": [{"id": "00000000-0000-0000-0000-000000000072", "version": 1}],
+        },
+        "snippets": [
+            {
+                "id": "00000000-0000-0000-0000-000000000072",
+                "slug": "review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "body": "Review changes carefully.\n",
+                "body_sha256": "c" * 64,
+                "config_json": {},
+            }
+        ],
     },
     "/api/v1/snippet-folders": {
         "id": "00000000-0000-0000-0000-000000000071",

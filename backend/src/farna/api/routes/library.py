@@ -31,8 +31,19 @@ from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.auth.permissions import grants_permit
+from farna.auth.permissions import (
+    SECRET_USE_PERMISSION,
+    PermissionDenied,
+    grants_permit,
+    has_effective_permission,
+    resolve_required,
+)
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
+from farna.core.agent_version_transfer import (
+    ensure_imported_agent_slug,
+    is_versioned_agent_entry,
+    materialize_agent_version,
+)
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
@@ -165,6 +176,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
+from farna.db.models.agent import _VALID_SCHEMA_PROFILES, AGENT_KINDS
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -442,6 +454,16 @@ def _require_organisation_id(principal: TenantPrincipal) -> uuid.UUID:
             detail=_MSG_ORGANISATION_ID_REQUIRED,
         )
     return principal.organisation_id
+
+
+def _secret_use_allowed(principal: TenantPrincipal) -> bool:
+    """Whether the caller effectively holds ``secret.use`` for secret refs."""
+    return has_effective_permission(
+        principal.org_role,
+        principal.key_grants,
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1999,6 +2021,7 @@ async def confirm_import_endpoint(
                 schema_id_overrides=req.schema_overrides,
                 schema_version_overrides=req.schema_version_overrides,
                 connector_instance_overrides=req.connector_overrides,
+                secret_use_allowed=_secret_use_allowed(principal),
                 secret_use_actor=actor_from_principal(principal),
             )
             # FAR-1515 MAJOR 4: the import rewires and writes the graph with
@@ -2011,6 +2034,11 @@ async def confirm_import_endpoint(
                 owner_team_id=req.owner_team_id,
                 bindings=list(result.get("connector_bindings") or []),
             )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
     except GitContentRefError as exc:
         _log.warning("confirm_import_endpoint: unpinned git-content agent prompt rejected: %s", exc)
         raise HTTPException(
@@ -2463,6 +2491,7 @@ async def _bind_template_agent_slugs(
     pipeline_nodes: list[dict[str, Any]],
     *,
     account_id: uuid.UUID,
+    secret_use_allowed: bool = False,
     model_backend_id: uuid.UUID | None = None,
     caller_team_id: uuid.UUID | None = None,
 ) -> int:
@@ -2508,6 +2537,7 @@ async def _bind_template_agent_slugs(
                     org_id=org_id,
                     account_id=account_id,
                     slug=slug,
+                    secret_use_allowed=secret_use_allowed,
                     model_backend_id=model_backend_id,
                     caller_team_id=caller_team_id,
                 )
@@ -2900,6 +2930,7 @@ async def _materialise_template_agent(
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     slug: str,
+    secret_use_allowed: bool = False,
     model_backend_id: uuid.UUID | None = None,
     caller_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
@@ -2954,7 +2985,32 @@ async def _materialise_template_agent(
     # created without it) rather than binding an invented id. That one
     # divergence from install is documented on ``_agent_bundle_entry`` and
     # pinned by a test.
-    entry = _agent_bundle_entry(primitive, {})
+    try:
+        entry = _agent_bundle_entry(primitive, {})
+    except CollectionInstallError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": str(exc)},
+        ) from exc
+    kind = entry.get("kind") or "inline_llm"
+    if kind not in AGENT_KINDS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' declares unsupported kind '{kind}'."},
+        )
+    schema_profile = entry.get("schema_profile")
+    if schema_profile is not None and schema_profile not in _VALID_SCHEMA_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' declares invalid schema_profile '{schema_profile}'."},
+        )
+    if entry.get("secret_refs") and not secret_use_allowed:
+        raise PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role=resolve_required(SECRET_USE_PERMISSION),
+            actual_role=None,
+            reason="not_granted",
+        )
     prompt_template = entry.get("prompt_template")
     if not isinstance(prompt_template, str) or not prompt_template.strip():
         raise HTTPException(
@@ -2964,8 +3020,10 @@ async def _materialise_template_agent(
                 "detail": (f"The library agent '{primitive_name}' has no prompt template, so it cannot be created as an agent. Install a usable agent from the Library, then create the pipeline again."),
             },
         )
+    raw_commands = entry.get("agent_commands")
+    agent_commands = list(raw_commands) if isinstance(raw_commands, list) and raw_commands and not any(not isinstance(command, str) or not command for command in raw_commands) else None
     try:
-        validate_agent_git_content_values(prompt_template=prompt_template)
+        validate_agent_git_content_values(prompt_template=prompt_template, agent_commands=agent_commands)
     except GitContentRefError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2993,6 +3051,12 @@ async def _materialise_template_agent(
     # built-in primitive lives in the in-code registry with no
     # ``library_primitives`` row, so the FK is left NULL for it.
     persisted_primitive = await get_library_primitive(session, primitive.id)
+    input_schema_id = _template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id")
+    output_schema_id = _template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id")
+    raw_input_version = entry.get("input_schema_version")
+    raw_output_version = entry.get("output_schema_version")
+    input_schema_version = str(raw_input_version) if input_schema_id is not None and isinstance(raw_input_version, str) and raw_input_version else "latest"
+    output_schema_version = str(raw_output_version) if output_schema_id is not None and isinstance(raw_output_version, str) and raw_output_version else "latest"
     agent = await create_agent(
         session,
         org_id=org_id,
@@ -3001,18 +3065,62 @@ async def _materialise_template_agent(
         prompt_template=prompt_template,
         description=description,
         model_backend_id=selected_model_backend_id,
-        input_schema_id=_template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id"),
-        output_schema_id=_template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id"),
+        input_schema_id=input_schema_id,
+        input_schema_version=input_schema_version,
+        output_schema_id=output_schema_id,
+        output_schema_version=output_schema_version,
         connector_type_refs=_template_agent_connector_refs(entry.get("connector_type_refs")),
         required_environment_capabilities=_template_agent_capabilities(content.get("required_environment_capabilities")),
         retry_policy=entry["retry_policy"] if isinstance(entry.get("retry_policy"), dict) else {},
         token_budget=_template_agent_token_budget(entry.get("token_budget")),
         checks=entry.get("checks"),
         library_id=primitive.id if persisted_primitive is not None else None,
+        agent_commands=agent_commands,
+        schema_profile=schema_profile,
+        kind=kind,
     )
+    materialized_version: Any = None
+    if is_versioned_agent_entry(entry):
+        entry["slug"] = await ensure_imported_agent_slug(session, org_id, agent, entry.get("slug") or slug)
+        try:
+            materialized_version = await materialize_agent_version(
+                session,
+                org_id=org_id,
+                created_by=account_id,
+                agent=agent,
+                ad=entry,
+                resolved_agent_fields={
+                    "kind": kind,
+                    "harness": entry.get("harness"),
+                    "model_class": entry.get("model_class"),
+                    "prompt_template": prompt_template,
+                    "agent_commands": agent_commands,
+                    "token_budget": entry.get("token_budget"),
+                    "parameter_schema_id": getattr(agent, "parameter_schema_id", None),
+                    "input_schema_id": getattr(agent, "input_schema_id", None),
+                    "input_schema_version": getattr(agent, "input_schema_version", None),
+                    "output_schema_id": getattr(agent, "output_schema_id", None),
+                    "output_schema_version": getattr(agent, "output_schema_version", None),
+                    "schema_profile": schema_profile,
+                    "required_environment_capabilities": _template_agent_capabilities(content.get("required_environment_capabilities")),
+                    "model_backend_id": model_backend_id,
+                },
+                secret_use_allowed=secret_use_allowed,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
+            ) from exc
     # Provenance: the agent was created as a side effect of installing a
     # workflow, so the audit trail must name the library slug, not only the
     # pipeline request that triggered it.
+    audit_payload: dict[str, Any] = {"source": "library_workflow", "library_slug": slug}
+    if materialized_version is not None:
+        audit_payload["agent_version_id"] = str(materialized_version.id)
+        audit_payload["agent_version"] = materialized_version.version_no
+        audit_payload["agent_version_source"] = materialized_version.source
+        audit_payload["agent_version_status"] = materialized_version.status
     await append_audit_event(
         session,
         org_id=org_id,
@@ -3020,7 +3128,7 @@ async def _materialise_template_agent(
         actor_user_id=account_id,
         resource_type="agent",
         resource_id=agent.id,
-        payload_json={"source": "library_workflow", "library_slug": slug},
+        payload_json=audit_payload,
     )
     return agent.id
 
@@ -3300,6 +3408,7 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
                 graph_nodes,
                 account_id=principal.account_id,
+                secret_use_allowed=_secret_use_allowed(principal),
                 model_backend_id=req.model_backend_id,
                 caller_team_id=getattr(principal, "team_id", None),
             )
@@ -3405,6 +3514,11 @@ async def create_pipeline_from_template_endpoint(
             await session.refresh(pipeline)
     except HTTPException:
         raise
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
     except ConnectorBindingUnresolvedError as exc:
         # FAR-2887: a template bound a connector type this organisation has no
         # active instance for. Refuse clearly (422) instead of persisting a
@@ -4039,6 +4153,7 @@ async def _install_collection_in_transaction(
             tier_backend_mapping=tier_backend_mapping,
             licence_gate_baseline=licence_gate_baseline,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_allowed=_secret_use_allowed(principal),
             secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
@@ -4156,6 +4271,11 @@ async def install_collection_endpoint(
             tier_backend_mapping,
             licence_gate_baseline,
         )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
     except GitContentRefError as exc:
         _log.warning("install_collection_endpoint: unpinned git-content agent prompt rejected: %s", exc)
         raise HTTPException(
@@ -4245,21 +4365,28 @@ async def install_collection_batch_endpoint(
     ``failed`` with a reason, plus pending connector prerequisites.
     """
     org_id = _require_organisation_id(principal)
-    async with session.begin():
-        await _set_rls_context(session, principal)
-        if req.owner_team_id is not None:
-            # An explicit batch assignment is caller input: enforce the same
-            # create-path team gate every other team-owned resource uses.
-            await validate_owner_team_for_create(session, principal, req.owner_team_id)
-        results = await install_collection_batch(
-            session,
-            org_id,
-            principal.account_id,
-            req.collection_ids,
-            owner_team_id=req.owner_team_id,
-            viewer_team_id=getattr(principal, "team_id", None),
-            secret_use_actor=actor_from_principal(principal),
-        )
+    try:
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            if req.owner_team_id is not None:
+                # An explicit batch assignment is caller input: enforce the same
+                # create-path team gate every other team-owned resource uses.
+                await validate_owner_team_for_create(session, principal, req.owner_team_id)
+            results = await install_collection_batch(
+                session,
+                org_id,
+                principal.account_id,
+                req.collection_ids,
+                owner_team_id=req.owner_team_id,
+                viewer_team_id=getattr(principal, "team_id", None),
+                secret_use_allowed=_secret_use_allowed(principal),
+                secret_use_actor=actor_from_principal(principal),
+            )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
 
     return CollectionInstallBatchResponse(
         items=[
@@ -4473,6 +4600,7 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_description=req.description,
             tier_backend_mapping=req.tier_backend_mapping,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_allowed=_secret_use_allowed(principal),
             secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
@@ -4566,6 +4694,11 @@ async def onboarding_pipeline_endpoint(
             primitive_id,
             req,
         )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
     except GitContentRefError as exc:
         _log.warning("onboarding_pipeline_endpoint: unpinned git-content agent prompt rejected: %s", exc)
         raise HTTPException(
@@ -5167,8 +5300,14 @@ async def upgrade_collection_endpoint(
                 created_by=principal.account_id,
                 install_id=install_id,
                 collection_id=primitive_id,
+                secret_use_allowed=_secret_use_allowed(principal),
                 secret_use_actor=actor_from_principal(principal),
             )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from None
     except UpgradeInstallNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.agent_bundle import AgentBundleError, verify_bundle_bytes
 from farna.core.agent_composition import (
     CAPABILITY_RE,
@@ -85,6 +86,7 @@ from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.models.secret import Secret
+from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
 from farna.settings import get_settings
@@ -630,6 +632,40 @@ async def _prepare_children(
     return prepared
 
 
+def _secret_refs_written(
+    payload: Mapping[str, Any],
+    existing_children: AgentVersionChildren | None = None,
+) -> bool:
+    """Whether ``payload`` writes secret references or clears existing bindings."""
+    if "secret_refs" not in payload:
+        return False
+    if payload.get("secret_refs"):
+        return True
+    if existing_children is None:
+        return False
+    return any(row.mode != "remove" for row in existing_children.secret_refs)
+
+
+def _enforce_secret_use_permission(
+    payload: Mapping[str, Any],
+    secret_use_allowed: bool,
+    *,
+    existing_children: AgentVersionChildren | None = None,
+    denial: PermissionDenied | None = None,
+) -> None:
+    """Fail closed when secret references are written without effective ``secret.use``."""
+    if secret_use_allowed or not _secret_refs_written(payload, existing_children):
+        return
+    if denial is not None:
+        raise denial
+    raise PermissionDenied(
+        permission=SECRET_USE_PERMISSION,
+        required_role=resolve_required(SECRET_USE_PERMISSION),
+        actual_role=None,
+        reason="not_granted",
+    )
+
+
 async def _audit(
     session: AsyncSession,
     *,
@@ -793,6 +829,8 @@ async def create_draft_version_service(
     agent_id: uuid.UUID,
     payload: Mapping[str, Any],
     source: str = "authored",
+    secret_use_allowed: bool = False,
+    secret_use_denial: PermissionDenied | None = None,
     secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Create a new draft agent version with validated composition children."""
@@ -820,6 +858,7 @@ async def create_draft_version_service(
         raise _validation("source is invalid")
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
+    _enforce_secret_use_permission(payload, secret_use_allowed, denial=secret_use_denial)
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
     created = await create_agent_version(
@@ -887,6 +926,8 @@ async def update_draft_version_service(
     agent_id: uuid.UUID,
     version_id: uuid.UUID,
     payload: Mapping[str, Any],
+    secret_use_allowed: bool = False,
+    secret_use_denial: PermissionDenied | None = None,
     secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Edit a draft agent version and replace any supplied child-row collections."""
@@ -902,6 +943,12 @@ async def update_draft_version_service(
     existing_children = await children_for_version(session, org_id=org_id, version_id=version.id)
     cleaned = await _clean_scalar_payload(session, org_id=org_id, agent=agent, payload=payload, existing=version)
     parent_id = cleaned.get("parent_version_id", version.parent_version_id)
+    _enforce_secret_use_permission(
+        payload,
+        secret_use_allowed,
+        existing_children=existing_children,
+        denial=secret_use_denial,
+    )
     prepared = await _prepare_children(
         session,
         org_id=org_id,
@@ -1606,6 +1653,7 @@ async def export_agent_version_service(
     except AgentBundleError as exc:
         raise AgentConflictError(f"Stored agent bundle failed verification: {exc.code}") from None
     files = [{"path": item["path"], "content": item["content"]} for item in bundle["files"]]
+    snippets = await _export_effective_snippets(session, org_id=org_id, version=version)
     result = {
         "agent_id": str(agent.id),
         "agent_version_id": str(version.id),
@@ -1613,6 +1661,12 @@ async def export_agent_version_service(
         "format": "farna",
         "bundle_digest": version.bundle_digest,
         "files": files,
+        "provenance": {
+            "source": version.source,
+            "agent_version": {"id": str(version.id), "version": version.version_no},
+            "snippets": [{"id": item["id"], "version": item["version"]} for item in snippets],
+        },
+        "snippets": snippets,
     }
     await _append_agent_exported_event(
         org_id=org_id,
@@ -1625,6 +1679,100 @@ async def export_agent_version_service(
 
 def _mask_secret_reference(value: str | None) -> str | None:
     return _MASK if value is not None else None
+
+
+def _resolved_snippet_version_ids(resolved_json: Any) -> list[uuid.UUID] | None:
+    """Return effective snippet-version ids from a resolved composition.
+
+    Extended child versions store only their own operation rows, so their
+    effective snippets include inherited entries (minus removals/overrides)
+    flattened in ``resolved_json.roleSnippets`` / ``guidanceSnippets``. Returns
+    ``None`` only when the resolved payload predates those lists, signalling
+    the direct-children fallback.
+    """
+    if not isinstance(resolved_json, Mapping):
+        return None
+    ordered: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    saw_list = False
+    for key in ("roleSnippets", "guidanceSnippets"):
+        if key not in resolved_json:
+            continue
+        entries = resolved_json[key]
+        if not isinstance(entries, list):
+            return None
+        saw_list = True
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            raw_id = entry.get("snippetVersionId")
+            if raw_id is None:
+                continue
+            try:
+                version_id = uuid.UUID(str(raw_id))
+            except (TypeError, ValueError):
+                continue
+            if version_id not in seen:
+                seen.add(version_id)
+                ordered.append(version_id)
+    return ordered if saw_list else None
+
+
+async def _export_effective_snippets(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> list[dict[str, Any]]:
+    version_ids = _resolved_snippet_version_ids(version.resolved_json)
+    if version_ids is None:
+        children = await children_for_version(session, org_id=org_id, version_id=version.id)
+        version_ids = []
+        seen: set[uuid.UUID] = set()
+        for row in children.snippets:
+            if row.mode == "remove" or row.snippet_version_id in seen:
+                continue
+            seen.add(row.snippet_version_id)
+            version_ids.append(row.snippet_version_id)
+    if not version_ids:
+        return []
+    rows = (
+        await session.execute(
+            select(SnippetVersion, Snippet)
+            .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+            .where(
+                SnippetVersion.id.in_(version_ids),
+                SnippetVersion.organisation_id == org_id,
+                Snippet.organisation_id == org_id,
+                Snippet.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    by_id = {snippet_version.id: (snippet_version, snippet) for snippet_version, snippet in rows}
+    snippets: list[dict[str, Any]] = []
+    for version_id in version_ids:
+        pair = by_id.get(version_id)
+        if pair is None:
+            continue
+        snippet_version, snippet = pair
+        snippets.append(_export_snippet_version(snippet_version, snippet))
+    return snippets
+
+
+def _export_snippet_version(
+    version: SnippetVersion,
+    snippet: Snippet,
+) -> dict[str, Any]:
+    """Project one immutable snippet version into a portable bundle reference."""
+    return {
+        "id": str(snippet.id),
+        "slug": snippet.slug,
+        "kind": snippet.kind,
+        "version": version.version_no,
+        "body": version.body,
+        "body_sha256": version.body_sha256,
+        "config_json": dict(version.config_json or {}),
+    }
 
 
 def _mask_resolved_json_dict(resolved: dict[str, Any]) -> dict[str, Any]:  # NOSONAR S3776 - one recursive mask pass over resolved JSON values

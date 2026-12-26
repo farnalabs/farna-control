@@ -7,6 +7,7 @@ from typing import Any
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
     _RETRY_DB,
+    _ctx_key_grants,
     mcp,
 )
 from farna.api.mcp_tools._farna_agents import agent_mcp_tool, secret_use_actor_from_mcp
@@ -17,6 +18,7 @@ from farna.api.mcp_tools._patch_surface import (
     _parse_uuid_param,
     _session,
 )
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, effective_permission_denied
 from farna.core.agent_version_service import (
     archive_agent_version_service,
     create_draft_version_service,
@@ -42,6 +44,16 @@ from farna.db.crud.agent_version import (
     require_agent as _require_agent,
 )
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
+
+
+def _secret_use_denial() -> PermissionDenied | None:
+    """The accurate denial when the caller lacks effective ``secret.use``, else ``None``."""
+    return effective_permission_denied(
+        _ctx_role_val(),
+        _ctx_key_grants.get(None),
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
 
 
 def _agent_version_iso(value: Any) -> str | None:
@@ -167,12 +179,15 @@ async def create_agent_version(agent_id: str, definition: dict[str, Any]) -> dic
     if not isinstance(definition, dict):
         return {"error": "validation_failed", "detail": "definition must be an object"}
     async with _session(org_id) as s:
+        secret_use_denial = _secret_use_denial()
         version, children = await create_draft_version_service(
             s,
             org_id=org_id,
             account_id=account_id,
             agent_id=aid,
             payload=definition,
+            secret_use_allowed=secret_use_denial is None,
+            secret_use_denial=secret_use_denial,
             secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
@@ -195,6 +210,7 @@ async def update_agent_version(agent_id: str, version_id: str, updates: dict[str
     if not isinstance(updates, dict) or not updates:
         return {"error": "validation_failed", "detail": "updates must be a non-empty object"}
     async with _session(org_id) as s:
+        secret_use_denial = _secret_use_denial()
         version, children = await update_draft_version_service(
             s,
             org_id=org_id,
@@ -202,6 +218,8 @@ async def update_agent_version(agent_id: str, version_id: str, updates: dict[str
             agent_id=aid,
             version_id=vid,
             payload=updates,
+            secret_use_allowed=secret_use_denial is None,
+            secret_use_denial=secret_use_denial,
             secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)

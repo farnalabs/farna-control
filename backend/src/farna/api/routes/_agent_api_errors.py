@@ -8,6 +8,7 @@ from typing import ParamSpec, TypeVar
 
 from fastapi import HTTPException, status
 
+from farna.auth.permissions import PermissionDenied
 from farna.core.agent_bundle import AgentBundleError
 from farna.core.agent_composition import AgentCompositionError
 from farna.db.crud.agent_errors import AgentConflictError, AgentNotFoundError, AgentValidationError
@@ -24,6 +25,8 @@ def domain_error_to_http(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (AgentValidationError, AgentCompositionError, AgentBundleError)):
         return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
+    if isinstance(exc, PermissionDenied):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected agent service error")
 
 
@@ -36,7 +39,7 @@ def handle_agent_errors(  # noqa: UP047 - Python 3.11 preflight AST cannot parse
     async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return await func(*args, **kwargs)
-        except (AgentNotFoundError, AgentConflictError, AgentValidationError, AgentCompositionError, AgentBundleError) as exc:
+        except (AgentNotFoundError, AgentConflictError, AgentValidationError, AgentCompositionError, AgentBundleError, PermissionDenied) as exc:
             raise domain_error_to_http(exc) from None
 
     return wrapper

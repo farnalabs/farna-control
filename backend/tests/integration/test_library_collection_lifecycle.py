@@ -156,6 +156,7 @@ async def _seed_agent(
     output_schema_id: str = "",
     version: str = "1.0",
     prompt: str = "You are a test agent.",
+    extra_content: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     prim_id = uuid.uuid4()
     content: dict[str, Any] = {
@@ -164,6 +165,8 @@ async def _seed_agent(
         "prompt_template": prompt,
         "connector_type_refs": [],
     }
+    if extra_content:
+        content.update(extra_content)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("INSERT INTO library_primitives (id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier) VALUES (:id, :oid, 'local', 'agent', :name, :slug, 'test', :version, '[]'::json, :content, 'org', 'native')"),
@@ -1690,3 +1693,113 @@ async def test_check_pin_upgrade_bumps_definition_and_uninstall_keeps_check_resu
     assert surviving_results == 1, "check_results must survive collection uninstall"
     assert pipeline_deleted_at is not None, "an check-bearing install retires its pipeline"
     assert clean_deleted_at is not None, "the pinned check is retired with its entry"
+
+
+async def test_upgrade_publish_failure_rolls_back_agent_version_and_install(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real-Postgres proof that a version publish failure in upgrade leaves no
+    partial snippets/version, no rewritten agent fields, and no install advance."""
+    from farna.core import agent_version_service
+    from farna.core.library_service.upgrade import CollectionUpgradeError
+    from farna.db.crud.agent_errors import AgentValidationError
+
+    pin_v1 = await _seed_agent(
+        db_engine,
+        org,
+        "upgrade-versioned",
+        name="Upgrade Versioned",
+        prompt="P1 prompt",
+        extra_content={"kind": "harness"},
+    )
+    collection_v1 = await _seed_collection(
+        db_engine,
+        org,
+        [{"slug": "upgrade-versioned", "version": "1.0"}],
+        slug="upgrade-versioned-collection",
+    )
+    install_result = await install_collection(db_session, org, user, collection_v1)
+    install = install_result.install
+    await db_session.commit()
+    install_id = install.install_id
+    local_agent_id = uuid.UUID((install.resolved_manifest or {})["agents"][str(pin_v1)])
+
+    await _seed_agent(
+        db_engine,
+        org,
+        "upgrade-versioned",
+        name="Upgrade Versioned",
+        version="1.1",
+        prompt="P2 prompt",
+        extra_content={
+            "kind": "harness",
+            "agent_version": 1,
+            "agent_version_source": "library",
+            "agent_version_status": "published",
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "snippets": [{"slug": "upgrade-role", "kind": "role", "version": 1, "body": "Role body\n"}],
+            "snippet_refs": [{"slug": "upgrade-role", "version": 1, "mode": "include", "target_key": "upgrade-role", "ordinal": 0}],
+        },
+    )
+    collection_v2 = await _seed_collection(
+        db_engine,
+        org,
+        [{"slug": "upgrade-versioned", "version": "1.1"}],
+        slug="upgrade-versioned-collection",
+        version="1.1",
+        version_group_id=collection_v1,
+    )
+    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+    monkeypatch.setattr(
+        agent_version_service,
+        "publish_agent_version_service",
+        AsyncMock(side_effect=AgentValidationError("publish rejected")),
+    )
+
+    with pytest.raises(CollectionUpgradeError, match="publish rejected"):
+        await upgrade_collection(
+            db_session,
+            org_id=org,
+            created_by=user,
+            install_id=install_id,
+            collection_id=collection_v1,
+        )
+    await db_session.rollback()
+
+    async with db_engine.connect() as conn:
+        prompt = (
+            await conn.execute(
+                text("SELECT prompt_template FROM agents WHERE id = :id"),
+                {"id": str(local_agent_id)},
+            )
+        ).scalar_one()
+        assert prompt == "P1 prompt"
+        version_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agent_versions WHERE agent_id = :id"),
+                {"id": str(local_agent_id)},
+            )
+        ).scalar_one()
+        assert version_count == 0
+        snippet_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM snippets WHERE organisation_id = :oid AND slug = 'upgrade-role'"),
+                {"oid": str(org)},
+            )
+        ).scalar_one()
+        assert snippet_count == 0
+        install_row = (
+            await conn.execute(
+                text("SELECT collection_version, collection_id FROM collection_install WHERE install_id = :id"),
+                {"id": str(install_id)},
+            )
+        ).one()
+        assert install_row[0] == "1.0"
+        assert str(install_row[1]) == str(collection_v1)
+        assert collection_v2 != collection_v1
