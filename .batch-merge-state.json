@@ -312,8 +312,8 @@
       "title": "chore(deps): update dependency pnpm to v12.31.0"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T10:31:03Z",
+  "updated_at": "2026-12-26T10:31:09Z",
   "version": 1
 }
