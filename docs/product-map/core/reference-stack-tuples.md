@@ -56,9 +56,10 @@ bound port. Infra-only surface with no UI route.
 ## Known Gaps
 
 - The Beta Python with uv and pytest tuple's base end-to-end proof cell is declared `not_run`; the tuple stays in the declared not-yet-supported table until its proof execution passes and records evidence.
-- The TypeScript tuple's base end-to-end proof cell records a proof receipt from real pinned pnpm 12.30.1, vitest 5.1.2, eslint 10.17.0 and TypeScript 6.0.2 compiler execution on Node 26 against the committed fixture plus the shared reference-stack conformance kit; the governed ticket-to-PR run (WIZ-05) and the TypeScript workspace rules projection fixture (RULES-04) are recorded as unavailable in the receipt and remain separate v1 acceptance items.
+- The TypeScript tuple's base end-to-end proof cell records a proof receipt from real pinned pnpm 12.31.0, vitest 5.1.2, eslint 10.17.0 and TypeScript 6.0.2 compiler execution on Node 26 against the committed fixture plus the shared reference-stack conformance kit; the governed ticket-to-PR run (WIZ-05) and the TypeScript workspace rules projection fixture (RULES-04) are recorded as unavailable in the receipt and remain separate v1 acceptance items.
 
 ## QA History
 
 - 2026-12-21: Added the reference-stack bindings, proof-cell status, generated reference-stack/supported-stack/tuple tables, drift checks and package smoke listing.
 - 2026-12-25: Added the TypeScript with pnpm and vitest supported tuple (STACK-05) with exact frontend pins, Node 26 / TypeScript 6 support window, repository probe outcome and named `repository_unrecognised` decline explaining the missing TypeScript linkage, committed TypeScript fixture and proof receipt minted by real pinned pnpm 12.30.1, vitest 5.1.2, eslint 10.17.0 and TypeScript 6.0.2 execution on Node 26 plus the shared reference-stack conformance kit, and the passing `typescript-pnpm-vitest-base` base end-to-end proof cell listed by the regenerated supported-stack tables; the governed ticket-to-PR run and TypeScript workspace rules projection remain separate v1 items.
+- 2026-12-26: Aligned the TypeScript tuple, committed fixture and proof receipt to the repository's pnpm 12.31.0 pin and re-minted the receipt with real pinned pnpm 12.31.0 on Node 26.

@@ -1103,7 +1103,7 @@ def test_typescript_tuple_versions_match_repository_pins() -> None:
     lock = next(document for document in lock_documents if isinstance(document, dict) and "settings" in document)
     dev_dependencies = lock["importers"]["."]["devDependencies"]
 
-    assert package_manager == "pnpm@12.30.1"
+    assert package_manager == "pnpm@12.31.0"
     assert stack.versions["toolchain"] == package_manager.split("@", maxsplit=1)[1]
     assert stack.versions["package_manager"] == package_manager.split("@", maxsplit=1)[1]
     assert stack.versions["language"] == str(dev_dependencies["typescript"]["version"]).rsplit("@", maxsplit=1)[-1]

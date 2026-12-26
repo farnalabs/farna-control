@@ -1598,7 +1598,7 @@ declined rather than claimed as supported. The `typescript-pnpm-vitest-base`
 proof cell is proved end to end by `scripts/run_typescript_stack_proof.py`: it
 probes the committed fixture repository under
 `backend/tests/fixtures/typescript_supported_stack/fixture`, executes the
-probe-discovered pnpm 12.30.1, vitest 5.1.2 and eslint 10.17.0 commands plus
+probe-discovered pnpm 12.31.0, vitest 5.1.2 and eslint 10.17.0 commands plus
 the TypeScript 6.0.2 compiler typecheck on Node 26 with exit 0, runs the shared
 reference-stack conformance kit, and records the exact commands, exit codes,
 observed evidence, per-field provenance and unavailable unclaimed items in

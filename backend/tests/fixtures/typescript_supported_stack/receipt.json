@@ -8,16 +8,16 @@
     "milestone": "v1",
     "versions": {
       "language": "6.0.2",
-      "toolchain": "12.30.1",
-      "package_manager": "12.30.1",
+      "toolchain": "12.31.0",
+      "package_manager": "12.31.0",
       "test": "5.1.2",
       "lint": "10.17.0"
     },
-    "support_window": "Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.30.1 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0)"
+    "support_window": "Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.31.0 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0)"
   },
   "fixture": {
     "path": "backend/tests/fixtures/typescript_supported_stack/fixture",
-    "tree_sha256": "sha256:fb6e94a5a8e29be6d0e8ff9286d8a86930455d3301088b6b62057463b19f5af2"
+    "tree_sha256": "sha256:7b1ebc72af86bdb4a1ef1a6a89ec9c32dd9e3c893ba97803d3f469edf3991c01"
   },
   "repository_probe": {
     "outcome": "pass",
@@ -37,7 +37,7 @@
           {
             "field": "toolchain.pnpm.package_manager",
             "provenance_class": "observed",
-            "value": "package.json declares packageManager pnpm@12.30.1"
+            "value": "package.json declares packageManager pnpm@12.31.0"
           },
           {
             "field": "toolchain.pnpm.lockfile",
@@ -105,7 +105,7 @@
       {
         "field": "toolchain.pnpm.package_manager",
         "provenance_class": "observed",
-        "value": "package.json declares packageManager pnpm@12.30.1"
+        "value": "package.json declares packageManager pnpm@12.31.0"
       },
       {
         "field": "toolchain.pnpm.lockfile",
@@ -137,14 +137,14 @@
   "environment": {
     "node_version": "v26.14.0",
     "node_major": 26,
-    "pnpm_version": "12.30.1",
-    "pnpm_resolution": "pnpm 12.30.1 resolved from PATH in the fixture directory"
+    "pnpm_version": "12.31.0",
+    "pnpm_resolution": "pnpm 12.31.0 installed into the isolated proof workspace with npm"
   },
   "installed_versions": {
     "typescript": "6.0.2",
     "vitest": "5.1.2",
     "eslint": "10.17.0",
-    "pnpm": "12.30.1"
+    "pnpm": "12.31.0"
   },
   "commands": [
     {
@@ -237,12 +237,12 @@
           {
             "field": "fixture.pin.toolchain",
             "provenance_class": "observed",
-            "value": "12.30.1"
+            "value": "12.31.0"
           },
           {
             "field": "fixture.pin.package_manager",
             "provenance_class": "observed",
-            "value": "12.30.1"
+            "value": "12.31.0"
           },
           {
             "field": "fixture.pin.test",
@@ -347,7 +347,7 @@
           {
             "field": "installed.pnpm",
             "provenance_class": "observed",
-            "value": "12.30.1"
+            "value": "12.31.0"
           }
         ]
       },
@@ -453,5 +453,5 @@
     }
   ],
   "passed": true,
-  "receipt_digest": "sha256:f553bba33ffe91d86f3d96a1b1d7b1a6571bc20facf13863dc6491a19b65825a"
+  "receipt_digest": "sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0"
 }

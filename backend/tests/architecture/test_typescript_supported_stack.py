@@ -110,7 +110,7 @@ def _write_javascript_repository(root: Path) -> None:
     package = json.dumps(
         {
             "name": "javascript-only",
-            "packageManager": "pnpm@12.30.1",
+            "packageManager": "pnpm@12.31.0",
             "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
         },
     )

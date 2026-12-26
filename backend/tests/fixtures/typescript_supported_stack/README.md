@@ -9,7 +9,7 @@ recording the execution in `receipt.json`.
 ```
 typescript_supported_stack/
   fixture/                     a real small TypeScript repository pinned to the tuple
-    package.json               packageManager pnpm@12.30.1, exact devDependencies
+    package.json               packageManager pnpm@12.31.0, exact devDependencies
     pnpm-lock.yaml             exact resolved pins (TypeScript 6.0.2, vitest 5.1.2, eslint 10.17.0)
     tsconfig.json              TypeScript configuration
     vitest.config.ts           vitest configuration
@@ -21,7 +21,7 @@ typescript_supported_stack/
 
 The fixture is a repository the repository probe can inspect and the toolchain
 can run unchanged. It pins the exact tuple versions (`@typescript/typescript6`
-6.0.2, pnpm 12.30.1, vitest 5.1.2, eslint 10.17.0) and declares the `typescript`
+6.0.2, pnpm 12.31.0, vitest 5.1.2, eslint 10.17.0) and declares the `typescript`
 dependency and `tsconfig.json` the probe requires as TypeScript linkage.
 
 ## What the receipt records
@@ -35,10 +35,10 @@ temporary directory and:
    and `pnpm exec eslint .` and observed evidence for the pnpm toolchain, TypeScript
    linkage, vitest and eslint markers;
 2. executes those exact probe-discovered commands with the pinned pnpm
-   12.30.1 and requires exit code 0 from each, plus an observed typecheck with
+   12.31.0 and requires exit code 0 from each, plus an observed typecheck with
    the pinned TypeScript compiler (`pnpm exec tsc6 --noEmit`);
 3. observes the installed package versions (`typescript` 6.0.2, `vitest` 5.1.2,
-   `eslint` 10.17.0, `pnpm` 12.30.1) and Node 26, requiring them to match the
+   `eslint` 10.17.0, `pnpm` 12.31.0) and Node 26, requiring them to match the
    manifest tuple versions and support window;
 4. runs the shared reference-stack conformance kit (the same kit and bindings
    the Beta tuple uses) and records each port's conformance proof digest;
@@ -66,7 +66,7 @@ Verification is offline: it checks the receipt digest, fixture tree digest,
 manifest tuple versions, probe block and conformance checks.
 
 To regenerate the receipt after an intended fixture or tuple change (requires
-Node 26 and pnpm 12.30.1, or npm so the script can install pinned pnpm):
+Node 26 and pnpm 12.31.0, or npm so the script can install pinned pnpm):
 
 ```bash
 uv run --project backend --no-sync python scripts/run_typescript_stack_proof.py --write
@@ -81,6 +81,6 @@ regenerate `docs/version-manifest.md`:
 uv run --project backend --no-sync python scripts/generate_version_manifest_tables.py --write
 ```
 
-The receipt was minted on Node v26.14.0 with pnpm 12.30.1; a different Node 26
+The receipt was minted on Node v26.14.0 with pnpm 12.31.0; a different Node 26
 patch version changes the recorded `environment.node_version` and therefore the
 receipt digest.

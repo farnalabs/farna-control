@@ -11,7 +11,7 @@ committed TypeScript fixture repository under
 2. copies the fixture to an isolated temporary directory and executes the
    exact probe-discovered commands (``pnpm install --frozen-lockfile``,
    ``pnpm exec vitest run``, ``pnpm exec eslint .``) against the pinned
-   versions from the tuple (TypeScript 6.0.2, pnpm 12.30.1, vitest 5.1.2,
+   versions from the tuple (TypeScript 6.0.2, pnpm 12.31.0, vitest 5.1.2,
    eslint 10.17.0) on Node 26;
 3. records a receipt with the exact command, exit code, observed evidence and
    per-field provenance records (derived commands, observed facts, unavailable
