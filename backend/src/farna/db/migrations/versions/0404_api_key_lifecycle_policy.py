@@ -30,7 +30,7 @@ Drops the CHECK constraint and the three columns. **DATA LOSS** for the
 stored lifecycle policy metadata.
 
 Revision ID: 0404_api_key_lifecycle_policy
-Revises: 0395_secret_use_grandfather
+Revises: 0404_bundled_runner_capabilities
 Create Date: 2026-12-25
 """
 
@@ -40,7 +40,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0404_api_key_lifecycle_policy"
-down_revision: str | None = "0395_secret_use_grandfather"
+down_revision: str | None = "0404_bundled_runner_capabilities"
 branch_labels = None
 depends_on = None
 
