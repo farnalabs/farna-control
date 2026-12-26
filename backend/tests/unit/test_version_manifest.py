@@ -3004,6 +3004,105 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "autouse_lambda_fixture_skips",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"), autouse=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "autouse_lambda_fixture_chained_skips",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(autouse=True)(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_pytestmark_container_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (_, (pm, _)) = (None, (pytestmark, None))
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_pytestmark_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (_, (add, _)) = (None, (pytestmark.append, None))
+        add(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_test_attribute_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        ((t, _), _) = ((test_fake_stack_end_to_end, None), None)
+        t.__test__ = False
+        """,
+    ),
+    (
+        "transitive_helper_parameter_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            container.append(pytest.mark.skip(reason="later"))
+
+        def _apply():
+            _add(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "transitive_helper_parameter_forwarding",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            container.append(pytest.mark.skip(reason="later"))
+
+        def _forward(c):
+            _add(c)
+
+        def _apply():
+            _forward(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -3299,6 +3398,31 @@ def test_supported_stack_e2e_gate_accepts_root_glob_that_does_not_match_nested_m
     )
 
     assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_rejects_conftest_autouse_lambda_fixture_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+            stack_ready = pytest.fixture(lambda: pytest.skip("later"), autouse=True)
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse lambda conftest fixture that skips must reject the module's tests"
 
 
 def test_supported_stack_e2e_gate_rejects_conftest_fixture_skip(tmp_path: Path) -> None:
