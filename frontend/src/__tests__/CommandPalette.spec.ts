@@ -261,14 +261,14 @@ describe('CommandPalette', () => {
     expect(labels).toContain('Agents catalogue')
   })
 
-  it('hides the placeholder Agents and Snippets routes while dev mode is off', async () => {
+  it('hides the placeholder Agents route while dev mode is off but keeps the delivered Snippets library', async () => {
     authState.orgRole = 'viewer'
     authState.permissions = ['agent.list', 'snippet.list']
     await openPalette()
 
     const labels = resultLabels()
     expect(labels).not.toContain('Agents')
-    expect(labels).not.toContain('Snippets')
+    expect(labels).toContain('Snippets')
   })
 
   it('keeps a route removed from the sidebar searchable when the guards allow it', async () => {
