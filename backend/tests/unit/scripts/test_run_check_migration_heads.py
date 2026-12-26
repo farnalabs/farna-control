@@ -152,7 +152,7 @@ class TestChangedNames:
             raise OSError("git unavailable")
 
         monkeypatch.setattr(mod.subprocess, "run", _boom)
-        assert mod._staged_migration_names() == []
+        assert not mod._staged_migration_names()
 
     def test_invalid_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         def _forbidden_run(*_args, **_kwargs):
