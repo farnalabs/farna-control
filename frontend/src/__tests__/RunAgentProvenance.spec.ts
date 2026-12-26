@@ -267,6 +267,51 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     expect(wrapper.find('[data-testid="run-agent-provenance-bootstrap-none"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-agent-provenance-reported-none"]').exists()).toBe(true)
   })
+
+  it('falls back for snippets files and mcp servers with missing optional keys', () => {
+    const wrapper = mountWith(
+      provenance({
+        pins: [
+          pin({
+            snippets: [
+              { field: 'role', target_key: 'role.fallback' },
+              { field: 'role', snippet_id: 'snippet-fallback' },
+              { field: 'role' },
+            ],
+            files: [
+              { sha256: 'e'.repeat(64) },
+              { path: 'skills/review/SKILL.md' },
+            ],
+            mcp_servers: [
+              { tools_hash: 'f'.repeat(64), allowed_tools: ['read'] },
+              { mcp_server_id: 'mcp-2', allowed_tools: [] },
+            ],
+          }),
+        ],
+      }),
+    )
+
+    const snippets = wrapper.findAll('[data-testid="run-agent-provenance-snippet"]')
+    expect(snippets).toHaveLength(3)
+    expect(snippets[0].text()).toContain('role.fallback')
+    expect(snippets[1].text()).toContain('snippet-fallback')
+    expect(snippets[2].text()).toContain('—')
+
+    const files = wrapper.findAll('[data-testid="run-agent-provenance-file"]')
+    expect(files[0].text()).toContain('—')
+    expect(files[1].text()).toContain('skills/review/SKILL.md')
+
+    const mcp = wrapper.findAll('[data-testid="run-agent-provenance-mcp-server"]')
+    expect(mcp[0].text()).toContain('—')
+    expect(mcp[1].text()).toContain('mcp-2')
+  })
+
+  it('treats an absent pins list as empty', () => {
+    const wrapper = mountWith({ schema_version: 1 } as RunAgentProvenanceData)
+
+    expect(wrapper.findAll('[data-testid="run-agent-provenance-pin"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="run-agent-provenance-pins"]').exists()).toBe(true)
+  })
 })
 
 describe('agentProvenance helpers (FAR-3530)', () => {

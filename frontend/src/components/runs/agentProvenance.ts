@@ -11,7 +11,7 @@ export type AgentReportedOutput = components['schemas']['AgentReportedOutput']
 export type AgentProvenanceReported = components['schemas']['AgentProvenanceReported']
 export type RunAgentProvenance = components['schemas']['RunAgentProvenance']
 
-const KNOWN_BOOTSTRAP_STAGES: readonly string[] = ['fetch', 'bootstrap']
+const KNOWN_BOOTSTRAP_STAGES: ReadonlySet<string> = new Set(['fetch', 'bootstrap'])
 
 export function agentDisplayName(pin: AgentPinProvenance): string {
   return pin.agent_name || pin.agent_id
@@ -34,7 +34,7 @@ export function shortDigest(digest: string | null | undefined, length = 12): str
 }
 
 export function isKnownBootstrapStage(stage: string | null | undefined): boolean {
-  return typeof stage === 'string' && KNOWN_BOOTSTRAP_STAGES.includes(stage)
+  return typeof stage === 'string' && KNOWN_BOOTSTRAP_STAGES.has(stage)
 }
 
 export function isSafeHttpUrl(value: string | null | undefined): boolean {

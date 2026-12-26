@@ -168,4 +168,32 @@ describe('AgentVersionView', () => {
     expect(getMock).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="agent-version-view-no-version"]').exists()).toBe(true)
   })
+
+  it('accepts an array query version and ignores a non-string first entry', async () => {
+    getMock.mockResolvedValue({ data: versionPayload, error: undefined })
+    setRoute({ id: AGENT_ID }, { version: [VERSION_ID] })
+    mountView()
+    await flushPromises()
+    expect(getMock).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
+      params: { path: { agent_id: AGENT_ID, version_id: VERSION_ID } },
+    })
+
+    getMock.mockClear()
+    setRoute({ id: AGENT_ID }, { version: [] })
+    const emptyArray = mountView()
+    await flushPromises()
+    expect(getMock).not.toHaveBeenCalled()
+    expect(emptyArray.find('[data-testid="agent-version-view-no-version"]').exists()).toBe(true)
+  })
+
+  it('falls back to an empty agent id when the route param is absent', async () => {
+    getMock.mockResolvedValue({ data: versionPayload, error: undefined })
+    setRoute({}, { version: VERSION_ID })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getMock).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
+      params: { path: { agent_id: '', version_id: VERSION_ID } },
+    })
+    expect(wrapper.find('[data-testid="agent-version-view"]').exists()).toBe(true)
+  })
 })
