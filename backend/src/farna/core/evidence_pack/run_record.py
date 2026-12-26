@@ -116,7 +116,10 @@ def build_run_record(
     ``execution_origin``/``provenance`` come from the shared run-provenance
     serializer (FAR-1565 / ADR-042), never hand-written. Raw node
     outputs/telemetry are deliberately excluded: they are large, potentially
-    sensitive, and already represented in the run's audit events.
+    sensitive, and already represented in the run's audit events. The
+    optional ``agent_provenance`` block carries only the bounded, secret-masked
+    agent-pin provenance summary (derived pins, observed bootstrap/exit facts
+    and masked agent-reported output), never raw node payloads.
 
     ``binding_snapshot`` is the historical read projection rendered from the
     immutable ``run_binding_snapshots`` rows (SNAP-02) — never a live adapter,

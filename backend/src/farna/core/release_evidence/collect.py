@@ -29,6 +29,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from farna.binding_snapshot.historical import load_run_binding_snapshots_in_session
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
@@ -127,9 +128,19 @@ async def _load_run_snapshots(
     snapshot_ids = {run.snapshot_id for run, _refs in run_rows if run.snapshot_id is not None}
     if not snapshot_ids:
         return {}
-    stmt = select(PipelineSnapshot).where(
-        PipelineSnapshot.organisation_id == org_id,
-        PipelineSnapshot.id.in_(list(snapshot_ids)),
+    stmt = (
+        select(PipelineSnapshot)
+        .options(
+            load_only(
+                PipelineSnapshot.id,
+                PipelineSnapshot.agent_pins_json,
+                PipelineSnapshot.environment_profile_pins_json,
+            )
+        )
+        .where(
+            PipelineSnapshot.organisation_id == org_id,
+            PipelineSnapshot.id.in_(list(snapshot_ids)),
+        )
     )
     rows = (await session.execute(stmt)).scalars().all()
     return {row.id: row for row in rows if getattr(row, "id", None) is not None}

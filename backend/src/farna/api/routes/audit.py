@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only
 from starlette.responses import StreamingResponse
 
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE, MSG_INTERNAL_SERVER_ERROR
@@ -511,7 +512,18 @@ async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UU
         snapshot: PipelineSnapshot | None = None
         snapshot_id = getattr(run, "snapshot_id", None)
         if snapshot_id is not None:
-            candidate = await session.get(PipelineSnapshot, snapshot_id)
+            candidate = await session.get(
+                PipelineSnapshot,
+                snapshot_id,
+                options=[
+                    load_only(
+                        PipelineSnapshot.id,
+                        PipelineSnapshot.organisation_id,
+                        PipelineSnapshot.agent_pins_json,
+                        PipelineSnapshot.environment_profile_pins_json,
+                    )
+                ],
+            )
             if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
                 snapshot = candidate
         snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)

@@ -31,7 +31,6 @@ code:
   - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/core/line_diff.py
   - backend/src/farna/core/run_not_proven.py
-  - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts

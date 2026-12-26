@@ -66,7 +66,7 @@ class _FakeSession:
     def begin(self) -> _FakeBegin:
         return _FakeBegin()
 
-    async def get(self, model: object, _run_id: object) -> Any:
+    async def get(self, model: object, _run_id: object, *, options: object = None) -> Any:
         from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
         if model is PipelineSnapshot:
