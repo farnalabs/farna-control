@@ -1606,20 +1606,23 @@ one assertion or a non-print call), and belongs to exactly one supported stack.
 The test is rejected when it is skipped or xfailed by a decorator (including
 `unittest.skip`, `skipif`, `skipIf`, `skipUnless`, `xfail` or `expectedFailure`),
 a module-level `pytestmark` assignment or mutation (append/extend/insert,
-subscript assignment, or a name alias), a module-level `skip`/`importorskip`
-call or raised skip exception, or a runtime `skip`, `xfail`, `importorskip` or
-raised skip exception in the test body, a same-module or ancestor-conftest
-fixture it uses (including autouse, fixture dependency chains across conftest
-levels and `getfixturevalue`), or a module helper it calls. The effective
-module binding is resolved in source order, so a later redefinition wins and a
-rebinding (including class or import shadowing) or `del` removes the test.
+subscript assignment, `+=` and comprehension/`list(...)` marker containers,
+name or list/tuple-unpacking aliases, and bound-method aliases), a
+module-level `skip`/`importorskip` call or raised skip exception, or a runtime
+`skip`, `xfail`, `importorskip` or raised skip exception in the test body, a
+same-module or ancestor-conftest fixture it uses (including autouse, fixture
+dependency chains across conftest levels and `getfixturevalue`), or a module
+helper it calls. The effective module binding is resolved in source order, so
+a later redefinition wins and a rebinding (including class, import,
+loop-target, context-manager and exception-target shadowing, tuple and walrus
+rebinding, a global-mutating module helper) or `del` removes the test.
 Detection is static and conservative over the test module and ancestor
 conftest ASTs: a conditional module-level skip rejects the module rather than
 risking a false pass, while a skipped sibling in the same module is ignored.
-Deliberately dynamic dispatch (for example `getattr` with a computed name or a
-skip helper defined in a non-conftest external module) is outside this static
-check. Together with manifest validation and the supported-stack row check,
-generation also
+Constructs beyond the forms above (for example reflection via `getattr` or
+`functools.partial`, starred unpacking, or a skip helper defined in a
+non-conftest external module) are outside this static check. Together with
+manifest validation and the supported-stack row check, generation also
 rejects any entry marked supported that lacks a tuple version, the support
 window, the probe or declined outcome, or the proof cell, so an unproven tuple
 is never rendered as supported.
