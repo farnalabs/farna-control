@@ -38,38 +38,56 @@ def _redact(value: str) -> str:
     return re.sub(r"(://)[^/@]+@", r"\1***@", value)
 
 
-def parse_ack(value: str | None) -> Ack:
-    if value is None or not value.strip():
-        raise GateError(f"{ACK_ENV} is not set")
+def _split_ack_part(raw_part: str) -> tuple[str, str]:
+    part = raw_part.strip()
+    if not part:
+        raise GateError("the acknowledgement contains an empty field")
+    if "=" not in part:
+        raise GateError(f"field {_redact(part)!r} is not key=value")
+    key, raw_value = part.split("=", 1)
+    key = key.strip()
+    if key not in _ACK_KEYS:
+        raise GateError(f"unknown acknowledgement key {_redact(key)!r} (expected backup, release, head)")
+    return key, raw_value
+
+
+def _parse_ack_fields(value: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     for raw_part in value.split(";"):
-        part = raw_part.strip()
-        if not part:
-            raise GateError("the acknowledgement contains an empty field")
-        if "=" not in part:
-            raise GateError(f"field {_redact(part)!r} is not key=value")
-        key, raw_value = part.split("=", 1)
-        key = key.strip()
-        if key not in _ACK_KEYS:
-            raise GateError(f"unknown acknowledgement key {_redact(key)!r} (expected backup, release, head)")
+        key, raw_value = _split_ack_part(raw_part)
         if key in fields:
             raise GateError(f"duplicate acknowledgement key {key!r}")
         parsed_value = raw_value.strip()
         if not parsed_value:
             raise GateError(f"acknowledgement key {key!r} is empty")
         fields[key] = parsed_value
+    return fields
+
+
+def _concrete_value(value: str, message: str) -> str:
+    if "<" in value or ">" in value:
+        raise GateError(message)
+    return value
+
+
+def parse_ack(value: str | None) -> Ack:
+    if value is None or not value.strip():
+        raise GateError(f"{ACK_ENV} is not set")
+    fields = _parse_ack_fields(value)
     missing = sorted(_ACK_KEYS - fields.keys())
     if missing:
         raise GateError(f"the acknowledgement is missing required key(s): {', '.join(missing)}")
-    backup = fields["backup"]
-    if "<" in backup or ">" in backup:
-        raise GateError("the backup reference is still the placeholder text; name the actual backup path, archive or provider backup id")
+    backup = _concrete_value(
+        fields["backup"],
+        "the backup reference is still the placeholder text; name the actual backup path, archive or provider backup id",
+    )
     ack_heads = frozenset(part.strip() for part in fields["head"].split(",") if part.strip())
     if not ack_heads:
         raise GateError("the acknowledgement names no target migration head")
-    release = fields["release"]
-    if "<" in release or ">" in release:
-        raise GateError("the release is still the placeholder text; name the actual target release version")
+    release = _concrete_value(
+        fields["release"],
+        "the release is still the placeholder text; name the actual target release version",
+    )
     return Ack(backup=backup, release=release, heads=ack_heads)
 
 
