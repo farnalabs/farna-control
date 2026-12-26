@@ -511,7 +511,7 @@ def test_contract_reference_bindings_execute_canonical_workloads(monkeypatch: py
 
     runtime_binding = ContractReferenceRuntimeBinding()
     session_id = str(runtime_binding.create_session("probe")["session_id"])
-    assert runtime_binding.stream(session_id) == []
+    assert not runtime_binding.stream(session_id)
     assert runtime_binding.execute_canonical_workload() == {
         "workload": "runtime-governed-step-v1",
         "exit": 0,

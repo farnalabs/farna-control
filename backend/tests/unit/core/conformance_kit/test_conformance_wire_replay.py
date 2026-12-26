@@ -462,7 +462,7 @@ def test_patched_pinned_client_releases_lock_on_missing_client() -> None:
     def _handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
 
-    with pytest.raises(KeyError), replay_module._patched_pinned_client(module, _handler):
-        pass
+    with pytest.raises(KeyError):
+        replay_module._patched_pinned_client(module, _handler).__enter__()
     assert replay_module._REPLAY_LOCK.acquire(blocking=False) is True
     replay_module._REPLAY_LOCK.release()
