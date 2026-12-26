@@ -4046,6 +4046,135 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "module_lambda_identity_return_skip",
+        """
+        import pytest
+
+        _id = lambda x: x
+        pytestmark = _id([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_wrap_return_skip",
+        """
+        import pytest
+
+        _wrap = lambda x: [x]
+        pytestmark = _wrap(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_immediate_lambda_pytestmark_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        (lambda mark: pytestmark.append(mark))(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_lambda_setter_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _outer(mark):
+            setter = lambda m: pytestmark.append(m)
+            setter(mark)
+
+        _outer(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_module_lambda_forward_skip",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        _outer = lambda v: _apply(v)
+        _outer((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_global_walrus_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _h():
+            global pytestmark
+            (pytestmark := [pytest.mark.skip(reason="later")])
+
+        _h()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_container_via_immediate_lambda_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(container, mark):
+            (lambda c, m: c.append(m))(container, mark)
+
+        _apply(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_dict_call_kwargs_skip",
+        """
+        import pytest
+
+        def _apply(**kw):
+            global pytestmark
+            pytestmark = list(kw.values())
+
+        _apply(**dict(x=pytest.mark.skip(reason="later")))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_returned_helper_lambda_invoked_skip",
+        """
+        import pytest
+
+        _mk = lambda: [pytest.mark.skip(reason="later")]
+        pytestmark = ((lambda f: f)(_mk))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -4326,6 +4455,46 @@ def test_supported_stack_e2e_gate_rejects_every_skip_and_xfail_form(tmp_path: Pa
         def test_fake_stack_end_to_end() -> None:
             assert 1 == 1
         """,
+        """
+        import pytest
+
+        _id = lambda x: x
+        pytestmark = _id([pytest.mark.slow])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply(container, mark):
+            (lambda c, m: c.append(m))(container, mark)
+
+
+        _apply(pytestmark, pytest.mark.slow)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+
+        def _helper(container, mark):
+            container = []
+            container.append(mark)
+
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
     ],
     ids=[
         "normal_marker_list",
@@ -4354,6 +4523,9 @@ def test_supported_stack_e2e_gate_rejects_every_skip_and_xfail_form(tmp_path: Pa
         "helper_identity_return_non_skip",
         "helper_parameter_overwritten_non_skip",
         "helper_lambda_shadow_parameter_non_skip",
+        "module_lambda_identity_return_non_skip",
+        "helper_container_via_immediate_lambda_non_skip",
+        "helper_container_rebound_non_skip",
     ],
 )
 def test_supported_stack_e2e_gate_accepts_non_skipping_unpack_and_lambda_forms(tmp_path: Path, source: str) -> None:
