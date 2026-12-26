@@ -86,6 +86,27 @@ describe('AgentVersionView', () => {
     expect(getMock).not.toHaveBeenCalled()
   })
 
+  it('accepts an array query version and tolerates a missing route id', async () => {
+    setRoute({}, { version: [VERSION_ID] })
+    getMock.mockResolvedValue({ data: versionPayload, error: undefined })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(getMock).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
+      params: { path: { agent_id: '', version_id: VERSION_ID } },
+    })
+    expect(wrapper.get('[data-testid="agent-version-view-version-id"]').text()).toContain(VERSION_ID)
+  })
+
+  it('treats a non-string array query version as absent', async () => {
+    setRoute({ id: AGENT_ID }, { version: [123] })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="agent-version-view-no-version"]').exists()).toBe(true)
+    expect(getMock).not.toHaveBeenCalled()
+  })
+
   it('shows an assertive error and retries to the version view', async () => {
     getMock.mockResolvedValueOnce({ data: null, error: { detail: 'version backend down' } })
     const wrapper = mountView()

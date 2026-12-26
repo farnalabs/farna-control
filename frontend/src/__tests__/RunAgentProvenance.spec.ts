@@ -267,6 +267,36 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     expect(wrapper.find('[data-testid="run-agent-provenance-bootstrap-none"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-agent-provenance-reported-none"]').exists()).toBe(true)
   })
+
+  it('tolerates a provenance payload whose pins array is absent', () => {
+    const wrapper = mountWith({ schema_version: 1 } as RunAgentProvenanceData)
+
+    expect(wrapper.find('[data-testid="run-agent-provenance-pin"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-agent-provenance-observed"]').exists()).toBe(true)
+  })
+
+  it('renders sparse snippet file and mcp entries with fallbacks', () => {
+    const wrapper = mountWith(
+      provenance({
+        pins: [
+          pin({
+            snippets: [{ target_key: 'only.target' }, { snippet_id: 'snip-only' }, {}],
+            files: [{}, { path: 'only/path' }, { sha256: 'f'.repeat(64) }],
+            mcp_servers: [{}, { mcp_server_id: 'only-mcp' }, { tools_hash: 'e'.repeat(64) }],
+          }),
+        ],
+      }),
+    )
+
+    expect(wrapper.findAll('[data-testid="run-agent-provenance-snippet"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="run-agent-provenance-file"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="run-agent-provenance-mcp-server"]')).toHaveLength(3)
+    expect(wrapper.text()).toContain('only.target')
+    expect(wrapper.text()).toContain('snip-only')
+    expect(wrapper.text()).toContain('only/path')
+    expect(wrapper.text()).toContain('only-mcp')
+    expect(wrapper.text()).toContain('—')
+  })
 })
 
 describe('agentProvenance helpers (FAR-3530)', () => {
