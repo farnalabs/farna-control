@@ -512,6 +512,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "Two replicas are supported (deferred).",
         "Scale the backend to two replicas for resilience.",
         "Horizontal scaling across hosts is supported.",
+        "High availability deployment is currently supported (deferred).",
+        "Two replicas are currently supported (deferred).",
+        "High availability deployment is fully supported (deferred).",
+        "High availability deployment is officially supported (deferred).",
+        "Horizontal scaling across hosts is currently supported.",
+        "Horizontal scaling is fully supported (deferred).",
     ],
     ids=[
         "high-availability",
@@ -595,6 +601,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "parenthetical-deferred-two-replicas-supported",
         "scale-backend-to-two-replicas",
         "horizontal-scaling-across-hosts",
+        "parenthetical-deferred-currently-supported",
+        "parenthetical-deferred-currently-two-replicas",
+        "parenthetical-deferred-fully-supported",
+        "parenthetical-deferred-officially-supported",
+        "horizontal-scaling-across-hosts-currently",
+        "horizontal-scaling-fully-supported-deferred",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -644,6 +656,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "High availability is not supported (deferred).",
         "Two replicas are not supported (deferred).",
         "Horizontal scaling is deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "High availability is not supported, and the single-host shape is supported.",
+        "High availability is deferred, and the single-host shape is supported.",
+        "The multi-host topology is deferred design work (PKG-10), and the Beta single-host shape is supported.",
+        "No high availability is supported.",
+        "Neither multi-host nor HA is supported.",
     ],
     ids=[
         "empty",
@@ -686,6 +703,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "negated-availability-deferred",
         "negated-two-replicas-deferred",
         "deferred-horizontal-scaling",
+        "negated-availability-and-unrelated-positive",
+        "deferred-availability-and-unrelated-positive",
+        "deferred-multi-host-and-unrelated-positive",
+        "prefix-negated-availability",
+        "neither-nor-negated-availability",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:

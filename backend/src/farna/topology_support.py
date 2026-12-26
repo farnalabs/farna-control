@@ -222,6 +222,9 @@ DEFERRED_TOPOLOGY_IDS: Final[frozenset[str]] = frozenset(entry.id for entry in D
 #: own support entry and its own proof.
 SUPPORTED_TOPOLOGIES: Final[tuple[SupportedTopologyEntry, ...]] = ()
 
+#: Adverbs that can sit between the copula and a positive availability predicate.
+_POSITIVE_ADVERB_PATTERN: Final[str] = r"(?:(?:now|still|explicitly|currently|formally|fully|officially|already|publicly|generally|broadly)\s+){0,2}"
+
 #: Phrases that state high availability. ``failover`` alone is excluded because
 #: model-backend failover is an unrelated feature; only its availability forms
 #: are claims.
@@ -253,8 +256,7 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         "horizontal scaling",
         re.compile(
-            r"\bhorizontal(?:ly)?\s+scal(?:e|es|ing|ed)\b[^.;:\n]{0,60}\b(?:is|are|was|were|remains?|stays?)\s+"
-            r"(?:now\s+|still\s+|explicitly\s+)?(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
+            r"\bhorizontal(?:ly)?\s+scal(?:e|es|ing|ed)\b[^.;:\n]{0,60}\b(?:is|are|was|were|remains?|stays?)\s+" + _POSITIVE_ADVERB_PATTERN + r"(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
             re.IGNORECASE,
         ),
     ),
@@ -343,9 +345,12 @@ _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
 
 #: A positive availability predicate is a claim even if a deferral marker follows.
 _POSITIVE_AVAILABILITY_PREDICATE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:is|are|was|were|remains?|stays?)\s+(?:now\s+|still\s+|explicitly\s+)?(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
+    r"\b(?:is|are|was|were|remains?|stays?)\s+" + _POSITIVE_ADVERB_PATTERN + r"(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
     re.IGNORECASE,
 )
+
+#: A coordinator that starts an unrelated predicate in the same clause.
+_PREDICATE_COORDINATOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+(?:and|but|while|whereas)\s+", re.IGNORECASE)
 
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
 _SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,()\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
@@ -601,14 +606,28 @@ def _is_model_backend_failover(clause: str, match: re.Match[str], context: str, 
     return bool(_MODEL_BACKEND_CONTEXT_PATTERN.search(window)) and not _TOPOLOGY_NOUN_PATTERN.search(window)
 
 
+def _positive_availability_predicate_governs(clause: str, match: re.Match[str]) -> bool:
+    """True when the matched claim's own predicate states availability positively.
+
+    A positive predicate attached to the claim phrase is a claim even when a
+    deferral marker follows it. The search is bounded to the matched phrase and
+    its immediately following predicate, stopping at a coordinator that starts
+    an unrelated clause, so a later positive predicate in the same clause does
+    not override a negation or deferral on this phrase.
+    """
+    tail = _plain_part(clause[match.start() :])
+    predicate_region = _PREDICATE_COORDINATOR_PATTERN.split(tail, maxsplit=1)[0]
+    return _POSITIVE_AVAILABILITY_PREDICATE.search(predicate_region) is not None
+
+
 def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     before = _plain_part(clause[: match.start()])
     after = _plain_part(clause[match.end() :])
     tail = _plain_part(clause[match.start() :])
-    if _POSITIVE_AVAILABILITY_PREDICATE.search(tail) is not None:
-        return False
     if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
         return True
+    if _positive_availability_predicate_governs(clause, match):
+        return False
     if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(tail) is not None:
         return True
     return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None

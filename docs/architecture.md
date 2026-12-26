@@ -1116,10 +1116,11 @@ at the Later milestone with named requirements and a trigger to specify them;
 they are not implied by the single-host Beta shape. No Beta or v1 surface or
 claim states high availability: the copy and claim check in
 `backend/tests/architecture/test_high_availability_copy.py` scans the
-documentation, buyer-facing frontend copy, the deployment tree (`deploy`,
-including Helm, Compose and kind rehearsal entrypoints), operational scripts
-(`scripts`), CI configuration (`.github`, including workflows and the pipeline
-heartbeat manifest) and the shipped plugin (`plugins`),
+documentation (`docs`), buyer-facing frontend copy, the deployment tree
+(`deploy`, including Helm, Compose and kind rehearsal entrypoints) and root
+Compose files, operational scripts (`scripts`), CI configuration (`.github`,
+including workflows and the pipeline heartbeat manifest) and the shipped plugin
+(`plugins`),
 `farna.topology_support` validates the deferred register and rejects a declared
 packaging shape that states high availability, and a later topology ships with
 its own support entry and its own recorded proof cell reference that resolves

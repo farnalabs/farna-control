@@ -23,12 +23,12 @@ Engine, Compose v2, one host, one runner.
 The machine-readable register lives in `farna.topology_support`. No topology is
 listed as supported today. No Beta or v1 surface or claim states high
 availability: `backend/tests/architecture/test_high_availability_copy.py` scans
-the documentation, buyer-facing frontend copy, the full deployment tree
+the documentation (`docs`), buyer-facing frontend copy, the full deployment tree
 (`deploy`, including the Helm chart, Compose files and kind rehearsal
-entrypoints), operational scripts (`scripts`), CI configuration (`.github`,
-including workflows, scripts and the pipeline heartbeat manifest) and the
-shipped Claude Code plugin (`plugins`), and allows only explicitly deferred or
-negated wording. `farna.topology_support`
+entrypoints) and the root Compose files, operational scripts (`scripts`), CI
+configuration (`.github`, including workflows, scripts and the pipeline
+heartbeat manifest) and the shipped Claude Code plugin (`plugins`), and allows
+only explicitly deferred or negated wording. `farna.topology_support`
 rejects a declared packaging shape that claims availability beyond the
 single-host shape, and a later topology ships with its own support entry and
 its own recorded proof cell reference that resolves to a passing proof cell
@@ -108,8 +108,9 @@ or undeclared proof cell is rejected.
       requirement
       <!-- behaviour: deferred-topologies-01 | tests: backend/tests/unit/test_topology_support.py::test_deferred_register_records_named_requirements_and_trigger, backend/tests/unit/test_topology_support.py::test_deferred_topology_lookup_returns_the_recorded_entry, backend/tests/unit/test_topology_support.py::test_validate_deferred_topology_rejects_an_incomplete_entry, backend/tests/architecture/test_high_availability_copy.py::test_deferred_register_document_matches_the_module -->
 - [x] The copy and claim check rejects a Beta or v1 surface or claim that states
-      high availability across docs, frontend copy, deploy, scripts, .github and
-      the plugins tree while allowing explicit deferral wording
+      high availability across docs, frontend copy, deploy, root Compose files,
+      scripts, .github and the plugins tree while allowing explicit deferral
+      wording
       <!-- behaviour: deferred-topologies-02 | tests: backend/tests/architecture/test_high_availability_copy.py::test_no_beta_or_v1_surface_states_high_availability, backend/tests/architecture/test_high_availability_copy.py::test_injected_claim_is_caught_in_every_scanned_surface, backend/tests/architecture/test_high_availability_copy.py::test_copy_surfaces_include_the_shipped_chart_scripts_and_workflows, backend/tests/architecture/test_high_availability_copy.py::test_claim_detector_flags_high_availability_claims -->
 - [x] A supported topology entry requires its own support entry and a
       ProofCellReference to a declared passing proof cell with recorded
@@ -131,7 +132,7 @@ or undeclared proof cell is rejected.
   entrypoints), scripts, .github (workflows, scripts and the pipeline heartbeat
   manifest) and plugins in addition to docs and frontend copy.
 - 2026-12-26: Closed the pre-PR QA findings: the claim scan now covers the
-  deploy, .github and plugins surfaces, and the detector enforces a positive
-  availability predicate before any deferral wording while flagging
-  scale-to-replicas and horizontal-scaling-across-hosts claims and treating
-  factual separate-machines wording as a non-claim.
+  docs, deploy, root Compose and .github and plugins surfaces, and the detector
+  enforces a positive availability predicate before any deferral wording while
+  flagging scale-to-replicas and horizontal-scaling-across-hosts claims and
+  treating factual separate-machines wording as a non-claim.

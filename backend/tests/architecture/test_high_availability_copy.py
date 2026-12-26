@@ -34,6 +34,8 @@ SCRIPTS_ROOT = REPO_ROOT / "scripts"
 DEFERRED_REGISTER_DOC = REPO_ROOT / "docs" / "product-map" / "infra" / "deferred-topologies.md"
 FRONTEND_COPY_SUFFIXES = frozenset({".vue", ".ts", ".js", ".json", ".yaml", ".yml"})
 SCRIPT_SURFACE_SUFFIXES = frozenset({".py", ".sh", ".ps1", ".mjs", ".md", ".json", ".env", ".txt"})
+ROOT_COMPOSE_FILES = ("docker-compose.yml", "docker-compose.local.yml", "docker-compose.dev.yml")
+_BINARY_SURFACE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".woff", ".woff2", ".zip", ".gz", ".tgz", ".whl", ".so", ".dll", ".dylib", ".pyc"})
 _INJECTED_CLAIM = "\n\nHigh availability deployment is supported.\n"
 #: Shipped Beta/v1 surfaces previously outside the scan: the plugin skills,
 #: the full deploy tree (Compose, kind entrypoints, Helm) and .github config.
@@ -57,31 +59,32 @@ def _add_surfaces(surfaces: dict[str, str], root: Path, suffixes: frozenset[str]
 
 
 def _add_text_surfaces(surfaces: dict[str, str], root: Path, *, skip_parts: frozenset[str] = frozenset()) -> None:
-    """Add every UTF-8 text file under *root*, so file-name and suffix variants are scanned too."""
+    """Add every shipped text file under *root*; fail closed on unexpected binary content."""
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
         if any(part in skip_parts for part in path.parts):
             continue
-        data = path.read_bytes()
-        if b"\x00" in data:
+        if path.suffix.lower() in _BINARY_SURFACE_SUFFIXES:
             continue
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        text = path.read_text(encoding="utf-8")
+        assert "\x00" not in text, f"unexpected NUL byte in scanned shipped surface {path}"
         surfaces[path.relative_to(REPO_ROOT).as_posix()] = text
 
 
 def _copy_surfaces() -> dict[str, str]:
     """Return every shipped Beta/v1 surface that carries user- or operator-facing wording."""
     surfaces: dict[str, str] = {}
-    _add_surfaces(surfaces, DOCS_ROOT, frozenset({".md"}))
+    _add_text_surfaces(surfaces, DOCS_ROOT)
     _add_surfaces(surfaces, FRONTEND_SRC_ROOT, FRONTEND_COPY_SUFFIXES, skip_parts=frozenset({"__tests__"}))
     _add_surfaces(surfaces, SCRIPTS_ROOT, SCRIPT_SURFACE_SUFFIXES, skip_parts=frozenset({"__pycache__"}))
     _add_text_surfaces(surfaces, DEPLOY_ROOT, skip_parts=frozenset({"__pycache__"}))
     _add_text_surfaces(surfaces, PLUGINS_ROOT)
     _add_text_surfaces(surfaces, GITHUB_ROOT, skip_parts=frozenset({"__pycache__"}))
+    for name in ROOT_COMPOSE_FILES:
+        path = REPO_ROOT / name
+        if path.is_file():
+            surfaces[name] = path.read_text(encoding="utf-8")
     return surfaces
 
 
@@ -120,6 +123,7 @@ def test_copy_surfaces_include_the_shipped_chart_scripts_and_workflows() -> None
         ".github/workflows/real-roll-rehearsal.yml",
         "docs/deployment.md",
         "docs/operations/topology.md",
+        *ROOT_COMPOSE_FILES,
         *PREVIOUSLY_UNSCANNED_SHIPPED_SURFACES,
     )
     missing = [name for name in expected if name not in surfaces]
@@ -210,6 +214,12 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "Two replicas are supported (deferred).",
         "Scale the backend to two replicas for resilience.",
         "Horizontal scaling across hosts is supported.",
+        "High availability deployment is currently supported (deferred).",
+        "Two replicas are currently supported (deferred).",
+        "High availability deployment is fully supported (deferred).",
+        "High availability deployment is officially supported (deferred).",
+        "Horizontal scaling across hosts is currently supported.",
+        "Horizontal scaling is fully supported (deferred).",
     ],
     ids=[
         "high-availability",
@@ -279,6 +289,12 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "parenthetical-deferred-two-replicas-supported",
         "scale-backend-to-two-replicas",
         "horizontal-scaling-across-hosts",
+        "parenthetical-deferred-currently-supported",
+        "parenthetical-deferred-currently-two-replicas",
+        "parenthetical-deferred-fully-supported",
+        "parenthetical-deferred-officially-supported",
+        "horizontal-scaling-across-hosts-currently",
+        "horizontal-scaling-fully-supported-deferred",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -316,6 +332,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "High availability is not supported (deferred).",
         "Two replicas are not supported (deferred).",
         "Horizontal scaling is deferred design work (PKG-10), not a Beta or v1 supported topology.",
+        "High availability is not supported, and the single-host shape is supported.",
+        "High availability is deferred, and the single-host shape is supported.",
+        "The multi-host topology is deferred design work (PKG-10), and the Beta single-host shape is supported.",
+        "No high availability is supported.",
+        "Neither multi-host nor HA is supported.",
     ],
     ids=[
         "single-host-shape",
@@ -346,6 +367,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "negated-availability-deferred",
         "negated-two-replicas-deferred",
         "deferred-horizontal-scaling",
+        "negated-availability-and-unrelated-positive",
+        "deferred-availability-and-unrelated-positive",
+        "deferred-multi-host-and-unrelated-positive",
+        "prefix-negated-availability",
+        "neither-nor-negated-availability",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:
