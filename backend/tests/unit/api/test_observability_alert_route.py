@@ -16,12 +16,15 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_system_db_session
 from farna.api.main import app
+from farna.api.routes.webhooks import _create_observability_snapshot
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import TriggersPausedError
 from farna.core.trigger_engine.observability_alert import (
     ObservabilityAlertConfigError,
@@ -299,3 +302,43 @@ def test_plain_webhook_trigger_stays_on_generic_hmac_path(setup_client: Any) -> 
     verify_generic.assert_awaited_once()
     handle_generic.assert_awaited_once()
     observability_auth.assert_not_awaited()
+
+
+async def test_create_observability_snapshot_returns_snapshot() -> None:
+    snapshot = SimpleNamespace(id=uuid.uuid4())
+
+    with patch(
+        "farna.api.routes.webhooks.pipeline_snapshot.create_snapshot_from_live_graph",
+        new=AsyncMock(return_value=snapshot),
+    ):
+        result = await _create_observability_snapshot(AsyncMock(), uuid.uuid4())
+
+    assert result is snapshot
+
+
+async def test_create_observability_snapshot_none_returns_500() -> None:
+    with (
+        patch(
+            "farna.api.routes.webhooks.pipeline_snapshot.create_snapshot_from_live_graph",
+            new=AsyncMock(return_value=None),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_observability_snapshot(AsyncMock(), uuid.uuid4())
+
+    assert exc_info.value.status_code == 500
+
+
+async def test_create_observability_snapshot_binding_error_returns_422() -> None:
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.api.routes.webhooks.pipeline_snapshot.create_snapshot_from_live_graph",
+            new=AsyncMock(side_effect=error),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_observability_snapshot(AsyncMock(), uuid.uuid4())
+
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

@@ -35,6 +35,8 @@ from farna.core.trigger_engine.observability_alert import (
     _decode_connector_credentials,
     _load_connector_credentials,
     _load_pipeline_rate_limit,
+    _require_credential,
+    _resolve_rate_limit,
     authenticate_observability_alert,
     handle_observability_alert,
     parse_alert_payload,
@@ -917,3 +919,54 @@ async def test_load_pipeline_rate_limit_missing_pipeline_returns_none() -> None:
         config = await _load_pipeline_rate_limit(session, _PIPELINE)
 
     assert config is None
+
+
+def test_sentry_alert_skips_blank_field_values() -> None:
+    mapped = parse_sentry_alert({"data": {"event": {"issue_id": "   ", "title": "Fallback title"}}})
+
+    assert mapped["error_group"] == "Fallback title"
+
+
+def test_require_credential_missing_or_empty_rejected() -> None:
+    with pytest.raises(ObservabilityAlertConfigError):
+        _require_credential({}, "token")
+    with pytest.raises(ObservabilityAlertConfigError):
+        _require_credential({"token": ""}, "token")
+
+
+async def test_resolve_rate_limit_loads_pipeline_config_when_trigger_config_omits_it() -> None:
+    engine = MagicMock()
+    trigger = _trigger(config_json={"connector_instance_id": str(_CONNECTOR)})
+
+    with patch.object(alert_mod, "_load_pipeline_rate_limit", new=AsyncMock(return_value=None)):
+        result = await _resolve_rate_limit(
+            AsyncMock(),
+            engine=engine,
+            trigger=trigger,
+            org_id=_ORG,
+            input_payload={"error_group": "g"},
+            cfg={},
+            dedup_hash="hash",
+        )
+
+    assert result == (None, 0, 0)
+
+
+async def test_record_observability_refusal_records_payload_failure() -> None:
+    logged: list[dict[str, Any]] = []
+
+    async def _log_event(self: Any, _session: Any, **kwargs: Any) -> MagicMock:
+        logged.append(kwargs)
+        return MagicMock()
+
+    trigger = _trigger()
+    with patch.object(alert_mod.TriggerEngine, "_log_event", new=_log_event):
+        await record_observability_refusal(
+            AsyncMock(),
+            trigger=trigger,
+            org_id=_ORG,
+            raw_body=b"payload",
+            error=ObservabilityAlertPayloadError("bad payload"),
+        )
+
+    assert logged[0]["result"] == "parse_failed"
