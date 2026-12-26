@@ -195,6 +195,12 @@ def test_live_parity_problems_rejects_drifted_missing_and_fabricated_results(def
     bad_reference_output = replace(runtime, reference_output_digest="sha256:" + "1" * 64)
     assert any("reference output digest does not match" in problem for problem in live_parity_problems([bad_reference_output, gateway], definition))
 
+    bad_reference_format = replace(runtime, reference_output_digest="sha256:xyz")
+    assert any("reference output digest is not a sha256 digest" in problem for problem in live_parity_problems([bad_reference_format, gateway], definition))
+
+    bad_kit_format = replace(runtime, conformance_kit_result_digest="sha256:xyz")
+    assert any("must record a passing conformance kit result" in problem for problem in live_parity_problems([bad_kit_format, gateway], definition))
+
     bad_second_digest = replace(runtime, second_digest="sha256:" + "3" * 64)
     assert any("must record the second binding digest" in problem for problem in live_parity_problems([bad_second_digest, gateway], definition))
 
@@ -435,3 +441,42 @@ def test_runtime_live_result_records_the_actual_conformance_kit_digest() -> None
     kit_result = run_conformance_kit(live_parity_module._runtime_adapter_under_test(adapter, adapter.manifest()))
     assert kit_result.passed is True
     assert result.conformance_kit_result_digest == kit_result.kit_result_digest
+
+
+def test_reference_workloads_reject_unknown_seam() -> None:
+    from farna.core.conformance_kit.workloads import ReferenceWorkloadError, reference_workload_output, workload_input
+
+    with pytest.raises(ReferenceWorkloadError):
+        workload_input("mystery")
+    with pytest.raises(ReferenceWorkloadError):
+        reference_workload_output("mystery")
+
+
+def test_live_parity_problems_validates_definition_entries(definition, live_results) -> None:
+    gateway_entry = next(entry for entry in definition.live_parity if entry.seam == GATEWAY_SEAM)
+    unknown_definition = MatrixDefinition(
+        schema_version=definition.schema_version,
+        run_paths=definition.run_paths,
+        live_parity=(LiveParityEntry(port="agent_runtime", seam="mystery", description="unknown seam"), gateway_entry),
+        negative_controls=definition.negative_controls,
+    )
+    unknown_problems = live_parity_problems(live_results, unknown_definition)
+    assert any("is not a load-bearing seam" in problem for problem in unknown_problems)
+
+    mismatched_definition = MatrixDefinition(
+        schema_version=definition.schema_version,
+        run_paths=definition.run_paths,
+        live_parity=(LiveParityEntry(port="model_endpoint", seam="runtime", description="mismatched port"), gateway_entry),
+        negative_controls=definition.negative_controls,
+    )
+    mismatched_problems = live_parity_problems(live_results, mismatched_definition)
+    assert any("must use port 'agent_runtime'" in problem for problem in mismatched_problems)
+
+    duplicate_definition = MatrixDefinition(
+        schema_version=definition.schema_version,
+        run_paths=definition.run_paths,
+        live_parity=(next(entry for entry in definition.live_parity if entry.seam == RUNTIME_SEAM), next(entry for entry in definition.live_parity if entry.seam == RUNTIME_SEAM), gateway_entry),
+        negative_controls=definition.negative_controls,
+    )
+    duplicate_problems = live_parity_problems(live_results, duplicate_definition)
+    assert any("is declared more than once" in problem for problem in duplicate_problems)

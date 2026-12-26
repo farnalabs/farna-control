@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
+import farna.adapters.agent_runtime as agent_runtime_module
+import farna.adapters.model_endpoint as model_endpoint_module
 from farna.adapters.agent_runtime import (
     ARTIFACT_PATH,
     MAX_TASK_CHARS,
@@ -319,6 +324,9 @@ def test_gateway_adapter_invalid_response_shapes(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": 1}}]}))
     with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
         adapter.structured("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": "[1, 2]"}}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.structured("prompt")
 
     monkeypatch.setattr(adapter, "_request", _request_returning([]))
     with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
@@ -404,6 +412,12 @@ def test_gateway_adapter_stream_error_paths(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(adapter, "_client", _stream_client(_compact_sse))
     assert adapter.stream("prompt") == {"model": DEFAULT_MODEL, "content": "hi"}
+
+    def _no_content(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{}}]}\n\n', request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_no_content))
+    assert adapter.stream("prompt") == {"model": DEFAULT_MODEL, "content": ""}
 
 
 def test_composition_root_gateway_builder_variants() -> None:
@@ -570,3 +584,96 @@ def test_local_model_gateway_target_close_is_idempotent() -> None:
     target.close()
     target.close()
     assert target.usage_snapshot() == {"model": TARGET_DEFAULT_MODEL, "calls": 0, "tokens": 0}
+
+
+def test_model_endpoint_error_payload_variants() -> None:
+    assert model_endpoint_module._error_code_from_payload(None) == "gateway.http_error"
+    assert model_endpoint_module._error_code_from_payload({"error": "not-a-mapping"}) == "gateway.http_error"
+    assert model_endpoint_module._error_code_from_payload({"error": {"code": 1}}) == "gateway.http_error"
+    assert model_endpoint_module._error_code_from_payload({"error": {"code": "gateway.policy_denied"}}) == "gateway.policy_denied"
+
+
+def test_gateway_adapter_maps_refused_endpoint_and_transport_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+
+    def _refuse(_timeout_seconds: float | None) -> httpx.AsyncClient:
+        raise ValueError("blocked endpoint")
+
+    monkeypatch.setattr(adapter, "_client", _refuse)
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
+        adapter.health()
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
+        adapter.stream("prompt")
+
+    def _drop(_timeout_seconds: float | None) -> httpx.AsyncClient:
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(adapter, "_client", _drop)
+    with pytest.raises(ModelEndpointError, match=r"gateway\.unavailable"):
+        adapter.stream("prompt")
+
+
+def test_runtime_adapter_maps_filesystem_failures(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+    session_id = str(adapter.create_session("workspace-failure")["session_id"])
+
+    def _mkdtemp_failure(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(agent_runtime_module.tempfile, "mkdtemp", _mkdtemp_failure)
+    with pytest.raises(AgentRuntimeError, match="could not create a runtime workspace"):
+        adapter.execute(session_id, "task")
+    assert adapter._sessions[session_id].state == "failed"
+    monkeypatch.undo()
+
+    write_adapter = LocalProcessAgentRuntimeAdapter()
+    write_session = str(write_adapter.create_session("write-failure")["session_id"])
+
+    def _write_failure(*_args: Any, **_kwargs: Any) -> int:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(Path, "write_text", _write_failure)
+    with pytest.raises(AgentRuntimeError, match="could not write the runtime artifact"):
+        write_adapter.execute(write_session, "task")
+    assert write_adapter._sessions[write_session].state == "failed"
+    monkeypatch.undo()
+
+    read_adapter = LocalProcessAgentRuntimeAdapter()
+    read_session = str(read_adapter.create_session("read-failure")["session_id"])
+    read_adapter.execute(read_session, "task")
+
+    def _read_failure(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("gone")
+
+    monkeypatch.setattr(Path, "read_text", _read_failure)
+    with pytest.raises(AgentRuntimeError, match="could not read artifact"):
+        read_adapter.artifact_read(read_session, ARTIFACT_PATH)
+    monkeypatch.undo()
+
+    resolve_adapter = LocalProcessAgentRuntimeAdapter()
+    resolve_session = str(resolve_adapter.create_session("resolve-failure")["session_id"])
+    resolve_adapter.execute(resolve_session, "task")
+
+    def _resolve_failure(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("escaped")
+
+    monkeypatch.setattr(Path, "resolve", _resolve_failure)
+    with pytest.raises(AgentRuntimeError, match="leaves the workspace"):
+        resolve_adapter.artifact_read(resolve_session, ARTIFACT_PATH)
+    monkeypatch.undo()
+
+    cleanup_adapter = LocalProcessAgentRuntimeAdapter()
+    cleanup_session = str(cleanup_adapter.create_session("cleanup-failure")["session_id"])
+    cleanup_adapter.execute(cleanup_session, "task")
+    workspace = cleanup_adapter._sessions[cleanup_session].workspace
+
+    def _rmtree_failure(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("locked")
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_failure)
+    with caplog.at_level(logging.WARNING):
+        assert cleanup_adapter.teardown(cleanup_session)["state"] == "torn_down"
+    assert any("workspace cleanup failed" in record.message for record in caplog.records)
+    monkeypatch.undo()
+    if workspace is not None:
+        shutil.rmtree(workspace, ignore_errors=True)

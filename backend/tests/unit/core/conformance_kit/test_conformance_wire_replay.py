@@ -454,3 +454,15 @@ def test_replay_fixture_set_rejects_non_mapping_request_and_response(monkeypatch
     monkeypatch.setattr(replay_module, "load_fixture_set", lambda _package, _filename: (dict(provenance), (dict(bad_response),)))
     with pytest.raises(WireReplayError, match="must declare request and response mappings"):
         replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=lambda record: WireReplayResult(request=record["request"], response=record["response"]))
+
+
+def test_patched_pinned_client_releases_lock_on_missing_client() -> None:
+    module = SimpleNamespace()
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    with pytest.raises(KeyError), replay_module._patched_pinned_client(module, _handler):
+        pass
+    assert replay_module._REPLAY_LOCK.acquire(blocking=False) is True
+    replay_module._REPLAY_LOCK.release()
