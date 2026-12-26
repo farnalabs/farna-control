@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -77,6 +78,18 @@ VERSION_ID = uuid.uuid4()
 AGENT_ID = uuid.uuid4()
 BACKEND_ID = uuid.uuid4()
 SCHEMA_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _model_class_registry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    path = tmp_path / "model-management.json"
+    path.write_text(
+        json.dumps({"classes": {"builder": {"model": "gpt-4o-mini"}, "reviewer": {"model": "gpt-4o-mini"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 class _Rows:
@@ -724,6 +737,8 @@ async def test_graph_validator_snapshot_pin_checks() -> None:
                 "agent_version_id": str(VERSION_ID),
                 "kind": "harness",
                 "harness": "opencodev1",
+                "model_class": "builder",
+                "model_id": "gpt-4o-mini",
                 "capabilities": ["harness:opencodev1"],
             }
         }
@@ -2277,12 +2292,22 @@ async def test_agent_version_pins_harness_error_messages_and_node_ids() -> None:
     assert [(i.code, i.message, i.node_id) for i in result.issues] == [
         (
             AGENT_VERSION_HARNESS_UNSUPPORTED,
-            f"Node '{NODE_ID}' pins harness version '{version_id}' with no harness target",
+            f"Node '{NODE_ID}' pinned harness version '{version_id}' has no harness target (supported: claudecode, opencode, opencodev1)",
             NODE_ID,
         ),
+    ]
+
+    missing_model_class = _version(id=version_id, kind="harness", harness="opencodev1", model_class=None)
+    missing_result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node(agent_version_id=str(version_id))]},
+        _StrictVersionSession(versions=[missing_model_class]),
+        missing_result,
+    )
+    assert [(i.code, i.message, i.node_id) for i in missing_result.issues] == [
         (
             AGENT_VERSION_MODEL_CLASS_MISSING,
-            f"Node '{NODE_ID}' pins harness version '{version_id}' with no model class",
+            f"Node '{NODE_ID}' pinned harness version '{version_id}' has no model class",
             NODE_ID,
         ),
     ]
