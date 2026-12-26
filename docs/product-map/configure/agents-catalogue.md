@@ -10,7 +10,7 @@ code:
   - backend/src/farna/api/main.py
   - backend/src/farna/binding_snapshot/mint.py
   - backend/src/farna/db/models/agent.py
-  - backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py
+  - backend/src/farna/db/migrations/versions/0393_agent_catalogue_source.py
   - frontend/src/views/AgentCatalogueView.vue
   - frontend/src/composables/useAgentCatalogue.ts
   - frontend/src/views/AgentEditorView.vue
