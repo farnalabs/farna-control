@@ -338,26 +338,29 @@ RELEASE_PROCESS_DOC = REPO_ROOT / "docs" / "release-process.md"
 
 # Every workflow whose build-provenance attestation a reader may pin with
 # ``--signer-workflow``: the three release file-artefact signers plus the verifier
-# release. Every one must be named as a ``--signer-workflow`` value in the doc, or
-# a reader cannot pin an attestation to the run that produced it.
+# release and the verifier container. Every one must be named as a
+# ``--signer-workflow`` value in the doc, or a reader cannot pin an attestation to
+# the run that produced it.
 SIGNING_WORKFLOWS = (
     "release-unified.yml",
     "macos-staple-retry.yml",
     "bundle-release.yml",
     "verifier-release.yml",
+    "verifier-container.yml",
 )
 
 
 def test_the_docs_name_every_signing_workflow_as_a_signer_workflow() -> None:
     """The prose and the commands must not drift apart (FAR-3268).
 
-    Four workflows produce signed artefacts whose attestation a reader verifies: the
+    Five workflows produce signed artefacts whose attestation a reader verifies: the
     three release file-artefact signers the doc names in prose, plus the verifier
-    release that attests the verifier binaries. ``gh attestation verify`` only
-    reaches one of them when the reader passes its ``--signer-workflow``, so each of
-    the four must appear as such a value. Pinning the full value (repository and
-    path, not only the filename) also catches a typo that would silently verify
-    nothing, and the exact-set comparison refuses a fifth, undocumented signer.
+    release that attests the verifier binaries and the verifier container that
+    attests the container image. ``gh attestation verify`` only reaches one of them
+    when the reader passes its ``--signer-workflow``, so each of the five must appear
+    as such a value. Pinning the full value (repository and path, not only the
+    filename) also catches a typo that would silently verify nothing, and the
+    exact-set comparison refuses a sixth, undocumented signer.
     """
     doc = DOC.read_text(encoding="utf-8")
     referenced = set(re.findall(r"--signer-workflow\s+(\S+)", doc))
