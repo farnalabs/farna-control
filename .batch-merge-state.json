@@ -230,6 +230,87 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
+  "failed_at": "2026-12-26T14:29:57Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160649386945,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160649577041,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160649577092,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160649577096,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160649577106,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160649577143,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160655018781,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160649386945,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160649577041,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160649577092,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160649577096,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160649577106,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160649577143,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160655018781,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51959529745
+  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -347,10 +428,11 @@
     "batch_size": 19,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51959529745,
-  "updated_at": "2026-12-26T14:14:06Z",
+  "updated_at": "2026-12-26T14:29:57Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4783,
   "version": 1
 }
