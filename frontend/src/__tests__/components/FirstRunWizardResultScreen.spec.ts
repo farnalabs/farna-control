@@ -186,6 +186,8 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-note-pipeline"]').text()).toContain('Simplest Workflow')
     expect(wrapper.find('[data-testid="first-run-wizard-note-runner"]').text()).toContain('in-process')
 
+    expect(wrapper.find('[data-testid="first-run-wizard-evidence-toggle"]').exists()).toBe(true)
+
     expect(wrapper.find('[data-testid="first-run-wizard-receipt-run-id"]').text()).toBe('run-1')
     expect(wrapper.find('[data-testid="first-run-wizard-receipt-pipeline-id"]').text()).toBe('pipe-1')
     expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('run_started')
@@ -197,23 +199,28 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(exportStub.props('runId')).toBe('run-1')
 
     expect(wrapper.find('[data-testid="first-run-wizard-next-open-run"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="first-run-wizard-next-connector"]').attributes('data-route')).toBe('admin-connectors')
-    expect(wrapper.find('[data-testid="first-run-wizard-next-pipeline"]').attributes('data-route')).toBe('pipeline-list')
-    expect(wrapper.find('[data-testid="first-run-wizard-next-trigger"]').attributes('data-route')).toBe('settings-triggers')
-    expect(wrapper.find('[data-testid="first-run-wizard-next-teammate"]').attributes('data-route')).toBe('settings-teams')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-pipeline"]').attributes('data-route')).toBe('library')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-explore"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-pr"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-review"]').exists()).toBe(false)
     for (const testid of [
       'first-run-wizard-next-open-run',
-      'first-run-wizard-next-connector',
       'first-run-wizard-next-pipeline',
-      'first-run-wizard-next-trigger',
-      'first-run-wizard-next-teammate',
     ]) {
       await wrapper.find(`[data-testid="${testid}"]`).trigger('click')
     }
-    expect(wrapper.emitted('navigate')).toHaveLength(5)
+    expect(wrapper.emitted('navigate')).toHaveLength(2)
+    await wrapper.find('[data-testid="first-run-wizard-next-run-again"]').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    await wrapper.find('[data-testid="first-run-wizard-next-explore"]').trigger('click')
+    expect(wrapper.emitted('dismiss')).toHaveLength(1)
+    await wrapper.find('[data-testid="first-run-wizard-evidence-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="first-run-wizard-next-view-evidence"]').trigger('click')
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(true)
   })
 
-  it('renders the frozen binding snapshot values on the receipt', () => {
+  it('renders the frozen binding snapshot values on the receipt', async () => {
     const bindingSnapshot = {
       schema_version: '1',
       snapshot_identity: {
@@ -269,7 +276,7 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(provenance.text()).toContain('model_endpoint.model_requested_classes')
   })
 
-  it('omits the binding snapshot section when the run record carries none', () => {
+  it('omits the binding snapshot section when the run record carries none', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -456,7 +463,7 @@ describe('FirstRunWizardResultScreen - receipt field provenance (FAR-3410)', () 
     },
   ]
 
-  it('renders each provenance class distinctly on the receipt with its qualifier', () => {
+  it('renders each provenance class distinctly on the receipt with its qualifier', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -535,7 +542,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.emitted('retry-checks')).toHaveLength(1)
   })
 
-  it('renders empty audit and check lists as explicit none states', () => {
+  it('renders empty audit and check lists as explicit none states', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -547,7 +554,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('No check attached')
   })
 
-  it('renders a failed check and its outcome, score and detail', () => {
+  it('renders a failed check and its outcome, score and detail', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -562,7 +569,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(checkText).toContain('bad answer')
   })
 
-  it('formats a non-ISO audit timestamp by falling back to the recorded value', () => {
+  it('formats a non-ISO audit timestamp by falling back to the recorded value', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -666,5 +673,133 @@ describe('FirstRunWizardResultScreen - concept notes', () => {
       pipelineId: 'pipe-1',
     })
     expect(unnamed.find('[data-testid="first-run-wizard-note-runner"]').text()).toContain('external runner')
+  })
+})
+
+describe('FirstRunWizardResultScreen - FAR-3569 outcome-first result and next steps', () => {
+  it('shows the change outcome, opens the concrete PR outcome first and omits unavailable options', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      pipelineId: 'pipe-1',
+      changeEvidence: {
+        changedFiles: ['src/a.ts'],
+        branchName: 'onboarding/find-bug/abc',
+        commitSha: 'abc123',
+        prUrls: ['https://github.com/acme/repo/pull/9'],
+      },
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').text()).toContain('The change is ready')
+    expect(wrapper.find('[data-testid="first-run-wizard-change-files"]').text()).toContain('src/a.ts')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-pr"]').attributes('href')).toBe('https://github.com/acme/repo/pull/9')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-run"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-job-find-bug"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-system-maps"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-fix-review"]').exists()).toBe(false)
+  })
+
+  it('shows System Maps only when its capability prop is available and renders configured job options', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      availableJobs: ['find_bug'],
+      systemMapsAvailable: true,
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-next-system-maps"]').attributes('data-route')).toBe('system-maps')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-job-find-bug"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-job-review-pr"]').exists()).toBe(false)
+  })
+
+  it('forwards change-setup, dismiss, start-job and fix-review events from the result surface', async () => {
+    const failure = mountScreen({ phase: 'error', error: 'Network down', runId: null, runRecord: null })
+    await failure.find('[data-testid="first-run-wizard-change-setup"]').trigger('click')
+    expect(failure.emitted('change-setup')).toHaveLength(1)
+
+    const withReview = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      availableJobs: ['find_bug', 'review_pr'],
+      changeEvidence: { postedReview: { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review' } },
+    })
+    await withReview.find('[data-testid="first-run-wizard-next-fix-review"]').trigger('click')
+    await withReview.find('[data-testid="first-run-wizard-next-job-find-bug"]').trigger('click')
+    await withReview.find('[data-testid="first-run-wizard-next-job-review-pr"]').trigger('click')
+    await withReview.find('[data-testid="first-run-wizard-next-explore"]').trigger('click')
+
+    expect(withReview.emitted('fix-review')).toEqual([[
+      { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review', status: null },
+    ]])
+    expect(withReview.emitted('start-job')).toEqual([['find_bug'], ['review_pr']])
+    expect(withReview.emitted('dismiss')).toHaveLength(1)
+  })
+
+  it('shows preserved change evidence when a terminal failure carries it', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, status: 'failed', error_detail: 'failed after editing' },
+      changeEvidence: {
+        changedFiles: ['src/a.ts'],
+        branchName: 'onboarding/find-bug/abc',
+      },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-observed-change"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-change-branch"]').text()).toBe('onboarding/find-bug/abc')
+  })
+
+  it('treats every terminal failure status as a failed outcome with the run reason', () => {
+    for (const status of ['check_failed', 'stalled', 'budget_exceeded', 'cost_ceiling_exceeded', 'router_no_match', 'compensation_failed']) {
+      const wrapper = mountScreen({
+        phase: 'done',
+        runId: 'run-1',
+        runRecord: { ...completedRun, status, error_detail: `reason: ${status}` },
+      })
+      expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe(`reason: ${status}`)
+      expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="first-run-wizard-next-run-again"]').exists()).toBe(false)
+    }
+  })
+
+  it('opens the evidence receipt from the view-evidence next step and focuses a local change', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runChecks: checkItems,
+    })
+    await wrapper.find('[data-testid="first-run-wizard-evidence-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="first-run-wizard-next-view-evidence"]').trigger('click')
+    expect(wrapper.find('[data-testid="first-run-wizard-evidence-toggle"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(true)
+
+    const localChange = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, run_classification: null },
+      changeEvidence: { worktreePath: '/tmp/worktree' },
+    })
+    const inspect = localChange.find('[data-testid="first-run-wizard-next-inspect-change"]')
+    expect(inspect.exists()).toBe(true)
+    await inspect.trigger('click')
+    expect(localChange.find('[data-testid="first-run-wizard-observed-change"]').exists()).toBe(true)
+  })
+
+  it('renders the awaiting-human state without a success headline or next steps', () => {
+    const wrapper = mountScreen({
+      phase: 'running',
+      runId: 'run-1',
+      runRecord: { ...completedRun, status: 'awaiting_human' },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-awaiting-human"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-steps"]').exists()).toBe(false)
   })
 })

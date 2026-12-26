@@ -1463,7 +1463,49 @@ elements:
       - testid: first-run-wizard-audit-retry
         type: button
         dynamic_testid: false
+      - testid: first-run-wizard-awaiting-human
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-attested-summary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-awaiting-human-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-change
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-change-branch
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-change-commit
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-change-files
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-change-observed-pr
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-change-reported-pr
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-change-review
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-change-review-link
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-change-setup
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-change-worktree
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-checks
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-checks-summary
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-close
@@ -1499,11 +1541,26 @@ elements:
       - testid: first-run-wizard-check-retry
         type: button
         dynamic_testid: false
+      - testid: first-run-wizard-evidence
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-evidence-export
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-evidence-row
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-evidence-toggle
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-failure
         type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-last-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-logs
+        type: link
         dynamic_testid: false
       - testid: first-run-wizard-failure-open-run
         type: link
@@ -1631,7 +1688,31 @@ elements:
       - testid: first-run-wizard-model-submit
         type: button
         dynamic_testid: false
-      - testid: first-run-wizard-next-connector
+      - testid: first-run-wizard-next-explore
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-fix-review
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-inspect-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-job-deliver-ticket
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-job-find-bug
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-job-review-pr
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-next-open-pr
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-open-pr-provenance
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-open-review
         type: link
         dynamic_testid: false
       - testid: first-run-wizard-next-open-run
@@ -1640,14 +1721,20 @@ elements:
       - testid: first-run-wizard-next-pipeline
         type: link
         dynamic_testid: false
+      - testid: first-run-wizard-next-primary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-run-again
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-next-steps
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-next-teammate
+      - testid: first-run-wizard-next-system-maps
         type: link
         dynamic_testid: false
-      - testid: first-run-wizard-next-trigger
-        type: link
+      - testid: first-run-wizard-next-view-evidence
+        type: button
         dynamic_testid: false
       - testid: first-run-wizard-note-model
         type: element
@@ -1659,6 +1746,18 @@ elements:
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-output
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-output-provenance
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-outcome
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-observed-change
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-reported-change
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-pipeline-summary
@@ -9339,6 +9438,7 @@ features:
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
             - "[x] The onboarding model step (FAR-3567) is the live model UI in FirstRunWizardActionScreen: it reuses an active model backend silently with a compact summary and Change control, shows the shared model-backend form only when no suitable backend exists, lists configured models with provider and model identity, and runs the bounded POST /api/v1/model-backends/{id}/health-check before enabling Run; unhealthy results carry a stable reason_code (invalid_credentials, rate_limited, model_not_found, unreachable, timeout, unknown) with specific recovery copy and Retry / Choose another actions, and not_applicable is shown truthfully as unverified. The selected active backend id is carried through FirstRunWizardModal/useFirstRun as model_backend_id on POST /api/v1/libraries/{id}/onboarding-pipeline, validated server-side (same-org, active, usable, typed model_backend_not_found / model_backend_inactive / model_backend_unusable refusals plus the 409 model_backend_team_mismatch rule against the eventual pipeline/install owner) and bound to the materialised agents; POST /api/v1/libraries/{id}/create-pipeline accepts the same optional selection so an org with multiple backends avoids model_backend_choice_required and enforces the same team-visibility rule before any write. Secrets never enter emitted events, URLs, logs or onboarding state (frontend/src/components/onboarding/OnboardingModelStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/src/farna/api/routes/library.py, frontend/src/__tests__/components/OnboardingModelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardModal.spec.ts, backend/tests/unit/api/test_model_backend_health_check_classification.py, backend/tests/unit/api/test_library_onboarding_pipeline.py, backend/tests/unit/api/test_library_endpoint.py)"
+            - "[x] The first-run result is outcome-first (FAR-3569): the reusable OnboardingOutcomeResult and OnboardingNextSteps components render on the live / first-run surface composed by FirstRunWizardResultScreen. Outcome state derives from the useFirstRun phase and the observed run status so a live creating/running phase never resolves to success, an actionable HITL status renders an awaiting-human state, and terminal statuses map to success/failed/cancelled/other (state derivation in onboardingOutcome.ts; wired by frontend/src/__tests__/components/OnboardingOutcomeResult.spec.ts, OnboardingNextSteps.spec.ts and onboardingOutcome.spec.ts). Success shows the change headline when a future starter-job flow supplies observed change facts (changed files, branch, commit, worktree path or observed PR/MR URLs), The review is ready when a posted review alone is observed, and the generic run headline otherwise (OnboardingChangeFacts.vue renders only the present fields); agent-reported delivered_pr_urls from run_classification render in a separate Reported-by-the-agent block with a provenance qualifier without switching the headline, non-http(s) URLs are dropped, and the agent output is labelled Reported by the agent. Failure shows the observed reason, the last successful step from node_labels/outputs_json, a logs link to /runs/:id#run-detail-logs (the execution trace card in RunDetailView carries that anchor and the page scrolls to it after the async run load), Retry, Change setup and View run details; the evidence compact row plus default-open Disclosure expander holds the receipt, per-field provenance, binding snapshot, audit line, check results and evidence-pack export. Next steps render the primary concrete outcome first (open PR/MR, open posted review, inspect local change, open run) then only options that exist: fix a posted review's findings when a review is present, onboarding job options only for availableJobs (empty until the flow exists in FAR-3588; omitted rather than dead links or coming-soon), run the same task again on non-failure terminal runs, view this run's evidence, browse template pipelines (/library), System Maps only when the published-read feature (system_maps_read) is enabled and the unreleased route is available (plan loaded, developer mode, non-demo, system_maps.read), and Leave me to explore through the existing per-account dismissal (a failed dismissal surfaces its error on the result surface and disables the action while in flight); the runner prerequisite gate stays inside the panel and no MCP-token, persona or knowledge-surface items render (frontend/src/components/onboarding/OnboardingOutcomeResult.vue, OnboardingChangeFacts.vue, OnboardingNextSteps.vue, onboardingOutcome.ts, FirstRunWizardResultScreen.vue, FirstRunWizardModal.vue, frontend/src/views/RunDetailView.vue)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
