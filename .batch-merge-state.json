@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "86bf021ad6128c7a2dfc5bd7b79f63898e0a80b6",
+  "batch_head_sha": "479b56cd391b337229671315930672cef4bb1add",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -246,13 +246,7 @@
       ],
       "number": 4771,
       "title": "feat(FAR-3422): add key lifecycle automation and offboarding reconciliation"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3595-container-comment",
       "head_sha": "6e1af3d7e5ff5d4e0c2654d23bde76700f5a31ee",
@@ -265,7 +259,13 @@
       ],
       "number": 4780,
       "title": "docs(FAR-3595): correct the stale Python version comment in verifier-container.yml"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/deb-mxc-libmxc-ffi-elf",
       "head_sha": "d078aab58023ac1c468517511c6649944e1e130a",
@@ -293,6 +293,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T18:45:27Z",
+  "updated_at": "2026-12-26T18:49:52Z",
   "version": 1
 }
