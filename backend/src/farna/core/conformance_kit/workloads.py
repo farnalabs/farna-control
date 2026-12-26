@@ -8,7 +8,6 @@ from farna.canonical_json import canonical_json_bytes
 
 RUNTIME_SEAM: Final[str] = "runtime"
 GATEWAY_SEAM: Final[str] = "gateway"
-LIVE_PARITY_SEAMS: Final[tuple[str, str]] = (RUNTIME_SEAM, GATEWAY_SEAM)
 RUNTIME_WORKLOAD_ID: Final[str] = "runtime-governed-step-v1"
 GATEWAY_WORKLOAD_ID: Final[str] = "gateway-completion-v1"
 RUNTIME_PARITY_WORKLOAD_KEY: Final[str] = "parity-workload"
@@ -45,37 +44,99 @@ def workload_digest(seam: str) -> str:
     return canonical_digest(workload_input(seam))
 
 
-def reference_workload_output(seam: str) -> dict[str, Any]:
-    if seam == RUNTIME_SEAM:
-        task = str(workload_input(seam)["task"])
+class ContractReferenceRuntimeBinding:
+    def __init__(self) -> None:
+        self._sessions: dict[str, dict[str, Any]] = {}
+
+    def create_session(self, workload_key: str) -> dict[str, Any]:
+        session_id = "contract-reference-session-" + hashlib.sha256(workload_key.encode("utf-8")).hexdigest()[:12]
+        session = self._sessions.setdefault(session_id, {"state": "created", "output": None, "artifact": None, "calls": 0})
+        return {"session_id": session_id, "state": session["state"]}
+
+    def execute(self, session_id: str, task: str) -> dict[str, Any]:
+        session = self._sessions[session_id]
+        session["output"] = task
+        session["artifact"] = task
+        session["calls"] = int(session["calls"]) + 1
+        session["state"] = "completed"
+        return {"exit": 0, "output": task}
+
+    def stream(self, session_id: str) -> list[dict[str, Any]]:
+        output = self._sessions[session_id]["output"]
+        return [] if output is None else [{"seq": 0, "stream": "stdout", "data": output}]
+
+    def artifact_read(self, session_id: str) -> str:
+        return str(self._sessions[session_id]["artifact"])
+
+    def log_tail(self, session_id: str) -> str:
+        return str(self._sessions[session_id]["output"])
+
+    def usage_report(self, session_id: str) -> dict[str, int]:
+        return {"calls": int(self._sessions[session_id]["calls"]), "tokens": 0}
+
+    def teardown(self, session_id: str) -> str:
+        self._sessions[session_id]["state"] = "torn_down"
+        return "torn_down"
+
+    def execute_canonical_workload(self) -> dict[str, Any]:
+        inputs = workload_input(RUNTIME_SEAM)
+        session_id = str(self.create_session(str(inputs["workload_key"]))["session_id"])
+        executed = self.execute(session_id, str(inputs["task"]))
+        artifact = self.artifact_read(session_id)
+        log_tail = self.log_tail(session_id)
+        usage = self.usage_report(session_id)
+        streamed = self.stream(session_id)
+        if not streamed or streamed[0]["data"] != executed["output"]:
+            raise ReferenceWorkloadError("contract reference runtime stream did not match its execution")
+        state = self.teardown(session_id)
         return {
-            "workload": RUNTIME_WORKLOAD_ID,
-            "exit": 0,
-            "output": task,
-            "artifact": task,
-            "log_tail": task,
-            "usage": {"calls": 1, "tokens": 0},
-            "state": "torn_down",
+            "workload": str(inputs["workload_id"]),
+            "exit": executed["exit"],
+            "output": executed["output"],
+            "artifact": artifact,
+            "log_tail": log_tail,
+            "usage": usage,
+            "state": state,
         }
-    if seam == GATEWAY_SEAM:
-        inputs = workload_input(seam)
+
+
+def _reference_completion_content(model: str, prompt: str) -> str:
+    digest = hashlib.sha256(f"{model}:{prompt}".encode()).hexdigest()[:16]
+    return f"local-completion:{digest}"
+
+
+class ContractReferenceGatewayBinding:
+    def complete(self, prompt: str, *, model: str = LOCAL_GATEWAY_MODEL) -> dict[str, Any]:
+        tokens = len(prompt.split())
+        return {
+            "model": model,
+            "content": _reference_completion_content(model, prompt),
+            "usage": {"prompt_tokens": tokens, "completion_tokens": 2, "total_tokens": tokens + 2},
+        }
+
+    def health(self) -> dict[str, Any]:
+        return {"status": "ok", "model": LOCAL_GATEWAY_MODEL}
+
+    def models(self) -> dict[str, Any]:
+        return {"models": [LOCAL_GATEWAY_MODEL]}
+
+    def execute_canonical_workload(self) -> dict[str, Any]:
+        inputs = workload_input(GATEWAY_SEAM)
         prompt = str(inputs["prompt"])
         model = str(inputs["model"])
-        prompt_tokens = len(prompt.split())
         return {
-            "workload": GATEWAY_WORKLOAD_ID,
-            "completion": {
-                "model": model,
-                "content": f"echo: {prompt}",
-                "usage": {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": 2,
-                    "total_tokens": prompt_tokens + 2,
-                },
-            },
-            "health": {"status": "ok", "model": model},
-            "models": {"models": [model]},
+            "workload": str(inputs["workload_id"]),
+            "completion": self.complete(prompt, model=model),
+            "health": self.health(),
+            "models": self.models(),
         }
+
+
+def reference_workload_output(seam: str) -> dict[str, Any]:
+    if seam == RUNTIME_SEAM:
+        return ContractReferenceRuntimeBinding().execute_canonical_workload()
+    if seam == GATEWAY_SEAM:
+        return ContractReferenceGatewayBinding().execute_canonical_workload()
     raise ReferenceWorkloadError(f"unknown canonical workload seam {seam!r}")
 
 
@@ -87,12 +148,13 @@ __all__ = [
     "GATEWAY_PARITY_PROMPT",
     "GATEWAY_SEAM",
     "GATEWAY_WORKLOAD_ID",
-    "LIVE_PARITY_SEAMS",
     "LOCAL_GATEWAY_MODEL",
     "RUNTIME_PARITY_TASK",
     "RUNTIME_PARITY_WORKLOAD_KEY",
     "RUNTIME_SEAM",
     "RUNTIME_WORKLOAD_ID",
+    "ContractReferenceGatewayBinding",
+    "ContractReferenceRuntimeBinding",
     "ReferenceWorkloadError",
     "canonical_digest",
     "reference_output_digest",

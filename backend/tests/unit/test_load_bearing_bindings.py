@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -114,6 +115,8 @@ def test_runtime_adapter_rejects_invalid_inputs_and_closed_sessions() -> None:
         adapter.tool_call(session_id, " ", {})
     with pytest.raises(AgentRuntimeError, match=r"runtime\.tool_denied"):
         adapter.tool_call(session_id, "forbidden", {})
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.tool_call(session_id, "echo", "not-a-mapping")
     adapter.execute(session_id, "real-task")
     with pytest.raises(AgentRuntimeError, match=r"runtime\.artifact_not_found"):
         adapter.artifact_read(session_id, "missing.txt")
@@ -181,12 +184,13 @@ def test_gateway_adapter_real_http_operations() -> None:
         assert adapter.exercise_capabilities() == manifest.supported_capabilities
 
         completion = adapter.complete("hello")
+        expected_content = f"local-completion:{hashlib.sha256(f'{DEFAULT_MODEL}:hello'.encode()).hexdigest()[:16]}"
         assert completion == {
             "model": DEFAULT_MODEL,
-            "content": "echo: hello",
+            "content": expected_content,
             "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
         }
-        assert adapter.stream("hello") == {"model": DEFAULT_MODEL, "content": "echo: hello"}
+        assert adapter.stream("hello") == {"model": DEFAULT_MODEL, "content": expected_content}
         assert adapter.structured("hello") == {"structured": {"echo": "hello"}}
         embeddings = adapter.embeddings("hello world")
         assert embeddings == {
@@ -215,6 +219,8 @@ def test_gateway_adapter_real_http_operations() -> None:
             adapter.embeddings("x" * (MAX_INPUT_CHARS + 1))
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             adapter.complete("hello", timeout_seconds=0)
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
+            adapter.health(timeout_seconds=0)
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
             adapter.stream("hello", timeout_seconds=0)
         with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_timeout"):
@@ -461,7 +467,8 @@ def test_local_model_gateway_handler_routes_and_bodies() -> None:
         _GatewayHandler.do_POST(handler)
         assert sent[0][0] == "json"
         assert sent[0][1] == 200
-        assert sent[0][2]["choices"][0]["message"]["content"] == "echo: hello"
+        expected_target_content = f"local-completion:{hashlib.sha256(f'{TARGET_DEFAULT_MODEL}:hello'.encode()).hexdigest()[:16]}"
+        assert sent[0][2]["choices"][0]["message"]["content"] == expected_target_content
         assert sent[0][2]["usage"] == {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
         usage_after = target.usage_snapshot()
         assert usage_after["calls"] == 1
@@ -471,7 +478,7 @@ def test_local_model_gateway_handler_routes_and_bodies() -> None:
         handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(stream_body)))}, body=json.dumps(stream_body).encode())
         _GatewayHandler.do_POST(handler)
         assert sent[0][0] == "stream"
-        assert sent[0][1]["choices"][0]["message"]["content"] == "echo: hello"
+        assert sent[0][1]["choices"][0]["message"]["content"] == expected_target_content
 
         structured_body = {**completion, "response_format": {"type": "json_object"}}
         handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(structured_body)))}, body=json.dumps(structured_body).encode())
@@ -591,6 +598,24 @@ def test_model_endpoint_error_payload_variants() -> None:
     assert model_endpoint_module._error_code_from_payload({"error": "not-a-mapping"}) == "gateway.http_error"
     assert model_endpoint_module._error_code_from_payload({"error": {"code": 1}}) == "gateway.http_error"
     assert model_endpoint_module._error_code_from_payload({"error": {"code": "gateway.policy_denied"}}) == "gateway.policy_denied"
+
+
+def test_gateway_adapter_rejects_non_finite_usage_and_done_only_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+
+    def _nan_usage(*_args: Any, **_kwargs: Any) -> Any:
+        return {"choices": [{"message": {"content": "x"}}], "model": "m", "usage": {"prompt_tokens": float("nan")}}
+
+    monkeypatch.setattr(adapter, "_request", _nan_usage)
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+
+    def _done_only(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"data: [DONE]\n\n", request=_request)
+
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_done_only)))
+    with pytest.raises(ModelEndpointError, match="carried no data events"):
+        adapter.stream("prompt")
 
 
 def test_gateway_adapter_maps_refused_endpoint_and_transport_failure(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,9 +5,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
-from farna.ci_cell_matrix import LIVE_PARITY_SEAMS, MatrixDefinition
+from farna.ci_cell_matrix import LIVE_PARITY_SEAMS, MatrixDefinition, live_parity_definition_problems
 from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
-from farna.ci_cell_matrix.markdown import markdown_cell, markdown_row
+from farna.ci_cell_matrix.markdown import markdown_cell, markdown_table
 from farna.composition_root.agent_runtime import (
     AGENT_RUNTIME_ARTIFACT_PATH,
     AGENT_RUNTIME_MAX_TASK_CHARS,
@@ -88,6 +88,15 @@ _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMITATIONS: Final[dict[str, str]] = {
     RUNTIME_SEAM: "The live target is the local-process runtime binding executing a real subprocess on the local host; no external sandbox, container or external network is exercised.",
     GATEWAY_SEAM: "The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.",
+}
+
+_LIVE_TARGET_KINDS: Final[dict[str, str]] = {
+    RUNTIME_SEAM: "local_process_runtime",
+    GATEWAY_SEAM: "loopback_http_model_endpoint",
+}
+_LIVE_TARGETS: Final[dict[str, str]] = {
+    RUNTIME_SEAM: "local-process runtime binding executing a real subprocess on the local host",
+    GATEWAY_SEAM: "loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port",
 }
 
 
@@ -344,7 +353,7 @@ def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
     )
 
 
-def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> AdapterUnderTest:
+def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, target: LocalModelEndpointTarget) -> AdapterUnderTest:
     observed = adapter.exercise_capabilities()
     first_fixture = adapter.replay_wire_fixture()
     slow_target = LocalModelEndpointTarget(response_delay_ms=_SLOW_TARGET_DELAY_MS)
@@ -357,17 +366,34 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
     closed_url = closed_target.base_url
     closed_target.close()
     unavailable_adapter = build_model_endpoint_adapter(closed_url, timeout_seconds=1.0)
-    boundary = _named_edge_failure(
+
+    def _calls() -> int:
+        return int(target.usage_snapshot()["calls"])
+
+    def _measured_edge(operation: Callable[[], object], accepted_detail: str) -> EdgeOutcome:
+        before = _calls()
+        try:
+            operation()
+        except ModelEndpointError as exc:
+            return EdgeOutcome(error_code=exc.error_code, external_writes=_calls() - before, detail=str(exc))
+        return EdgeOutcome(error_code=None, external_writes=_calls() - before, detail=accepted_detail)
+
+    boundary = _measured_edge(
         lambda: adapter.complete("x" * MODEL_ENDPOINT_MAX_PROMPT_CHARS),
-        (ModelEndpointError,),
         "boundary gateway prompt was accepted",
     )
+    duplicate_before = _calls()
     duplicate_first = adapter.complete("duplicate prompt")
     duplicate_second = adapter.complete("duplicate prompt")
+    duplicate_writes = _calls() - duplicate_before
+    retry_before = _calls()
     retry_first = adapter.complete("retry prompt")
     retry_second = adapter.complete("retry prompt")
+    retry_writes = _calls() - retry_before
+    replay_before = _calls()
     replay_first = _gateway_workload_output(adapter)
     replay_second = _gateway_workload_output(adapter)
+    replay_writes = _calls() - replay_before
     if replay_first != replay_second:
         raise LiveParityError("gateway replay of the parity workload was not deterministic")
     fault_outcomes = {
@@ -381,21 +407,21 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
         ),
     }
     edge_outcomes = {
-        EdgeScenario.EMPTY_INPUT: _named_edge_failure(lambda: adapter.complete(""), (ModelEndpointError,), "empty gateway prompt was accepted"),
+        EdgeScenario.EMPTY_INPUT: _measured_edge(lambda: adapter.complete(""), "empty gateway prompt was accepted"),
         EdgeScenario.BOUNDARY_SIZE: boundary,
         EdgeScenario.DUPLICATE_TRIGGER: EdgeOutcome(
-            idempotency_key=canonical_digest(duplicate_first) if duplicate_first == duplicate_second else None,
-            external_writes=1,
+            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": "duplicate prompt"}) if duplicate_first == duplicate_second else None,
+            external_writes=duplicate_writes,
             detail="repeated completion request returned the same response",
         ),
         EdgeScenario.RETRY: EdgeOutcome(
-            idempotency_key=canonical_digest(retry_first) if retry_first == retry_second else None,
-            external_writes=1,
+            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": "retry prompt"}) if retry_first == retry_second else None,
+            external_writes=retry_writes,
             detail="retried completion request returned the same response",
         ),
         EdgeScenario.REPLAY: EdgeOutcome(
-            idempotency_key=canonical_digest(replay_first),
-            external_writes=1,
+            idempotency_key=workload_digest(GATEWAY_SEAM),
+            external_writes=replay_writes,
             detail="live replay of the parity workload was deterministic",
         ),
     }
@@ -433,8 +459,6 @@ def _build_live_result(
     kit_result_digest: str,
     reference_output: dict[str, Any],
     second_output: dict[str, Any],
-    live_target_kind: str,
-    live_target: str,
 ) -> LiveParityResult:
     reference_manifest = contract_reference_manifest(Port(port))
     diff = canonical_diff(reference_output, second_output)
@@ -445,8 +469,8 @@ def _build_live_result(
         reference_digest=reference_manifest.adapter.digest,
         second_identifier=second_manifest.adapter.identifier,
         second_digest=second_manifest.adapter.digest,
-        live_target_kind=live_target_kind,
-        live_target=live_target,
+        live_target_kind=_LIVE_TARGET_KINDS[seam],
+        live_target=_LIVE_TARGETS[seam],
         workload_id=str(workload_input(seam)["workload_id"]),
         workload_digest=workload_digest(seam),
         reference_output_digest=reference_output_digest(seam),
@@ -471,15 +495,16 @@ def _execute_runtime_seam() -> LiveParityResult:
         kit_result_digest=kit_digest,
         reference_output=reference_workload_output(RUNTIME_SEAM),
         second_output=live_output,
-        live_target_kind="local_process_runtime",
-        live_target="local-process runtime binding executing a real subprocess on the local host",
     )
 
 
 def _execute_gateway_seam() -> LiveParityResult:
     with LocalModelEndpointTarget() as target:
         adapter = build_model_endpoint_adapter(target.base_url)
-        manifest, kit_digest = _validated_second_kit(adapter, _gateway_adapter_under_test)
+        manifest, kit_digest = _validated_second_kit(
+            adapter,
+            lambda resolved_adapter, manifest: _gateway_adapter_under_test(resolved_adapter, manifest, target),
+        )
         live_output = _gateway_workload_output(adapter)
         return _build_live_result(
             seam=GATEWAY_SEAM,
@@ -488,8 +513,6 @@ def _execute_gateway_seam() -> LiveParityResult:
             kit_result_digest=kit_digest,
             reference_output=reference_workload_output(GATEWAY_SEAM),
             second_output=live_output,
-            live_target_kind="loopback_http_model_endpoint",
-            live_target="loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port",
         )
 
 
@@ -514,26 +537,6 @@ def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult,
     if missing:
         raise LiveParityError(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
     return tuple(results)
-
-
-def _validate_definition_entries(definition: MatrixDefinition) -> list[str]:
-    problems: list[str] = []
-    seen: set[str] = set()
-    for entry in definition.live_parity:
-        if entry.seam not in LIVE_PARITY_SEAMS:
-            problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
-            continue
-        if entry.seam in seen:
-            problems.append(f"live parity seam {entry.seam!r} is declared more than once")
-        seen.add(entry.seam)
-        expected_port = LIVE_PARITY_SEAMS[entry.seam]
-        if entry.port != expected_port:
-            if entry.port not in LIVE_PARITY_SEAMS.values():
-                problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
-            else:
-                problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
-    problems.extend(f"live parity definition is missing seam {seam!r}" for seam in LIVE_PARITY_SEAMS if seam not in seen)
-    return problems
 
 
 def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:
@@ -603,6 +606,11 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         problems.append(f"{prefix} second output digest is not a sha256 digest")
     if not result.live_target.strip() or not result.live_target_kind.strip():
         problems.append(f"{prefix} must record its live target")
+    elif result.seam in LIVE_PARITY_SEAMS:
+        if result.live_target_kind != _LIVE_TARGET_KINDS[result.seam]:
+            problems.append(f"{prefix} must record live target kind {_LIVE_TARGET_KINDS[result.seam]!r}")
+        if result.live_target != _LIVE_TARGETS[result.seam]:
+            problems.append(f"{prefix} must record its expected live target")
     if not result.live_executed:
         problems.append(f"{prefix} did not execute live")
     if result.canonical_diff or not result.parity_matched:
@@ -611,7 +619,7 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         problems.append(f"{prefix} second output digest does not match the contract-reference workload output digest")
     if not result.conformance_kit_passed or not _is_digest(result.conformance_kit_result_digest):
         problems.append(f"{prefix} must record a passing conformance kit result")
-    if not result.limitation.strip():
+    if not result.limitation.strip() or (result.seam in LIVE_PARITY_SEAMS and result.limitation != _LIMITATIONS[result.seam]):
         problems.append(f"{prefix} must state its live-target limitation")
     return problems
 
@@ -620,7 +628,7 @@ def live_parity_problems(
     results: Sequence[LiveParityResult],
     definition: MatrixDefinition,
 ) -> list[str]:
-    problems = _validate_definition_entries(definition)
+    problems = live_parity_definition_problems(definition.live_parity)
     declared = {(entry.seam, entry.port) for entry in definition.live_parity}
     seen: set[str] = set()
     for result in results:
@@ -684,64 +692,47 @@ def live_parity_evidence_problems(
     return [*live_parity_problems(live_results, definition), *captured_wire_result_problems(wire_results)]
 
 
-def _live_table_row(result: LiveParityResult) -> str:
-    reference = f"{result.reference_identifier} ({result.reference_digest})"
-    second = f"{result.second_identifier} ({result.second_digest})"
-    parity = "matched" if result.parity_matched and not result.canonical_diff else "drifted"
-    diff_text = "empty" if not result.canonical_diff else "; ".join(result.canonical_diff)
-    kit = f"{'passed' if result.conformance_kit_passed else 'failed'} ({result.conformance_kit_result_digest})"
-    return markdown_row(
+def _live_parity_table(live_results: Sequence[LiveParityResult]) -> list[str]:
+    headers = ["Seam", "Port", "Reference binding", "Second binding", "Live target", "Parity", "Canonical diff", "Response digest", "Conformance kit"]
+    rows = [
         [
             markdown_cell(cell)
             for cell in (
                 result.seam,
                 result.port,
-                reference,
-                second,
+                f"{result.reference_identifier} ({result.reference_digest})",
+                f"{result.second_identifier} ({result.second_digest})",
                 result.live_target_kind,
-                parity,
-                diff_text,
+                "matched" if result.parity_matched and not result.canonical_diff else "drifted",
+                "empty" if not result.canonical_diff else "; ".join(result.canonical_diff),
                 result.second_output_digest,
-                kit,
+                f"{'passed' if result.conformance_kit_passed else 'failed'} ({result.conformance_kit_result_digest})",
             )
         ]
-    )
-
-
-def _live_parity_table(live_results: Sequence[LiveParityResult]) -> list[str]:
-    headers = ["Seam", "Port", "Reference binding", "Second binding", "Live target", "Parity", "Canonical diff", "Response digest", "Conformance kit"]
-    return [
-        "### Live parity execution results",
-        "",
-        markdown_row(headers),
-        markdown_row(["---" for _ in headers]),
-        *(_live_table_row(result) for result in live_results),
+        for result in live_results
     ]
-
-
-def _wire_row(result: CapturedWireResult) -> str:
-    cells = (
-        result.port,
-        result.binding,
-        str(result.fixture_count),
-        str(result.replayed),
-        str(result.deterministic).lower(),
-        str(result.live_parity_claimed).lower(),
-        result.provenance_kind,
-        result.results_digest,
-    )
-    return markdown_row([markdown_cell(cell) for cell in cells])
+    return ["### Live parity execution results", "", *markdown_table(headers, rows)]
 
 
 def _captured_wire_table(wire_results: Sequence[CapturedWireResult]) -> list[str]:
     headers = ["Port", "Binding", "Fixtures", "Replayed", "Deterministic", "Live parity claimed", "Provenance", "Results digest"]
-    return [
-        "### Low-risk captured-wire fixture replay results",
-        "",
-        markdown_row(headers),
-        markdown_row(["---" for _ in headers]),
-        *(_wire_row(result) for result in wire_results),
+    rows = [
+        [
+            markdown_cell(cell)
+            for cell in (
+                result.port,
+                result.binding,
+                str(result.fixture_count),
+                str(result.replayed),
+                str(result.deterministic).lower(),
+                str(result.live_parity_claimed).lower(),
+                result.provenance_kind,
+                result.results_digest,
+            )
+        ]
+        for result in wire_results
     ]
+    return ["### Low-risk captured-wire fixture replay results", "", *markdown_table(headers, rows)]
 
 
 def render_live_evidence_block(

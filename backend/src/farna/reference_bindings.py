@@ -1,5 +1,3 @@
-"""Named Beta bindings for closed ports."""
-
 from __future__ import annotations
 
 import hashlib

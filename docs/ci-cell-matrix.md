@@ -177,7 +177,7 @@ request.
 | Seam | Port | Reference binding | Second binding | Live target | Parity | Canonical diff | Response digest | Conformance kit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | runtime | agent_runtime | contract-reference:agent_runtime (sha256:1c3ff8df48fc03f54562e64e52f3a6fc6ad6af1f38031c32f970d1a09e035a39) | local-process-runtime (sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3) | local_process_runtime | matched | empty | sha256:1935d4c1f88ff8be169ac34dfdd5ee2cc199d1764ae1c9d73453be7f6b83e1b7 | passed (sha256:2b405cee2d4b034c6e8fa29e199b08ec722bb60297441fa21de3c9c4bd51494b) |
-| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | loopback-http-model-endpoint (sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a) | loopback_http_model_endpoint | matched | empty | sha256:9943c952683e369e15bf753459c352ae3bcbbff32ad39668ad6a7652b6ed53d3 | passed (sha256:611204a924762174f798eb02d003f2c6707c2e014b4b46264c4f86b09a1bff18) |
+| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | loopback-http-model-endpoint (sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a) | loopback_http_model_endpoint | matched | empty | sha256:794b3f1cd4f69dab3e9c1cf57e7f3ae5134a8cae64ab52095b210378c217c524 | passed (sha256:611204a924762174f798eb02d003f2c6707c2e014b4b46264c4f86b09a1bff18) |
 
 Limitations:
 

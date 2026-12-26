@@ -49,6 +49,7 @@ CELL_CLASSES: Final[tuple[str, ...]] = (
     "single_seam_swap",
     "pairwise",
     "live_parity",
+    "live_parity_definition_problems",
     "negative_control",
 )
 LIVE_PARITY_SEAMS: Final[dict[str, str]] = {
@@ -166,25 +167,36 @@ def _validate_run_paths(run_paths: Sequence[RunPath], closed_ports: set[str]) ->
         raise MatrixDefinitionError(f"run paths must cover every closed port; missing: {', '.join(missing)}")
 
 
-def _validate_live_parity(entries: Sequence[LiveParityEntry]) -> None:
+def live_parity_definition_problems(entries: Sequence[LiveParityEntry]) -> list[str]:
     if not entries:
-        raise MatrixDefinitionError("matrix definition must declare live parity checks for the runtime and gateway seams")
+        return ["matrix definition must declare live parity checks for the runtime and gateway seams"]
+    problems: list[str] = []
     seen_seams: set[str] = set()
     for entry in entries:
-        _require_text(entry.description, f"live parity entry for {entry.port!r} must record a description")
+        if not entry.description.strip():
+            problems.append(f"live parity entry for {entry.port!r} must record a description")
         if entry.seam not in LIVE_PARITY_SEAMS:
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} is not a load-bearing seam")
+            problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
+            continue
         expected_port = LIVE_PARITY_SEAMS[entry.seam]
         if entry.port != expected_port:
             if entry.port not in LIVE_PARITY_SEAMS.values():
-                raise MatrixDefinitionError(f"live parity is not allowed for low-risk port {entry.port!r}")
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
+                problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
+            else:
+                problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
         if entry.seam in seen_seams:
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} is declared more than once")
+            problems.append(f"live parity seam {entry.seam!r} is declared more than once")
         seen_seams.add(entry.seam)
     missing = [seam for seam in LIVE_PARITY_SEAMS if seam not in seen_seams]
     if missing:
-        raise MatrixDefinitionError(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
+        problems.append(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
+    return problems
+
+
+def _validate_live_parity(entries: Sequence[LiveParityEntry]) -> None:
+    problems = live_parity_definition_problems(entries)
+    if problems:
+        raise MatrixDefinitionError(problems[0])
 
 
 def _validate_negative_controls(entries: Sequence[NegativeControlEntry]) -> None:

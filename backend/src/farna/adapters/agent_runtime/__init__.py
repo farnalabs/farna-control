@@ -196,8 +196,9 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.invalid_input", "tool_call requires a non-empty tool name")
         if tool not in _ALLOWED_TOOLS:
             raise AgentRuntimeError("runtime.tool_denied", f"tool {tool!r} is not allowed")
-        payload = dict(arguments) if isinstance(arguments, Mapping) else {}
-        return {"session_id": session_id, "tool": tool, "result": {"echo": payload}}
+        if not isinstance(arguments, Mapping):
+            raise AgentRuntimeError("runtime.invalid_input", "tool_call requires mapping arguments")
+        return {"session_id": session_id, "tool": tool, "result": {"echo": dict(arguments)}}
 
     def artifact_read(self, session_id: str, path: str) -> dict[str, Any]:
         session = self._session(session_id)
@@ -209,7 +210,7 @@ class LocalProcessAgentRuntimeAdapter:
         try:
             target = (session.workspace / relative).resolve()
             target.relative_to(session.workspace.resolve())
-        except ValueError as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             raise AgentRuntimeError("runtime.invalid_input", f"artifact path {path!r} leaves the workspace") from exc
         if not target.is_file():
             raise AgentRuntimeError("runtime.artifact_not_found", f"artifact {path!r} does not exist")

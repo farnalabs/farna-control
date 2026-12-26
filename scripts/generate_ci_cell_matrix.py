@@ -275,7 +275,9 @@ def check_document(
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     problems = generated_block_problems(docs_text, matrix, executions, pipeline_definition)
-    if live_results is not None and wire_results is not None:
+    if (live_results is None) != (wire_results is None):
+        problems.append("live parity evidence requires both live parity and captured-wire results")
+    elif live_results is not None and wire_results is not None:
         problems.extend(live_evidence_block_problems(docs_text, live_results, wire_results))
     return problems
 
@@ -302,6 +304,8 @@ def write_document(
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
+    if (live_results is None) != (wire_results is None):
+        return ["live parity evidence requires both live parity and captured-wire results"]
     try:
         updated = apply_generated_block(docs_text, matrix, executions, pipeline_definition)
         if live_results is not None and wire_results is not None:

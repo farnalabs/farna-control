@@ -25,6 +25,11 @@ def _error_payload(code: str) -> dict[str, Any]:
     return {"error": {"code": code}}
 
 
+def _completion_content(model: str, prompt: str) -> str:
+    digest = hashlib.sha256(f"{model}:{prompt}".encode()).hexdigest()[:16]
+    return f"local-completion:{digest}"
+
+
 def _chat_prompt(body: Mapping[str, Any]) -> str:
     messages = body.get("messages")
     if isinstance(messages, list) and messages:
@@ -144,7 +149,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         if len(prompt) > MAX_PROMPT_CHARS:
             self._send_json(400, _error_payload("gateway.prompt_too_long"))
             return
-        content = f"echo: {prompt}"
+        content = _completion_content(model, prompt)
         if body.get("response_format") is not None:
             content = canonical_json_bytes({"echo": prompt}).decode("utf-8")
         tokens = len(prompt.split())

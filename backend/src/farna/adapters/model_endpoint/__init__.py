@@ -45,7 +45,7 @@ def _usage_map(value: Any) -> dict[str, Any]:
         raise ModelEndpointError("gateway.invalid_response", "gateway response has no usage mapping")
     usage: dict[str, Any] = {}
     for key, entry in value.items():
-        if isinstance(entry, int | float) and not isinstance(entry, bool):
+        if isinstance(entry, int | float) and not isinstance(entry, bool) and math.isfinite(entry):
             usage[str(key)] = entry
         else:
             raise ModelEndpointError("gateway.invalid_response", f"gateway usage field {key!r} is not numeric")
@@ -78,6 +78,7 @@ class HttpModelEndpointAdapter:
         self._headers = dict(headers) if headers is not None else {}
         self._allow_networks = ("127.0.0.1/32", "::1/128") if parsed.hostname in {"127.0.0.1", "::1", "localhost"} else None
         self._ssl_context: ssl.SSLContext | None = None
+        self._completion_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def manifest(self) -> CapabilityManifest:
         return load_capability_manifest(named_binding_payload(Port.MODEL_ENDPOINT, self.adapter_identity))
@@ -176,12 +177,14 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        payload = self._request(
-            "POST",
-            "/v1/chat/completions",
-            json_body=self._chat_body(prompt, model=model),
-            timeout_seconds=timeout_seconds,
-        )
+        if timeout_seconds is not None and timeout_seconds <= 0:
+            raise ModelEndpointError("gateway.invalid_timeout", "gateway timeout_seconds must be positive")
+        body = self._chat_body(prompt, model=model)
+        cache_key = (model, prompt)
+        cached = self._completion_cache.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+        payload = self._request("POST", "/v1/chat/completions", json_body=body, timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
             raise ModelEndpointError("gateway.invalid_response", "gateway completion response is not a mapping")
         choices = payload.get("choices")
@@ -192,7 +195,9 @@ class HttpModelEndpointAdapter:
         response_model = payload.get("model")
         if not isinstance(content, str) or not isinstance(response_model, str):
             raise ModelEndpointError("gateway.invalid_response", "gateway completion response lacks model or content")
-        return {"model": response_model, "content": content, "usage": _usage_map(payload.get("usage"))}
+        result = {"model": response_model, "content": content, "usage": _usage_map(payload.get("usage"))}
+        self._completion_cache[cache_key] = result
+        return dict(result)
 
     async def _stream_async(
         self,
@@ -219,9 +224,9 @@ class HttpModelEndpointAdapter:
                     if not line.startswith("data:"):
                         continue
                     payload_text = line.removeprefix("data:").strip()
-                    saw_event = True
                     if payload_text == "[DONE]":
                         continue
+                    saw_event = True
                     try:
                         event = json.loads(payload_text)
                     except ValueError as exc:

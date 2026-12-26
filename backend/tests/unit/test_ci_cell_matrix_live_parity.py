@@ -178,6 +178,13 @@ def test_live_parity_problems_rejects_drifted_missing_and_fabricated_results(def
     assert any("must record its live target" in problem for problem in unnamed_problems)
     assert any("must state its live-target limitation" in problem for problem in unnamed_problems)
 
+    fake_kind = replace(runtime, live_target_kind="contract_reference_fixture")
+    assert any("must record live target kind" in problem for problem in live_parity_problems([fake_kind, gateway], definition))
+    fake_target = replace(runtime, live_target="somewhere else")
+    assert any("must record its expected live target" in problem for problem in live_parity_problems([fake_target, gateway], definition))
+    fake_limitation = replace(runtime, limitation="none")
+    assert any("must state its live-target limitation" in problem for problem in live_parity_problems([fake_limitation, gateway], definition))
+
     wrong_seam = replace(runtime, seam="mystery")
     assert any("names unknown seam" in problem for problem in live_parity_problems([wrong_seam, gateway], definition))
 
@@ -229,7 +236,7 @@ def test_live_parity_problems_rejects_drifted_missing_and_fabricated_results(def
     )
     undeclared_problems = live_parity_problems(live_results, undeclared_definition)
     assert any("is not declared in the matrix definition" in problem for problem in undeclared_problems)
-    assert any("missing seam 'gateway'" in problem for problem in undeclared_problems)
+    assert any("missing: gateway" in problem for problem in undeclared_problems)
 
 
 def test_captured_wire_result_problems_rejects_live_claim_and_bad_replay_records(wire_results) -> None:
@@ -419,7 +426,7 @@ def test_adapter_under_test_rejects_nondeterministic_workload_replay(monkeypatch
         gateway_outputs = iter([{"run": 1}, {"run": 2}])
         monkeypatch.setattr(live_parity_module, "_gateway_workload_output", lambda _adapter: next(gateway_outputs))
         with pytest.raises(LiveParityError, match="gateway replay of the parity workload was not deterministic"):
-            _gateway_adapter_under_test(gateway_adapter, gateway_manifest)
+            _gateway_adapter_under_test(gateway_adapter, gateway_manifest, target)
 
 
 def test_seams_raise_when_conformance_kit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,3 +487,49 @@ def test_live_parity_problems_validates_definition_entries(definition, live_resu
     )
     duplicate_problems = live_parity_problems(live_results, duplicate_definition)
     assert any("is declared more than once" in problem for problem in duplicate_problems)
+
+
+def test_gateway_workload_output_executes_the_live_http_adapter() -> None:
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+    from farna.composition_root.model_endpoint import build_model_endpoint_adapter
+
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        before = int(target.usage_snapshot()["calls"])
+        output = live_parity_module._gateway_workload_output(adapter)
+        after = int(target.usage_snapshot()["calls"])
+    assert after - before == 1
+    assert output == reference_workload_output(GATEWAY_SEAM)
+
+
+def test_contract_reference_bindings_execute_canonical_workloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.conformance_kit.workloads import (
+        RUNTIME_SEAM,
+        ContractReferenceGatewayBinding,
+        ContractReferenceRuntimeBinding,
+        ReferenceWorkloadError,
+    )
+
+    runtime_binding = ContractReferenceRuntimeBinding()
+    session_id = str(runtime_binding.create_session("probe")["session_id"])
+    assert runtime_binding.stream(session_id) == []
+    assert runtime_binding.execute_canonical_workload() == reference_workload_output(RUNTIME_SEAM)
+    monkeypatch.setattr(runtime_binding, "stream", lambda _session_id: [{"data": "wrong"}])
+    with pytest.raises(ReferenceWorkloadError, match="stream did not match its execution"):
+        runtime_binding.execute_canonical_workload()
+    gateway_binding = ContractReferenceGatewayBinding()
+    assert gateway_binding.execute_canonical_workload() == reference_workload_output(GATEWAY_SEAM)
+    assert gateway_binding.health() == {"status": "ok", "model": LOCAL_GATEWAY_MODEL}
+    assert gateway_binding.models() == {"models": [LOCAL_GATEWAY_MODEL]}
+
+
+def test_live_parity_definition_problems_requires_entry_description(definition, live_results) -> None:
+    gateway_entry = next(entry for entry in definition.live_parity if entry.seam == GATEWAY_SEAM)
+    no_description = MatrixDefinition(
+        schema_version=definition.schema_version,
+        run_paths=definition.run_paths,
+        live_parity=(LiveParityEntry(port="agent_runtime", seam=RUNTIME_SEAM, description=" "), gateway_entry),
+        negative_controls=definition.negative_controls,
+    )
+    problems = live_parity_problems(live_results, no_description)
+    assert any("must record a description" in problem for problem in problems)
