@@ -6780,14 +6780,14 @@ jobs:
   # wrapper and must never gain a second publisher.
   #
   # FAR-3011: trusted publishing is NOT registered for this repository, so the
-  # OIDC exchange is refused (invalid-publisher). The org API token
-  # (repository secret PYPI_TOKEN) is the working publisher for now. Once a
-  # human registers the PyPI trusted publisher for this repo/workflow and the
-  # `pypi` environment, remove the `password:` parameter and trusted publishing
-  # works again. Until then this job authenticates with the token and produces
-  # NO PEP 740 attestations: with an explicit password the publish action
-  # disables trusted publishing, which attestations require (see the publish
-  # step for details).
+  # OIDC exchange is refused (invalid-publisher). The org API token (the
+  # `pypi` environment secret PYPI_TOKEN) is the working publisher for now.
+  # Once a human registers the PyPI trusted publisher for this repo/workflow
+  # and the `pypi` environment, remove the `password:` parameter and trusted
+  # publishing works again. Until then this job authenticates with the token
+  # and produces NO PEP 740 attestations: with an explicit password the publish
+  # action disables trusted publishing, which attestations require (see the
+  # publish step for details).
   # ---------------------------------------------------------------------------
   publish-pypi:
     name: Publish farna-control to PyPI
@@ -6915,11 +6915,12 @@ jobs:
           esac
 
       - name: Publish farna-control to PyPI
-        # FAR-3011: the org API token (repository secret PYPI_TOKEN) is the
-        # working publisher until a human registers the PyPI trusted publisher
-        # for this repository, workflow and `pypi` environment; the OIDC
-        # exchange fails as invalid-publisher without that registration. Once
-        # the trusted publisher exists, remove `password:` to restore OIDC.
+        # FAR-3011: the org API token (the `pypi` environment secret
+        # PYPI_TOKEN) is the working publisher until a human registers the PyPI
+        # trusted publisher for this repository, workflow and `pypi`
+        # environment; the OIDC exchange fails as invalid-publisher without
+        # that registration. Once the trusted publisher exists, remove
+        # `password:` to restore OIDC.
         # With an explicit password the action sets TRUSTED_PUBLISHING=false and
         # ignores `attestations: true`, so attestations are disabled explicitly
         # (PEP 740 attestations require trusted publishing). Restore
