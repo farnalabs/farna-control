@@ -15,7 +15,12 @@ numbers/down_revisions from before this check existed, so it ONLY evaluates
 files that are staged/changed in the current commit — it flags a collision only
 when a file being committed right now shares a number, revision, or
 down_revision with another file (new or old). Pre-existing collisions between
-two files neither of which is part of this commit are left alone.
+two files neither of which is part of this commit are left alone. In a merge
+commit, the changed set is the union of changes against both parents so a
+collision created by combining the two histories is still detected, while a
+collision group inherited unchanged from one parent is still pre-existing and
+ignored; a merge that introduces no migration change at all is skipped instead
+of falling back to the every-file check.
 
 Intentional forks are exempt: a migration whose own `revision` id appears as a
 parent in any merge migration's tuple-form `down_revision` is an intentional
@@ -60,6 +65,37 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
+def _in_merge_commit() -> bool:
+    merge_head = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return merge_head.returncode == 0
+
+
+def _migration_names_from_diff(cmd: list[str]) -> set[str]:
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return set()
+    prefix = "backend/src/farna/db/migrations/versions/"
+    return {Path(line.strip()).name for line in result.stdout.splitlines() if line.strip().startswith(prefix) and line.strip().endswith(".py")}
+
+
+def _merge_parent_diffs() -> tuple[set[str], set[str]]:
+    """Return migration files changed relative to HEAD and to MERGE_HEAD.
+
+    A file absent from both sets is unchanged from both parents. A file in only
+    one set is inherited unchanged from the OTHER parent; a file in both sets
+    was changed by the merge resolution itself.
+    """
+    prefix = "backend/src/farna/db/migrations/versions/"
+    head_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+    merge_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix])
+    return head_changed, merge_changed
+
+
 def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
@@ -84,23 +120,16 @@ def _changed_names(diff_range: str | None) -> list[str]:
         line = raw_line.strip()
         if line.startswith(prefix) and line.endswith(".py"):
             names.append(Path(line).name)
-    if diff_range is None:
-        merge_head = subprocess.run(
-            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+    if diff_range is None and _in_merge_commit():
+        vs_merge = subprocess.run(
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix],
             capture_output=True,
             text=True,
             check=False,
         )
-        if merge_head.returncode == 0:
-            vs_merge = subprocess.run(
-                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", prefix],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if vs_merge.returncode == 0:
-                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
-                names = [name for name in names if name in merge_changed]
+        if vs_merge.returncode == 0:
+            merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
+            names = sorted(set(names) | merge_changed)
     return names
 
 
@@ -173,11 +202,12 @@ def _duplicate_groups(
     changed: list[str],
     non_exempt: Callable[[list[str]], list[str]],
     kind: str,
+    keep: Callable[[list[str]], bool] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
     groups: list[tuple[str, str, list[str]]] = []
     for value, raw_names in sorted(by_value.items()):
         names = non_exempt(raw_names)
-        if len(names) > 1 and any(name in changed for name in names):
+        if len(names) > 1 and any(name in changed for name in names) and (keep is None or keep(names)):
             groups.append((kind, value, names))
     return groups
 
@@ -196,11 +226,18 @@ def _revision_maps(versions_dir: Path, files: list[str]) -> tuple[dict[str, list
     return revisions, down_revisions
 
 
-def _collision_groups(versions_dir: Path, changed: list[str]) -> list[tuple[str, str, list[str]]]:
+def _collision_groups(
+    versions_dir: Path,
+    changed: list[str],
+    merge_parent_diffs: tuple[set[str], set[str]] | None = None,
+) -> list[tuple[str, str, list[str]]]:
     """Return (kind, value, names) collisions involving changed migration files.
 
     Intentional forks whose own revision appears as a parent in a merge
     migration's tuple-form down_revision are exempt from every collision arm.
+    In a merge, a colliding group whose files are all inherited unchanged from
+    the same parent is pre-existing and skipped; a group spanning files from
+    both parents (or changed by the resolution) is introduced by the merge.
     """
     files = _versions_files(versions_dir)
     merge_parent_revisions, file_revisions = _collect_merge_parent_revisions(files, versions_dir=versions_dir)
@@ -208,13 +245,21 @@ def _collision_groups(versions_dir: Path, changed: list[str]) -> list[tuple[str,
     def non_exempt(names: list[str]) -> list[str]:
         return [name for name in names if not (name in file_revisions and file_revisions[name] in merge_parent_revisions)]
 
+    def keep_group(names: list[str]) -> bool:
+        if merge_parent_diffs is None:
+            return True
+        head_changed, merge_changed = merge_parent_diffs
+        if all(name not in head_changed for name in names):
+            return False
+        return any(name in merge_changed for name in names)
+
     by_prefix: dict[str, list[str]] = {}
     for name in files:
         prefix = _RE_PREFIX.match(name)
         if prefix:
             by_prefix.setdefault(prefix.group(1), []).append(name)
     revisions, down_revisions = _revision_maps(versions_dir, files)
-    return _duplicate_groups(by_prefix, changed, non_exempt, "prefix") + _duplicate_groups(revisions, changed, non_exempt, "revision") + _duplicate_groups(down_revisions, changed, non_exempt, "down_revision")
+    return _duplicate_groups(by_prefix, changed, non_exempt, "prefix", keep_group) + _duplicate_groups(revisions, changed, non_exempt, "revision", keep_group) + _duplicate_groups(down_revisions, changed, non_exempt, "down_revision", keep_group)
 
 
 def collision_problems(versions_dir: Path, changed: list[str]) -> list[tuple[str, str]]:
@@ -311,12 +356,22 @@ def _main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 0
+        if _in_merge_commit():
+            print(
+                "check-migration-heads: no migration files changed in this merge commit - OK",
+                file=sys.stderr,
+            )
+            return 0
         # Nothing staged under versions/ (e.g. running standalone) — fall back to
         # checking every file so the script is still useful ad hoc.
         changed_names = files
 
+    merge_parent_diffs = None
+    if args.diff_range is None and _in_merge_commit():
+        merge_parent_diffs = _merge_parent_diffs()
+
     # ---- 1/2. Collisions (intentional forks exempt) ----
-    groups = _collision_groups(Path(versions_dir), changed_names)
+    groups = _collision_groups(Path(versions_dir), changed_names, merge_parent_diffs=merge_parent_diffs)
     if groups:
         for kind, value, names in groups:
             _print_collision_group(kind, value, names)

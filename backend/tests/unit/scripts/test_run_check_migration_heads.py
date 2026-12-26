@@ -75,6 +75,7 @@ def _prepare(
     monkeypatch.setattr(mod, "VERSIONS_DIR", str(versions))
     monkeypatch.setattr(mod, "_resolve_repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(mod, "_changed_names", lambda _diff_range=None: list(changed))
+    monkeypatch.setattr(mod, "_in_merge_commit", lambda: False)
     if alembic_raises:
 
         def _boom(*_args, **_kwargs):
@@ -110,7 +111,21 @@ class TestChangedNames:
         assert mod._changed_names(None) == ["0062_add_widget.py", "0063_fix.py"]
         assert calls[0] == ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 
-    def test_merge_commit_excludes_files_inherited_unchanged_from_merge_parent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_merge_commit_unions_changed_files_from_both_parents(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\n"
+        merge_diff = "backend/src/farna/db/migrations/versions/0400_ours.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(0, stdout="deadbeef\n")
+            if "MERGE_HEAD" in cmd:
+                return _Completed(0, stdout=merge_diff)
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0393_dup_main.py", "0400_ours.py"]
+
+    def test_merge_commit_keeps_parent_inherited_migration_in_changed_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
         staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
         merge_diff = "backend/src/farna/db/migrations/versions/0400_ours.py\n"
 
@@ -122,7 +137,19 @@ class TestChangedNames:
             return _Completed(0, stdout=staged)
 
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
-        assert mod._changed_names(None) == ["0400_ours.py"]
+        assert mod._changed_names(None) == ["0393_dup_main.py", "0400_ours.py"]
+
+    def test_merge_parent_diffs_splits_head_and_merge_sets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0062_head.py\n"
+        merge_diff = "backend/src/farna/db/migrations/versions/0063_merge.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if "MERGE_HEAD" in cmd:
+                return _Completed(0, stdout=merge_diff)
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._merge_parent_diffs() == ({"0062_head.py"}, {"0063_merge.py"})
 
     def test_non_merge_commit_keeps_staged_migrations(self, monkeypatch: pytest.MonkeyPatch) -> None:
         staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
@@ -227,6 +254,17 @@ class TestMainClean:
         assert mod._main([]) == 0
         assert "no migration number/revision collisions" in capsys.readouterr().err
 
+    def test_merge_commit_with_no_migration_changes_skips_instead_of_falling_back(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_in_merge_commit", lambda: True)
+        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
+
+        assert mod._main([]) == 0
+        err = capsys.readouterr().err
+        assert "no migration files changed in this merge commit" in err
+        assert "duplicate migration number" not in err
+
 
 class TestMainCollisions:
     def test_duplicate_prefix_involving_changed_file_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -281,6 +319,65 @@ class TestMainCollisions:
 
         assert mod._main([]) == 0
         assert "no migration number/revision collisions" in capsys.readouterr().err
+
+
+def _prepare_merge_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    head_changed: set[str],
+    merge_changed: set[str],
+) -> Path:
+    versions = _versions_dir(tmp_path)
+    monkeypatch.setattr(mod, "VERSIONS_DIR", str(versions))
+    monkeypatch.setattr(mod, "_resolve_repo_root", lambda: str(tmp_path))
+    monkeypatch.setattr(mod, "_in_merge_commit", lambda: True)
+    monkeypatch.setattr(mod, "_changed_names", lambda _diff_range=None: sorted(head_changed | merge_changed))
+    monkeypatch.setattr(mod, "_merge_parent_diffs", lambda: (set(head_changed), set(merge_changed)))
+    monkeypatch.setattr(mod.subprocess, "run", lambda *_args, **_kwargs: _Completed(0, stdout="<base> (head)\n"))
+    return versions
+
+
+class TestMainMergeCollisions:
+    def test_parent_inherited_collision_from_merge_parent_is_ignored(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        names = {"0062_a.py", "0062_b.py"}
+        versions = _prepare_merge_case(tmp_path, monkeypatch, head_changed=names, merge_changed=set())
+        _write_migration(versions, "0062_a.py", "0062_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "0062_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "duplicate migration number" not in capsys.readouterr().err
+
+    def test_parent_inherited_collision_from_head_is_ignored(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        names = {"0062_a.py", "0062_b.py"}
+        versions = _prepare_merge_case(tmp_path, monkeypatch, head_changed=set(), merge_changed=names)
+        _write_migration(versions, "0062_a.py", "0062_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "0062_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "duplicate migration number" not in capsys.readouterr().err
+
+    def test_cross_parent_collision_is_flagged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare_merge_case(
+            tmp_path,
+            monkeypatch,
+            head_changed={"0062_main.py"},
+            merge_changed={"0062_branch.py"},
+        )
+        _write_migration(versions, "0062_branch.py", "0062_branch", "0061_x")
+        _write_migration(versions, "0062_main.py", "0062_main", "0061_y")
+
+        assert mod._main([]) == 1
+        assert "duplicate migration number '0062'" in capsys.readouterr().err
+
+    def test_resolution_changed_collision_is_flagged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        names = {"0062_a.py", "0062_b.py"}
+        versions = _prepare_merge_case(tmp_path, monkeypatch, head_changed=names, merge_changed=names)
+        _write_migration(versions, "0062_a.py", "0062_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "0062_b", "0061_y")
+
+        assert mod._main([]) == 1
+        assert "duplicate migration number '0062'" in capsys.readouterr().err
 
 
 class TestMainDiffRange:
