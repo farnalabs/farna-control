@@ -592,16 +592,13 @@ async def _agent_version_metadata(
     for agent in agents:
         current_id = getattr(agent, "current_version_id", None)
         version = versions_by_id.get(current_id) if current_id is not None else None
-        agent_id = getattr(agent, "id", None)
-        if agent_id is None:
-            continue
-        metadata[agent_id] = {
+        metadata[agent.id] = {
             "current_version_no": version.version_no if version is not None else None,
             "current_version_status": version.status if version is not None else None,
             "current_version_digest": (version.bundle_digest or version.resolved_digest) if version is not None else None,
             "current_version_parent_no": parent_nos.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None,
             "current_version_harness": version.harness if version is not None else None,
-            "used_by_count": usage.get(agent_id, 0),
+            "used_by_count": usage.get(agent.id, 0),
         }
     return metadata
 
