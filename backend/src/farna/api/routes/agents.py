@@ -571,6 +571,73 @@ async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> di
     return counts
 
 
+async def _load_agent_versions(
+    session: AsyncSession,
+    version_ids: set[uuid.UUID],
+    *,
+    org_id: uuid.UUID,
+) -> dict[uuid.UUID, AgentVersion]:
+    if not version_ids:
+        return {}
+    version_rows = (
+        (
+            await session.execute(
+                select(AgentVersion).where(
+                    AgentVersion.organisation_id == org_id,
+                    AgentVersion.id.in_(version_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {version.id: version for version in version_rows}
+
+
+async def _load_version_numbers(
+    session: AsyncSession,
+    version_ids: set[uuid.UUID],
+    *,
+    org_id: uuid.UUID,
+) -> dict[uuid.UUID, int]:
+    if not version_ids:
+        return {}
+    parent_rows = (
+        await session.execute(
+            select(AgentVersion.id, AgentVersion.version_no).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.id.in_(version_ids),
+            )
+        )
+    ).all()
+    return {row[0]: row[1] for row in parent_rows}
+
+
+def _agent_version_fields(
+    version: AgentVersion | None,
+    parent_nos: dict[uuid.UUID, int],
+    used_by: int,
+) -> dict[str, Any]:
+    if version is None:
+        return {
+            "current_version_no": None,
+            "current_version_status": None,
+            "current_version_digest": None,
+            "current_version_parent_no": None,
+            "current_version_harness": None,
+            "used_by_count": used_by,
+        }
+    parent_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
+    return {
+        "current_version_no": version.version_no,
+        "current_version_status": version.status,
+        "current_version_digest": version.bundle_digest or version.resolved_digest,
+        "current_version_parent_no": parent_no,
+        "current_version_harness": version.harness,
+        "used_by_count": used_by,
+    }
+
+
 async def _agent_version_metadata(
     session: AsyncSession,
     agents: list[Agent],
@@ -578,29 +645,19 @@ async def _agent_version_metadata(
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, dict[str, Any]]:
     usage = await _agent_usage_counts(session, org_id=org_id)
-    version_ids = {getattr(agent, "current_version_id", None) for agent in agents}
-    version_ids.discard(None)
-    versions_by_id: dict[uuid.UUID, AgentVersion] = {}
-    if version_ids:
-        version_rows = (await session.execute(select(AgentVersion).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).scalars().all()
-        versions_by_id = {version.id: version for version in version_rows}
+    version_ids: set[uuid.UUID] = set()
+    for agent in agents:
+        current_version_id = getattr(agent, "current_version_id", None)
+        if isinstance(current_version_id, uuid.UUID):
+            version_ids.add(current_version_id)
+    versions_by_id = await _load_agent_versions(session, version_ids, org_id=org_id)
     parent_ids = {version.parent_version_id for version in versions_by_id.values() if version.parent_version_id is not None}
-    parent_nos: dict[uuid.UUID, int] = {}
-    if parent_ids:
-        parent_rows = (await session.execute(select(AgentVersion.id, AgentVersion.version_no).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(parent_ids)))).all()
-        parent_nos = {row[0]: row[1] for row in parent_rows}
+    parent_nos = await _load_version_numbers(session, parent_ids, org_id=org_id)
     metadata: dict[uuid.UUID, dict[str, Any]] = {}
     for agent in agents:
         current_version_id = getattr(agent, "current_version_id", None)
         version = versions_by_id.get(current_version_id) if current_version_id is not None else None
-        metadata[agent.id] = {
-            "current_version_no": version.version_no if version is not None else None,
-            "current_version_status": version.status if version is not None else None,
-            "current_version_digest": (version.bundle_digest or version.resolved_digest) if version is not None else None,
-            "current_version_parent_no": parent_nos.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None,
-            "current_version_harness": version.harness if version is not None else None,
-            "used_by_count": usage.get(agent.id, 0),
-        }
+        metadata[agent.id] = _agent_version_fields(version, parent_nos, usage.get(agent.id, 0))
     return metadata
 
 

@@ -1066,6 +1066,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
+        # FAR-3527 made ``get_agent_endpoint`` return the current-version
+        # metadata (version no/status/digest/parent/harness and used_by_count).
+        # The read needs an existing agent row, which the fixed-sample harness
+        # cannot seed without a per-route fixture, so the wire shape is pinned
+        # deterministically against ``AgentResponse``.
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
         "path": "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}",
         "method": "post",
         "operation_id": "add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post",
@@ -3547,6 +3557,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "current_version_id": "00000000-0000-0000-0000-000000000061",
+        "current_version_no": 1,
+        "current_version_status": "published",
+        "current_version_digest": "a" * 64,
+        "current_version_parent_no": None,
+        "current_version_harness": "opencodev1",
+        "used_by_count": 2,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",

@@ -502,15 +502,16 @@ import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import {
-  MAX_SLUG_LENGTH,
-  SLUG_RE,
+  buildAgentEditorFieldErrors,
   initialAgentForm,
-  isValidTemplateId,
   normalizeTemplateId,
   normalizedSlug,
+  selectEditVersion,
   slugify,
   splitCapabilities,
   splitCommands,
+  versionFormFields,
+  type AgentEditorVersionLike,
   type SelectOption,
 } from '../lib/agentEditorForm'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -586,6 +587,21 @@ const draftVersionId = ref<string | null>(null)
 const parentVersionId = ref('')
 const basedOnParentNo = ref<number | null>(null)
 const agentVersions = ref<AgentVersionResponse[]>([])
+const editAgentName = ref('')
+
+interface PinnedParent {
+  id: string
+  versionNo: number | null
+  agentName: string | null
+}
+
+/**
+ * A draft's parent version may belong to another agent (created by "Start from
+ * existing"). It is not among this agent's published versions, so keep its
+ * pinned identity to render a matching option and label.
+ */
+const pinnedParent = ref<PinnedParent | null>(null)
+const sourceVersionRequest = ref(0)
 
 const startMode = ref<'blank' | 'existing' | 'seeded'>(
   route.query.start_from === 'existing' || route.query.start_from === 'seeded' ? route.query.start_from : 'blank',
@@ -640,13 +656,33 @@ const sourceExampleOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
   ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
 ])
-const parentVersionOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('views.AgentEditorView.parent_version_none') },
-  ...publishedAgentVersions.value.map((version) => ({
-    value: version.id,
-    label: t('views.AgentEditorView.version_option', { version: version.version_no }),
-  })),
-])
+function versionOptionLabel(agentName: string | null | undefined, versionNo: number): string {
+  if (agentName) return t('views.AgentEditorView.version_option_with_agent', { agent: agentName, version: versionNo })
+  return t('views.AgentEditorView.version_option', { version: versionNo })
+}
+
+const parentBelongsToThisAgent = computed(() =>
+  agentVersions.value.some((version) => version.id === parentVersionId.value),
+)
+const pinnedParentOption = computed<SelectOption | null>(() => {
+  const pinned = pinnedParent.value
+  if (!pinned) return null
+  const label = pinned.versionNo != null
+    ? versionOptionLabel(pinned.agentName, pinned.versionNo)
+    : pinned.id
+  return { value: pinned.id, label }
+})
+const parentVersionOptions = computed<SelectOption[]>(() => {
+  const options: SelectOption[] = [
+    { value: '', label: t('views.AgentEditorView.parent_version_none') },
+    ...publishedAgentVersions.value.map((version) => ({
+      value: version.id,
+      label: versionOptionLabel(editAgentName.value, version.version_no),
+    })),
+  ]
+  if (pinnedParentOption.value) options.push(pinnedParentOption.value)
+  return options
+})
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
@@ -654,7 +690,9 @@ const basedOnText = computed(() => {
     return t('views.AgentEditorView.based_on', { agent: selectedAgent.value.name, version: version.version_no })
   }
   if (basedOnParentNo.value == null) return ''
-  return t('views.AgentEditorView.based_on', { agent: form.name, version: basedOnParentNo.value })
+  const parentName = parentBelongsToThisAgent.value ? editAgentName.value : pinnedParent.value?.agentName
+  if (!parentName) return t('views.AgentEditorView.based_on_version', { version: basedOnParentNo.value })
+  return t('views.AgentEditorView.based_on', { agent: parentName, version: basedOnParentNo.value })
 })
 
 function resetForm(): void {
@@ -663,17 +701,20 @@ function resetForm(): void {
   originalSchemas.output_schema_id = null
   createdId.value = null
   draftVersionId.value = null
+  editAgentName.value = ''
 }
 
 function clearSourceSelection(): void {
   resetForm()
   parentVersionId.value = ''
   basedOnParentNo.value = null
+  pinnedParent.value = null
   startFromLibraryId.value = null
 }
 
 function applyAgent(agent: AgentResponse): void {
   form.name = agent.name
+  editAgentName.value = agent.name
   form.description = agent.description ?? ''
   form.slug = agent.slug ?? ''
   form.kind = agent.kind ?? 'inline_llm'
@@ -691,16 +732,8 @@ function applyAgent(agent: AgentResponse): void {
   divergedFromSource.value = agent.diverged_from_source ?? false
 }
 
-function applyVersionConfig(version: AgentVersionResponse): void {
-  form.kind = version.kind
-  form.harness = version.harness ?? ''
-  form.model_class = version.model_class ?? ''
-  form.prompt_template = version.prompt_template ?? ''
-  form.model_backend_id = version.model_backend_id ?? undefined
-  form.input_schema_id = version.input_schema_id ?? undefined
-  form.output_schema_id = version.output_schema_id ?? undefined
-  form.required_environment_capabilities = (version.required_environment_capabilities ?? []).join(', ')
-  form.agent_commands = (version.agent_commands ?? []).join('\n')
+function applyVersionConfig(version: AgentEditorVersionLike): void {
+  Object.assign(form, versionFormFields(version))
   originalSchemas.input_schema_id = form.input_schema_id ?? null
   originalSchemas.output_schema_id = form.output_schema_id ?? null
 }
@@ -723,6 +756,7 @@ function applySourceVersion(): void {
   if (!version.output_schema_id && agent.output_schema_id) form.output_schema_id = agent.output_schema_id
   parentVersionId.value = version.id
   basedOnParentNo.value = version.version_no
+  pinnedParent.value = null
   startFromLibraryId.value = null
 }
 
@@ -760,6 +794,7 @@ function applySourceExample(): void {
   originalSchemas.output_schema_id = null
   parentVersionId.value = ''
   basedOnParentNo.value = null
+  pinnedParent.value = null
   startFromLibraryId.value = example.id
 }
 
@@ -780,6 +815,7 @@ async function loadSourceAgents(): Promise<void> {
 }
 
 async function loadSourceVersions(id: string): Promise<void> {
+  const requestToken = ++sourceVersionRequest.value
   sourceLoading.value = true
   sourceError.value = null
   sourceVersions.value = []
@@ -787,12 +823,14 @@ async function loadSourceVersions(id: string): Promise<void> {
     const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
       params: { path: { agent_id: id }, query: { limit: 100 } },
     })
+    if (requestToken !== sourceVersionRequest.value) return
     if (response.error) throw new Error(formatApiError(response.error))
     sourceVersions.value = response.data?.items ?? []
   } catch (err) {
+    if (requestToken !== sourceVersionRequest.value) return
     sourceError.value = formatApiError(err)
   } finally {
-    sourceLoading.value = false
+    if (requestToken === sourceVersionRequest.value) sourceLoading.value = false
   }
 }
 
@@ -818,11 +856,14 @@ watch(startMode, (mode) => {
   selectedAgentId.value = ''
   selectedAgentVersionId.value = ''
   selectedExampleId.value = ''
+  sourceVersionRequest.value += 1
+  sourceLoading.value = false
   sourceVersions.value = []
   sourceError.value = null
   startFromLibraryId.value = null
   parentVersionId.value = ''
   basedOnParentNo.value = null
+  pinnedParent.value = null
   resetForm()
   if (mode === 'existing') void loadSourceAgents()
   if (mode === 'seeded') void loadSourceExamples()
@@ -831,7 +872,13 @@ watch(selectedAgentId, (id) => {
   selectedAgentVersionId.value = ''
   parentVersionId.value = ''
   basedOnParentNo.value = null
-  if (id) void loadSourceVersions(id)
+  if (id) {
+    void loadSourceVersions(id)
+    return
+  }
+  sourceVersionRequest.value += 1
+  sourceLoading.value = false
+  sourceVersions.value = []
 })
 watch(selectedAgentVersionId, () => applySourceVersion())
 watch(selectedExampleId, () => applySourceExample())
@@ -842,59 +889,74 @@ watch(parentVersionId, (id) => {
     return
   }
   const version = agentVersions.value.find((item) => item.id === id)
-  if (version) basedOnParentNo.value = version.version_no
+  if (version) {
+    basedOnParentNo.value = version.version_no
+    return
+  }
+  if (pinnedParent.value?.id === id) basedOnParentNo.value = pinnedParent.value.versionNo
 })
 
-const { loading, error, fetched, load: reload } = useDataFetch<null>(
-  async () => {
-    const [backendsResp, schemasResp] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-    ])
-    if (backendsResp.error) throw new Error(formatApiError(backendsResp.error))
-    if (schemasResp.error) throw new Error(formatApiError(schemasResp.error))
-    modelBackends.value = backendsResp.data?.items ?? []
-    schemas.value = schemasResp.data?.items ?? []
+async function loadCatalogs(): Promise<void> {
+  const [backendsResp, schemasResp] = await Promise.all([
+    api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
+    api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
+  ])
+  if (backendsResp.error) throw new Error(formatApiError(backendsResp.error))
+  if (schemasResp.error) throw new Error(formatApiError(schemasResp.error))
+  modelBackends.value = backendsResp.data?.items ?? []
+  schemas.value = schemasResp.data?.items ?? []
+}
 
-    if (isEdit.value) {
-      if (!agentId.value) throw new Error(t('views.AgentEditorView.load_agent_failed'))
-      const agentResp = await api.GET('/api/v1/agents/{agent_id}', {
-        params: { path: { agent_id: agentId.value } },
-      })
-      if (agentResp.error) throw new Error(formatApiError(agentResp.error))
-      applyAgent(agentResp.data)
-      if (form.kind === 'harness') {
-        const versionsResp = await api.GET('/api/v1/agents/{agent_id}/versions', {
-          params: { path: { agent_id: agentId.value }, query: { limit: 100 } },
-        })
-        if (versionsResp.error) throw new Error(formatApiError(versionsResp.error))
-        agentVersions.value = versionsResp.data?.items ?? []
-        const draft = agentVersions.value.find((version) => version.status === 'draft')
-        if (draft) {
-          draftVersionId.value = draft.id
-          applyVersionConfig(draft)
-          parentVersionId.value = draft.parent_version_id ?? ''
-          basedOnParentNo.value = draft.parent_version_no ?? null
-        } else {
-          const current = agentVersions.value.find((version) => version.id === agentResp.data.current_version_id)
-          if (current) {
-            applyVersionConfig(current)
-            parentVersionId.value = current.id
-            basedOnParentNo.value = current.version_no
-          } else {
-            parentVersionId.value = agentResp.data.current_version_id ?? ''
-            basedOnParentNo.value = null
-          }
-        }
-      }
-    } else if (startMode.value === 'existing') {
-      await loadSourceAgents()
-    } else if (startMode.value === 'seeded') {
-      await loadSourceExamples()
-    }
-    return { data: null }
-  },
-)
+function syncPinnedParent(versions: AgentVersionResponse[], selection: ReturnType<typeof selectEditVersion>): void {
+  if (!selection.parentVersionId || versions.some((version) => version.id === selection.parentVersionId)) {
+    pinnedParent.value = null
+    return
+  }
+  pinnedParent.value = {
+    id: selection.parentVersionId,
+    versionNo: selection.basedOnParentNo,
+    agentName: selection.parentAgentName,
+  }
+}
+
+async function loadEditVersions(currentVersionId: string | null | undefined): Promise<void> {
+  const versionsResp = await api.GET('/api/v1/agents/{agent_id}/versions', {
+    params: { path: { agent_id: agentId.value }, query: { limit: 100 } },
+  })
+  if (versionsResp.error) throw new Error(formatApiError(versionsResp.error))
+  agentVersions.value = versionsResp.data?.items ?? []
+  const selection = selectEditVersion(agentVersions.value, currentVersionId)
+  draftVersionId.value = selection.draftVersionId
+  parentVersionId.value = selection.parentVersionId
+  basedOnParentNo.value = selection.basedOnParentNo
+  syncPinnedParent(agentVersions.value, selection)
+  if (selection.appliedVersion) applyVersionConfig(selection.appliedVersion)
+}
+
+async function loadEditAgent(): Promise<void> {
+  if (!agentId.value) throw new Error(t('views.AgentEditorView.load_agent_failed'))
+  const agentResp = await api.GET('/api/v1/agents/{agent_id}', {
+    params: { path: { agent_id: agentId.value } },
+  })
+  if (agentResp.error) throw new Error(formatApiError(agentResp.error))
+  applyAgent(agentResp.data)
+  if (form.kind === 'harness') await loadEditVersions(agentResp.data.current_version_id)
+}
+
+async function loadInitialData(): Promise<void> {
+  await loadCatalogs()
+  if (isEdit.value) {
+    await loadEditAgent()
+    return
+  }
+  if (startMode.value === 'existing') await loadSourceAgents()
+  else if (startMode.value === 'seeded') await loadSourceExamples()
+}
+
+const { loading, error, fetched, load: reload } = useDataFetch<null>(async () => {
+  await loadInitialData()
+  return { data: null }
+})
 
 const ready = computed(() => !loading.value && !error.value && fetched.value)
 
@@ -912,55 +974,23 @@ watch(
     draftVersionId.value = null
     parentVersionId.value = ''
     basedOnParentNo.value = null
+    pinnedParent.value = null
     agentVersions.value = []
     if (fetched.value) void reload()
   },
 )
 
-const fieldErrors = computed(() => {
-  if (!submitted.value) {
-    return {
-      name: '',
-      description: '',
-      slug: '',
-      prompt_template: '',
-      model_backend_id: '',
-      input_schema_id: '',
-      output_schema_id: '',
-      template_id: '',
-      harness: '',
-      model_class: '',
-    }
-  }
-  const derivedSlug = normalizedSlug(form.name, form.slug)
-  const slugError =
-    derivedSlug === null || (derivedSlug.length <= MAX_SLUG_LENGTH && SLUG_RE.test(derivedSlug))
-      ? ''
-      : t('views.AgentEditorView.slug_invalid')
-  const publishOnly = publishAttempted.value && form.kind === 'harness'
-  return {
-    name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
-    description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
-    slug: slugError,
-    prompt_template: form.prompt_template.trim() ? '' : t('views.AgentEditorView.prompt_template_required'),
-    model_backend_id: isCreate.value && !form.model_backend_id ? t('views.AgentEditorView.model_backend_required') : '',
-    input_schema_id:
-      isCreate.value && !form.input_schema_id ? t('views.AgentEditorView.input_schema_required') : '',
-    output_schema_id:
-      isCreate.value && !form.output_schema_id ? t('views.AgentEditorView.output_schema_required') : '',
-    template_id: templateIdError(form.template_id),
-    harness: publishOnly && !form.harness ? t('views.AgentEditorView.harness_required') : '',
-    model_class: publishOnly && !form.model_class.trim() ? t('views.AgentEditorView.model_class_required') : '',
-  }
-})
+const fieldErrors = computed(() =>
+  buildAgentEditorFieldErrors({
+    submitted: submitted.value,
+    publishAttempted: publishAttempted.value,
+    isCreate: isCreate.value,
+    form,
+    t,
+  }),
+)
 
 const hasFieldErrors = computed(() => Object.values(fieldErrors.value).some((message) => message.length > 0))
-
-function templateIdError(raw: string): string {
-  const value = raw.trim()
-  if (value.length === 0) return ''
-  return isValidTemplateId(value) ? '' : t('views.AgentEditorView.template_id_invalid')
-}
 
 function backToPipelines(): void {
   void router.push({ name: 'pipeline-list' })

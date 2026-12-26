@@ -626,6 +626,7 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
 
     first = _publish_version(client, agent_id)
     assert first["parent_version_no"] is None
+    assert first["parent_agent_name"] is None
     second_draft = client.post(
         f"/api/v1/agents/{agent_id}/versions",
         json=_version_payload(parent_version_id=first["id"]),
@@ -633,7 +634,9 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     assert second_draft.status_code == 201, second_draft.text
     second_draft_body = second_draft.json()
     assert second_draft_body["parent_version_no"] == 1
+    assert second_draft_body["parent_agent_name"] == agent["name"]
     assert client.get(f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}").json()["parent_version_no"] == 1
+    assert client.get(f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}").json()["parent_agent_name"] == agent["name"]
     patched = client.patch(
         f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}",
         json={"prompt_template": "Updated prompt"},
@@ -742,7 +745,24 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     versions = client.get(f"/api/v1/agents/{agent_id}/versions").json()["items"]
     by_version = {item["id"]: item for item in versions}
     assert by_version[first["id"]]["parent_version_no"] is None
+    assert by_version[first["id"]]["parent_agent_name"] is None
     assert by_version[second_body["id"]]["parent_version_no"] == 1
+    assert by_version[second_body["id"]]["parent_agent_name"] == agent["name"]
+
+    other_version = _publish_version(client, other["id"])
+    cross_parent = client.post(
+        f"/api/v1/agents/{agent_id}/versions",
+        json=_version_payload(parent_version_id=other_version["id"]),
+    )
+    assert cross_parent.status_code == 201, cross_parent.text
+    cross_body = cross_parent.json()
+    assert cross_body["parent_version_no"] == other_version["version_no"]
+    assert cross_body["parent_agent_name"] == other["name"]
+    cross_detail = client.get(f"/api/v1/agents/{agent_id}/versions/{cross_body['id']}").json()
+    assert cross_detail["parent_agent_name"] == other["name"]
+    listed = client.get(f"/api/v1/agents/{agent_id}/versions").json()["items"]
+    listed_by_id = {item["id"]: item for item in listed}
+    assert listed_by_id[cross_body["id"]]["parent_agent_name"] == other["name"]
 
 
 def _restricted_operator(grants: set[str]) -> TenantPrincipal:

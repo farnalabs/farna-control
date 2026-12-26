@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -40,6 +40,7 @@ from farna.db.crud.agent_version import (
 from farna.db.crud.agent_version import (
     require_agent as _require_agent,
 )
+from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -165,6 +166,7 @@ class AgentVersionResponse(BaseModel):
     kind: str
     parent_version_id: uuid.UUID | None = None
     parent_version_no: int | None = None
+    parent_agent_name: str | None = None
     harness: str | None = None
     model_class: str | None = None
     model_backend_id: uuid.UUID | None = None
@@ -222,24 +224,34 @@ class AgentExportResponse(BaseModel):
     files: list[AgentExportFile]
 
 
-async def _parent_version_numbers(
+class _ParentVersionInfo(NamedTuple):
+    version_no: int
+    agent_name: str
+
+
+async def _parent_version_details(
     session: AsyncSession,
     versions: list[AgentVersion],
     *,
     org_id: uuid.UUID,
-) -> dict[uuid.UUID, int]:
+) -> dict[uuid.UUID, _ParentVersionInfo]:
     parent_ids = {version.parent_version_id for version in versions if version.parent_version_id is not None}
     if not parent_ids:
         return {}
     rows = (
         await session.execute(
-            select(AgentVersion.id, AgentVersion.version_no).where(
+            select(AgentVersion.id, AgentVersion.version_no, Agent.name)
+            .join(
+                Agent,
+                (Agent.id == AgentVersion.agent_id) & (Agent.organisation_id == AgentVersion.organisation_id),
+            )
+            .where(
                 AgentVersion.organisation_id == org_id,
                 AgentVersion.id.in_(parent_ids),
             )
         )
     ).all()
-    return {row[0]: row[1] for row in rows}
+    return {row[0]: _ParentVersionInfo(version_no=row[1], agent_name=row[2]) for row in rows}
 
 
 async def _version_response(
@@ -249,9 +261,33 @@ async def _version_response(
     *,
     org_id: uuid.UUID,
 ) -> AgentVersionResponse:
-    parent_nos = await _parent_version_numbers(session, [version], org_id=org_id)
-    parent_version_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
-    return _build_version_response(version, children, parent_version_no=parent_version_no)
+    parents = await _parent_version_details(session, [version], org_id=org_id)
+    parent = parents.get(version.parent_version_id) if version.parent_version_id is not None else None
+    return _build_version_response(
+        version,
+        children,
+        parent_version_no=parent.version_no if parent is not None else None,
+        parent_agent_name=parent.agent_name if parent is not None else None,
+    )
+
+
+def _build_version_responses(
+    versions: list[AgentVersion],
+    children: dict[uuid.UUID, AgentVersionChildren],
+    parents: dict[uuid.UUID, _ParentVersionInfo],
+) -> list[AgentVersionResponse]:
+    responses: list[AgentVersionResponse] = []
+    for item in versions:
+        parent = parents.get(item.parent_version_id) if item.parent_version_id is not None else None
+        responses.append(
+            _build_version_response(
+                item,
+                children[item.id],
+                parent_version_no=parent.version_no if parent is not None else None,
+                parent_agent_name=parent.agent_name if parent is not None else None,
+            )
+        )
+    return responses
 
 
 def _build_version_response(
@@ -259,6 +295,7 @@ def _build_version_response(
     children: AgentVersionChildren,
     *,
     parent_version_no: int | None,
+    parent_agent_name: str | None,
 ) -> AgentVersionResponse:
     resolved, secret_rows = mask_version_artifacts(version, children)
     return AgentVersionResponse(
@@ -270,6 +307,7 @@ def _build_version_response(
         kind=version.kind,
         parent_version_id=version.parent_version_id,
         parent_version_no=parent_version_no,
+        parent_agent_name=parent_agent_name,
         harness=version.harness,
         model_class=version.model_class,
         model_backend_id=version.model_backend_id,
@@ -352,16 +390,9 @@ async def list_agent_versions_endpoint(
             org_id=principal.organisation_id,
             version_ids=[item.id for item in page.items],
         )
-        parent_nos = await _parent_version_numbers(session, list(page.items), org_id=principal.organisation_id)
+        parents = await _parent_version_details(session, list(page.items), org_id=principal.organisation_id)
     return AgentVersionListResponse(
-        items=[
-            _build_version_response(
-                item,
-                children[item.id],
-                parent_version_no=parent_nos.get(item.parent_version_id) if item.parent_version_id is not None else None,
-            )
-            for item in page.items
-        ],
+        items=_build_version_responses(list(page.items), children, parents),
         total=page.total,
         next_cursor=page.next_cursor,
         has_more=bool(page.has_more),

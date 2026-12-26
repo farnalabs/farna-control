@@ -13366,6 +13366,8 @@ export interface components {
             parent_version_id?: string | null;
             /** Parent Version No */
             parent_version_no?: number | null;
+            /** Parent Agent Name */
+            parent_agent_name?: string | null;
             /** Harness */
             harness?: string | null;
             /** Model Class */

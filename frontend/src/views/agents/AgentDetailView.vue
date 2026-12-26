@@ -94,8 +94,9 @@ const canUpdate = computed(() => planStore.userPermissions.includes('agent.updat
 const digest = computed(() => currentVersion.value?.bundle_digest || currentVersion.value?.resolved_digest || agent.value?.current_version_digest || '')
 const previewText = computed(() => currentVersion.value?.prompt_template ?? agent.value?.prompt_template ?? '')
 const harnessLabel = computed(() => {
-  if (!agent.value || agent.value.kind !== 'harness') return t('views.AgentsListView.inline_llm')
-  return currentVersion.value?.harness || agent.value.current_version_harness || t('common.not_available')
+  const agentValue = agent.value
+  if (agentValue?.kind !== 'harness') return t('views.AgentsListView.inline_llm')
+  return currentVersion.value?.harness || agentValue.current_version_harness || t('common.not_available')
 })
 const usedByLabel = computed(() => {
   const count = agent.value?.used_by_count

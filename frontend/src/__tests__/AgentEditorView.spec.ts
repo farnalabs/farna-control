@@ -86,6 +86,16 @@ function optionCount(wrapper: ReturnType<typeof mountEdit>, testid: string) {
   return ((selectByTestId(wrapper, testid).props('options') as unknown[] | undefined) ?? []).length
 }
 
+function optionValues(wrapper: ReturnType<typeof mountEdit>, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as { value: string }[] | undefined) ?? []
+  return options.map((option) => option.value)
+}
+
+function optionLabels(wrapper: ReturnType<typeof mountEdit>, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as { label: string }[] | undefined) ?? []
+  return options.map((option) => option.label)
+}
+
 describe('AgentEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -1333,7 +1343,70 @@ describe('AgentEditorView', () => {
     })
     const wrapper = mountEdit()
     await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
-    expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('v5')
+    expect(selectedValue(wrapper, 'agent-editor-parent-version')).toBe('other-ver')
+    expect(optionValues(wrapper, 'agent-editor-parent-version')).toContain('other-ver')
+    const basedOn = wrapper.find('[data-testid="agent-editor-based-on"]').text()
+    expect(basedOn).toContain('v5')
+    expect(basedOn).not.toContain('Harness copy')
+    wrapper.unmount()
+  })
+
+  it('labels a pinned cross-agent parent with its agent name and keeps it selectable', async () => {
+    route.name = 'agent-edit'
+    route.params = { id: 'agent-1' }
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.update'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: { items: [
+            { id: 'draft-x', version_no: 2, status: 'draft', kind: 'harness', parent_version_id: 'other-ver', parent_version_no: 5, parent_agent_name: 'Source Agent', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Draft', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' },
+            { id: 'ver-1', version_no: 1, status: 'published', kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Published', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' },
+          ] },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { id: 'agent-1', name: 'Harness', description: 'D', kind: 'harness', slug: 'harness', prompt_template: 'Legacy', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+    expect(selectedValue(wrapper, 'agent-editor-parent-version')).toBe('other-ver')
+    expect(optionLabels(wrapper, 'agent-editor-parent-version')).toContain('Source Agent v5')
+    expect(optionLabels(wrapper, 'agent-editor-parent-version')).toContain('Harness v1')
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('Source Agent v5')
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).not.toContain('Harness copy')
+
+    await choose(wrapper, 'agent-editor-parent-version', '')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
+    expect(optionValues(wrapper, 'agent-editor-parent-version')).toContain('other-ver')
+    await choose(wrapper, 'agent-editor-parent-version', 'other-ver')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('Source Agent v5')
+    wrapper.unmount()
+  })
+
+  it('labels a pinned cross-agent parent without a version number by its id', async () => {
+    route.name = 'agent-edit'
+    route.params = { id: 'agent-1' }
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.update'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: { items: [{ id: 'draft-x', version_no: 2, status: 'draft', kind: 'harness', parent_version_id: 'other-ver', parent_version_no: null, parent_agent_name: null, harness: 'opencodev1', model_class: 'builder', prompt_template: 'Draft', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { id: 'agent-1', name: 'Harness', description: 'D', kind: 'harness', slug: 'harness', prompt_template: 'Legacy', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+    expect(selectedValue(wrapper, 'agent-editor-parent-version')).toBe('other-ver')
+    expect(optionLabels(wrapper, 'agent-editor-parent-version')).toContain('other-ver')
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1767,6 +1840,84 @@ describe('AgentEditorView', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(2))
     expect(apiPOST.mock.calls[1][1].body.parent_version_id).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('ignores a stale source-version response after the source agent changes', async () => {
+    route.query = { start_from: 'existing' }
+    let resolveFirst: (value: unknown) => void = () => {}
+    const firstGate = new Promise((resolve) => { resolveFirst = resolve })
+    apiGET.mockImplementation((url: string, options?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'agent-a', name: 'Source A', description: 'D', kind: 'harness', prompt_template: 'P' },
+              { id: 'agent-b', name: 'Source B', description: 'D', kind: 'harness', prompt_template: 'P' },
+            ],
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        if (options?.params?.path?.agent_id === 'agent-a') return firstGate
+        return Promise.resolve({ data: { items: [{ id: 'ver-b', version_no: 2, status: 'published', kind: 'harness', prompt_template: 'B prompt' }] }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await choose(wrapper, 'agent-editor-start-agent', 'agent-a')
+    await choose(wrapper, 'agent-editor-start-agent', 'agent-b')
+    await vi.waitFor(() => expect(optionCount(wrapper, 'agent-editor-start-version')).toBe(2))
+    resolveFirst({ data: { items: [{ id: 'ver-a', version_no: 1, status: 'published', kind: 'harness', prompt_template: 'A prompt' }] }, error: undefined })
+    await flushPromises()
+    expect(optionValues(wrapper, 'agent-editor-start-version')).toContain('ver-b')
+    expect(optionValues(wrapper, 'agent-editor-start-version')).not.toContain('ver-a')
+    expect(wrapper.find('[data-testid="agent-editor-source-error"]').exists()).toBe(false)
+    await choose(wrapper, 'agent-editor-start-version', 'ver-b')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('B prompt')
+    wrapper.unmount()
+  })
+
+  it('ignores a stale source-version error after the source agent changes', async () => {
+    route.query = { start_from: 'existing' }
+    let resolveFirst: (value: unknown) => void = () => {}
+    const firstGate = new Promise((resolve) => { resolveFirst = resolve })
+    apiGET.mockImplementation((url: string, options?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'agent-a', name: 'Source A', description: 'D', kind: 'harness', prompt_template: 'P' },
+              { id: 'agent-b', name: 'Source B', description: 'D', kind: 'harness', prompt_template: 'P' },
+            ],
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        if (options?.params?.path?.agent_id === 'agent-a') return firstGate
+        return Promise.resolve({ data: { items: [{ id: 'ver-b', version_no: 2, status: 'published', kind: 'harness', prompt_template: 'B prompt' }] }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await choose(wrapper, 'agent-editor-start-agent', 'agent-a')
+    await choose(wrapper, 'agent-editor-start-agent', 'agent-b')
+    await vi.waitFor(() => expect(optionCount(wrapper, 'agent-editor-start-version')).toBe(2))
+    resolveFirst({ data: undefined, error: { detail: 'stale versions failed' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-editor-source-error"]').exists()).toBe(false)
+    expect(optionValues(wrapper, 'agent-editor-start-version')).toContain('ver-b')
     wrapper.unmount()
   })
 
