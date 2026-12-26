@@ -49,7 +49,6 @@ CELL_CLASSES: Final[tuple[str, ...]] = (
     "single_seam_swap",
     "pairwise",
     "live_parity",
-    "live_parity_definition_problems",
     "negative_control",
 )
 LIVE_PARITY_SEAMS: Final[dict[str, str]] = {
@@ -611,6 +610,7 @@ __all__ = [
     "build_matrix",
     "interacting_pairs",
     "interacting_ports",
+    "live_parity_definition_problems",
     "load_definition",
     "load_definition_file",
     "meta_check_problems",
