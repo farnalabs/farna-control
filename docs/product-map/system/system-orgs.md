@@ -119,11 +119,15 @@ surfaces.
 - [x] DELETE `/api/v1/admin/orgs/{org_id}/members/{account_id}` removes the
       membership (org-membership tombstone plus token-family blacklisting and
       org API-key revocation) and drops the member's team memberships, matching
-      the admin user-deactivation path; POST `.../restore` clears the tombstone
-      and reactivates the membership; both enforce the last-admin guard, refuse
-      service and break-glass targets (422), 404 missing/deactivated members and
-      missing or reserved orgs, are audited (`organisation_member_removed` /
-      `organisation_member_restored`) and are system-admin only (403)
+      the admin user-deactivation path; it enforces the last-admin guard
+      (removing the last active non-break-glass admin is 422 and an
+      unverifiable guard is 503), refuses service and break-glass targets
+      (422), 404s a non-member, a tombstoned member, a missing or reserved org,
+      is audited (`organisation_member_removed`) and is system-admin only (403).
+      POST `.../restore` clears the tombstone and reactivates the membership; it
+      refuses service and break-glass targets (422), 404s a non-member or a
+      missing or reserved org, is audited (`organisation_member_restored`) and
+      is system-admin only (403)
       <!-- behaviour: system-orgs-15 | tests: backend/tests/unit/api/test_admin_orgs_members.py::test_delete_member_deactivates_and_revokes_access, backend/tests/unit/api/test_admin_orgs_members.py::test_delete_member_removes_team_memberships, backend/tests/unit/api/test_admin_orgs_members.py::test_restore_member_reactivates_membership -->
 - [x] The `/admin/system/orgs` console drives the org and member surfaces: the
       server-paged org table with create, rename and typed-slug delete dialogs,
