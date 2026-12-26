@@ -1370,12 +1370,14 @@ including a renamed event, a dropped causal identifier and reordered causal
 records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
-digest. The captured-wire fixture component is also replayed in production by
+digest. The captured-wire fixture component is replayed through
 `backend/src/farna/composition_root/conformance_wire_replay.py` for the low-risk
 rules-projection, tracker (`linear`, `jira`) and source-host (`github`,
 `gitlab`) bindings against the committed synthetic reference fixture files
-through the real composition-root adapters and connectors; the recorded replay
-results carry synthetic reference fixture provenance and claim no live parity.
+through the real composition-root adapters and connectors; the CI cell matrix
+check and architecture suite execute that replay and record results with
+synthetic reference fixture provenance, making no live provider call and
+claiming no live parity.
 The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
@@ -1573,20 +1575,31 @@ outcomes do not match the executed definition and bindings, or whose cell is
 missing. The proof covers a reference-derived alternate contract-reference
 fixture and does not claim an independently implemented alternate adapter. The
 live parity evidence is recorded in `docs/ci-cell-matrix.md` by
-`backend/src/farna/ci_cell_matrix/live_parity.py`: one real second binding per
-load-bearing seam (an in-process local runtime binding for the runtime seam and
-a loopback HTTP gateway binding for the gateway seam) executes a canonical
-workload live and matches the port contract reference with a passing
-conformance-kit result. These targets are local and in-process; no external
-sandbox, external model provider, external network or credential is exercised, and each recorded
-result states that limitation. Captured-wire fixture replay results for the
-low-risk rules-projection, tracker and source-host bindings are recorded for
-synthetic reference wire fixtures replayed through the real adapters and
-connectors; they make no live provider call and claim no live parity, and a
-claim of live parity for a low-risk port is rejected by the matrix evidence
-check. The architecture suite executes and drift-checks the recorded live parity
-and captured-wire evidence. The pairwise and negative-control cell executions
-remain separate deliveries.
+`backend/src/farna/ci_cell_matrix/live_parity.py` and executed and checked by
+`scripts/generate_ci_cell_matrix.py` and the architecture suite: one real second
+binding per load-bearing seam is named in `farna.reference_bindings` and
+assembled by the composition root. The runtime seam uses the local-process
+agent-runtime adapter (`farna.adapters.agent_runtime`), which creates sessions
+and executes each task in a real local subprocess; the gateway seam uses the
+HTTP model-endpoint adapter (`farna.adapters.model_endpoint`), which issues real
+HTTP requests to an in-process loopback OpenAI-compatible model-endpoint target.
+Each binding passes the conformance kit, executes a canonical workload defined by
+the contract-reference canonical workload specification
+(`farna.core.conformance_kit.workloads`), and its observed output is compared
+with the contract-reference canonical workload output. These targets are local
+and in-process; no external sandbox, external model provider, external network
+or credential is exercised, and each recorded result states that limitation. A
+recorded result is validated against the contract-reference binding identifier,
+digest and canonical workload output digest. Captured-wire fixture replay
+results for the low-risk rules-projection, tracker and source-host bindings are
+recorded for synthetic reference wire fixtures replayed through the real
+adapters and connectors; they make no live provider call and claim no live
+parity, and a claim of live parity for a low-risk port is rejected by the matrix
+evidence check. `scripts/generate_ci_cell_matrix.py --write` regenerates both the
+generated cells and the live parity and captured-wire evidence block, and its
+check mode drift-checks both. The architecture suite also executes and
+drift-checks the recorded live parity and captured-wire evidence. The pairwise
+and negative-control cell executions remain separate deliveries.
 
 ### Repository probe for named stack tuples
 

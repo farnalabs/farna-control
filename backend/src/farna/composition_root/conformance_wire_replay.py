@@ -1,11 +1,8 @@
 """Captured-wire fixture replay for the low-risk Beta bindings.
 
 Replays the committed synthetic reference wire fixtures through the real
-composition-root adapters and their connectors using an in-process
-``httpx.MockTransport``. The fixtures are hand-authored synthetic reference
-shapes (not recorded live captures, ``live_parity_claimed: false``); replaying
-them proves the real connector and adapter still match the recorded
-request/response shape. No live provider call is made and no live parity is
+composition-root adapters and connectors with an in-process
+``httpx.MockTransport``. No live provider call is made and no live parity is
 claimed.
 """
 
@@ -18,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from types import ModuleType
-from typing import Any, Final, Self
+from typing import Any, Final
 
 import httpx
 
@@ -44,6 +41,7 @@ from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
 from farna.core.conformance_kit import WireReplayResult
+from farna.core.ssrf import mock_async_client_sync
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
     BETA_SOURCE_HOST_BINDING,
@@ -104,7 +102,7 @@ def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple
     path = resources.files(package).joinpath(filename)
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise WireReplayError(f"cannot read fixture set {package}/{filename}: {exc}") from exc
     try:
         payload = json.loads(raw)
@@ -124,7 +122,12 @@ def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple
     fixtures = payload.get("fixtures")
     if not isinstance(fixtures, list):
         raise WireReplayError(f"{package}/{filename} must contain a list of fixtures")
-    return dict(provenance), tuple(dict(fixture) for fixture in fixtures)
+    records: list[dict[str, Any]] = []
+    for index, fixture in enumerate(fixtures):
+        if not isinstance(fixture, Mapping):
+            raise WireReplayError(f"{package}/{filename} fixture {index} must be a fixture mapping")
+        records.append(dict(fixture))
+    return dict(provenance), tuple(records)
 
 
 def _canonical_request(request: httpx.Request) -> dict[str, Any]:
@@ -145,7 +148,11 @@ def _canonical_request(request: httpx.Request) -> dict[str, Any]:
     return payload
 
 
-def _fixture_handler(record: Mapping[str, Any], captured: list[dict[str, Any]]) -> Callable[[httpx.Request], httpx.Response]:
+def _fixture_handler(
+    record: Mapping[str, Any],
+    captured: list[dict[str, Any]],
+    failures: list[str],
+) -> Callable[[httpx.Request], httpx.Response]:
     request_block = record.get("request")
     exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
     responses = record.get("wire_responses")
@@ -153,78 +160,47 @@ def _fixture_handler(record: Mapping[str, Any], captured: list[dict[str, Any]]) 
         raise WireReplayError(f"fixture {record.get('name')!r} must declare non-empty request.exchanges")
     if not isinstance(responses, list) or len(responses) != len(exchanges):
         raise WireReplayError(f"fixture {record.get('name')!r} must declare one wire response per request exchange")
+    for index, exchange in enumerate(exchanges):
+        if not isinstance(exchange, Mapping):
+            raise WireReplayError(f"fixture {record.get('name')!r} request exchange {index} must be a mapping")
+    for index, response in enumerate(responses):
+        if not isinstance(response, Mapping) or "status" not in response or "body" not in response:
+            raise WireReplayError(f"fixture {record.get('name')!r} wire response {index} must declare status and body")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         index = len(captured)
         if index >= len(exchanges):
-            raise WireReplayError(f"fixture {record.get('name')!r} issued more requests than the {len(exchanges)} recorded exchanges")
+            message = f"fixture {record.get('name')!r} issued more requests than the {len(exchanges)} recorded exchanges"
+            failures.append(message)
+            raise WireReplayError(message)
         actual = _canonical_request(request)
         expected = exchanges[index]
         if actual != expected:
-            raise WireReplayError(f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}")
+            message = f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}"
+            failures.append(message)
+            raise WireReplayError(message)
         captured.append(actual)
         response = responses[index]
-        return httpx.Response(int(response["status"]), json=response["body"], request=request)
+        try:
+            status = int(response["status"])
+        except (TypeError, ValueError) as exc:
+            message = f"fixture {record.get('name')!r} wire response {index} has an invalid status"
+            failures.append(message)
+            raise WireReplayError(message) from exc
+        return httpx.Response(status, json=response["body"], request=request)
 
     return _handler
 
 
-class _FixtureAsyncClient:
-    """Minimal async HTTP client backed by one recorded fixture handler.
-
-    Connectors only need the async context-manager protocol, ``request``,
-    ``post`` and ``get`` with a response carrying ``status_code``,
-    ``headers``, ``text`` and ``json()``. Replaying through this client keeps
-    the synthetic reference fixture replay free of any raw network client.
-    """
-
-    def __init__(
-        self,
-        handler: Callable[[httpx.Request], httpx.Response],
-        *,
-        base_url: str | None,
-        headers: Mapping[str, str] | None,
-    ) -> None:
-        self._handler = handler
-        self.base_url = base_url
-        self.headers = dict(headers) if headers is not None else None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
-
-    def _resolve_url(self, url: str) -> str:
-        if self.base_url is None or url.startswith(("http://", "https://")):
-            return url
-        return self.base_url.rstrip("/") + "/" + url.lstrip("/")
-
-    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        target = self._resolve_url(url)
-        request_kwargs: dict[str, Any] = {}
-        for key in ("params", "json", "content"):
-            if key in kwargs:
-                request_kwargs[key] = kwargs[key]
-        request_headers = kwargs.get("headers")
-        merged_headers: dict[str, Any] = {**(self.headers or {}), **(request_headers or {})}
-        if merged_headers:
-            request_kwargs["headers"] = merged_headers
-        return self._handler(httpx.Request(method, target, **request_kwargs))
-
-    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
-        return await self.request("POST", url, **kwargs)
-
-    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
-        return await self.request("GET", url, **kwargs)
-
-
-def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., _FixtureAsyncClient]:
-    def _factory(*_args: Any, **kwargs: Any) -> _FixtureAsyncClient:
+def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.AsyncClient]:
+    def _factory(*_args: Any, **kwargs: Any) -> httpx.AsyncClient:
         base_url = str(kwargs["base_url"]) if "base_url" in kwargs else None
-        raw_headers = kwargs.get("headers")
-        headers = dict(raw_headers) if isinstance(raw_headers, Mapping) else None
-        return _FixtureAsyncClient(handler, base_url=base_url, headers=headers)
+        headers = kwargs.get("headers")
+        return mock_async_client_sync(
+            handler,
+            base_url=base_url,
+            headers=headers if isinstance(headers, Mapping) else None,
+        )
 
     return _factory
 
@@ -233,11 +209,16 @@ def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> 
 def _patched_pinned_client(module: ModuleType, handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
     namespace = module.__dict__
     original = namespace["pinned_async_client_sync"]
+    original_ssl = namespace.get("egress_ssl_context")
     namespace["pinned_async_client_sync"] = _mock_client_factory(handler)
+    if original_ssl is not None:
+        namespace["egress_ssl_context"] = lambda *_args, **_kwargs: True
     try:
         yield
     finally:
         namespace["pinned_async_client_sync"] = original
+        if original_ssl is not None:
+            namespace["egress_ssl_context"] = original_ssl
 
 
 def _run_async(coro: Any) -> Any:
@@ -263,16 +244,19 @@ async def _dispatch_tracker_operation(adapter: Any, record: Mapping[str, Any]) -
     if not isinstance(arguments, Mapping):
         raise WireReplayError(f"tracker fixture {record.get('name')!r} must declare arguments")
     operation = record.get("operation")
-    if operation == "read_ticket":
-        return await adapter.read_ticket(arguments["issue_ref"])
-    if operation == "write_ticket_status":
-        return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
-    if operation == "write_ticket_comment":
-        return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
-    if operation == "link_ticket":
-        return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
-    if operation == "find_ticket_link":
-        return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
+    try:
+        if operation == "read_ticket":
+            return await adapter.read_ticket(arguments["issue_ref"])
+        if operation == "write_ticket_status":
+            return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
+        if operation == "write_ticket_comment":
+            return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
+        if operation == "link_ticket":
+            return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
+        if operation == "find_ticket_link":
+            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
+    except KeyError as exc:
+        raise WireReplayError(f"tracker fixture {record.get('name')!r} is missing argument {exc}") from exc
     raise WireReplayError(f"unsupported tracker fixture operation {operation!r}")
 
 
@@ -287,14 +271,24 @@ def _tracker_adapter(binding: str) -> Any:
 def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
     """Replay one synthetic tracker fixture through the real connector and adapter."""
     captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
+    failures: list[str] = []
+    handler = _fixture_handler(record, captured, failures)
     module = linear_module if binding == BETA_TRACKER_BINDING else jira_module
+    dispatch_error: Exception | None = None
+    result: Any = None
     with _patched_pinned_client(module, handler):
-        result = _mapping_response(record, _run_async(_dispatch_tracker_operation(_tracker_adapter(binding), record)))
+        try:
+            result = _run_async(_dispatch_tracker_operation(_tracker_adapter(binding), record))
+        except Exception as exc:
+            dispatch_error = exc
+    if failures:
+        raise WireReplayError(failures[0]) from dispatch_error
+    if dispatch_error is not None:
+        raise WireReplayError(f"tracker fixture {record.get('name')!r} replay raised {type(dispatch_error).__name__}: {dispatch_error}") from dispatch_error
     expected_count = _exchange_count(record)
     if len(captured) != expected_count:
         raise WireReplayError(f"tracker fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return WireReplayResult(request={"exchanges": captured}, response=_mapping_response(record, result))
 
 
 async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any]) -> Any:
@@ -302,41 +296,44 @@ async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any
     if not isinstance(arguments, Mapping):
         raise WireReplayError(f"source-host fixture {record.get('name')!r} must declare arguments")
     operation = record.get("operation")
-    if operation == "read_repository":
-        return await adapter.read_repository(arguments["repo"])
-    if operation == "read_repository_file":
-        return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
-    if operation == "read_pull_request":
-        return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
-    if operation == "read_branch":
-        return await adapter.read_branch(arguments["repo"], arguments["branch"])
-    if operation == "find_pull_request":
-        return await adapter.find_pull_request(arguments["repo"], head=arguments["head"], base=arguments.get("base", "main"))
-    if operation == "create_pull_request":
-        return await adapter.create_pull_request(
-            arguments["repo"],
-            arguments["title"],
-            head=arguments["head"],
-            base=arguments["base"],
-            body=arguments.get("body"),
-        )
-    if operation == "create_branch":
-        return await adapter.create_branch(arguments["repo"], arguments["branch"], from_ref=arguments.get("from_ref", "main"))
-    if operation == "create_commit":
-        return await adapter.create_commit(
-            arguments["repo"],
-            arguments["actions"],
-            ref=arguments.get("ref", "main"),
-            message=arguments.get("message", "Update via Farna Control"),
-        )
-    if operation == "write_repository_file":
-        return await adapter.write_repository_file(
-            arguments["repo"],
-            arguments["path"],
-            arguments["content"],
-            message=arguments.get("message", "Update via Farna Control"),
-            sha=arguments.get("sha"),
-        )
+    try:
+        if operation == "read_repository":
+            return await adapter.read_repository(arguments["repo"])
+        if operation == "read_repository_file":
+            return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
+        if operation == "read_pull_request":
+            return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+        if operation == "read_branch":
+            return await adapter.read_branch(arguments["repo"], arguments["branch"])
+        if operation == "find_pull_request":
+            return await adapter.find_pull_request(arguments["repo"], head=arguments["head"], base=arguments.get("base", "main"))
+        if operation == "create_pull_request":
+            return await adapter.create_pull_request(
+                arguments["repo"],
+                arguments["title"],
+                head=arguments["head"],
+                base=arguments["base"],
+                body=arguments.get("body"),
+            )
+        if operation == "create_branch":
+            return await adapter.create_branch(arguments["repo"], arguments["branch"], from_ref=arguments.get("from_ref", "main"))
+        if operation == "create_commit":
+            return await adapter.create_commit(
+                arguments["repo"],
+                arguments["actions"],
+                ref=arguments.get("ref", "main"),
+                message=arguments.get("message", "Update via Farna Control"),
+            )
+        if operation == "write_repository_file":
+            return await adapter.write_repository_file(
+                arguments["repo"],
+                arguments["path"],
+                arguments["content"],
+                message=arguments.get("message", "Update via Farna Control"),
+                sha=arguments.get("sha"),
+            )
+    except KeyError as exc:
+        raise WireReplayError(f"source-host fixture {record.get('name')!r} is missing argument {exc}") from exc
     raise WireReplayError(f"unsupported source-host fixture operation {operation!r}")
 
 
@@ -351,14 +348,24 @@ def _source_host_adapter(binding: str) -> Any:
 def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_SOURCE_HOST_BINDING) -> WireReplayResult:
     """Replay one synthetic source-host fixture through the real connector and adapter."""
     captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
+    failures: list[str] = []
+    handler = _fixture_handler(record, captured, failures)
     module = github_module if binding == BETA_SOURCE_HOST_BINDING else gitlab_module
+    dispatch_error: Exception | None = None
+    result: Any = None
     with _patched_pinned_client(module, handler):
-        result = _mapping_response(record, _run_async(_dispatch_source_host_operation(_source_host_adapter(binding), record)))
+        try:
+            result = _run_async(_dispatch_source_host_operation(_source_host_adapter(binding), record))
+        except Exception as exc:
+            dispatch_error = exc
+    if failures:
+        raise WireReplayError(failures[0]) from dispatch_error
+    if dispatch_error is not None:
+        raise WireReplayError(f"source-host fixture {record.get('name')!r} replay raised {type(dispatch_error).__name__}: {dispatch_error}") from dispatch_error
     expected_count = _exchange_count(record)
     if len(captured) != expected_count:
         raise WireReplayError(f"source-host fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return WireReplayResult(request={"exchanges": captured}, response=_mapping_response(record, result))
 
 
 def _rule_source(record: Mapping[str, Any]) -> dict[str, str]:
@@ -399,18 +406,23 @@ def _replay_rules_drift(record: Mapping[str, Any], stack_tuple: str) -> WireRepl
     if not isinstance(arguments, Mapping):
         raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
     raw_source = arguments.get("source")
-    source = {str(path): str(content) for path, content in raw_source.items()} if isinstance(raw_source, Mapping) else None
+    if raw_source is not None and not isinstance(raw_source, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} arguments.source must be a mapping")
+    source = {str(path): str(content) for path, content in raw_source.items()} if raw_source is not None else None
     raw_compiled = arguments.get("compiled")
-    compiled = compiled_artefact_from_dict(raw_compiled) if isinstance(raw_compiled, Mapping) else None
-    pinned_digest = arguments.get("pinned_digest")
-    resolved_pinned = pinned_digest if isinstance(pinned_digest, str) else None
-    result: DriftReport = adapter.detect_drift(source, compiled, pinned_digest=resolved_pinned)
+    if raw_compiled is not None and not isinstance(raw_compiled, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} arguments.compiled must be a mapping")
+    compiled = compiled_artefact_from_dict(raw_compiled) if raw_compiled is not None else None
+    raw_pinned = arguments.get("pinned_digest")
+    if raw_pinned is not None and not isinstance(raw_pinned, str):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} arguments.pinned_digest must be a string")
+    result: DriftReport = adapter.detect_drift(source, compiled, pinned_digest=raw_pinned)
     request = {
         "operation": "detect_drift",
         "stack_tuple": stack_tuple,
         "source_paths": sorted(source) if source is not None else [],
         "compiled_digest": compiled.digest if compiled is not None else None,
-        "pinned_digest": resolved_pinned,
+        "pinned_digest": raw_pinned,
     }
     return WireReplayResult(request=request, response=drift_report_to_dict(result))
 

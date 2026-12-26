@@ -56,6 +56,16 @@ from farna.ci_cell_matrix.cell_execution import (
     execute_matrix_cells,
     load_pipeline_definition,
 )
+from farna.ci_cell_matrix.live_parity import (
+    CapturedWireResult,
+    LiveParityError,
+    LiveParityResult,
+    execute_live_parity,
+    extract_live_evidence_block,
+    live_evidence_block_problems,
+    low_risk_captured_wire_results,
+    render_live_evidence_block,
+)
 from farna.version_manifest import VersionManifest, VersionManifestError, load_manifest, load_manifest_file
 
 GENERATED_BEGIN = "<!-- ci-cell-matrix:begin -->"
@@ -265,17 +275,29 @@ def check_document(
     matrix: CellMatrix,
     executions: Sequence[CellExecutionRecord] | None = None,
     pipeline_definition: PipelineDefinition | None = None,
+    *,
+    live_results: Sequence[LiveParityResult] | None = None,
+    wire_results: Sequence[CapturedWireResult] | None = None,
 ) -> list[str]:
-    """Return drift problems for *docs_path* against *matrix*."""
-    # ``docs_path`` is the repo docs page or an operator-supplied CLI path
-    # (--docs on this script), never user- or model-supplied, so this S8707
-    # taint flow is a false positive: a caller that can name the path can
-    # already read it.
+    """Return drift problems for *docs_path* against *matrix* and the live evidence."""
     try:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
-    return generated_block_problems(docs_text, matrix, executions, pipeline_definition)
+    problems = generated_block_problems(docs_text, matrix, executions, pipeline_definition)
+    if live_results is not None and wire_results is not None:
+        problems.extend(live_evidence_block_problems(docs_text, live_results, wire_results))
+    return problems
+
+
+def apply_live_evidence_block(
+    docs_text: str,
+    live_results: Sequence[LiveParityResult],
+    wire_results: Sequence[CapturedWireResult],
+) -> str:
+    """Replace the live parity evidence block in *docs_text* with a fresh render."""
+    current = extract_live_evidence_block(docs_text)
+    return docs_text.replace(current, render_live_evidence_block(live_results, wire_results), 1)
 
 
 def write_document(
@@ -283,21 +305,31 @@ def write_document(
     matrix: CellMatrix,
     executions: Sequence[CellExecutionRecord] | None = None,
     pipeline_definition: PipelineDefinition | None = None,
+    *,
+    live_results: Sequence[LiveParityResult] | None = None,
+    wire_results: Sequence[CapturedWireResult] | None = None,
 ) -> list[str]:
-    """Rewrite the generated block in *docs_path*; return problems instead on failure."""
+    """Rewrite the generated and live evidence blocks in *docs_path*; return problems on failure."""
     try:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     try:
         updated = apply_generated_block(docs_text, matrix, executions, pipeline_definition)
-    except (MatrixDefinitionError, CellExecutionError, PipelineDefinitionError) as exc:
+        if live_results is not None and wire_results is not None:
+            updated = apply_live_evidence_block(updated, live_results, wire_results)
+    except (MatrixDefinitionError, CellExecutionError, PipelineDefinitionError, LiveParityError) as exc:
         return [str(exc)]
     try:
         docs_path.write_text(updated, encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot write {docs_path}: {exc}"]
     return []
+
+
+def live_evidence_sources(definition: MatrixDefinition) -> tuple[tuple[LiveParityResult, ...], tuple[CapturedWireResult, ...]]:
+    """Execute the recorded live parity workload and low-risk captured-wire replay."""
+    return execute_live_parity(definition), low_risk_captured_wire_results()
 
 
 def load_generated_matrix(
@@ -342,7 +374,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"FAILED: matrix inputs are invalid: {exc}", file=sys.stderr)
         return 1
 
-    problems = meta_check_problems(matrix, definition, manifest)
+    try:
+        live_results, wire_results = live_evidence_sources(definition)
+    except LiveParityError as exc:
+        print(f"FAILED: live parity evidence could not be produced: {exc}", file=sys.stderr)
+        return 1
+
+    problems = meta_check_problems(
+        matrix,
+        definition,
+        manifest,
+        live_parity_results=live_results,
+        captured_wire_results=wire_results,
+    )
     if problems:
         _report_problems(problems)
         return 1
@@ -353,14 +397,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     if args.write:
-        problems = write_document(args.docs, matrix, executions)
+        problems = write_document(
+            args.docs,
+            matrix,
+            executions,
+            live_results=live_results,
+            wire_results=wire_results,
+        )
         if problems:
             _report_problems(problems)
             return 1
         print(f"Regenerated CI cell matrix in {args.docs}", file=sys.stderr)
         return 0
 
-    problems = check_document(args.docs, matrix, executions)
+    problems = check_document(
+        args.docs,
+        matrix,
+        executions,
+        live_results=live_results,
+        wire_results=wire_results,
+    )
     if problems:
         _report_problems(problems)
         return 1

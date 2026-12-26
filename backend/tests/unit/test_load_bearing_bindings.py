@@ -1,0 +1,565 @@
+"""Unit tests for the load-bearing runtime and gateway bindings."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from farna.adapters.agent_runtime import (
+    ARTIFACT_PATH,
+    MAX_TASK_CHARS,
+    AgentRuntimeError,
+    LocalProcessAgentRuntimeAdapter,
+    session_id_for,
+)
+from farna.adapters.model_endpoint import (
+    DEFAULT_MODEL,
+    MAX_INPUT_CHARS,
+    MAX_PROMPT_CHARS,
+    HttpModelEndpointAdapter,
+    ModelEndpointError,
+)
+from farna.ci_cell_matrix.local_model_gateway import DEFAULT_MODEL as TARGET_DEFAULT_MODEL
+from farna.ci_cell_matrix.local_model_gateway import (
+    MAX_BODY_BYTES,
+    MAX_DELAY_MS,
+    LocalModelEndpointTarget,
+    _chat_prompt,
+    _GatewayHandler,
+)
+from farna.ci_cell_matrix.local_model_gateway import MAX_INPUT_CHARS as TARGET_MAX_INPUT_CHARS
+from farna.ci_cell_matrix.local_model_gateway import MAX_PROMPT_CHARS as TARGET_MAX_PROMPT_CHARS
+from farna.composition_root import (
+    build_agent_runtime_adapter,
+    build_model_endpoint_adapter,
+    model_endpoint_capability_manifest,
+    register_agent_runtime_adapter,
+    register_model_endpoint_adapter,
+    require_agent_runtime_binding,
+    require_model_endpoint_binding,
+)
+from farna.composition_root.agent_runtime import agent_runtime_capability_manifest
+from farna.core.conformance_kit import AdapterRegistrationBlockedError, ConformanceKitRegistry
+from farna.ports import BindingRefusedError
+
+
+def test_runtime_adapter_manifest_probe_and_capability_manifest() -> None:
+    adapter = build_agent_runtime_adapter()
+    manifest = agent_runtime_capability_manifest()
+    probe = adapter.probe()
+    assert manifest.port.value == "agent_runtime"
+    assert manifest.adapter.identifier == adapter.adapter_identity
+    assert adapter.adapter_identity == "local-process-runtime"
+    assert probe.succeeded is True
+    assert probe.observed_capabilities == manifest.supported_capabilities
+    assert set(manifest.supported_capabilities) == {
+        "artifact.read",
+        "log.tail",
+        "session.cancel",
+        "session.create",
+        "session.execute",
+        "session.stream",
+        "session.teardown",
+        "tool.call",
+        "usage.report",
+    }
+    assert agent_runtime_capability_manifest(adapter) == manifest
+
+
+def test_runtime_adapter_executes_real_subprocess_and_operations() -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+    created = adapter.create_session("unit-session")
+    session_id = str(created["session_id"])
+    assert session_id == session_id_for("unit-session")
+    assert created["state"] == "created"
+    assert adapter.create_session("unit-session")["state"] == "created"
+    assert not adapter.stream(session_id)["chunks"]
+
+    executed = adapter.execute(session_id, "unit-task")
+    assert executed == {"session_id": session_id, "exit": 0, "output": "unit-task"}
+    assert adapter.stream(session_id)["chunks"] == [{"seq": 0, "stream": "stdout", "data": "unit-task"}]
+    artifact = adapter.artifact_read(session_id, ARTIFACT_PATH)
+    assert artifact == {"session_id": session_id, "path": "output.txt", "content": "unit-task"}
+    assert adapter.log_tail(session_id)["tail"] == "unit-task"
+    assert adapter.log_tail(session_id, max_bytes=2)["tail"] == "sk"
+    assert not adapter.log_tail(session_id, max_bytes=0)["tail"]
+    assert adapter.usage_report(session_id) == {"session_id": session_id, "calls": 1, "tokens": 0}
+    assert adapter.tool_call(session_id, "echo", {"value": 1}) == {"session_id": session_id, "tool": "echo", "result": {"echo": {"value": 1}}}
+    assert adapter.cancel(session_id)["state"] == "cancelled"
+    assert adapter.teardown(session_id)["state"] == "torn_down"
+    assert adapter.teardown(session_id)["state"] == "torn_down"
+    assert adapter.teardown("missing-session")["state"] == "torn_down"
+    assert adapter.create_session("unit-session")["state"] == "created"
+    assert adapter.exercise_capabilities() == adapter.manifest().supported_capabilities
+    fixture = adapter.replay_wire_fixture()
+    assert fixture.request["operation"] == "session.execute"
+    assert fixture.response["output"] == "fixture-task"
+
+
+def test_runtime_adapter_rejects_invalid_inputs_and_closed_sessions() -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.create_session(" ")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.session_not_found"):
+        adapter.execute("missing", "task")
+    session_id = str(adapter.create_session("invalid-inputs")["session_id"])
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.execute(session_id, " ")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.task_too_long"):
+        adapter.execute(session_id, "x" * (MAX_TASK_CHARS + 1))
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
+        adapter.execute(session_id, "task", timeout_seconds=0)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.tool_call(session_id, " ", {})
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.tool_denied"):
+        adapter.tool_call(session_id, "forbidden", {})
+    adapter.execute(session_id, "real-task")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.artifact_not_found"):
+        adapter.artifact_read(session_id, "missing.txt")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.artifact_read(session_id, "/etc/passwd")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.invalid_input"):
+        adapter.artifact_read(session_id, "../outside.txt")
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.artifact_not_found"):
+        adapter.artifact_read(session_id, " ")
+    adapter.teardown(session_id)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.session_closed"):
+        adapter.execute(session_id, "task")
+
+
+def test_runtime_adapter_maps_subprocess_timeout_and_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+    session_id = str(adapter.create_session("timeout-session")["session_id"])
+
+    def _timeout(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="python", timeout=1)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.timeout"):
+        adapter.execute(session_id, "task")
+
+    def _os_error(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("cannot spawn")
+
+    monkeypatch.setattr(subprocess, "run", _os_error)
+    with pytest.raises(AgentRuntimeError, match=r"runtime\.unavailable"):
+        adapter.execute(session_id, "task")
+
+
+def test_runtime_adapter_probe_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = LocalProcessAgentRuntimeAdapter()
+
+    def _fail() -> frozenset[str]:
+        raise AgentRuntimeError("runtime.unavailable", "probe failed")
+
+    monkeypatch.setattr(adapter, "exercise_capabilities", _fail)
+    probe = adapter.probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+    assert "runtime.unavailable" in probe.detail
+
+
+def test_composition_root_runtime_binding_and_registration() -> None:
+    decision = require_agent_runtime_binding()
+    assert decision.eligible is True
+    adapter = build_agent_runtime_adapter()
+    with pytest.raises(BindingRefusedError):
+        require_agent_runtime_binding(adapter, required_capabilities=("missing.capability",))
+    registry = ConformanceKitRegistry()
+    with pytest.raises(AdapterRegistrationBlockedError):
+        register_agent_runtime_adapter(registry, adapter=adapter)
+
+
+def test_gateway_adapter_real_http_operations() -> None:
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        manifest = model_endpoint_capability_manifest(adapter)
+        assert manifest.port.value == "model_endpoint"
+        assert manifest.adapter.identifier == adapter.adapter_identity
+        assert adapter.adapter_identity == "loopback-http-model-endpoint"
+        probe = adapter.probe()
+        assert probe.succeeded is True
+        assert probe.observed_capabilities == manifest.supported_capabilities
+        assert adapter.exercise_capabilities() == manifest.supported_capabilities
+
+        completion = adapter.complete("hello")
+        assert completion == {
+            "model": DEFAULT_MODEL,
+            "content": "echo: hello",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+        }
+        assert adapter.stream("hello") == {"model": DEFAULT_MODEL, "content": "echo: hello"}
+        assert adapter.structured("hello") == {"structured": {"echo": "hello"}}
+        embeddings = adapter.embeddings("hello world")
+        assert embeddings == {
+            "model": DEFAULT_MODEL,
+            "embedding": [11.0, 1.0],
+            "usage": {"prompt_tokens": 2, "total_tokens": 2},
+        }
+        assert adapter.health() == {"status": "ok", "model": DEFAULT_MODEL}
+        assert adapter.models() == {"models": [DEFAULT_MODEL]}
+        usage = adapter.usage()
+        assert usage["calls"] > 0
+        assert usage["tokens"] > 0
+        fixture = adapter.replay_wire_fixture()
+        assert fixture.request["path"] == "/v1/chat/completions"
+        assert fixture.response["status"] == 200
+
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_input"):
+            adapter.complete(" ")
+        with pytest.raises(ModelEndpointError, match=r"gateway\.prompt_too_long"):
+            adapter.complete("x" * (MAX_PROMPT_CHARS + 1))
+        with pytest.raises(ModelEndpointError, match=r"gateway\.policy_denied"):
+            adapter.complete("hello", model="forbidden-model")
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_input"):
+            adapter.embeddings(" ")
+        with pytest.raises(ModelEndpointError, match=r"gateway\.input_too_long"):
+            adapter.embeddings("x" * (MAX_INPUT_CHARS + 1))
+        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+            adapter.complete("hello", timeout_seconds=0)
+        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+            adapter.stream("hello", timeout_seconds=0)
+        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+            build_model_endpoint_adapter(target.base_url, timeout_seconds=0)
+
+
+def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
+    for base_url in ("ftp://example.test", "http://user:pass@example.test", "http://"):
+        with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_endpoint"):
+            HttpModelEndpointAdapter(base_url)
+    assert HttpModelEndpointAdapter("http://example.test/", headers={"X-Test": "1"}).adapter_identity == "loopback-http-model-endpoint"
+
+
+def test_gateway_adapter_timeout_and_unavailable_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    slow = LocalModelEndpointTarget(response_delay_ms=100)
+    try:
+        adapter = build_model_endpoint_adapter(slow.base_url, timeout_seconds=0.01)
+        with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+            adapter.complete("slow")
+    finally:
+        slow.close()
+    adapter = build_model_endpoint_adapter("http://example.test", timeout_seconds=1)
+
+    def _unavailable(_timeout_seconds: float | None) -> httpx.AsyncClient:
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(adapter, "_client", _unavailable)
+    with pytest.raises(ModelEndpointError, match=r"gateway\.unavailable"):
+        adapter.health()
+    probe = adapter.probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+
+
+def test_gateway_adapter_request_error_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+
+    def _handler_raising(exc: Exception):
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            raise exc
+
+        return _handler
+
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_handler_raising(httpx.ReadTimeout("slow")))))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+        adapter.health()
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_handler_raising(httpx.ConnectError("down")))))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.unavailable"):
+        adapter.health()
+
+    def _error_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": {"code": "gateway.policy_denied"}}, request=_request)
+
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_error_handler)))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.policy_denied"):
+        adapter.health()
+
+    def _plain_error(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="bad", request=_request)
+
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_plain_error)))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.http_error"):
+        adapter.health()
+
+    def _bad_json(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not-json", request=_request)
+
+    monkeypatch.setattr(adapter, "_client", lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(_bad_json)))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.health()
+
+
+def test_gateway_adapter_invalid_response_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+
+    def _request_returning(payload: Any):
+        def _request(*_args: Any, **_kwargs: Any) -> Any:
+            return payload
+
+        return _request
+
+    monkeypatch.setattr(adapter, "_request", _request_returning([]))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": []}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": 1}, "model": "m"}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": "x"}}], "model": "m", "usage": {"prompt_tokens": "not-number"}}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": "x"}}], "model": "m"}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.complete("prompt")
+
+    monkeypatch.setattr(adapter, "_request", _request_returning([]))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.structured("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": []}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.structured("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": "not-json"}}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.structured("prompt")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"choices": [{"message": {"content": 1}}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.structured("prompt")
+
+    monkeypatch.setattr(adapter, "_request", _request_returning([]))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": []}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": [{"embedding": "bad"}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
+    monkeypatch.setattr(adapter, "_request", _request_returning({"model": "m", "data": [{"embedding": [1.0]}]}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.embeddings("text")
+
+    monkeypatch.setattr(adapter, "_request", _request_returning([]))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.health()
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.models()
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.usage()
+    monkeypatch.setattr(adapter, "_request", _request_returning({"models": "not-a-list"}))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.models()
+
+
+def test_gateway_adapter_stream_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+
+    def _stream_client(handler):
+        return lambda timeout_seconds=None: httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(handler))
+
+    def _bad_event(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"data: not-json\n\n", request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_bad_event))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.stream("prompt")
+
+    def _bad_choices(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b'data: {"choices": []}\n\n', request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_bad_choices))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_response"):
+        adapter.stream("prompt")
+
+    def _error_status(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": "gateway.invalid_input"}}, request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_error_status))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.invalid_input"):
+        adapter.stream("prompt")
+
+    def _error_text(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="bad", request=_request)
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_error_text))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.http_error"):
+        adapter.stream("prompt")
+
+    def _timeout(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(adapter, "_client", _stream_client(_timeout))
+    with pytest.raises(ModelEndpointError, match=r"gateway\.timeout"):
+        adapter.stream("prompt")
+
+
+def test_composition_root_gateway_binding_and_registration() -> None:
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        assert model_endpoint_capability_manifest(adapter) == adapter.manifest()
+        assert require_model_endpoint_binding(adapter).eligible is True
+        with pytest.raises(BindingRefusedError):
+            require_model_endpoint_binding(adapter, required_capabilities=("missing.capability",))
+        registry = ConformanceKitRegistry()
+        with pytest.raises(AdapterRegistrationBlockedError):
+            register_model_endpoint_adapter(adapter, registry)
+
+
+def _fake_handler(target: LocalModelEndpointTarget, *, path: str = "/", headers: dict[str, str] | None = None, body: bytes = b"") -> tuple[Any, list[tuple[Any, ...]]]:
+    handler = object.__new__(_GatewayHandler)
+    handler.path = path
+    handler.headers = dict(headers or {})
+    handler.rfile = io.BytesIO(body)
+    handler.server = SimpleNamespace(target=target)
+    sent: list[tuple[Any, ...]] = []
+    handler._send_json = lambda status, payload: sent.append(("json", status, payload))
+    handler._send_event_stream = lambda payload: sent.append(("stream", payload))
+    return handler, sent
+
+
+def test_local_model_gateway_handler_routes_and_bodies() -> None:
+    with LocalModelEndpointTarget() as target:
+        handler, sent = _fake_handler(target, path="/health")
+        _GatewayHandler.do_GET(handler)
+        assert sent == [("json", 200, {"status": "ok", "model": TARGET_DEFAULT_MODEL})]
+        handler, sent = _fake_handler(target, path="/v1/models")
+        _GatewayHandler.do_GET(handler)
+        assert sent == [("json", 200, {"models": [TARGET_DEFAULT_MODEL]})]
+        handler, sent = _fake_handler(target, path="/v1/usage")
+        _GatewayHandler.do_GET(handler)
+        assert sent[0][1] == 200
+        assert sent[0][2]["model"] == TARGET_DEFAULT_MODEL
+        handler, sent = _fake_handler(target, path="/missing")
+        _GatewayHandler.do_GET(handler)
+        assert sent == [("json", 404, {"error": {"code": "gateway.not_found"}})]
+
+        completion = {"model": TARGET_DEFAULT_MODEL, "messages": [{"role": "user", "content": "hello"}]}
+        handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(completion)))}, body=json.dumps(completion).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent[0][0] == "json"
+        assert sent[0][1] == 200
+        assert sent[0][2]["choices"][0]["message"]["content"] == "echo: hello"
+        assert sent[0][2]["usage"] == {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
+        usage_after = target.usage_snapshot()
+        assert usage_after["calls"] == 1
+        assert usage_after["tokens"] == 3
+
+        stream_body = {**completion, "stream": True}
+        handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(stream_body)))}, body=json.dumps(stream_body).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent[0][0] == "stream"
+        assert sent[0][1]["choices"][0]["message"]["content"] == "echo: hello"
+
+        structured_body = {**completion, "response_format": {"type": "json_object"}}
+        handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(structured_body)))}, body=json.dumps(structured_body).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent[0][2]["choices"][0]["message"]["content"] == '{"echo":"hello"}'
+
+        forbidden_body = {**completion, "model": "forbidden-model"}
+        handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(forbidden_body)))}, body=json.dumps(forbidden_body).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent == [("json", 403, {"error": {"code": "gateway.policy_denied"}})]
+
+        for body_obj, expected_code in (({"messages": [{"content": " "}]}, "gateway.invalid_input"), ({"prompt": "x" * (TARGET_MAX_PROMPT_CHARS + 1)}, "gateway.prompt_too_long")):
+            handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={"Content-Length": str(len(json.dumps(body_obj)))}, body=json.dumps(body_obj).encode())
+            _GatewayHandler.do_POST(handler)
+            assert sent[0][1] == 400
+            assert sent[0][2]["error"]["code"] == expected_code
+
+        embeddings = {"model": TARGET_DEFAULT_MODEL, "input": "hello"}
+        handler, sent = _fake_handler(target, path="/v1/embeddings", headers={"Content-Length": str(len(json.dumps(embeddings)))}, body=json.dumps(embeddings).encode())
+        _GatewayHandler.do_POST(handler)
+        assert sent[0][1] == 200
+        assert sent[0][2]["data"][0]["embedding"] == [5.0, 1.0]
+        for body_obj, expected_code in (({"input": " "}, "gateway.invalid_input"), ({"input": "x" * (TARGET_MAX_INPUT_CHARS + 1)}, "gateway.input_too_long")):
+            handler, sent = _fake_handler(target, path="/v1/embeddings", headers={"Content-Length": str(len(json.dumps(body_obj)))}, body=json.dumps(body_obj).encode())
+            _GatewayHandler.do_POST(handler)
+            assert sent[0][1] == 400
+            assert sent[0][2]["error"]["code"] == expected_code
+
+        handler, sent = _fake_handler(target, path="/unknown", headers={"Content-Length": "2"}, body=b"{}")
+        _GatewayHandler.do_POST(handler)
+        assert sent == [("json", 404, {"error": {"code": "gateway.not_found"}})]
+
+
+def test_local_model_gateway_handler_body_errors_prompt_fallbacks_and_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    with LocalModelEndpointTarget() as target:
+        cases = (
+            ({"Content-Length": "abc"}, b"", 400, "gateway.invalid_input"),
+            ({"Content-Length": str(MAX_BODY_BYTES + 1)}, b"", 413, "gateway.payload_too_large"),
+            ({"Content-Length": "-1"}, b"", 413, "gateway.payload_too_large"),
+            ({"Content-Length": "5"}, b"ab", 400, "gateway.invalid_input"),
+            ({"Content-Length": "9"}, b"not-json!", 400, "gateway.invalid_input"),
+            ({"Content-Length": "2"}, b"[]", 400, "gateway.invalid_input"),
+        )
+        for headers, body, status, code in cases:
+            handler, sent = _fake_handler(target, path="/v1/chat/completions", headers=headers, body=body)
+            _GatewayHandler.do_POST(handler)
+            assert sent == [("json", status, {"error": {"code": code}})]
+
+        handler, sent = _fake_handler(target, path="/v1/chat/completions", headers={}, body=b"")
+        _GatewayHandler.do_POST(handler)
+        assert sent[0][1] == 400
+        assert sent[0][2]["error"]["code"] == "gateway.invalid_input"
+
+        assert not _chat_prompt({})
+        assert _chat_prompt({"messages": [{"content": 1}], "prompt": "fallback"}) == "fallback"
+        assert _chat_prompt({"messages": [1], "prompt": "fallback"}) == "fallback"
+        assert _chat_prompt({"messages": "not-list", "prompt": "fallback"}) == "fallback"
+        assert not _chat_prompt({"prompt": 1})
+
+        sleeps: list[float] = []
+        monkeypatch.setattr("farna.ci_cell_matrix.local_model_gateway.time.sleep", sleeps.append)
+        handler, _sent = _fake_handler(target, path="/?delay_ms=abc")
+        _GatewayHandler._maybe_delay(handler)
+        handler, _sent = _fake_handler(target, path="/?delay_ms=5")
+        _GatewayHandler._maybe_delay(handler)
+        handler, _sent = _fake_handler(target, path=f"/?delay_ms={MAX_DELAY_MS + 1000}")
+        _GatewayHandler._maybe_delay(handler)
+        assert sleeps == [0.005, MAX_DELAY_MS / 1000.0]
+
+
+def test_local_model_gateway_handler_writes_and_drop_logging() -> None:
+    class _BrokenPipe:
+        def write(self, _data: bytes) -> None:
+            raise BrokenPipeError
+
+    handler = object.__new__(_GatewayHandler)
+    handler.wfile = io.BytesIO()
+    handler.statuses = []
+    handler.send_response = handler.statuses.append
+    handler.send_header = lambda _name, _value: None
+    handler.end_headers = lambda: None
+    handler.wfile.write(b"")
+    handler.send_response(200)
+    handler.statuses.clear()
+    handler.wfile = io.BytesIO()
+    _GatewayHandler._send_json(handler, 200, {"ok": True})
+    assert handler.statuses == [200]
+    assert handler.wfile.getvalue() == b'{"ok":true}'
+    handler.statuses.clear()
+    handler.wfile = io.BytesIO()
+    _GatewayHandler._send_event_stream(handler, {"choices": [{"message": {"content": "chunk"}}]})
+    assert handler.statuses == [200]
+    assert b"data: " in handler.wfile.getvalue()
+
+    handler.statuses.clear()
+    handler.wfile = _BrokenPipe()
+    _GatewayHandler._send_json(handler, 200, {"ok": True})
+    _GatewayHandler._send_event_stream(handler, {"choices": [{"message": {"content": "chunk"}}]})
+    assert handler.statuses == [200, 200]
+
+
+def test_local_model_gateway_target_close_is_idempotent() -> None:
+    target = LocalModelEndpointTarget()
+    assert target.base_url.startswith("http://127.0.0.1:")
+    target.close()
+    target.close()
+    assert target.usage_snapshot() == {"model": TARGET_DEFAULT_MODEL, "calls": 0, "tokens": 0}

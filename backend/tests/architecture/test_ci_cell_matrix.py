@@ -22,6 +22,7 @@ from dataclasses import replace
 from itertools import product
 from pathlib import Path
 
+import pytest
 import yaml
 
 from farna.ci_cell_matrix import (
@@ -282,20 +283,23 @@ def test_matrix_live_parity_evidence_check_rejects_a_low_risk_claim() -> None:
     wire_results = list(low_risk_captured_wire_results())
     runtime_result = next(result for result in live_results if result.seam == "runtime")
     low_risk_claim = replace(runtime_result, port="tracker")
-    live_problems = live_parity_problems([low_risk_claim, *live_results[1:]], definition)
+    claimed_live_results = [low_risk_claim if result is runtime_result else result for result in live_results]
+    live_problems = live_parity_problems(claimed_live_results, definition)
     meta_problems = GENERATOR.meta_check_problems(
         matrix,
         definition,
         manifest,
-        live_parity_results=[low_risk_claim, *live_results[1:]],
+        live_parity_results=claimed_live_results,
     )
-    wire_claim = replace(next(result for result in wire_results if result.port == "tracker"), live_parity_claimed=True)
-    wire_problems = captured_wire_result_problems([wire_claim, *wire_results[1:]])
+    tracker_wire = next(result for result in wire_results if result.binding == "linear")
+    wire_claim = replace(tracker_wire, live_parity_claimed=True)
+    claimed_wire_results = [wire_claim if result is tracker_wire else result for result in wire_results]
+    wire_problems = captured_wire_result_problems(claimed_wire_results)
     wire_meta_problems = GENERATOR.meta_check_problems(
         matrix,
         definition,
         manifest,
-        captured_wire_results=[wire_claim, *wire_results[1:]],
+        captured_wire_results=claimed_wire_results,
     )
 
     assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in live_problems)
@@ -319,3 +323,32 @@ def test_hand_edited_live_evidence_block_fails_the_drift_check() -> None:
     problems = live_evidence_block_problems(edited_docs, live_results, wire_results)
 
     assert any("live parity and captured-wire evidence block is out of date" in problem for problem in problems)
+
+
+def test_generator_main_checks_live_evidence_and_rejects_low_risk_claims(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    definition, _manifest, _matrix = GENERATOR.load_generated_matrix()
+    _ = definition
+    assert GENERATOR.main([]) == 0
+    capsys.readouterr()
+
+    docs_text = _DOCS.read_text(encoding="utf-8")
+    edited_block = docs_text.replace(" | matched | ", " | drifted | ", 1)
+    edited_docs = tmp_path / "edited-live-evidence.md"
+    edited_docs.write_text(edited_block, encoding="utf-8")
+    assert GENERATOR.main(["--docs", str(edited_docs)]) == 1
+    assert "out of date" in capsys.readouterr().err
+
+    live_results = list(execute_live_parity(definition))
+    wire_results = list(low_risk_captured_wire_results())
+    runtime_result = next(result for result in live_results if result.seam == "runtime")
+    claimed_live = [replace(runtime_result, port="tracker") if result is runtime_result else result for result in live_results]
+    monkeypatch.setattr(GENERATOR, "live_evidence_sources", lambda _definition: (tuple(claimed_live), tuple(wire_results)))
+    assert GENERATOR.main([]) == 1
+    assert "live parity is not allowed for low-risk port 'tracker'" in capsys.readouterr().err
+
+    monkeypatch.undo()
+    rewritten = tmp_path / "rewritten-live-evidence.md"
+    rewritten.write_text(edited_block, encoding="utf-8")
+    assert GENERATOR.main(["--write", "--docs", str(rewritten)]) == 0
+    capsys.readouterr()
+    assert GENERATOR.main(["--docs", str(rewritten)]) == 0

@@ -59,10 +59,12 @@ port, or whose cell is missing from the execution records.
 
 The base and single-seam-swap cell executions are proved against the reference
 and reference-derived alternate contract-reference fixtures. The live parity
-checks record one real second binding for the runtime seam (an in-process local
-runtime binding) and one for the gateway seam (a loopback HTTP gateway started
-in-process), each exercised live for a canonical workload and compared with the
-port contract reference, with a passing conformance-kit result. These live
+checks record one real second binding for the runtime seam (the local-process
+agent-runtime adapter executing each task in a real local subprocess) and one
+for the gateway seam (the HTTP model-endpoint adapter issuing real HTTP requests
+to an in-process loopback OpenAI-compatible model-endpoint target), each
+exercised live for a canonical workload and compared with the contract-reference
+canonical workload output, with a passing conformance-kit result. These live
 targets are local and in-process; no external sandbox, model provider, network
 or credential is exercised. The low-risk rules-projection, tracker and
 source-host bindings record captured-wire fixture replay results using the
@@ -79,21 +81,24 @@ Run the drift check from the repository root:
 uv run --project backend python scripts/generate_ci_cell_matrix.py
 ```
 
-The check exits 0 only when the generated matrix passes the meta-check, the cell
-execution proof passes, and the committed generated block equals a fresh render
-of the definition. A hand-edited cell, a missing marker, a malformed definition
-or manifest, a meta-check failure or a cell execution proof failure fails with
-exit 1. Regenerate the committed cells with:
+The check exits 0 only when the generated matrix passes the meta-check with the
+recorded live parity and captured-wire evidence, the cell execution proof
+passes, and both the committed generated block and the committed live parity and
+captured-wire evidence block equal fresh renders of the definition and executed
+evidence. A hand-edited cell or evidence block, a missing marker, a malformed
+definition or manifest, a meta-check or evidence failure, a cell execution proof
+failure or a live parity claim for a low-risk port fails with exit 1. Regenerate
+both committed blocks with:
 
 ```bash
 uv run --project backend python scripts/generate_ci_cell_matrix.py --write
 ```
 
-The same drift check, meta-check and cell execution proof run in CI through the
-backend architecture suite in `backend/tests/architecture/test_ci_cell_matrix.py`
-when backend files change. That suite also executes the live parity and
-captured-wire evidence below and fails on drift or on a live parity claim for a
-low-risk port.
+The same drift check, meta-check, live parity and captured-wire evidence check
+and cell execution proof run in CI through the backend architecture suite in
+`backend/tests/architecture/test_ci_cell_matrix.py` when backend files change,
+and through the backend lint job's dedicated matrix check step on every pull
+request.
 
 ## Generated cells
 
@@ -170,13 +175,13 @@ low-risk port.
 
 | Seam | Port | Reference binding | Second binding | Live target | Parity | Canonical diff | Response digest | Conformance kit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| runtime | agent_runtime | contract-reference:agent_runtime (sha256:1c3ff8df48fc03f54562e64e52f3a6fc6ad6af1f38031c32f970d1a09e035a39) | local-in-process-runtime (sha256:9e11a1af85c59bd6cdd0c0f3370171507bd979f8f07dc49a854494201ac9cccb) | in_process_local_runtime | matched | empty | sha256:3e2892fc4364782ca16ac6d87690d304bcc7efda2b7b821aaa4e5d46139c67b6 | passed (sha256:4960d7800fa318ec7ce87bcd72570f1269acf4d1f5987b70b68c1179cf9a1843) |
-| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | local-in-process-gateway (sha256:e74c0044c519cd3f9d60e6ccf54f49fab6514981cf3ca846b8a5e5e9401c6b04) | loopback_http_gateway | matched | empty | sha256:9943c952683e369e15bf753459c352ae3bcbbff32ad39668ad6a7652b6ed53d3 | passed (sha256:9eb6d1a9e606eb280774478484dc192a661db4cac28f42ca2ae7cbc2df22e4d0) |
+| runtime | agent_runtime | contract-reference:agent_runtime (sha256:1c3ff8df48fc03f54562e64e52f3a6fc6ad6af1f38031c32f970d1a09e035a39) | local-process-runtime (sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3) | local_process_runtime | matched | empty | sha256:1935d4c1f88ff8be169ac34dfdd5ee2cc199d1764ae1c9d73453be7f6b83e1b7 | passed (sha256:2b405cee2d4b034c6e8fa29e199b08ec722bb60297441fa21de3c9c4bd51494b) |
+| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | loopback-http-model-endpoint (sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a) | loopback_http_model_endpoint | matched | empty | sha256:9943c952683e369e15bf753459c352ae3bcbbff32ad39668ad6a7652b6ed53d3 | passed (sha256:611204a924762174f798eb02d003f2c6707c2e014b4b46264c4f86b09a1bff18) |
 
 Limitations:
 
-- runtime: The live target is the in-process local runtime binding executing inside the Python process; no external sandbox, container or external network is exercised.
-- gateway: The live target is a loopback HTTP server started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
+- runtime: The live target is the local-process runtime binding executing a real subprocess on the local host; no external sandbox, container or external network is exercised.
+- gateway: The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
 
 ### Low-risk captured-wire fixture replay results
 

@@ -1,17 +1,24 @@
-"""Tests for the production captured-wire fixture replay of low-risk bindings."""
+"""Tests for the composition-root captured-wire fixture replay of low-risk bindings."""
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
+import farna.connectors.github as github_module
+import farna.connectors.linear as linear_module
 from farna.composition_root import conformance_wire_replay as replay_module
 from farna.composition_root.conformance_wire_replay import (
+    REFERENCE_WIRE_FILE,
+    SOURCE_HOST_FIXTURE_PACKAGE,
+    SYNTHETIC_FIXTURE_PROVENANCE_KIND,
+    TRACKER_FIXTURE_PACKAGE,
     BindingFixtureReplay,
     WireReplayError,
     load_fixture_set,
@@ -24,14 +31,13 @@ from farna.core.conformance_kit import WireReplayResult
 
 
 def _tracker_record(name: str, operation: str, *, arguments: Any = None) -> dict[str, Any]:
-    record: dict[str, Any] = {
+    return {
         "name": name,
         "operation": operation,
         "arguments": {} if arguments is None else arguments,
         "request": {"exchanges": [{"method": "POST", "path": "/graphql", "body": None}]},
         "wire_responses": [{"status": 200, "body": {"ok": True}}],
     }
-    return record
 
 
 def test_replay_low_risk_bindings_replays_every_fixture_set_deterministically() -> None:
@@ -46,7 +52,7 @@ def test_replay_low_risk_bindings_replays_every_fixture_set_deterministically() 
     ]
     assert [result.fixture_count for result in results] == [5, 5, 5, 9, 9]
     for result in results:
-        assert result.provenance_kind == "synthetic_reference_wire_fixture"
+        assert result.provenance_kind == SYNTHETIC_FIXTURE_PROVENANCE_KIND
         assert result.live_parity_claimed is False
         assert result.deterministic is True
         assert result.replayed == result.fixture_count
@@ -57,13 +63,68 @@ def test_replay_low_risk_bindings_replays_every_fixture_set_deterministically() 
 
 def test_load_fixture_set_reports_unreadable_and_unprovenanced_files() -> None:
     provenance, fixtures = load_fixture_set("farna.adapters.rules_projection", "reference_wire_fixtures.json")
-    assert provenance["kind"] == "synthetic_reference_wire_fixture"
+    assert provenance["kind"] == SYNTHETIC_FIXTURE_PROVENANCE_KIND
     assert len(fixtures) == 5
 
     with pytest.raises(WireReplayError, match="cannot read fixture set"):
         load_fixture_set("farna.adapters.rules_projection", "missing.json")
     with pytest.raises(WireReplayError, match="is not valid JSON"):
         load_fixture_set("farna.ci_cell_matrix", "matrix.yaml")
+
+
+def test_load_fixture_set_rejects_invalid_provenance_and_fixture_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakePath:
+        def __init__(self, text: str) -> None:
+            self._text = text
+
+        def read_text(self, encoding: str = "utf-8") -> str:
+            if encoding == "raise":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
+            return self._text
+
+    def _install(payload: Any) -> None:
+        fake = SimpleNamespace(
+            files=lambda _package: SimpleNamespace(joinpath=lambda _filename: _FakePath(json.dumps(payload))),
+        )
+        monkeypatch.setattr(replay_module, "resources", fake)
+
+    cases = (
+        ([], "must contain a fixture set object"),
+        ({}, "must record fixture provenance"),
+        ({"provenance": {"kind": "wrong"}}, "must declare synthetic reference wire fixture provenance"),
+        (
+            {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": True}},
+            "must not claim these fixtures were recorded from a live provider",
+        ),
+        (
+            {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": False, "live_parity_claimed": True}},
+            "must not claim live parity from synthetic fixtures",
+        ),
+        (
+            {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": False, "live_parity_claimed": False}, "fixtures": "not-a-list"},
+            "must contain a list of fixtures",
+        ),
+        (
+            {"provenance": {"kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND, "recorded_from_live_provider": False, "live_parity_claimed": False}, "fixtures": ["not-a-mapping"]},
+            "fixture 0 must be a fixture mapping",
+        ),
+    )
+    for payload, match in cases:
+        _install(payload)
+        with pytest.raises(WireReplayError, match=match):
+            load_fixture_set("farna.adapters.rules_projection", "reference_wire_fixtures.json")
+
+    monkeypatch.setattr(
+        replay_module,
+        "resources",
+        SimpleNamespace(
+            files=lambda _package: SimpleNamespace(
+                joinpath=lambda _filename: SimpleNamespace(read_text=lambda encoding="utf-8": (_ for _ in ()).throw(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"))),
+            ),
+        ),
+    )
+    with pytest.raises(WireReplayError, match="cannot read fixture set"):
+        load_fixture_set("farna.adapters.rules_projection", "reference_wire_fixtures.json")
 
 
 def test_replay_rules_record_rejects_malformed_records() -> None:
@@ -77,6 +138,12 @@ def test_replay_rules_record_rejects_malformed_records() -> None:
         replay_rules_record({"name": "bad", "operation": "pin_digest", "arguments": {"stack_tuple": "python-uv-pytest"}})
     with pytest.raises(WireReplayError, match="must declare arguments"):
         replay_rules_record({"name": "bad", "operation": "detect_drift", "arguments": "not-a-mapping"})
+    with pytest.raises(WireReplayError, match=r"arguments\.source must be a mapping"):
+        replay_rules_record({"name": "bad", "operation": "detect_drift", "arguments": {"source": "not-a-mapping"}})
+    with pytest.raises(WireReplayError, match=r"arguments\.compiled must be a mapping"):
+        replay_rules_record({"name": "bad", "operation": "detect_drift", "arguments": {"compiled": "not-a-mapping"}})
+    with pytest.raises(WireReplayError, match=r"arguments\.pinned_digest must be a string"):
+        replay_rules_record({"name": "bad", "operation": "detect_drift", "arguments": {"pinned_digest": 1}})
     with pytest.raises(WireReplayError, match="unsupported rules-projection fixture operation"):
         replay_rules_record({"name": "bad", "operation": "mystery", "arguments": {"stack_tuple": "python-uv-pytest"}})
 
@@ -94,17 +161,64 @@ def test_replay_tracker_record_rejects_malformed_and_unknown_records() -> None:
                 "wire_responses": [],
             },
         )
-    missing_arguments = _tracker_record("bad", "read_ticket", arguments="not-a-mapping")
+    with pytest.raises(WireReplayError, match="request exchange 0 must be a mapping"):
+        replay_tracker_record(
+            {
+                "name": "bad",
+                "operation": "read_ticket",
+                "arguments": {},
+                "request": {"exchanges": ["bad"]},
+                "wire_responses": [{"status": 200, "body": {}}],
+            },
+        )
+    with pytest.raises(WireReplayError, match="wire response 0 must declare status and body"):
+        replay_tracker_record(
+            {
+                "name": "bad",
+                "operation": "read_ticket",
+                "arguments": {},
+                "request": {"exchanges": [{"method": "POST", "path": "/graphql", "body": None}]},
+                "wire_responses": [{}],
+            },
+        )
     with pytest.raises(WireReplayError, match="must declare arguments"):
-        replay_tracker_record(missing_arguments)
+        replay_tracker_record(_tracker_record("bad", "read_ticket", arguments="not-a-mapping"))
     with pytest.raises(WireReplayError, match="unsupported tracker fixture operation"):
         replay_tracker_record(_tracker_record("bad", "mystery", arguments={}))
     with pytest.raises(WireReplayError, match="unknown tracker fixture binding"):
         replay_module._tracker_adapter("unknown")
 
     valid_linear = _tracker_record("bad", "read_ticket", arguments={})
-    with pytest.raises(KeyError):
+    with pytest.raises(WireReplayError, match="is missing argument"):
         replay_tracker_record(valid_linear)
+
+
+def test_replay_tracker_record_reports_exchange_count_mismatch() -> None:
+    _provenance, records = load_fixture_set(TRACKER_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    record = dict(records[0])
+    request_block = dict(record["request"])
+    exchanges = list(request_block["exchanges"])
+    request_block["exchanges"] = [*exchanges, exchanges[0]]
+    record["request"] = request_block
+    responses = list(record["wire_responses"])
+    record["wire_responses"] = [*responses, responses[0]]
+    with pytest.raises(WireReplayError, match=r"issued 1 requests, expected 2"):
+        replay_tracker_record(record)
+
+
+def test_replay_tracker_record_fails_when_connector_swallows_drift_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    _provenance, records = load_fixture_set(TRACKER_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    record = dict(records[0])
+
+    async def _swallowing_dispatch(_adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
+        async with linear_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+            with contextlib.suppress(Exception):
+                await client.post("http://fixture.invalid/drifted", json={})
+        return {"data": {"swallowed": True}}
+
+    monkeypatch.setattr(replay_module, "_dispatch_tracker_operation", _swallowing_dispatch)
+    with pytest.raises(WireReplayError, match="drifted"):
+        replay_tracker_record(record)
 
 
 def test_replay_source_host_record_rejects_malformed_and_unknown_records() -> None:
@@ -116,111 +230,90 @@ def test_replay_source_host_record_rejects_malformed_and_unknown_records() -> No
         replay_source_host_record(_tracker_record("bad", "read_repository", arguments={"repo": "a/b"}), binding="unknown")
     with pytest.raises(WireReplayError, match="unknown source-host fixture binding"):
         replay_module._source_host_adapter("unknown")
+    with pytest.raises(WireReplayError, match="is missing argument"):
+        replay_source_host_record(_tracker_record("bad", "read_repository", arguments={}))
 
 
-def _alternating_rules_replay(calls: dict[str, int]) -> Callable[[Mapping[str, Any]], WireReplayResult]:
-    def _replay(record: Mapping[str, Any]) -> WireReplayResult:
-        name = str(record["name"])
-        calls[name] = calls.get(name, 0) + 1
-        if calls[name] == 1:
-            return WireReplayResult(request=record["request"], response=record["response"])
-        return WireReplayResult(request=record["request"], response={**dict(record["response"]), "drifted": True})
-
-    return _replay
-
-
-def test_replay_low_risk_bindings_reports_nondeterministic_low_risk_replay(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(replay_module, "replay_rules_record", _alternating_rules_replay({}))
-
-    results = replay_low_risk_bindings()
-
-    rules_result = next(result for result in results if result.port == "rules_projection")
-    assert rules_result.deterministic is False
-    assert rules_result.matched == rules_result.fixture_count
+def test_replay_source_host_record_reports_exchange_count_mismatch() -> None:
+    _provenance, records = load_fixture_set(SOURCE_HOST_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    record = dict(next(entry for entry in records if entry["operation"] == "read_repository"))
+    request_block = dict(record["request"])
+    exchanges = list(request_block["exchanges"])
+    request_block["exchanges"] = [*exchanges, exchanges[0]]
+    record["request"] = request_block
+    responses = list(record["wire_responses"])
+    record["wire_responses"] = [*responses, responses[0]]
+    with pytest.raises(WireReplayError, match=r"issued 1 requests, expected 2"):
+        replay_source_host_record(record)
 
 
-def test_replay_fixture_set_detects_request_and_response_drift() -> None:
-    provenance = {
-        "kind": "synthetic_reference_wire_fixture",
-        "recorded_from_live_provider": False,
-        "live_parity_claimed": False,
-    }
-    record = {"name": "fixture-1", "request": {"path": "/a"}, "response": {"status": 200}}
+def test_replay_records_reject_non_mapping_adapter_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker_record = _tracker_record("fixture", "read_ticket", arguments={"issue_ref": "FAR-1"})
 
-    def _request_drift(_record: Mapping[str, Any]) -> WireReplayResult:
-        return WireReplayResult(request={"path": "/drifted"}, response=record["response"])
+    class _NoneTracker:
+        async def read_ticket(self, _issue_ref: str) -> Any:
+            async with linear_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+                await client.post("http://fixture.invalid/graphql")
+            return None
 
-    def _response_drift(_record: Mapping[str, Any]) -> WireReplayResult:
-        return WireReplayResult(request=record["request"], response={"status": 500})
+    monkeypatch.setattr(replay_module, "_tracker_adapter", lambda _binding: _NoneTracker())
+    with pytest.raises(WireReplayError, match="expected a mapping"):
+        replay_tracker_record(tracker_record)
 
-    original_loader = replay_module.load_fixture_set
-    try:
-        replay_module.load_fixture_set = lambda _package, _filename: (dict(provenance), (dict(record),))
-        with pytest.raises(WireReplayError, match="replayed request drifted"):
-            replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=_request_drift)
-        with pytest.raises(WireReplayError, match="replayed response drifted"):
-            replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=_response_drift)
-        deterministic = replay_module._replay_fixture_set(
-            port="rules_projection",
-            binding="x",
-            package="pkg",
-            filename="file",
-            replay=lambda rec: WireReplayResult(request=rec["request"], response=rec["response"]),
-        )
-        assert isinstance(deterministic, BindingFixtureReplay)
-        assert deterministic.deterministic is True
-    finally:
-        replay_module.load_fixture_set = original_loader
+    class _NoneSourceHost:
+        async def read_repository(self, _repo: str) -> Any:
+            async with github_module.pinned_async_client_sync("http://fixture.invalid/graphql") as client:
+                await client.post("http://fixture.invalid/graphql")
+            return None
+
+    source_record = _tracker_record("fixture", "read_repository", arguments={"repo": "farnalabs/farna-control"})
+    monkeypatch.setattr(replay_module, "_source_host_adapter", lambda _binding: _NoneSourceHost())
+    with pytest.raises(WireReplayError, match="expected a mapping"):
+        replay_source_host_record(source_record)
 
 
-def test_load_fixture_set_rejects_invalid_provenance_and_fixture_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _FakePath:
-        def __init__(self, text: str) -> None:
-            self._text = text
+def test_replay_tracker_and_source_host_wrap_dispatch_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = _tracker_record("fixture", "read_ticket", arguments={"issue_ref": "FAR-1"})
 
-        def read_text(self, encoding: str = "utf-8") -> str:
-            return self._text
+    async def _boom(_adapter: Any, _record: Mapping[str, Any]) -> Any:
+        raise RuntimeError("dispatch exploded")
 
-    def _install(payload: Any) -> None:
-        fake = SimpleNamespace(
-            files=lambda _package: SimpleNamespace(joinpath=lambda _filename: _FakePath(json.dumps(payload))),
-        )
-        monkeypatch.setattr(replay_module, "resources", fake)
+    monkeypatch.setattr(replay_module, "_dispatch_tracker_operation", _boom)
+    with pytest.raises(WireReplayError, match="replay raised RuntimeError: dispatch exploded"):
+        replay_tracker_record(record)
 
-    cases = (
-        ([], "must contain a fixture set object"),
-        ({}, "must record fixture provenance"),
-        ({"provenance": {"kind": "wrong"}}, "must declare synthetic reference wire fixture provenance"),
-        ({"provenance": {"kind": "synthetic_reference_wire_fixture", "recorded_from_live_provider": True}}, "must not claim these fixtures were recorded from a live provider"),
-        (
-            {"provenance": {"kind": "synthetic_reference_wire_fixture", "recorded_from_live_provider": False, "live_parity_claimed": True}},
-            "must not claim live parity from synthetic fixtures",
-        ),
-        (
-            {"provenance": {"kind": "synthetic_reference_wire_fixture", "recorded_from_live_provider": False, "live_parity_claimed": False}, "fixtures": "not-a-list"},
-            "must contain a list of fixtures",
-        ),
-    )
-    for payload, match in cases:
-        _install(payload)
-        with pytest.raises(WireReplayError, match=match):
-            load_fixture_set("farna.adapters.rules_projection", "reference_wire_fixtures.json")
+    source_record = _tracker_record("fixture", "read_repository", arguments={"repo": "farnalabs/farna-control"})
+    monkeypatch.setattr(replay_module, "_dispatch_source_host_operation", _boom)
+    with pytest.raises(WireReplayError, match="replay raised RuntimeError: dispatch exploded"):
+        replay_source_host_record(source_record)
 
 
 def test_canonical_request_and_client_factory_cover_body_and_header_branches() -> None:
     request = httpx.Request("POST", "http://example.test/graphql", content=b"not-json")
     canonical = replay_module._canonical_request(request)
     assert canonical["body"] == "not-json"
+    with_params = httpx.Request("GET", "http://example.test/graphql?x=1&y=2")
+    assert replay_module._canonical_request(with_params)["params"] == {"x": "1", "y": "2"}
 
-    def _handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True}, request=request)
 
     factory = replay_module._mock_client_factory(_handler)
     with_base = factory(base_url="http://example.test", headers={"Authorization": "token"})
     without_base = factory(timeout=1)
-    assert with_base.base_url == "http://example.test"
-    assert with_base.headers == {"Authorization": "token"}
-    assert without_base.base_url is None
+    assert isinstance(with_base._transport, httpx.MockTransport)
+    assert isinstance(without_base._transport, httpx.MockTransport)
+    response = replay_module._run_async(factory(base_url="http://example.test").get("http://example.test/path"))
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+    original_client = linear_module.pinned_async_client_sync
+    original_ssl = linear_module.egress_ssl_context
+    with replay_module._patched_pinned_client(linear_module, _handler):
+        assert linear_module.pinned_async_client_sync is not original_client
+        assert linear_module.egress_ssl_context(object()) is True
+    assert linear_module.pinned_async_client_sync is original_client
+    assert linear_module.egress_ssl_context is original_ssl
 
 
 def test_fixture_handler_rejects_extra_requests_and_request_drift() -> None:
@@ -230,17 +323,30 @@ def test_fixture_handler_rejects_extra_requests_and_request_drift() -> None:
         "wire_responses": [{"status": 200, "body": {"ok": True}}],
     }
     captured: list[dict[str, Any]] = []
-    handler = replay_module._fixture_handler(record, captured)
+    failures: list[str] = []
+    handler = replay_module._fixture_handler(record, captured, failures)
     matching = httpx.Request("POST", "http://example.test/graphql")
     response = handler(matching)
     assert response.status_code == 200
+    assert response.json() == {"ok": True}
     with pytest.raises(WireReplayError, match="issued more requests than the 1 recorded exchanges"):
         handler(matching)
+    assert len(captured) == 1
+    assert failures
 
-    drift_handler = replay_module._fixture_handler(record, [])
+    drift_failures: list[str] = []
+    drift_handler = replay_module._fixture_handler(record, [], drift_failures)
     drifted = httpx.Request("POST", "http://example.test/other")
     with pytest.raises(WireReplayError, match="request exchange 0 drifted"):
         drift_handler(drifted)
+    assert drift_failures
+
+    invalid_status_failures: list[str] = []
+    invalid_record = {**record, "wire_responses": [{"status": "not-a-number", "body": {}}]}
+    invalid_handler = replay_module._fixture_handler(invalid_record, [], invalid_status_failures)
+    with pytest.raises(WireReplayError, match="wire response 0 has an invalid status"):
+        invalid_handler(matching)
+    assert invalid_status_failures
 
 
 def test_exchange_count_and_mapping_response_reject_malformed_inputs() -> None:
@@ -254,60 +360,81 @@ def test_exchange_count_and_mapping_response_reject_malformed_inputs() -> None:
         replay_module._mapping_response({"name": "bad"}, None)
 
 
-def test_replay_tracker_and_source_host_records_reject_exchange_count_mismatch() -> None:
-    _tracker_provenance, tracker_records = load_fixture_set("farna.adapters.tracker", "reference_wire_fixtures.json")
-    tracker_record = dict(tracker_records[0])
-    tracker_request = dict(tracker_record["request"])
-    tracker_exchanges = list(tracker_request["exchanges"])
-    tracker_request["exchanges"] = [*tracker_exchanges, tracker_exchanges[0]]
-    tracker_record["request"] = tracker_request
-    tracker_responses = list(tracker_record["wire_responses"])
-    tracker_record["wire_responses"] = [*tracker_responses, tracker_responses[0]]
-    with pytest.raises(WireReplayError, match="issued 1 requests, expected 2"):
-        replay_tracker_record(tracker_record)
+def test_replay_fixture_set_detects_request_and_response_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    provenance = {
+        "kind": SYNTHETIC_FIXTURE_PROVENANCE_KIND,
+        "recorded_from_live_provider": False,
+        "live_parity_claimed": False,
+    }
+    record = {"name": "fixture-1", "request": {"path": "/a"}, "response": {"status": 200}}
 
-    _source_provenance, source_records = load_fixture_set("farna.adapters.source_host", "reference_wire_fixtures.json")
-    source_record = dict(next(record for record in source_records if record["operation"] == "read_repository"))
-    source_request = dict(source_record["request"])
-    source_exchanges = list(source_request["exchanges"])
-    source_request["exchanges"] = [*source_exchanges, source_exchanges[0]]
-    source_record["request"] = source_request
-    source_responses = list(source_record["wire_responses"])
-    source_record["wire_responses"] = [*source_responses, source_responses[0]]
-    with pytest.raises(WireReplayError, match="issued 1 requests, expected 2"):
-        replay_source_host_record(source_record)
+    def _request_drift(_record: Mapping[str, Any]) -> WireReplayResult:
+        return WireReplayResult(request={"path": "/drifted"}, response=record["response"])
+
+    def _response_drift(_record: Mapping[str, Any]) -> WireReplayResult:
+        return WireReplayResult(request=record["request"], response={"status": 500})
+
+    monkeypatch.setattr(replay_module, "load_fixture_set", lambda _package, _filename: (dict(provenance), (dict(record),)))
+    with pytest.raises(WireReplayError, match="replayed request drifted"):
+        replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=_request_drift)
+    with pytest.raises(WireReplayError, match="replayed response drifted"):
+        replay_module._replay_fixture_set(port="rules_projection", binding="x", package="pkg", filename="file", replay=_response_drift)
+
+    calls = {"count": 0}
+
+    def _alternating(_record: Mapping[str, Any]) -> WireReplayResult:
+        calls["count"] += 1
+        response = {"status": 200} if calls["count"] % 2 else {"status": 201}
+        return WireReplayResult(request=record["request"], response=response)
+
+    deterministic_result = replay_module._replay_fixture_set(
+        port="rules_projection",
+        binding="x",
+        package="pkg",
+        filename="file",
+        replay=_alternating,
+    )
+    assert isinstance(deterministic_result, BindingFixtureReplay)
+    assert deterministic_result.deterministic is False
+    assert deterministic_result.matched == 1
+
+    matched_result = replay_module._replay_fixture_set(
+        port="rules_projection",
+        binding="x",
+        package="pkg",
+        filename="file",
+        replay=lambda rec: WireReplayResult(request=rec["request"], response=rec["response"]),
+    )
+    assert matched_result.deterministic is True
 
 
-def test_replay_records_reject_non_mapping_adapter_results_and_missing_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
-    tracker_record = _tracker_record("fixture", "read_ticket", arguments={"issue_ref": "FAR-1"})
+def test_source_host_replay_fails_when_connector_swallows_drift_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    _provenance, records = load_fixture_set(SOURCE_HOST_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    record = dict(next(entry for entry in records if entry["operation"] == "read_repository"))
 
-    class _NoneTracker:
-        async def read_ticket(self, _issue_ref: str) -> Any:
-            return None
+    async def _swallowing_dispatch(_adapter: Any, _record: Mapping[str, Any]) -> Mapping[str, Any]:
+        async with github_module.pinned_async_client_sync("http://fixture.invalid/") as client:
+            with contextlib.suppress(Exception):
+                await client.post("http://fixture.invalid/drifted", json={})
+        return {"ok": True}
 
-    monkeypatch.setattr(replay_module, "_tracker_adapter", lambda _binding: _NoneTracker())
-    with pytest.raises(WireReplayError, match="expected a mapping"):
-        replay_tracker_record(tracker_record)
-
-    class _NoneSourceHost:
-        async def read_repository(self, _repo: str) -> Any:
-            return None
-
-    source_record = _tracker_record("fixture", "read_repository", arguments={"repo": "farnalabs/farna-control"})
-    monkeypatch.setattr(replay_module, "_source_host_adapter", lambda _binding: _NoneSourceHost())
-    with pytest.raises(WireReplayError, match="expected a mapping"):
-        replay_source_host_record(source_record)
-
-    with pytest.raises(WireReplayError, match=r"must declare arguments"):
-        replay_module._replay_rules_drift({"name": "bad", "arguments": "not-a-mapping"}, "python-uv-pytest")
+    monkeypatch.setattr(replay_module, "_dispatch_source_host_operation", _swallowing_dispatch)
+    with pytest.raises(WireReplayError, match="drifted"):
+        replay_source_host_record(record)
 
 
-def test_fixture_async_client_request_without_headers_still_replays() -> None:
-    def _handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"path": request.url.path}, request=request)
+def test_rules_drift_rejects_non_mapping_arguments() -> None:
+    with pytest.raises(WireReplayError, match="must declare arguments"):
+        replay_module._replay_rules_drift({"name": "bad", "arguments": "not-a-mapping"}, "python-pytest")
 
-    client = replay_module._FixtureAsyncClient(_handler, base_url="http://example.test/api", headers=None)
-    response = replay_module._run_async(client.request("GET", "/health"))
 
-    assert response.status_code == 200
-    assert response.json() == {"path": "/api/health"}
+def test_patched_pinned_client_handles_module_without_ssl_context() -> None:
+    module = SimpleNamespace(pinned_async_client_sync=lambda *_args, **_kwargs: "original")
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    with replay_module._patched_pinned_client(module, _handler):
+        assert module.pinned_async_client_sync("http://example.test") is not None
+        assert "egress_ssl_context" not in module.__dict__
+    assert module.pinned_async_client_sync() == "original"
