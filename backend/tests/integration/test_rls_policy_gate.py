@@ -160,12 +160,11 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # definition).
 # Migration 0386's R1 expand-only Eval->Check migration adds six org-scoped
 # Check tables alongside the retained legacy tables (111 = 105 + 6).
-# Migration 0389 adds ``policy_decisions`` (org-scoped with RLS) (112 = 111 + 1).
-# Migration 0393 adds ``ticket_to_pr_deliveries`` and ``snapshot_agent_pins``
-# (org-scoped with RLS) and migration 0394 adds ``agent_bundle_grants``
-# (org-scoped with RLS) (115 = 112 + 3).
-# Migration 0395 adds ``secret_ref_grandfathers`` (org-scoped with RLS)
-# (116 = 115 + 1).
+# Migration 0389 adds ``policy_decisions`` and migration 0393 adds
+# ``ticket_to_pr_deliveries`` and ``snapshot_agent_pins``, all org-scoped with
+# RLS (114 = 111 + 3); migration 0394 adds ``agent_bundle_grants`` and
+# migration 0395 adds ``secret_ref_grandfathers`` (org-scoped with RLS)
+# (116 = 114 + 2).
 # Migration 0399 adds the ten Farna Agents tables (snippets/versions/tags and
 # agent versions/children), all org-scoped with RLS (126 = 116 + 10).
 _EXPECTED_TENANT_TABLE_COUNT = 126

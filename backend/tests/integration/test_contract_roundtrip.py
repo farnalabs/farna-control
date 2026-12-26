@@ -1534,6 +1534,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
     },
     {
+        "path": "/api/v1/agent-versions/{version_id}/bundle",
+        "method": "get",
+        "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",
+    },
+    {
         "path": "/api/v1/snippet-folders",
         "method": "get",
         "operation_id": "list_snippet_folders_endpoint_api_v1_snippet_folders_get",
@@ -3819,6 +3824,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "format": "farna",
         "bundle_digest": "b" * 64,
         "files": [],
+    },
+    "/api/v1/agent-versions/{version_id}/bundle": {
+        "schemaVersion": 1,
+        "agentId": "00000000-0000-0000-0000-000000000051",
+        "agentVersionId": "00000000-0000-0000-0000-000000000061",
+        "harness": "opencodev1",
+        "personaId": "builder",
+        "modelId": "gpt-4o-mini",
+        "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
     },
     "/api/v1/snippet-folders": {
         "id": "00000000-0000-0000-0000-000000000071",

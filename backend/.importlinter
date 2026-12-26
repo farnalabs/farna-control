@@ -128,11 +128,6 @@ ignore_imports =
     farna.db.crud.run -> farna.core.exceptions
     farna.db.settings_resolver -> farna.core.exceptions
     farna.db.crud.pipeline_snapshot -> farna.core.composite_engine.expander
-    # FAR-3519 snapshot agent version pinning: the snapshot builder resolves the
-    # pinned agent version payloads through core.agent_resolution (the shared
-    # resolver seam) while persisting the snapshot; the resolution logic stays
-    # in core, the same narrow read-time seam as the composite expander above.
-    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     farna.db.crud.sso_provider -> farna.core.audit_logger
     farna.db.crud.pipeline -> farna.core.audit_logger
     farna.db.crud.pipeline_snapshot_versioning -> farna.core.audit_logger
