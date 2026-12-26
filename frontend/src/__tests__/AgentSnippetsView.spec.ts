@@ -411,6 +411,19 @@ describe('AgentSnippetsView', () => {
     expect(error?.getAttribute('aria-live')).toBe('assertive')
   })
 
+  it('closes the editor and reloads when a create response omits the snippet payload', async () => {
+    postMock.mockResolvedValue({ data: undefined, error: undefined })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-new-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-name', 'Fresh guide')
+    setNativeValue('snippet-editor-slug', 'fresh-guide')
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
+    expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_created'))
+  })
+
   it('edits a snippet, adding a version only when the body changed, and assigns tags', async () => {
     const { wrapper } = await makeWrapper()
     await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
