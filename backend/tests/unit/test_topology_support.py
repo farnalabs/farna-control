@@ -184,6 +184,26 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
             },
             "is circular",
         ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement passes once the proof cell exists.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket; the proof cell is passed.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
         ({"support_entry_requirement": "  "}, "must record its support-entry requirement"),
         ({"proof_requirement": ""}, "must record its proof requirement"),
     ],
@@ -204,6 +224,8 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
         "trigger-without-owner",
         "trigger-without-actor-proof",
         "trigger-circular",
+        "trigger-circular-proof-exists",
+        "trigger-circular-proof-passed",
         "blank-support-entry-requirement",
         "blank-proof-requirement",
     ],
@@ -265,7 +287,34 @@ def test_supported_topology_entry_requires_support_entry_and_a_passing_proof_cel
 
 @pytest.mark.parametrize(
     "support_entry",
-    ["entry", "TBD", "failed", "support-entry:", "support-entry: named", "support-entry:UPPER"],
+    [
+        "entry",
+        "TBD",
+        "failed",
+        "support-entry:",
+        "support-entry: named",
+        "support-entry:UPPER",
+        "support-entry:tbd",
+        "support-entry:failed",
+        "support-entry:proof",
+        "support-entry:pending",
+        "support-entry:none",
+        "support-entry:placeholder",
+    ],
+    ids=[
+        "bare-entry",
+        "tbd",
+        "failed",
+        "empty-slug",
+        "space-slug",
+        "uppercase-slug",
+        "slug-tbd",
+        "slug-failed",
+        "slug-proof",
+        "slug-pending",
+        "slug-none",
+        "slug-placeholder",
+    ],
 )
 def test_supported_topology_entry_rejects_a_placeholder_or_malformed_support_entry(support_entry: str) -> None:
     entry = SupportedTopologyEntry(topology_id="named", support_entry=support_entry, proof=ProofCellReference("named-ha-proof"))
@@ -379,6 +428,15 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "Two replicas are the Helm chart default.",
         "A rolling update keeps a ready pod serving.",
         "The chart defaults to two-replica deployment.",
+        "Helm chart maxSurge 1 / maxUnavailable 0 keeps every backend replica serving through a roll.",
+        "At two or more replicas minAvailable 1 keeps the service up through a voluntary disruption.",
+        "The Helm runner replica proof runs in kind.",
+        "Runner replica proof (kind) passed.",
+        "That is the topology proved by --mode distinct-engines.",
+        "A second live proof runs two releases on distinct nodes.",
+        "Changing saqSystem.replicaCount: two is safe.",
+        "The chart is multi-replica by default.",
+        "The stack proves two real saq-runner replicas on the chart.",
     ],
     ids=[
         "high-availability",
@@ -433,6 +491,15 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "two-replicas-helm-default",
         "rolling-update-keeps-serving",
         "two-replica-deployment-default",
+        "keeps-every-backend-replica-serving",
+        "keeps-the-service-up",
+        "runner-replica-proof",
+        "runner-replica-proof-kind",
+        "topology-proved-by",
+        "second-live-proof",
+        "two-is-safe",
+        "multi-replica",
+        "proves-two-real-replicas",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -580,12 +647,10 @@ def test_validate_declared_packaging_shape_rejects_a_blank_shape() -> None:
 @pytest.mark.parametrize(
     "shape",
     [
-        "Kubernetes multi-replica Helm chart",
         "Kubernetes cluster with three backend replicas",
         "Docker Compose on two hosts",
         "Postgres with a standby replica",
         "one host, one runner, three backend replicas",
-        "one host, one runner, Kubernetes multi-replica Helm chart",
         "one host, one runner, Docker Compose on two hosts",
     ],
 )
@@ -601,6 +666,8 @@ def test_validate_declared_packaging_shape_rejects_a_non_single_host_shape(shape
     [
         "Multi-AZ Kubernetes deployment",
         "Kubernetes with a load balancer and three replicas",
+        "Kubernetes multi-replica Helm chart",
+        "one host, one runner, Kubernetes multi-replica Helm chart",
     ],
 )
 def test_validate_declared_packaging_shape_rejects_claimed_topologies(shape: str) -> None:
@@ -625,4 +692,4 @@ def test_manifest_rejects_a_multi_replica_packaging_shape() -> None:
     with pytest.raises(VersionManifestError) as exc_info:
         validate_manifest_data(data)
 
-    assert "single-host Beta shape: one host and one runner" in str(exc_info.value)
+    assert "cannot state high availability" in str(exc_info.value)

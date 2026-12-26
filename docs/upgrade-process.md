@@ -547,7 +547,7 @@ The advisory lock prevents concurrent migrations across multiple replicas. The l
 ### Expand-only in the deploy window (pre-deploy migration rule)
 
 A rolling upgrade runs the new release's migrations first, then drains the
-previous release. The previous release keeps serving the newer schema for that
+previous release. The previous release continues operating against the newer schema for that
 window (ADR 072). That only works while the pre-deploy `upgrade` path is purely
 additive: the moment a migration drops, renames, narrows or rewrites something,
 a still-running previous release breaks. Contraction is therefore a **later

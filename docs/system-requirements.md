@@ -394,9 +394,9 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 | Deployment Type | Redis Required? | Reason |
 |----------------|-----------------|--------|
 | Single replica, single process | **Yes** | The dispatcher enqueues every run to SAQ's Redis queue (`core/dispatch.py`) and cron/polling triggers fire via Redis-backed SAQ system crons (`fire_due_triggers`, `fire_cron_trigger`, `fire_polling_trigger` in `core/saq_worker.py`); `api/main.py` refuses to boot without `REDIS_URL`. This reconciles with the "Redis \| Yes (production)" prerequisite row above and [`docs/quickstart.md`](./quickstart.md) §3b. |
-| Multiple replicas | **Deferred** | Higher-availability topologies are deferred design work (PKG-10) and not a Beta or v1 supported shape |
-| Horizontal scaling | **Deferred** | Higher-availability topologies are deferred design work (PKG-10) and not a Beta or v1 supported shape; Redis already supplies the cross-replica coordination primitives |
-| Production with 2+ backend pods | **Deferred** | Higher-availability and multi-host topologies are deferred design work (PKG-10) and not a Beta or v1 supported shape; see [Deferred topologies](./product-map/infra/deferred-topologies.md) |
+| Multiple replicas | **Yes** | Redis supplies the cross-replica coordination primitives; running more than one backend pod is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Horizontal scaling | **Yes** | Redis already supplies the cross-replica coordination primitives; horizontal scaling is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Production with 2+ backend pods | **Yes** | Redis is still required (one shared Redis coordinates every backend pod); running two or more backend pods is deferred design work (PKG-10) and not a Beta or v1 supported shape; see [Deferred topologies](./product-map/infra/deferred-topologies.md) |
 
 ---
 

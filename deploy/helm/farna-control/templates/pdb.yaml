@@ -6,8 +6,8 @@
   evicted, so `kubectl drain` hangs forever. The budget therefore deliberately
   does not exist at one replica - the correct behaviour for a single-replica
   deployment is "a drain may briefly interrupt it", not "a drain can never
-  proceed". At two or more replicas minAvailable 1 keeps the service up through
-  a voluntary disruption.
+  proceed". At two or more pods minAvailable 1 permits one voluntary
+  disruption.
 */}}
 {{- $workloads := list
     (dict "component" "backend" "replicas" .Values.backend.replicaCount)

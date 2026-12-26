@@ -102,7 +102,7 @@ jobs:
           grep -q 'FARNA_CONTROL_DOCKER_HOST' <<<"$RENDER"
           grep -q 'FARNA_CONTROL_RUNNER_MACHINE_ID' <<<"$RENDER"
 
-      - name: Run the Helm runner replica proof
+      - name: Run the Helm runner-replica rehearsal
         shell: bash
         timeout-minutes: 65
         run: python3 deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence --cluster-name helm-runner-replicas-proof
@@ -204,7 +204,7 @@ jobs:
             exit 1
           fi
 
-      - name: Run the TLS Helm runner proof
+      - name: Run the TLS Helm runner-replica rehearsal
         shell: bash
         timeout-minutes: 65
         run: python3 deploy/kind/verify_helm_runner_replicas.py --mode tls --evidence-dir evidence-tls --cluster-name helm-runner-tls-proof
@@ -312,7 +312,7 @@ jobs:
             exit 1
           fi
 
-      - name: Run the distinct-engine Helm runner proof
+      - name: Run the distinct-engine Helm runner-replica rehearsal
         shell: bash
         timeout-minutes: 80
         run: python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines --evidence-dir evidence-distinct-engines --cluster-name helm-runner-distinct-engines-proof

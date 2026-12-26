@@ -322,9 +322,9 @@ backend:
   preStop:
     exec:
       command: ["sleep", "10"]
-  # FAR-3133: maxSurge 1 / maxUnavailable 0 keeps every backend replica serving
-  # through a roll: the new pod must be Ready (and stay Ready for minReadySeconds)
-  # before an old one is removed, so the Service always has a ready endpoint. The
+  # FAR-3133: maxSurge 1 / maxUnavailable 0 rolls a replacement backend pod in
+  # before removing an old one: the new pod must be Ready (and stay Ready for
+  # minReadySeconds) before the old pod is removed. The
   # shared evidence Secret is what lets the surge pod be scheduled on another
   # node. With replicaCount 1 the strategy still brings the new pod up before
   # removing the old one (a brief two-pod surge); the PDB is omitted at one
@@ -358,8 +358,8 @@ saqRunner:
   replicaCount: 1
 
   # FAR-3492: the runs worker is the gating SAQ queue. maxSurge 1 /
-  # maxUnavailable 0 keeps the old worker serving until the replacement pod is
-  # Ready, and the readiness probe below makes Ready mean "this pod's SAQ
+  # maxUnavailable 0 rolls the replacement pod in before removing the old one,
+  # and the readiness probe below makes Ready mean "this pod's SAQ
   # worker heartbeat is registered in Redis" — without it a replacement pod is
   # Ready as soon as its container starts (before the worker registers), so a
   # roll removes the old worker and can leave the runs queue confirmed-empty
@@ -439,7 +439,7 @@ saqSystem:
   # before removing the old one — the new pod must be Ready before the old one
   # is removed, so there is never a scheduler gap. The PDB template renders a
   # saq-system budget at two or more pods (minAvailable 1 permits one voluntary
-  # disruption while keeping one replica serving); at one replica the PDB is
+  # disruption while another pod stays Ready); at one replica the PDB is
   # omitted so a node drain is never blocked.
   strategy:
     type: RollingUpdate
@@ -548,10 +548,10 @@ frontend:
   preStop:
     exec:
       command: ["sleep", "5"]
-  # FAR-3337: maxSurge 1 / maxUnavailable 0 keeps every frontend replica serving
-  # through a roll (same shape as backend FAR-3133). The new pod must be Ready
-  # (and stay Ready for minReadySeconds) before an old pod is removed, so the
-  # Service always has a ready endpoint. Old hashed asset names remain
+  # FAR-3337: maxSurge 1 / maxUnavailable 0 rolls a replacement frontend pod in
+  # before removing an old one (same shape as backend FAR-3133). The new pod
+  # must be Ready (and stay Ready for minReadySeconds) before an old pod is
+  # removed. Old hashed asset names remain
   # resolvable from the new image for one release window (see
   # frontend/Dockerfile.prod; the publish and release workflows pass the
   # previous image).

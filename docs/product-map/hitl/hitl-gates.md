@@ -368,7 +368,7 @@ capacity projection is never exceeded.
       fails the human's decision – the detection SELECT and the emission
       write each run inside a savepoint), and self-suppresses to at most one
       alarm per (org, actor) per hour via a bounded in-process marker (a
-      multi-replica deployment may therefore emit up to one alarm per replica
+      deployment with more than one replica may therefore emit up to one alarm per replica
       per hour – bounded duplicates, the correct envelope for an anomaly page)
       <!-- behaviour: hitl-gates-28 | tests: none -->
 - [x] HITL review actions are rate limited at 20/min per identity,

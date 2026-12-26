@@ -72,11 +72,11 @@ Inside the documented contract:
   exits, and maxSurge 1 / maxUnavailable 0 keeps the old worker until then, so
   /healthz/ready does not return 503 for the saq_workers runs queue during the
   replacement.
-- A graceful backend pod replacement or node drain with two replicas, the
-  chart's PodDisruptionBudget (minAvailable 1), maxSurge 1 / maxUnavailable 0
-  and preStop / termination grace keeps at least one backend replica serving
-  with zero server 5xx, zero readiness 503/timeouts and zero client-visible
-  transport errors. A newly Ready backend pod serves its first request within
+- In the deferred topology rehearsal (design evidence only, PKG-10, not a Beta
+  or v1 supported topology), a graceful backend pod replacement or node drain
+  with two replicas, the chart's PodDisruptionBudget (minAvailable 1),
+  maxSurge 1 / maxUnavailable 0 and preStop / termination grace is expected to
+  leave at least one backend pod Ready with zero server 5xx, zero readiness 503/timeouts and zero client-visible transport errors. A newly Ready backend pod serves its first request within
   the 5s client timeout: the one-time API contract index (OpenAPI schema +
   closed-query-parameter map) is built before readiness reports Ready, never on
   the event loop during the first request. The exception is a request already
@@ -85,8 +85,8 @@ Inside the documented contract:
   must not return 5xx, and no committed state may be lost.
 - A database failure during a migration leaves the schema at the last committed
   revision K: the migration chain is one transaction (unless an explicitly
-  annotated autocommit migration is in the chain). The previous release keeps
-  serving once the database is available, and fix-forward (a new helm upgrade)
+  annotated autocommit migration is in the chain). The previous release
+  continues operating once the database is available, and fix-forward (a new helm upgrade)
   applies the chain from K. The database roles and migrations remain owned by
   the chart's single migration Job.
 

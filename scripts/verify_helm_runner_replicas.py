@@ -1644,7 +1644,7 @@ def _finalize_run(
     _write_evidence(evidence_dir, matrix, harness)
     print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
     if matrix.get("error"):
-        print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
+        print(f"helm runner replica rehearsal failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -1716,7 +1716,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_distinct_engines(args)
         return _run(args)
     except (HarnessError, OSError) as exc:
-        print(f"helm runner replica proof could not start: {exc}", file=sys.stderr)
+        print(f"helm runner replica rehearsal could not start: {exc}", file=sys.stderr)
         return 1
 
 

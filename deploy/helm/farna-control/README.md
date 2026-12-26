@@ -125,7 +125,7 @@ CA, server certificate and client certificate: all three workloads receive the
 chart Secret mount and TLS environment, a verified TLS client reaches
 `/version` (HTTP 200), and clients without the client certificate, without the
 proof CA, or using cleartext HTTP are rejected; see [Runner replica
-proof](#runner-replica-proof-kind).
+rehearsal](#runner-replica-rehearsal-kind).
 
 #### Running multiple `saq-runner` replicas
 
@@ -195,7 +195,7 @@ Requirements and tradeoffs:
   all replicas. Raising the replica count adds run capacity, not a higher cap.
 
 The runner-replica harness `scripts/helm-runner-replicas-test.sh` exercises two
-runner pods in kind; see [Runner replica design evidence](#runner-replica-proof-kind)
+runner pods in kind; see [Runner replica rehearsal](#runner-replica-rehearsal-kind)
 — deferred topology design evidence (PKG-10), not a Beta or v1 supported topology.
 
 ##### Distinct Docker engines with a runner-only release
@@ -1078,8 +1078,8 @@ an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
 workload running two or more pods** — backend and `saq-system` by default. At
-two pods it permits one eviction (so a node drain can proceed) while keeping one
-pod available. A one-pod PDB would protect nothing real and would block every
+two pods it permits one eviction (so a node drain can proceed) while another pod
+stays Ready. A one-pod PDB would protect nothing real and would block every
 node drain (the only pod could never be evicted), so it is deliberately absent
 at one pod.
 
@@ -1114,14 +1114,13 @@ bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluste
 bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 ```
 
-### Runner replica proof (kind)
+### Runner replica rehearsal (kind)
 
 `scripts/helm-runner-replicas-test.sh` (delegating to
 `deploy/kind/verify_helm_runner_replicas.py`, wired into
-`.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
-replicas on the chart against one runs queue and one Docker engine in a
-throwaway three-node kind cluster (one control-plane and two workers). It has
-four modes:
+`.github/workflows/helm-runner-replicas.yml`) exercises two real `saq-runner`
+pods on the chart against one runs queue and one Docker engine in a throwaway
+three-node kind cluster (one control-plane and two workers). It has four modes:
 
 - **`socket-proxy` (default):** builds the backend and frontend images from the
   checkout, installs real Postgres and Redis in the cluster plus a test-only
@@ -1670,7 +1669,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   share its Docker daemon, and the chart intentionally exposes one
   `FARNA_CONTROL_DOCKER_HOST` for all replicas with capacity and the orphan
   sweep scoped to one engine.
-- [x] **Distinct Docker engines proof in kind (FAR-3571, 2026-12-24):** green
+- [x] **Distinct Docker engines rehearsal in kind (FAR-3571, 2026-12-24):** green
   local run on dev-1 of
   `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines
   --evidence-dir /tmp/helm-runner-distinct-engines-evidence2

@@ -52,7 +52,7 @@ Farna Control is a self-hosted Delivery Governance Platform: govern the software
 | **Graph execution** | LangGraph (StateGraph) | Pipeline agent orchestration |
 | **ORM** | SQLAlchemy 2.0 (async) | Database access |
 | **Migrations** | Alembic | Schema versioning |
-| **Task queue** | SAQ + Redis | Async job processing (required for multi-replica) |
+| **Task queue** | SAQ + Redis | Async job processing (required for replica coordination) |
 | **Auth** | PyJWT[crypto], authlib (v1) | JWT, OAuth 2.0 |
 | **LLM SDKs** | anthropic, openai | Model backend integrations |
 | **Observability** | OpenTelemetry | Tracing, metrics |
@@ -1095,7 +1095,7 @@ install; the managed deployment path is Fly.io.
 
 Redis is **required** for production: SAQ (the only dispatch path) uses Redis as
 its job broker. Redis is also required for:
-- Multi-replica coordination (cron triggers, polling, task queues)
+- Cross-pod coordination (cron triggers, polling, task queues)
 - Distributed rate limiting (Redis token bucket)
 - WebSocket event broker (Redis pub/sub)
 

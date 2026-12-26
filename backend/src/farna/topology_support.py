@@ -231,6 +231,7 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("HA", re.compile(r"\bHA\b")),
     ("multi-host", re.compile(r"\bmulti[- ]host(?:s|ed)?\b", re.IGNORECASE)),
     ("multi-node", re.compile(r"\bmulti[- ]node(?:s)?\b", re.IGNORECASE)),
+    ("multi-replica", re.compile(r"\bmulti[- ]replicas?\b", re.IGNORECASE)),
     ("multi-availability-zone", re.compile(r"\bmulti[- ]az\b", re.IGNORECASE)),
     ("across hosts", re.compile(r"\b(?:across|on|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
     ("deploy across hosts", re.compile(r"\b(?:supports?|runs?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
@@ -258,11 +259,19 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             r"|\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|supported|default)\b[^.;:\n]{0,80}\b(?:two|three|multiple|several)[- ]replicas?\b"
             r"|\b(?:two|three|multiple|several)[- ]replicas?\s+(?:shape|topology|proof|default|deployment|configuration)\b"
             r"|\bconcurrent\s+replicas\b"
-            r"|\b(?:proven|proved|proof)\b[^.;\n]{0,40}\b(?:two|three|multiple|several)\b(?:\s+[A-Za-z][\w-]*){0,3}\s+replicas?\b"
+            r"|\b(?:proof|proves?|proved|proven|proving)\b[^.;\n]{0,60}\b(?:two|three|multiple|several)\b(?:\s+[A-Za-z][\w-]*){0,3}\s+replicas?\b"
+            r"|\b(?:proven|proved|proves?|proving)\b[^.;:|\n]{0,60}\b(?:topology|replicas?|multi[- ]node|kind|two releases|queues?)\b"
+            r"|\b(?:topology|replicas?|multi[- ]node|two releases)\b[^.;:|\n]{0,60}\b(?:proved|proven|proves?)\b"
+            r"|\breplica\s+proof\b"
+            r"|\bproof\s*(?:\(\s*kind\s*\)|in\s+kind)\b"
+            r"|\blive\s+proof\b"
             r"|\b(?:proven|proved)\s+(?:end[- ]to[- ]end\s+)?in\s+kind\b"
             r"|\blive[- ]proven\b"
             r"|\blive\s+multi[- ]node\b"
+            r"|\b(?:two|three|multiple|several)\s+(?:is|are)\s+(?:now\s+|mechanically\s+)?safe\b"
             r"|\b(?:rollout|rolling update|crash|replica loss|node drain)\b[^.;:\n]{0,80}\b(?:leaves?|keeps?|keep|still)\b[^.;:\n]{0,50}\b(?:serving|running|available)\b"
+            r"|\b(?:leaves?|keeps?|keep|keeping)\b(?:(?!\b(?:nothing|none|no)\b)[^.;:|\n]){0,40}\b(?:replicas?|pods?|workers?|backends?|frontends?|service|services|nodes?|machines?|releases?|charts?)\b[^.;:|\n]{0,30}\b(?:serving|available|up)\b"
+            r"|\b(?:replicas?|pods?|workers?|backends?|frontends?|services?|nodes?|machines?|releases?|charts?)\b\s+(?:(?:normally|still|always|now|may|can)\s+){0,2}(?:leaves?|keeps?|keep)\b[^.;:|\n]{0,20}\b(?:serving|available|up)\b"
             r"|\b(?:leaves?|keeps?|keep)\s+(?:a|an|the)?\s*(?:system worker|worker|backend|replica)\s+(?:serving|running|available)\b",
             re.IGNORECASE,
         ),
@@ -284,7 +293,7 @@ _PREFIX_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
 
 #: A disclaimer attached to the claim phrase's own predicate; a trailing
 #: unrelated clause ("..., and the upgrade is deferred") does not qualify.
-_TOPOLOGY_ADJECTIVE = r"(?:multi[- ]?host|high(?:er)?[- ]availability|multi[- ]node|zero[- ]downtime)"
+_TOPOLOGY_ADJECTIVE = r"(?:multi[- ]?host|high(?:er)?[- ]availability|multi[- ]node|multi[- ]replica|zero[- ]downtime)"
 _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^(?:"
     r"\s*(?:"
@@ -332,8 +341,9 @@ _CLAUSE_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[.!?;]+\s*|\s+(?:bu
 #: A support-contract entry id for a specified topology.
 _SUPPORT_ENTRY_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^support-entry:[a-z0-9]+(?:-[a-z0-9]+)*$")
 _PROOF_CELL_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-_PLACEHOLDER_VALUES: Final[frozenset[str]] = frozenset({"", "tbd", "todo", "failed", "pending", "none", "n/a", "na", "proof", "pass", "passed"})
+_PLACEHOLDER_VALUES: Final[frozenset[str]] = frozenset({"", "tbd", "todo", "failed", "pending", "none", "n/a", "na", "proof", "pass", "passed", "placeholder"})
 _CIRCULAR_TRIGGER_PHRASES: Final[tuple[str, ...]] = ("support proof", "requirements exist", "proof exist")
+_CIRCULAR_TRIGGER_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:proof|proofs|proved|proven|passing|passed|evidence)\b", re.IGNORECASE)
 
 
 def _require_text(value: str, message: str) -> None:
@@ -364,6 +374,9 @@ def _validate_trigger(entry: DeferredTopology) -> None:
     for circular in _CIRCULAR_TRIGGER_PHRASES:
         if circular in rendered:
             raise InvalidDeferredTopologyError(f"{prefix} is circular: it cannot depend on {circular!r}")
+    circular_match = _CIRCULAR_TRIGGER_PATTERN.search(rendered)
+    if circular_match is not None:
+        raise InvalidDeferredTopologyError(f"{prefix} is circular: it cannot depend on {circular_match.group(0)!r}")
 
 
 def validate_deferred_topology(entry: DeferredTopology) -> DeferredTopology:
@@ -423,8 +436,11 @@ def validate_supported_topology_entry(
     """A specified topology must carry its own support entry and a passing declared proof cell."""
     _require_text(entry.topology_id, "supported topology entry must record a topology id")
     _require_text(entry.support_entry, f"supported topology {entry.topology_id!r} must record its own support entry")
-    if entry.support_entry.strip().lower() in _PLACEHOLDER_VALUES or not _SUPPORT_ENTRY_ID_PATTERN.fullmatch(entry.support_entry):
+    if not _SUPPORT_ENTRY_ID_PATTERN.fullmatch(entry.support_entry):
         raise InvalidDeferredTopologyError(f"supported topology {entry.topology_id!r} support entry must be a support-contract entry id (support-entry:<slug>); got {entry.support_entry!r}")
+    support_slug = entry.support_entry.split(":", 1)[1]
+    if support_slug.lower() in _PLACEHOLDER_VALUES:
+        raise InvalidDeferredTopologyError(f"supported topology {entry.topology_id!r} support entry must be a non-placeholder support-contract entry id (support-entry:<slug>); got {entry.support_entry!r}")
     proof_cell_id = entry.proof.proof_cell_id.strip()
     if not proof_cell_id or proof_cell_id.lower() in _PLACEHOLDER_VALUES or not _PROOF_CELL_ID_PATTERN.fullmatch(proof_cell_id):
         raise InvalidDeferredTopologyError(f"supported topology {entry.topology_id!r} must record its own proof as a declared proof cell id; got {proof_cell_id!r}")

@@ -285,7 +285,7 @@ manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
 
 The migrations are **expand-only in the deploy window**. A rolling upgrade runs
 the new release's migrations first and then drains the previous release, so the
-previous release keeps serving the newer schema for that window. A migration
+previous release continues operating against the newer schema for that window. A migration
 that drops, renames, narrows or rewrites something breaks a still-running
 previous release. Contraction is therefore a later release, behind a declared
 upgrade stop, never part of the deploy-window migration. The full permitted and
@@ -465,15 +465,15 @@ the second move and not the first.
 Per shape, the "previous serving" half of the state is:
 
 - **Helm:** the default RollingUpdate for one replica keeps the old backend pod
-  until the new one is Ready, so the old release normally keeps serving. The
+  until the new one is Ready, so the old release normally continues to run. The
   pre-install/pre-upgrade migration Job failed; the backend pods are told to
   skip their own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 - **Compose:** the old container is stopped before the new one starts, so a
-  failed start leaves nothing serving.
+  failed start leaves nothing running.
 - **Native:** the upgrade stops the stack, swaps `current`, and boots the new
   bundle. A failed migration leaves the stack stopped.
 - **Fly:** the release command runs before machines roll, so a failed release
-  leaves the current machines serving.
+  leaves the current machines running.
 
 Backend capacity while one replica is down is measured in
 [Capacity with one replica down](capacity.md): one backend replica sustains
@@ -482,9 +482,9 @@ at 10 req/s, zero errors) and two replicas about 36 req/s (p95 ~96 ms at
 10 req/s). Those measurements are design evidence only: higher-availability and
 multi-host topologies are deferred design work (PKG-10) and are not a Beta or
 v1 supported topology. In that deferred rehearsal shape, the Helm chart's
-default replica count leaves one pod serving the documented 10 req/s load
-through a roll with p95 ~125 ms, while a single-pod deployment loses serving
-capacity during a Compose restart or lost pod.
+default replica count serves the documented 10 req/s load through a roll with
+p95 ~125 ms, while a single-pod deployment loses serving capacity during a
+Compose restart or lost pod.
 
 ## Supported window and upgrade stops
 
@@ -617,7 +617,7 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 8. **If the migration fails**, follow
    [the abort state](#the-exact-abort-state-for-a-failed-migration). The
    migration Job fails and the new backend pod does not roll (or is not Ready);
-   the old pod normally keeps serving, and the database is at K. If the
+   the old pod normally continues to run, and the database is at K. If the
    migration failed after the snapshot, the default hook delete policy removes
    the failed Job; list the snapshot PVC with the one-off pod in the chart
    README and follow its controller-managed recovery: scale writers to zero,
@@ -680,7 +680,7 @@ rehearsal report.
 **Frontend rollout and asset window (FAR-3337).** The frontend defaults to
 **two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
 five-second `preStop` and a 30-second `terminationGracePeriodSeconds`. The
-strategy keeps a ready frontend pod serving through a roll, and the
+strategy rolls a ready frontend pod in before removing the old one, and the
 PodDisruptionBudget above is rendered for the frontend at two or more replicas;
 at one replica the PDB is omitted and a node drain may briefly interrupt it.
 
@@ -699,7 +699,7 @@ error instead of reloading forever.
 
 ### Readiness gates during a worker rollout (FAR-3507)
 
-A rolling upgrade replaces the SAQ workers while the backend pods keep serving.
+A rolling upgrade replaces the SAQ workers while the backend pods stay up.
 The API's traffic readiness (`GET /healthz/ready`, which drives the Kubernetes
 Service endpoints and the Fly service check) therefore gates only on checks that
 determine whether this API can serve requests:
@@ -1067,7 +1067,7 @@ a Fly rollback boots and serves the existing schema.
 7. **If the release fails**, follow
    [the abort state](#the-exact-abort-state-for-a-failed-migration).
    A failed release command stops the deploy before machines roll, so the
-   previous machines keep serving and the database is at K. Fix forward with a
+   previous machines continue to run and the database is at K. Fix forward with a
    new deploy, or restore the out-of-band dump. The boot entrypoint's fallback
    migration is not a recovery path for a failed release; it takes no snapshot.
 

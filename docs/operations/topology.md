@@ -37,8 +37,8 @@ replacement does not leave the gating `runs` queue confirmed-empty and
 
 `pdb.yaml` already loops over all four workloads and renders a budget per
 workload only when that workload's `replicaCount >= 2`; at two replicas
-`minAvailable: 1` permits one voluntary disruption (a node drain) while keeping
-one pod serving. The Compose and native deployments still run one
+`minAvailable: 1` permits one voluntary disruption (a node drain) while
+another pod stays Ready. The Compose and native deployments still run one
 `saq-system` process inside supervisord; the chart's default replica count is
 design evidence for deferred topology work (PKG-10), not a Beta or v1 supported
 topology. The Compose and native defaults do run two `saq-runs` pods
@@ -182,5 +182,7 @@ the table above.
   nudge), add a Redis single-flight lease like the dispatcher's.
 - Running a system cron function from a new path: that path bypasses the
   unique-key dedupe, so the loop needs an explicit concurrency guard.
-- Changing `saqSystem.replicaCount`: two is safe; keep `maxSurge 1` /
-  `maxUnavailable 0` and leave the PDB conditional at >= 2.
+- Changing `saqSystem.replicaCount`: the default replica count of two is
+  deferred topology design evidence (PKG-10), not a Beta or v1 supported
+  topology; keep `maxSurge 1` / `maxUnavailable 0` and leave the PDB
+  conditional at >= 2.

@@ -308,7 +308,7 @@ OFF_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set evidenceSign
   || fail "backend and saq-system must both roll with maxSurge 1"
 [[ "$(grep -c 'maxUnavailable: 0' <<<"$TWO_RENDER" || true)" -ge 2 ]] \
   || fail "backend and saq-system must both roll with maxUnavailable 0"
-grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-pod PDB must keep one pod available (minAvailable 1)"
+grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-pod PDB must permit at most one disruption (minAvailable 1)"
 
 # 1i. FAR-2675: pre-upgrade snapshot claim + Job wiring.
 grep -q 'kind: PersistentVolumeClaim' <<<"$REAL_RENDER" \

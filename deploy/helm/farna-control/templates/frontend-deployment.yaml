@@ -13,10 +13,10 @@ spec:
   minReadySeconds: {{ . }}
   {{- end }}
   {{- with .Values.frontend.strategy }}
-  # FAR-3337: maxSurge 1 / maxUnavailable 0 keeps every frontend replica serving
-  # through a roll, matching the backend's FAR-3133 strategy. The new hashed
-  # asset build is ready before the old pod is removed, and old hashed chunks
-  # are retained in the image for one release window.
+  # FAR-3337: maxSurge 1 / maxUnavailable 0 rolls a replacement frontend pod in
+  # before removing an old one, matching the backend's FAR-3133 strategy. The
+  # new hashed asset build is ready before the old pod is removed, and old
+  # hashed chunks are retained in the image for one release window.
   strategy:
     {{- toYaml . | nindent 4 }}
   {{- end }}

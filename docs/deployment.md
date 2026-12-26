@@ -411,7 +411,7 @@ supported topology. Its kind rehearsal across two distinct nodes behind a
 filtered socket proxy or a TLS-only remote Docker engine, with injected and
 crash-induced orphan reclamation, is recorded as design evidence only (see
 *What has been exercised today*). A
-second live proof runs two releases (the primary release plus a
+second rehearsal runs two releases (the primary release plus a
 `saqRunnerOnly: true` runner-only release) on two distinct kind nodes against
 two distinct Docker engines while sharing Postgres, Redis, one `runs` queue and
 one `FARNA_CONTROL_RUNNER_MACHINE_ID`; a harness for two releases on two
@@ -766,7 +766,7 @@ known_hosts entries for both hosts, rejecting marker lines). It validates
 inputs before any SSH use and
 has no remote cluster-deletion step; the harness owns teardown. It has not been
 run. Manual run instructions are in the Helm chart README section "Runner
-replica proof (kind)".
+replica rehearsal (kind)".
 
 **What is not yet proved (deferred).**
 
@@ -828,7 +828,7 @@ Docker engines inside ONE release is **not** a supported model: it would split
 the orphan reconciler across engines that cannot see each other. To reach a
 second engine, install a second, runner-only release (`saqRunnerOnly: true`) in
 its own namespace against the same Postgres, Redis and `runs` queue and the same
-`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology proved by
+`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology exercised by
 `--mode distinct-engines`. Keep one `saq-system` per shared queue: the orphan
 reconciler of a release only lists and destroys on its own configured endpoint,
 so a second engine's abandoned workspaces need a reconciler configured for that

@@ -922,12 +922,12 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     assert job["timeout-minutes"] == 75
     steps = job["steps"]
     names = [step.get("name", "") for step in steps]
-    assert "Run the Helm runner replica proof" in names
+    assert "Run the Helm runner-replica rehearsal" in names
     render = next(step for step in steps if step.get("name") == "Verify two-replica chart render")
     assert "saqRunner.replicaCount=2" in render["run"]
     assert "docker-socket-proxy:2375" in render["run"]
     assert "grep -q '^  replicas: 2$'" in render["run"]
-    proof_step = next(step for step in steps if step.get("name") == "Run the Helm runner replica proof")
+    proof_step = next(step for step in steps if step.get("name") == "Run the Helm runner-replica rehearsal")
     assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence --cluster-name helm-runner-replicas-proof" in proof_step["run"]
     assert proof_step["timeout-minutes"] == 65
     cleanup = next(step for step in steps if step.get("name") == "Delete the kind cluster")
@@ -940,13 +940,13 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     assert tls_job["timeout-minutes"] == 75
     tls_steps = tls_job["steps"]
     tls_names = [step.get("name", "") for step in tls_steps]
-    assert "Run the TLS Helm runner proof" in tls_names
+    assert "Run the TLS Helm runner-replica rehearsal" in tls_names
     tls_render = next(step for step in tls_steps if step.get("name") == "Verify TLS chart render")
     assert "docker.tls.enabled=true" in tls_render["run"]
     assert "docker.tls.existingSecret=docker-tls-client" in tls_render["run"]
     assert "secretName: docker-tls-client" in tls_render["run"]
     assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" in tls_render["run"]
-    tls_proof = next(step for step in tls_steps if step.get("name") == "Run the TLS Helm runner proof")
+    tls_proof = next(step for step in tls_steps if step.get("name") == "Run the TLS Helm runner-replica rehearsal")
     assert "--mode tls --evidence-dir evidence-tls --cluster-name helm-runner-tls-proof" in tls_proof["run"]
     assert tls_proof["timeout-minutes"] == 65
     tls_cleanup = next(step for step in tls_steps if step.get("name") == "Delete the TLS kind cluster")
@@ -962,7 +962,7 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     assert "saqRunnerOnly=true" in distinct_render["run"]
     assert "tcp://docker-socket-proxy:2375" in distinct_render["run"]
     assert "docker-socket-proxy-a" not in distinct_render["run"]
-    distinct_proof = next(step for step in distinct_steps if step.get("name") == "Run the distinct-engine Helm runner proof")
+    distinct_proof = next(step for step in distinct_steps if step.get("name") == "Run the distinct-engine Helm runner-replica rehearsal")
     assert distinct_proof["timeout-minutes"] == 80
     assert "--mode distinct-engines --evidence-dir evidence-distinct-engines --cluster-name helm-runner-distinct-engines-proof" in distinct_proof["run"]
     distinct_cleanup = next(step for step in distinct_steps if step.get("name") == "Delete the distinct-engine kind cluster")
