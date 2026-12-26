@@ -64,7 +64,7 @@ def _mask_basic_auth_with(replacement: str) -> Any:
     return _replace
 
 
-_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+")
+_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[^\"'}\s<>\[\]]+")
 _BASIC_AUTH_PATTERN = re.compile(r"(?i)(\bBasic[ \t]+)([a-z0-9+/]{2,}={0,2})")
 
 
