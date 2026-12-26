@@ -128,6 +128,9 @@ ignore_imports =
     farna.db.crud.run -> farna.core.exceptions
     farna.db.settings_resolver -> farna.core.exceptions
     farna.db.crud.pipeline_snapshot -> farna.core.composite_engine.expander
+    # Pinned-agent-version loading is delegated to core.agent_resolution so the
+    # snapshot and the runtime share one loader; the DB layer only invokes it.
+    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     farna.db.crud.sso_provider -> farna.core.audit_logger
     farna.db.crud.pipeline -> farna.core.audit_logger
     farna.db.crud.pipeline_snapshot_versioning -> farna.core.audit_logger
