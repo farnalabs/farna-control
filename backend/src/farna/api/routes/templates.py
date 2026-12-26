@@ -33,6 +33,7 @@ from farna.core.library_service.install import (
 )
 from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUsePolicy,
     actor_from_principal,
     enforce_graph_secret_use,
     record_graph_secret_ref_stamps,
@@ -421,8 +422,7 @@ async def create_pipeline_from_template_endpoint(
                 stored_nodes=None,
                 operation="templates.create_pipeline",
                 resource_type="pipeline",
-                is_new_resource=True,
-                copy_or_import=True,
+                policy=SecretUsePolicy(is_new_resource=True, copy_or_import=True),
                 audit_context={"template_id": str(template_id)},
             )
             await _validate_node_agent_version_bindings(
