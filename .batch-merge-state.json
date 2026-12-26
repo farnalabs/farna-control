@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "aec36361933eb6febbfa555980a11398b7e823a1",
+  "batch_head_sha": "8fb4e7a40dd31e6ec79c01ca627aec07a6933741",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -136,13 +136,7 @@
       ],
       "number": 4760,
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3380-catalogue-lifecycle",
       "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
@@ -157,7 +151,13 @@
       ],
       "number": 4769,
       "title": "feat(FAR-3380): add catalogue bundle lifecycle and compatibility declarations"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3422-key-lifecycle-automation",
       "head_sha": "e0821530a01a39d43f0043b018a8c866ce34699e",
@@ -226,6 +226,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T17:52:19Z",
+  "updated_at": "2026-12-26T17:57:05Z",
   "version": 1
 }
