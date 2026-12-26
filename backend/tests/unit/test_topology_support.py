@@ -503,6 +503,9 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "## Model backends\n\nFailover is automatic.",
         "Model backends are configured in Admin.\n\nFailover is automatic.",
         "- Model backends are configured\n- Failover is automatic.",
+        "## Model backends\nFailover is automatic.",
+        "> Model backends\nFailover is automatic.",
+        "| Model backends | configured |\nFailover is automatic.",
     ],
     ids=[
         "high-availability",
@@ -577,6 +580,9 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "model-context-next-heading",
         "model-context-next-paragraph",
         "model-context-next-list-item",
+        "model-context-tight-heading",
+        "model-context-tight-blockquote",
+        "model-context-tight-table",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -784,6 +790,7 @@ def test_supported_topologies_validate_without_import_cycle_when_version_manifes
     import importlib
     import sys
 
+    import farna
     import farna.topology_support as topology_support
     import farna.version_manifest as version_manifest
 
@@ -795,14 +802,17 @@ def test_supported_topologies_validate_without_import_cycle_when_version_manifes
         assert callable(reloaded.validate_passing_proof_cell)
     finally:
         sys.modules["farna.version_manifest"] = original
+        farna.version_manifest = original
     assert version_manifest is original
     assert sys.modules["farna.version_manifest"] is original
+    assert farna.version_manifest is original
 
 
 def test_version_manifest_import_validates_the_current_supported_topologies(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
     import sys
 
+    import farna
     import farna.topology_support as topology_support
 
     invalid = SupportedTopologyEntry(
@@ -818,4 +828,6 @@ def test_version_manifest_import_validates_the_current_supported_topologies(monk
         assert "declared proof cell id" in str(exc_info.value)
     finally:
         sys.modules["farna.version_manifest"] = original
+        farna.version_manifest = original
     assert sys.modules["farna.version_manifest"] is original
+    assert farna.version_manifest is original

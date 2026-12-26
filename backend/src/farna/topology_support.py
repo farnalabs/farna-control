@@ -496,27 +496,51 @@ def _plain_part(text: str) -> str:
 
 
 def _logical_blocks(text: str) -> list[str]:
-    """Join continuation lines into logical blocks; list, table and heading lines start new blocks."""
+    """Join continuation lines into logical blocks.
+
+    List items and plain lines join their continuation lines; heading and table
+    lines are hard blocks that never absorb a following plain line; consecutive
+    blockquote lines join, and a plain line after a blockquote starts a new block.
+    """
     blocks: list[str] = []
     current: list[str] = []
+    current_kind = ""
+
+    def flush() -> None:
+        nonlocal current, current_kind
+        if current:
+            blocks.append(" ".join(current))
+        current = []
+        current_kind = ""
+
     for raw_line in text.splitlines():
         stripped = raw_line.lstrip()
+        is_quote = stripped.startswith(">")
         while stripped.startswith(">"):
             stripped = stripped[1:].lstrip()
         line = stripped.strip()
         if not line:
-            if current:
-                blocks.append(" ".join(current))
-                current = []
+            flush()
+            continue
+        if is_quote:
+            if current_kind == "quote":
+                current.append(line)
+                continue
+            flush()
+            current = [line]
+            current_kind = "quote"
             continue
         if _BLOCK_START_PATTERN.match(line):
-            if current:
-                blocks.append(" ".join(current))
+            flush()
             current = [line]
+            current_kind = "hard" if line.startswith(("#", "|")) else "soft"
             continue
+        if current_kind in ("hard", "quote"):
+            flush()
         current.append(line)
-    if current:
-        blocks.append(" ".join(current))
+        if not current_kind:
+            current_kind = "soft"
+    flush()
     return blocks
 
 
