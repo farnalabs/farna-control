@@ -227,12 +227,12 @@ class TestMainSkips:
 
     def test_merge_commit_with_only_inherited_migrations_skips_whole_tree_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         versions = _prepare(tmp_path, monkeypatch, changed=[])
-        monkeypatch.setattr(mod, "_staged_migration_names", lambda: ["0062_a.py", "0062_b.py"])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: True)
         _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
         _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
 
         assert mod._main([]) == 0
-        assert "inherited unchanged from the merge parent" in capsys.readouterr().err
+        assert "no migration files differ from MERGE_HEAD" in capsys.readouterr().err
 
 
 class TestMainClean:
@@ -283,6 +283,7 @@ class TestMainCollisions:
 
     def test_falls_back_to_all_files_when_nothing_staged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: False)
         _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
         _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
 
@@ -306,6 +307,17 @@ class TestMainDiffRange:
 
         assert mod._main(["--diff-range", "main...HEAD"]) == 0
         assert "no migration files changed" in capsys.readouterr().err
+
+
+class TestMainMergeCommit:
+    def test_merge_with_no_branch_owned_migrations_returns_zero(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: True)
+        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "no migration files differ from MERGE_HEAD" in capsys.readouterr().err
 
 
 class TestMainAlembicProbe:

@@ -603,7 +603,8 @@ async def _agent_version_metadata(
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, dict[str, Any]]:
     usage = await _agent_usage_counts(session, org_id=org_id)
-    version_ids = {current_id for agent in agents if (current_id := getattr(agent, "current_version_id", None)) is not None}
+    version_ids = {getattr(agent, "current_version_id", None) for agent in agents}
+    version_ids.discard(None)
     versions_by_id: dict[uuid.UUID, AgentVersion] = {}
     if version_ids:
         version_rows = (await session.execute(select(AgentVersion).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).scalars().all()
@@ -615,8 +616,8 @@ async def _agent_version_metadata(
         parent_nos = {row[0]: row[1] for row in parent_rows}
     metadata: dict[uuid.UUID, dict[str, Any]] = {}
     for agent in agents:
-        current_id = getattr(agent, "current_version_id", None)
-        version = versions_by_id.get(current_id) if current_id is not None else None
+        current_version_id = getattr(agent, "current_version_id", None)
+        version = versions_by_id.get(current_version_id) if current_version_id is not None else None
         metadata[agent.id] = {
             "current_version_no": version.version_no if version is not None else None,
             "current_version_status": version.status if version is not None else None,
