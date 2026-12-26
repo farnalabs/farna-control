@@ -557,13 +557,38 @@ def _validate_agent_git_content(
 
 async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> dict[uuid.UUID, int]:
     rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id, Pipeline.archived_at.is_(None)))).scalars().all()
-    counts: dict[uuid.UUID, int] = {}
+    pipelines: list[tuple[set[uuid.UUID], set[uuid.UUID]]] = []
+    all_version_ids: set[uuid.UUID] = set()
     for graph in rows:
-        referenced: set[uuid.UUID] = set()
+        direct_ids: set[uuid.UUID] = set()
+        version_ids: set[uuid.UUID] = set()
         for node in graph or []:
             if not isinstance(node, dict):
                 continue
             agent_id = coerce_uuid(node.get("agent_id"))
+            if agent_id is not None:
+                direct_ids.add(agent_id)
+            version_id = coerce_uuid(node.get("agent_version_id"))
+            if version_id is not None:
+                version_ids.add(version_id)
+        pipelines.append((direct_ids, version_ids))
+        all_version_ids.update(version_ids)
+    version_agents: dict[uuid.UUID, uuid.UUID] = {}
+    if all_version_ids:
+        version_rows = (
+            await session.execute(
+                select(AgentVersion.id, AgentVersion.agent_id).where(
+                    AgentVersion.organisation_id == org_id,
+                    AgentVersion.id.in_(all_version_ids),
+                )
+            )
+        ).all()
+        version_agents = {row[0]: row[1] for row in version_rows}
+    counts: dict[uuid.UUID, int] = {}
+    for direct_ids, version_ids in pipelines:
+        referenced = set(direct_ids)
+        for version_id in version_ids:
+            agent_id = version_agents.get(version_id)
             if agent_id is not None:
                 referenced.add(agent_id)
         for agent_id in referenced:

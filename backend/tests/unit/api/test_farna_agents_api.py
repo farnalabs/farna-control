@@ -659,6 +659,7 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                             {"agent_id": agent_id},
                             {"agent_id": agent_id},
                             {"agent_id": "not-a-uuid"},
+                            {"agent_version_id": str(uuid.uuid4())},
                             "not-a-dict",
                         ],
                     ),
@@ -674,6 +675,12 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                         name="archived-pipeline",
                         archived_at=datetime(2026, 1, 1, tzinfo=UTC),
                         graph_nodes_json=[{"agent_id": agent_id}],
+                    ),
+                    Pipeline(
+                        organisation_id=ORG_ID,
+                        account_id=ACCOUNT_ID,
+                        name="version-pin-only",
+                        graph_nodes_json=[{"agent_version_id": second_body["id"]}],
                     ),
                     Pipeline(
                         organisation_id=ORG_ID,
@@ -711,11 +718,11 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     assert detail["current_version_digest"] == second_body["bundle_digest"]
     assert detail["current_version_parent_no"] == 1
     assert detail["current_version_harness"] == "opencodev1"
-    assert detail["used_by_count"] == 2
+    assert detail["used_by_count"] == 3
 
     listed = client.get("/api/v1/agents").json()["items"]
     by_id = {item["id"]: item for item in listed}
-    assert by_id[agent_id]["used_by_count"] == 2
+    assert by_id[agent_id]["used_by_count"] == 3
     assert by_id[agent_id]["current_version_no"] == 2
     other_item = by_id[other["id"]]
     assert other_item["used_by_count"] == 1
