@@ -843,3 +843,123 @@ async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncE
                         **spec,
                     )
                 )
+
+
+_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0403_agent_version_remove_modes.py"
+
+
+def test_remove_mode_migration_metadata_and_gate() -> None:
+    spec = importlib.util.spec_from_file_location("migration_0403_agent_version_remove_modes", _REMOVE_MODE_MIGRATION_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.revision == "0403_agent_version_remove_modes"
+    assert module.down_revision == "0394_agent_bundle_grants"
+    assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
+    assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
+    assert assert_single_linear_head(script_directory()) == "0404_bundled_runner_capabilities"
+
+
+async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+        agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
+        version_id = await _seed_agent_version(conn, org_id, agent_id, 1)
+        mcp_id = uuid.uuid4()
+        await conn.execute(
+            Base.metadata.tables["mcp_servers"]
+            .insert()
+            .values(
+                id=mcp_id,
+                organisation_id=org_id,
+                name="mcp",
+                transport="stdio",
+                command="cmd",
+                approval_status="approved",
+                tools_hash=None,
+            )
+        )
+        file_table = Base.metadata.tables["agent_version_files"]
+        await conn.execute(
+            file_table.insert().values(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                agent_version_id=version_id,
+                path="skill/remove/SKILL.md",
+                mode="remove",
+            )
+        )
+        await conn.execute(
+            file_table.insert().values(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                agent_version_id=version_id,
+                path="skill/keep/SKILL.md",
+                mode="include",
+                content="Body",
+                sha256="d" * 64,
+            )
+        )
+        await conn.execute(Base.metadata.tables["agent_version_mcp_servers"].insert().values(id=uuid.uuid4(), organisation_id=org_id, agent_version_id=version_id, mcp_server_id=mcp_id, mode="remove"))
+        secret_table = Base.metadata.tables["agent_version_secret_refs"]
+        await conn.execute(
+            secret_table.insert().values(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                agent_version_id=version_id,
+                env_var="REMOVED_KEY",
+                mode="remove",
+            )
+        )
+        await conn.execute(
+            secret_table.insert().values(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                agent_version_id=version_id,
+                env_var="KEPT_KEY",
+                mode="include",
+                secret_key="secretref://KEPT_KEY",
+            )
+        )
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agent_version_files"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    agent_version_id=version_id,
+                    path="skill/missing/SKILL.md",
+                    mode="include",
+                )
+            )
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agent_version_files"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    agent_version_id=version_id,
+                    path="skill/bad/SKILL.md",
+                    mode="bogus",
+                    content="Body",
+                    sha256="d" * 64,
+                )
+            )
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agent_version_secret_refs"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    agent_version_id=version_id,
+                    env_var="MISSING_KEY",
+                    mode="include",
+                )
+            )

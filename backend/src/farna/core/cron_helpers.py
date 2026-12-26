@@ -11090,6 +11090,33 @@ async def _sweep_run_api_keys(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.run_api_key_sweep_failed", exc_info=True)
 
 
+async def _sweep_agent_bundle_grants(summary: dict[str, Any]) -> None:
+    """Best-effort compensating revocation sweep for agent bundle grants."""
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grant_sweep
+
+        result = await revoke_agent_bundle_grant_sweep(_open_system_factory())
+        summary["agent_bundle_grants_scanned"] = result.get("scanned", 0)
+        summary["agent_bundle_grants_revoked"] = result.get("revoked", 0)
+        summary["agent_bundle_grants_errors"] = result.get("errors", 0)
+        if result.get("revoked") or result.get("errors"):
+            _log.info(
+                "dispatcher_reconcile.agent_bundle_grant_sweep",
+                extra={
+                    "scanned": result.get("scanned", 0),
+                    "revoked": result.get("revoked", 0),
+                    "errors": result.get("errors", 0),
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["agent_bundle_grants_scanned"] = 0
+        summary["agent_bundle_grants_revoked"] = 0
+        summary["agent_bundle_grants_errors"] = 0
+        _log.warning("dispatcher_reconcile.agent_bundle_grant_sweep_failed", exc_info=True)
+
+
 async def _sweep_rollback_thresholds(summary: dict[str, Any]) -> None:
     """Best-effort rollback-threshold evaluation sweep.
 
@@ -11206,6 +11233,7 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_pipeline_decay_alerts(redis_client, summary)
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
+    await _sweep_agent_bundle_grants(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)
     await _sweep_schema_enforcement_facts(summary)

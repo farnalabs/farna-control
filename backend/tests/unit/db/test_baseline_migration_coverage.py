@@ -81,11 +81,19 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_version_files",
         "agent_version_mcp_servers",
         "agent_version_secret_refs",
+        "snapshot_agent_pins",
+        "agent_bundle_grants",
+        "secret_ref_grandfathers",
     }
 )
 
 
 def _org_scoped_tables() -> set[str]:
+    # ``organisations`` is the root tenant (no RLS by design). Tables created
+    # after the frozen baseline (invitations, onboarding_dismissal, the
+    # policy/ticket-to-PR tables and the FAR-3513 Farna Agents tables) carry
+    # their own ENABLE/FORCE RLS and rls_org_isolation policy in their
+    # migrations, pinned by the RLS policy gate.
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
