@@ -306,7 +306,7 @@ routes:
 
     /agents/catalogue:
         name: agent-catalogue
-        breadcrumb: Agent catalogue
+        breadcrumb: Agents catalogue
         parent: /agents
         product_map: [feat-agents-catalogue]
         sidebar_group:

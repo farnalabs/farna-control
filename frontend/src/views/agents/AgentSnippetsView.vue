@@ -10,7 +10,7 @@
     </PageHeader>
 
     <div class="mt-6 grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]" data-testid="snippet-library">
-      <aside class="rounded-lg border bg-card p-4" :aria-label="$t('views.AgentSnippetsView.folders_aria_label')">
+      <BaseCard as="aside" padding="md" :aria-label="$t('views.AgentSnippetsView.folders_aria_label')">
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">{{ $t('views.AgentSnippetsView.folders') }}</h2>
           <Button
@@ -23,22 +23,24 @@
             <Plus :size="15" aria-hidden="true" />
           </Button>
         </div>
-        <button
-          type="button"
-          class="mb-1 w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+        <Button
+          variant="plain"
+          size="sm"
+          class="mb-1 w-full justify-start px-2 py-1.5 text-left text-sm"
           :class="{ 'bg-accent font-medium': !selectedFolder }"
           :aria-pressed="!selectedFolder"
           data-testid="snippet-folder-all"
           @click="selectFolder(null)"
         >
           {{ $t('views.AgentSnippetsView.all_snippets') }}
-        </button>
+        </Button>
         <div v-if="folders.length" class="space-y-0.5" data-testid="snippet-folder-list">
-          <button
+          <Button
             v-for="folder in folders"
             :key="folder.id"
-            type="button"
-            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+            variant="plain"
+            size="sm"
+            class="flex w-full items-center justify-start gap-2 px-2 py-1.5 text-left text-sm"
             :class="{ 'bg-accent font-medium': selectedFolder === folder.id }"
             :aria-pressed="selectedFolder === folder.id"
             :data-testid="`snippet-folder-${folder.id}`"
@@ -46,55 +48,57 @@
           >
             <Folder :size="14" aria-hidden="true" />
             <span class="min-w-0 truncate">{{ folder.name }}</span>
-          </button>
+          </Button>
         </div>
         <p v-else class="mt-2 text-xs text-muted-foreground" data-testid="snippet-folders-empty">
           {{ $t('views.AgentSnippetsView.no_folders') }}
         </p>
-      </aside>
+      </BaseCard>
 
       <section class="min-w-0 space-y-4">
-        <div class="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-center">
+        <BaseCard padding="md" class="flex flex-col gap-3 sm:flex-row sm:items-center">
           <label class="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
             <Search :size="16" aria-hidden="true" class="shrink-0 text-muted-foreground" />
             <span class="sr-only">{{ $t('views.AgentSnippetsView.search_label') }}</span>
-            <input
-              v-model="search"
+            <Input
+              :model-value="search"
               type="search"
               class="min-w-0 flex-1 bg-transparent text-sm focus-visible:outline-none"
               :placeholder="$t('views.AgentSnippetsView.search_placeholder')"
               data-testid="snippet-search"
-              @input="updateQuery"
+              @update:model-value="onSearchUpdate"
             />
           </label>
           <div class="flex flex-wrap gap-2" role="group" :aria-label="$t('views.AgentSnippetsView.tag_filters_aria_label')" data-testid="snippet-tag-filters">
-            <button
+            <Button
               v-for="tag in availableTags"
               :key="tag"
-              type="button"
-              class="rounded-full border px-3 py-1 text-xs hover:bg-accent"
+              variant="secondary"
+              size="xs"
+              class="rounded-full px-3 py-1 text-xs"
               :class="{ 'border-primary bg-primary/10 font-medium': selectedTag === tag }"
               :aria-pressed="selectedTag === tag"
               :data-testid="`snippet-tag-${tag}`"
               @click="selectTag(tag)"
             >
               {{ tag }}
-            </button>
-            <button
+            </Button>
+            <Button
               v-if="selectedTag"
-              type="button"
+              variant="plain"
+              size="xs"
               class="rounded-full px-3 py-1 text-xs text-muted-foreground underline"
               data-testid="snippet-clear-tag"
               @click="selectTag(null)"
             >
               {{ $t('views.AgentSnippetsView.clear_filter') }}
-            </button>
+            </Button>
           </div>
-        </div>
+        </BaseCard>
 
-        <div v-if="loading" class="rounded-lg border bg-card p-6" aria-live="polite" data-testid="snippet-loading">
+        <BaseCard v-if="loading" padding="lg" aria-live="polite" data-testid="snippet-loading">
           {{ $t('views.AgentSnippetsView.loading') }}
-        </div>
+        </BaseCard>
         <ErrorAlert v-else-if="error" :message="error" :on-retry="loadLibrary" retry-test-id="snippet-retry" />
         <EmptyState
           v-else-if="!snippets.length && !search && !selectedTag && !selectedFolder"
@@ -123,42 +127,42 @@
         />
         <div v-else class="grid gap-4 xl:grid-cols-[minmax(12rem,0.8fr)_minmax(0,1.2fr)]" data-testid="snippet-content">
           <div class="space-y-2" role="group" :aria-label="$t('views.AgentSnippetsView.snippets_aria_label')" data-testid="snippet-list">
-            <button
+            <Button
               v-for="snippet in snippets"
               :key="snippet.id"
-              type="button"
-              class="w-full rounded-lg border bg-card p-3 text-left hover:border-primary"
+              variant="plain"
+              class="h-auto w-full flex-col items-stretch justify-start rounded-lg border bg-card p-3 text-left font-normal hover:border-primary"
               :class="{ 'border-primary ring-1 ring-primary/30': selected?.id === snippet.id }"
               :aria-pressed="selected?.id === snippet.id"
               :data-testid="`snippet-item-${snippet.id}`"
               @click="selectSnippet(snippet)"
             >
-              <div class="flex items-start justify-between gap-2">
+              <span class="flex w-full items-start justify-between gap-2">
                 <span class="min-w-0 truncate text-sm font-medium">{{ snippet.name }}</span>
                 <span class="shrink-0 text-xs text-muted-foreground">{{ snippet.kind }}</span>
-              </div>
-              <div class="mt-2 flex flex-wrap gap-1">
+              </span>
+              <span class="mt-2 flex w-full flex-wrap gap-1">
                 <span v-for="tag in snippet.tags" :key="tag" class="rounded-full bg-muted px-2 py-0.5 text-[11px]">{{ tag }}</span>
-              </div>
-            </button>
+              </span>
+            </Button>
           </div>
 
-          <article v-if="selected" class="rounded-lg border bg-card p-4" data-testid="snippet-viewer">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0">
-                <h2 class="truncate text-lg font-semibold">{{ selected.name }}</h2>
-                <p class="mt-1 text-xs text-muted-foreground">{{ selected.slug }} · {{ selected.kind }}</p>
-              </div>
-              <div class="flex gap-2">
+          <BaseCard v-if="selected" as="article" padding="md" data-testid="snippet-viewer">
+            <CardHeader
+              :title="selected.name"
+              :description="`${selected.slug} · ${selected.kind}`"
+              heading-level="h2"
+            >
+              <template #actions>
                 <Button variant="secondary" size="sm" data-testid="snippet-edit-button" @click="openEdit">{{ $t('views.AgentSnippetsView.edit') }}</Button>
                 <Button variant="danger-text" size="sm" data-testid="snippet-delete-button" @click="requestDelete">{{ $t('views.AgentSnippetsView.delete') }}</Button>
-              </div>
-            </div>
+              </template>
+            </CardHeader>
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
             <pre class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
-          </article>
+          </BaseCard>
         </div>
         <p v-if="statusMessage" class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
       </section>
@@ -176,17 +180,29 @@
         </div>
         <div v-if="editorMode === 'create'" class="space-y-1">
           <label for="snippet-kind" class="text-sm font-medium">{{ $t('views.AgentSnippetsView.kind') }}</label>
-          <select id="snippet-kind" v-model="draft.kind" class="w-full rounded-md border bg-background px-3 py-2 text-sm" data-testid="snippet-editor-kind">
-            <option value="guidance">{{ $t('views.AgentSnippetsView.kind_guidance') }}</option>
-            <option value="role">{{ $t('views.AgentSnippetsView.kind_role') }}</option>
-          </select>
+          <AppSelect
+            v-model="draft.kind"
+            input-id="snippet-kind"
+            :aria-label="$t('views.AgentSnippetsView.kind')"
+            :options="kindOptions"
+            option-label="label"
+            option-value="value"
+            class="w-full"
+            data-testid="snippet-editor-kind"
+          />
         </div>
         <div class="space-y-1">
           <label for="snippet-folder" class="text-sm font-medium">{{ $t('views.AgentSnippetsView.folder') }}</label>
-          <select id="snippet-folder" v-model="draft.folderId" class="w-full rounded-md border bg-background px-3 py-2 text-sm" data-testid="snippet-editor-folder">
-            <option value="">{{ $t('views.AgentSnippetsView.no_folder') }}</option>
-            <option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option>
-          </select>
+          <AppSelect
+            v-model="draft.folderId"
+            input-id="snippet-folder"
+            :aria-label="$t('views.AgentSnippetsView.folder')"
+            :options="folderOptions"
+            option-label="label"
+            option-value="value"
+            class="w-full"
+            data-testid="snippet-editor-folder"
+          />
         </div>
         <div class="space-y-1">
           <label for="snippet-tags" class="text-sm font-medium">{{ $t('views.AgentSnippetsView.tags') }}</label>
@@ -237,8 +253,11 @@ import type { LocationQueryRaw } from 'vue-router'
 import { Folder, Plus, Search } from '@lucide/vue'
 import AgentsPageHeader from '../../components/agents/AgentsPageHeader.vue'
 import Button from '../../components/ui/Button.vue'
+import BaseCard from '../../components/ui/BaseCard.vue'
+import CardHeader from '../../components/ui/CardHeader.vue'
 import Input from '../../components/ui/Input.vue'
 import Textarea from '../../components/ui/Textarea.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import ModalDialog from '../../components/shared/ModalDialog.vue'
@@ -279,6 +298,14 @@ let loadTimer: ReturnType<typeof setTimeout> | undefined
 let activeLoadAbortController: AbortController | undefined
 
 const availableTags = computed(() => [...new Set(snippets.value.flatMap((snippet) => snippet.tags ?? []))].sort())
+const kindOptions = computed(() => [
+  { label: t('views.AgentSnippetsView.kind_guidance'), value: 'guidance' },
+  { label: t('views.AgentSnippetsView.kind_role'), value: 'role' },
+])
+const folderOptions = computed(() => [
+  { label: t('views.AgentSnippetsView.no_folder'), value: '' },
+  ...folders.value.map((folder) => ({ label: folder.name, value: folder.id })),
+])
 
 function formatError(value: unknown): string {
   return formatApiError(value)
@@ -350,6 +377,11 @@ function replaceQueryAndLoad(query: Record<string, unknown>) {
 
 function updateQuery() {
   replaceQueryAndLoad({ ...route.query, search: search.value || undefined })
+}
+
+function onSearchUpdate(value: string | number | null | undefined) {
+  search.value = value == null ? '' : String(value)
+  updateQuery()
 }
 
 function selectFolder(folderId: string | null) {
