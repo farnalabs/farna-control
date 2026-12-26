@@ -113,7 +113,10 @@ describe('AgentSnippetsView', () => {
     const { wrapper } = await makeWrapper()
     expect(wrapper.get('[data-testid="snippet-item-snippet-1"]').text()).toContain('Review guide')
     expect(wrapper.get('[data-testid="snippet-item-snippet-1"]').text()).toContain('Guidance')
-    expect(wrapper.get('[data-testid="snippet-source"]').text()).toContain('<b>not html</b>')
+    const source = wrapper.get('[data-testid="snippet-source"]')
+    expect(source.text()).toContain('<b>not html</b>')
+    expect(source.attributes('tabindex')).toBe('0')
+    expect(source.classes()).toContain('overflow-auto')
     expect(wrapper.find('b').exists()).toBe(false)
   })
 
@@ -146,10 +149,12 @@ describe('AgentSnippetsView', () => {
   it('renders translated accessible labels and grouped controls', async () => {
     const { wrapper } = await makeWrapper()
     expect(wrapper.get('[data-testid="snippet-library"] aside').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.folders_aria_label'))
-    expect(wrapper.get('[data-testid="snippet-tag-filters"]').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.tag_filters_aria_label'))
-    expect(wrapper.get('[data-testid="snippet-tag-filters"]').attributes('role')).toBe('group')
-    expect(wrapper.get('[data-testid="snippet-list"]').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.snippets_aria_label'))
-    expect(wrapper.get('[data-testid="snippet-list"]').attributes('role')).toBe('group')
+    const tagFilters = wrapper.get('[data-testid="snippet-tag-filters"]')
+    expect(tagFilters.element.tagName).toBe('FIELDSET')
+    expect(tagFilters.get('legend').text()).toBe(tr('views.AgentSnippetsView.tag_filters_aria_label'))
+    const snippetList = wrapper.get('[data-testid="snippet-list"]')
+    expect(snippetList.element.tagName).toBe('FIELDSET')
+    expect(snippetList.get('legend').text()).toBe(tr('views.AgentSnippetsView.snippets_aria_label'))
     expect(wrapper.get('[data-testid="snippet-item-snippet-1"]').attributes('aria-pressed')).toBe('true')
     const searchField = wrapper.get('[data-testid="snippet-search"]')
     expect(searchField.classes()).not.toContain('outline-none')
@@ -302,6 +307,26 @@ describe('AgentSnippetsView', () => {
     await flushPromises()
     const folderOptions = editorSelect(wrapper, 'snippet-editor-folder').props('options') as Array<{ value: string }>
     expect(folderOptions.map((option) => option.value)).toContain('folder-1')
+  })
+
+  it('sorts available tag filters using a deterministic comparator', async () => {
+    getMock.mockImplementation((path: string) => {
+      if (path === '/api/v1/snippet-folders') return Promise.resolve({ data: [], error: undefined })
+      return Promise.resolve({
+        data: {
+          items: [
+            { ...SNIPPET, id: 'snippet-1', tags: ['zeta', 'alpha'] },
+            { ...SNIPPET, id: 'snippet-2', name: 'Second guide', tags: ['middle'] },
+          ],
+          total: 2,
+          has_more: false,
+        },
+        error: undefined,
+      })
+    })
+    const { wrapper } = await makeWrapper()
+    const tagTexts = wrapper.get('[data-testid="snippet-tag-filters"]').findAll('button').map((button) => button.text())
+    expect(tagTexts).toEqual(['alpha', 'middle', 'zeta'])
   })
 
   it('renders defaults for a snippet without a version, tags or folder and updates role snippets', async () => {

@@ -69,7 +69,8 @@
               @input="updateQuery"
             />
           </label>
-          <div class="flex flex-wrap gap-2" role="group" :aria-label="$t('views.AgentSnippetsView.tag_filters_aria_label')" data-testid="snippet-tag-filters">
+          <fieldset class="flex min-w-0 flex-wrap gap-2" data-testid="snippet-tag-filters">
+            <legend class="sr-only">{{ $t('views.AgentSnippetsView.tag_filters_aria_label') }}</legend>
             <Button
               v-for="tag in availableTags"
               :key="tag"
@@ -95,7 +96,7 @@
             >
               {{ $t('views.AgentSnippetsView.clear_filter') }}
             </Button>
-          </div>
+          </fieldset>
         </BaseCard>
 
         <BaseCard v-if="loading" padding="lg" aria-live="polite" data-testid="snippet-loading">
@@ -132,7 +133,8 @@
           data-testid="snippet-no-matches"
         />
         <div v-else class="grid gap-4 xl:grid-cols-[minmax(12rem,0.8fr)_minmax(0,1.2fr)]" data-testid="snippet-content">
-          <div class="space-y-2" role="group" :aria-label="$t('views.AgentSnippetsView.snippets_aria_label')" data-testid="snippet-list">
+          <fieldset class="min-w-0 space-y-2" data-testid="snippet-list">
+            <legend class="sr-only">{{ $t('views.AgentSnippetsView.snippets_aria_label') }}</legend>
             <Button
               v-for="snippet in snippets"
               :key="snippet.id"
@@ -154,7 +156,7 @@
                 </span>
               </span>
             </Button>
-          </div>
+          </fieldset>
 
           <BaseCard v-if="selected" as="article" padding="md" data-testid="snippet-viewer">
             <CardHeader
@@ -171,7 +173,7 @@
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
-            <pre tabindex="0" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
+            <pre tabindex="0" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre> <!-- NOSONAR (Web:S6845): a named, focusable scroll region is required for WCAG 2.1.1 keyboard scrolling (axe scrollable-region-focusable); the rule does not model scrollable containers, and removing tabindex would trade that a11y requirement for the smell. Pinned by AgentSnippetsView.spec.ts. -->
           </BaseCard>
         </div>
         <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
@@ -311,7 +313,7 @@ let queryLoadRequest = 0
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 let activeLoadAbortController: AbortController | undefined
 
-const availableTags = computed(() => [...new Set(snippets.value.flatMap((snippet) => snippet.tags ?? []))].sort())
+const availableTags = computed(() => [...new Set(snippets.value.flatMap((snippet) => snippet.tags ?? []))].sort((a, b) => a.localeCompare(b)))
 const kindOptions = computed(() => [
   { value: 'guidance', label: t('views.AgentSnippetsView.kind_guidance') },
   { value: 'role', label: t('views.AgentSnippetsView.kind_role') },
@@ -385,11 +387,10 @@ async function loadLibrary() {
     if (snippetResponse.error) throw snippetResponse.error
     folders.value = (folderResponse.data ?? []) as FolderResponse[]
     snippets.value = ((snippetResponse.data as { items?: Snippet[] } | undefined)?.items ?? []) as Snippet[]
-    if (selected.value && !snippets.value.some((item) => item.id === selected.value?.id)) selected.value = snippets.value[0] ?? null
-    else if (!selected.value) selected.value = snippets.value[0] ?? null
-  } catch (caught) {
+    if (!selected.value || !snippets.value.some((item) => item.id === selected.value?.id)) selected.value = snippets.value[0] ?? null
+  } catch (error_) {
     if (requestId !== queryLoadRequest) return
-    error.value = formatError(caught)
+    error.value = formatError(error_)
   } finally {
     if (requestId === queryLoadRequest) loading.value = false
   }
@@ -449,30 +450,32 @@ function tagValues() {
   return draft.value.tagsText.split(',').map((tag) => tag.trim()).filter(Boolean)
 }
 
+async function createSnippet(): Promise<Snippet> {
+  const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
+  if (response.error) throw response.error
+  return response.data as Snippet
+}
+
+async function updateSnippet(targetId: string): Promise<Snippet> {
+  const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
+  if (response.error) throw response.error
+  if (draft.value.body !== editBaseBody.value) {
+    const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: targetId } }, body: { body: draft.value.body } })
+    if (version.error) throw version.error
+    editBaseBody.value = draft.value.body
+  }
+  const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: targetId } }, body: { tags: tagValues() } })
+  if (tags.error) throw tags.error
+  return response.data as Snippet
+}
+
 async function saveSnippet() {
   saving.value = true
   saveError.value = ''
   statusMessage.value = ''
   const isCreate = editorMode.value === 'create'
   try {
-    let snippet: Snippet
-    if (isCreate) {
-      const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
-      if (response.error) throw response.error
-      snippet = response.data as Snippet
-    } else {
-      const targetId = editTargetId.value
-      const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
-      if (response.error) throw response.error
-      snippet = response.data as Snippet
-      if (draft.value.body !== editBaseBody.value) {
-        const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: targetId } }, body: { body: draft.value.body } })
-        if (version.error) throw version.error
-        editBaseBody.value = draft.value.body
-      }
-      const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: targetId } }, body: { tags: tagValues() } })
-      if (tags.error) throw tags.error
-    }
+    const snippet = isCreate ? await createSnippet() : await updateSnippet(editTargetId.value)
     editorOpen.value = false
     statusMessage.value = isCreate
       ? t('views.AgentSnippetsView.status_created')
@@ -480,8 +483,8 @@ async function saveSnippet() {
     await loadLibrary()
     const refreshed = snippets.value.find((item) => item.id === snippet.id)
     selected.value = refreshed ?? (isCreate ? snippet : null)
-  } catch (caught) {
-    saveError.value = t('views.AgentSnippetsView.save_error', { error: formatError(caught) })
+  } catch (error_) {
+    saveError.value = t('views.AgentSnippetsView.save_error', { error: formatError(error_) })
   } finally {
     saving.value = false
   }
@@ -503,8 +506,8 @@ async function saveFolder() {
     folderEditorOpen.value = false
     statusMessage.value = t('views.AgentSnippetsView.status_folder_created')
     await loadLibrary()
-  } catch (caught) {
-    folderError.value = t('views.AgentSnippetsView.folder_error', { error: formatError(caught) })
+  } catch (error_) {
+    folderError.value = t('views.AgentSnippetsView.folder_error', { error: formatError(error_) })
   } finally {
     savingFolder.value = false
   }
@@ -530,8 +533,8 @@ async function deleteSnippet() {
     if (selected.value?.id === targetId) selected.value = null
     statusMessage.value = t('views.AgentSnippetsView.status_deleted')
     await loadLibrary()
-  } catch (caught) {
-    deleteError.value = formatError(caught)
+  } catch (error_) {
+    deleteError.value = formatError(error_)
   } finally {
     deleting.value = false
   }

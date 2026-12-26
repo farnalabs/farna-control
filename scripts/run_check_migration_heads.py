@@ -41,6 +41,8 @@ from pathlib import Path
 
 REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 VERSIONS_DIR = str(Path(REPO_ROOT, "backend", "src", "farna", "db", "migrations", "versions"))
+MIGRATIONS_REL_PREFIX = "backend/src/farna/db/migrations/versions/"
+DIFF_FILTER_ACMR = "--diff-filter=ACMR"
 
 _RE_REVISION = re.compile(r"(?m)^revision:\s*str\s*=\s*\"([^\"]+)\"")
 _RE_DOWN_STRING = re.compile(r"(?m)^down_revision:.*=\s*\"([^\"]+)\"")
@@ -74,14 +76,14 @@ def _migration_names_from_diff(cmd: list[str]) -> set[str]:
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         return set()
-    prefix = "backend/src/farna/db/migrations/versions/"
+    prefix = MIGRATIONS_REL_PREFIX
     return {Path(line.strip()).name for line in result.stdout.splitlines() if line.strip().startswith(prefix) and line.strip().endswith(".py")}
 
 
 def _merge_parent_diffs() -> tuple[set[str], set[str]]:
-    prefix = "backend/src/farna/db/migrations/versions/"
-    head_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
-    merge_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix])
+    prefix = MIGRATIONS_REL_PREFIX
+    head_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", DIFF_FILTER_ACMR])
+    merge_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", DIFF_FILTER_ACMR, "MERGE_HEAD", "--", prefix])
     return head_changed, merge_changed
 
 
@@ -91,19 +93,19 @@ def _changed_names(diff_range: str | None) -> list[str]:
             print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
             sys.exit(1)
         result = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR", diff_range],
+            ["git", "diff", "--name-only", DIFF_FILTER_ACMR, diff_range],
             capture_output=True,
             text=True,
             check=False,
         )
     else:
         result = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+            ["git", "diff", "--cached", "--name-only", DIFF_FILTER_ACMR],
             capture_output=True,
             text=True,
             check=False,
         )
-    prefix = "backend/src/farna/db/migrations/versions/"
+    prefix = MIGRATIONS_REL_PREFIX
     names: list[str] = []
     for raw_line in result.stdout.splitlines():
         line = raw_line.strip()
@@ -111,7 +113,7 @@ def _changed_names(diff_range: str | None) -> list[str]:
             names.append(Path(line).name)
     if diff_range is None and _in_merge_commit():
         vs_merge = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix],
+            ["git", "diff", "--cached", "--name-only", DIFF_FILTER_ACMR, "MERGE_HEAD", "--", prefix],
             capture_output=True,
             text=True,
             check=False,
