@@ -492,3 +492,44 @@ def test_redacted_run_record_keeps_malformed_provenance_entries_without_crashing
 
     assert redacted["field_provenance"] == record["field_provenance"]
     assert not fields
+
+
+def test_redacted_run_record_reseals_the_binding_snapshot_identity_digest() -> None:
+    from farna.binding_snapshot_identity import compute_binding_snapshot_digest, seal_binding_snapshot_payload
+
+    payload = seal_binding_snapshot_payload(
+        {
+            "schema_version": "1",
+            "snapshot_identity": {"run_id": "run-1", "minted_at": "2026-12-21T10:00:00+00:00"},
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "binding_config": {"config": {"secret": _SECRET}},
+                }
+            ],
+        }
+    )
+    assert payload is not None
+    before = payload["snapshot_identity"]["snapshot_digest"]
+    record = {"binding_snapshot": payload}
+
+    redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+
+    snapshot = redacted["binding_snapshot"]
+    assert snapshot["slots"][0]["binding_config"]["config"] == REDACTED_SENTINEL
+    assert snapshot["snapshot_identity"]["run_id"] == "run-1"
+    assert snapshot["snapshot_identity_provenance"]["run_id"] == {"provenance_class": "observed"}
+    assert snapshot["snapshot_identity"]["snapshot_digest"] != before
+    assert snapshot["snapshot_identity"]["snapshot_digest"] == compute_binding_snapshot_digest(snapshot)
+    assert _SECRET not in json.dumps(redacted)
+    assert "config" in fields
+
+
+def test_redacted_run_record_tolerates_a_non_mapping_binding_snapshot() -> None:
+    record = {"binding_snapshot": "not-a-mapping", "error_detail": _ERROR_DETAIL}
+
+    redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+
+    assert redacted["binding_snapshot"] == "not-a-mapping"
+    assert redacted["error_detail"] == REDACTED_SENTINEL
+    assert "error_detail" in fields

@@ -30,7 +30,7 @@
       >
         <div data-testid="agent-version-view-agent">
           <dt class="font-medium text-foreground">{{ $t('views.AgentVersionView.agent_label') }}</dt>
-          <dd class="break-words text-muted-foreground">{{ version.agent_name || version.agent_id }}</dd>
+          <dd class="break-all font-mono text-muted-foreground">{{ version.agent_id }}</dd>
         </div>
         <div data-testid="agent-version-view-version">
           <dt class="font-medium text-foreground">{{ $t('views.AgentVersionView.version_label') }}</dt>
@@ -109,7 +109,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 
-type AgentVersionRead = components['schemas']['AgentVersionReadResponse']
+type AgentVersionRead = components['schemas']['AgentVersionResponse']
 
 const route = useRoute()
 const { t } = useI18n()

@@ -64,7 +64,7 @@ TESTID_TERNARY = re.compile(
 #: attribute: the browser keeps it, this suite's literal scan skips it, and
 #: Playwright's ``getByTestId`` cannot find it — so the control ships but stays
 #: invisible to the product map and to the e2e suite. The 2026-10-05 walk found
-#: the whole ``EvalEditorView`` policy-gate surface (operator toggle,
+#: the whole ``CheckEditorView`` policy-gate surface (operator toggle,
 #: confirmation dialogs, action radios, error/retry, dirty-confirm) plus three
 #: ``PageHeader`` titles written as ``data-test-id``.
 DATA_TEST_ID_TYPO = re.compile(r"data-test-id\s*=")

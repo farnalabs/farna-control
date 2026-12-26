@@ -91,6 +91,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("PATCH", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("DELETE", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
+    ("POST", "/scim/v2/.search"): "SCIM shared-secret channel",
     # Error telemetry: HMAC-signed ingestion + public ingestion + session key.
     ("POST", "/api/v1/errors/ingest/public"): "public error ingestion (telemetry)",
     # Onboarding: user onboarding dismissal (ADR creation-only rule).

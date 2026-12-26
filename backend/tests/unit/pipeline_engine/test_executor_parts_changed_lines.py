@@ -150,7 +150,7 @@ async def test_execute_stream_phase_translates_router_no_match():
         connector_hub=None,
     )
 
-    final_status, error_code, error_detail, _node_token_usage, _retry_eligible = result
+    final_status, error_code, error_detail, _node_token_usage, _retry_eligible, _failure_class_code, _transient_retry = result
     assert final_status == "router_no_match"
     assert error_code == "router.no_match"
     assert "no matching route" in (error_detail or "")
@@ -1053,7 +1053,7 @@ async def test_pin_gate_publishes_exactly_once_for_a_landed_mismatch() -> None:
             halted = await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-owner")
 
         assert halted.status == "check_failed"
-        assert halted.error_code == "check_blocked"
+        assert halted.error_code == "check.blocked"
         executor._publish_terminal_verdict.assert_awaited_once()  # type: ignore[attr-defined]
         published = executor._publish_terminal_verdict.await_args.kwargs["final_run"]  # type: ignore[attr-defined]
         assert published is halted

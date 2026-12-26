@@ -25,6 +25,31 @@ name: "Release: Unified Pipeline"
 # Linux bundle construction remains in bundle-release.yml. The final cross-platform
 # SHA256SUMS and signed manifest are generated here only after the macOS DMG exists,
 # then this workflow pushes the bundle-v* tag and creates the GitHub Release.
+#
+# Release signing secrets are scoped to GitHub Environments (FAR-3432):
+#   pypi                      - PYPI_TOKEN, read only by the publish-pypi jobs.
+#   release                   - the product release signing secrets
+#                               (MINISIGN_SECRET_KEY, AZURE_*, MACOS_*), read by
+#                               the interactive release, bundle, Windows
+#                               installer and macOS installer jobs.
+#   release-automation        - the signing secrets the unattended jobs read
+#                               (release preflight, signing-canary and
+#                               macos-staple-retry); main-only, no required
+#                               reviewers so scheduled runs never await manual
+#                               approval.
+#   verifier-release          - the verifier release signing secrets (MINISIGN,
+#                               AZURE_*, MACOS_*), read by verifier-release.yml
+#                               and the verifier binaries build; main-only, no
+#                               required reviewers.
+#   verifier-release-approval - the verifier release approval gate; main-only
+#                               with required reviewers, no secrets.
+#   verifier-ci               - the unsigned reusable verifier binaries build
+#                               used by PR/push CI (no signing secrets).
+# Required reviewers stay on the interactive release/publish jobs only; the
+# scheduled automation gets a main-branch-restricted environment without them.
+# A reusable-workflow caller job cannot declare `environment`; it passes the
+# secret names (`secrets: inherit` or an explicit mapping) and the called job
+# declares the environment, where the environment secret takes precedence.
 
 "on":
   workflow_dispatch:
@@ -903,12 +928,18 @@ jobs:
   # discovery gate so that every check is evaluated in a single pass. It runs
   # AFTER the exact-commit schema proof above and holds no write permission:
   # the discovery gate must never hold a write token.
+  # FAR-3125: this includes the signing canary precondition - a real signed
+  # release (cut/recut/promote) fails closed unless the latest
+  # signing-canary.yml run on main succeeded; dry-run is exempt.
   # ---------------------------------------------------------------------------
   preflight:
     name: Release Preflight Discovery Gate
     needs: [schema-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
+    # Read-only discovery gate: main-only without required reviewers so a
+    # dry-run never becomes an approval stop (FAR-3432).
+    environment: release-automation
     permissions:
       contents: read
       # The discovery gate queries the Actions API to prove CI results on the
@@ -4603,6 +4634,7 @@ jobs:
     # hashing and compose packaging, plus upload of the signed manifest. Do not
     # shrink this back toward the observed download time.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: read
     steps:
@@ -6306,6 +6338,7 @@ jobs:
     # set over the network, so it gets the same generous budget (FAR-2744).
     # Raised from 15 minutes.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: write
       # FAR-3268: attest the GA compose file artefacts and sign SHA256SUMS.

@@ -33,6 +33,7 @@ export interface NavGroup {
 const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   dashboard: { icon: 'LayoutDashboard', labelKey: 'components.SidebarNav.item_dashboard' },
   'governance-stack': { icon: 'LayoutTemplate', labelKey: 'components.SidebarNav.item_governance_stack' },
+  'workspace-rules': { icon: 'FileText', labelKey: 'components.SidebarNav.item_workspace_rules' },
   analytics: { icon: 'BarChart', labelKey: 'components.SidebarNav.item_analytics' },
   evidence: { icon: 'FileText', labelKey: 'components.SidebarNav.item_evidence' },
   'risk-assessment': { icon: 'AlertTriangle', labelKey: 'components.SidebarNav.item_risk_assessment' },
@@ -97,6 +98,8 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-parameter-schemas': { icon: 'FileText', labelKey: 'components.SidebarNav.item_parameter_schemas' },
   'admin-system-config': { icon: 'Settings', labelKey: 'components.SidebarNav.item_system_config' },
   'admin-system-orgs': { icon: 'Building', labelKey: 'components.SidebarNav.item_organisations' },
+  'agent-list': { icon: 'Bot', labelKey: 'components.SidebarNav.item_agents' },
+  'agent-snippets': { icon: 'FileText', labelKey: 'components.SidebarNav.item_snippets' },
 }
 
 // FAR-2605: the per-group fallback key map is gone. Every declared group in

@@ -7,6 +7,7 @@ run-binding snapshot builder.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -15,6 +16,23 @@ CURRENT_MAJOR = 1
 CURRENT_MINOR = 0
 CURRENT_CONTRACT_VERSION = f"{CURRENT_MAJOR}.{CURRENT_MINOR}"
 CURRENT_KIT_CONTRACT_VERSION = "1.0"
+
+_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)$")
+
+
+def contract_versions_compatible(left: object, right: object) -> bool:
+    """Whether two contract versions are compatible under the additive-major policy.
+
+    Contract versions are additive within a major version: a minor version adds
+    capabilities or events without breaking the base contract, so every minor
+    under the supported major is compatible. Versions with different or malformed
+    major components are incompatible.
+    """
+    left_match = _VERSION_PATTERN.fullmatch(str(left))
+    right_match = _VERSION_PATTERN.fullmatch(str(right))
+    if left_match is None or right_match is None:
+        return False
+    return int(left_match.group(1)) == int(right_match.group(1))
 
 
 class Port(StrEnum):
@@ -246,6 +264,7 @@ __all__ = [
     "PORT_CONTRACTS",
     "Port",
     "PortContract",
+    "contract_versions_compatible",
     "port_contract",
     "reference_manifest_payload",
     "registered_ports",

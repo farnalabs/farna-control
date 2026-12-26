@@ -7,13 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes import agents as agents_module
+from farna.api.routes import agent_versions as agent_versions_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.settings import Settings, get_settings
@@ -37,32 +36,45 @@ def _settings() -> Settings:
     )
 
 
-def _agent(organisation_id: uuid.UUID = _ORG_ID) -> SimpleNamespace:
-    return SimpleNamespace(id=_AGENT_ID, organisation_id=organisation_id, name="PR Reviewer")
-
-
 def _version(**overrides: object) -> SimpleNamespace:
     values: dict[str, object] = {
         "id": _VERSION_ID,
-        "agent_id": _AGENT_ID,
         "organisation_id": _ORG_ID,
+        "agent_id": _AGENT_ID,
         "version_no": 3,
         "status": "published",
         "kind": "harness",
         "parent_version_id": _PARENT_ID,
         "harness": "opencodev1",
         "model_class": "builder",
+        "model_backend_id": None,
+        "prompt_template": "You review pull requests.",
+        "agent_commands": None,
+        "token_budget": None,
+        "parameter_schema_id": None,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "schema_profile": None,
         "resolved_digest": "a" * 64,
         "bundle_digest": "b" * 64,
         "source": "authored",
         "required_environment_capabilities": ["harness:opencodev1"],
+        "permissions_json": {},
+        "resolved_json": None,
+        "created_by": _USER_ID,
+        "published_by": _USER_ID,
         "published_at": _NOW,
-        "prompt_template": "should not be exposed",
-        "resolved_json": {"secretRefs": [{"vaultKey": "leaked"}]},
-        "bundle_text": '{"files":[]}',
+        "created_at": _NOW,
+        "updated_at": _NOW,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+def _children() -> SimpleNamespace:
+    return SimpleNamespace(snippets=[], files=[], mcp_servers=[], secret_refs=[])
 
 
 def _session() -> AsyncMock:
@@ -117,11 +129,12 @@ def _get(client: TestClient) -> object:
     return client.get(f"/api/v1/agents/{_AGENT_ID}/versions/{_VERSION_ID}")
 
 
-def test_viewer_reads_exact_version_metadata_without_secret_or_content_fields(viewer_client: TestClient) -> None:
+def test_viewer_reads_exact_version_metadata(viewer_client: TestClient) -> None:
     with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=_agent())),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={_VERSION_ID: _version()})),
+        patch.object(agent_versions_module, "set_rls_org", new=AsyncMock()),
+        patch.object(agent_versions_module, "set_rls_user_context", new=AsyncMock()),
+        patch.object(agent_versions_module, "get_agent_version", new=AsyncMock(return_value=_version())),
+        patch.object(agent_versions_module, "children_for_version", new=AsyncMock(return_value=_children())),
     ):
         response = _get(viewer_client)
 
@@ -129,18 +142,14 @@ def test_viewer_reads_exact_version_metadata_without_secret_or_content_fields(vi
     body = response.json()
     assert body["id"] == str(_VERSION_ID)
     assert body["agent_id"] == str(_AGENT_ID)
-    assert body["agent_name"] == "PR Reviewer"
     assert body["version_no"] == 3
+    assert body["status"] == "published"
     assert body["harness"] == "opencodev1"
     assert body["model_class"] == "builder"
     assert body["resolved_digest"] == "a" * 64
     assert body["bundle_digest"] == "b" * 64
     assert body["parent_version_id"] == str(_PARENT_ID)
     assert body["required_environment_capabilities"] == ["harness:opencodev1"]
-    assert "prompt_template" not in body
-    assert "resolved_json" not in body
-    assert "bundle_text" not in body
-    assert "leaked" not in response.text
 
 
 def test_unauthenticated_read_is_refused(unauthenticated_client: TestClient) -> None:
@@ -149,59 +158,28 @@ def test_unauthenticated_read_is_refused(unauthenticated_client: TestClient) -> 
     assert response.status_code in (401, 403)
 
 
-def test_read_refuses_foreign_agent_or_mismatched_version(viewer_client: TestClient) -> None:
+def test_read_refuses_missing_or_mismatched_version(viewer_client: TestClient) -> None:
     with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=_agent(organisation_id=uuid.uuid4()))),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={_VERSION_ID: _version()})),
+        patch.object(agent_versions_module, "set_rls_org", new=AsyncMock()),
+        patch.object(agent_versions_module, "set_rls_user_context", new=AsyncMock()),
+        patch.object(agent_versions_module, "get_agent_version", new=AsyncMock(return_value=None)),
     ):
-        foreign_agent = _get(viewer_client)
-    assert foreign_agent.status_code == 404
+        missing = _get(viewer_client)
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Agent version not found"
 
     with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=None)),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={_VERSION_ID: _version()})),
-    ):
-        missing_agent = _get(viewer_client)
-    assert missing_agent.status_code == 404
-    assert missing_agent.json()["detail"] == "Agent not found"
-
-    with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=_agent())),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={_VERSION_ID: _version(agent_id=uuid.uuid4())})),
+        patch.object(agent_versions_module, "set_rls_org", new=AsyncMock()),
+        patch.object(agent_versions_module, "set_rls_user_context", new=AsyncMock()),
+        patch.object(
+            agent_versions_module,
+            "get_agent_version",
+            new=AsyncMock(return_value=_version(agent_id=uuid.uuid4())),
+        ),
     ):
         mismatched = _get(viewer_client)
     assert mismatched.status_code == 404
     assert mismatched.json()["detail"] == "Agent version not found"
-
-    with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=_agent())),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={_VERSION_ID: _version(organisation_id=uuid.uuid4())})),
-    ):
-        foreign_version = _get(viewer_client)
-    assert foreign_version.status_code == 404
-
-    with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(return_value=_agent())),
-        patch.object(agents_module, "load_agent_versions", new=AsyncMock(return_value={})),
-    ):
-        missing = _get(viewer_client)
-    assert missing.status_code == 404
-
-
-def test_read_reraises_an_http_exception_from_the_lookup(viewer_client: TestClient) -> None:
-    with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(side_effect=HTTPException(status_code=409, detail="conflict"))),
-    ):
-        response = _get(viewer_client)
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "conflict"
 
 
 @pytest.mark.parametrize(
@@ -214,8 +192,9 @@ def test_read_reraises_an_http_exception_from_the_lookup(viewer_client: TestClie
 )
 def test_read_maps_database_and_unexpected_failures(viewer_client: TestClient, error: Exception, expected_status: int) -> None:
     with (
-        patch.object(agents_module, "set_rls_org", new=AsyncMock()),
-        patch.object(agents_module, "get_agent", new=AsyncMock(side_effect=error)),
+        patch.object(agent_versions_module, "set_rls_org", new=AsyncMock()),
+        patch.object(agent_versions_module, "set_rls_user_context", new=AsyncMock()),
+        patch.object(agent_versions_module, "get_agent_version", new=AsyncMock(side_effect=error)),
     ):
         response = _get(viewer_client)
 

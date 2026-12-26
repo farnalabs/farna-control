@@ -18,7 +18,7 @@ from farna.core.agent_bundle_grants import (
     revoke_agent_bundle_grant_sweep,
     revoke_agent_bundle_grants_for_attempt,
 )
-from farna.core.credential_issuer import ModuloCredentialIssuer
+from farna.core.credential_issuer import default_credential_issuer
 from farna.db.background import background_session
 from tests.integration._agent_bundle_seed import (
     NODE_ID,
@@ -40,7 +40,7 @@ def _factory(engine: AsyncEngine) -> async_sessionmaker:
 
 
 async def _mint(factory: async_sessionmaker, *, org_id: uuid.UUID, run_id: uuid.UUID, version_id: uuid.UUID, attempt_id: str) -> object:
-    return await ModuloCredentialIssuer().issue_agent_bundle_grant(
+    return await default_credential_issuer().issue_agent_bundle_grant(
         session_factory=factory,
         org_id=org_id,
         run_id=run_id,

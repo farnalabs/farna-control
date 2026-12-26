@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard, feat-onboarding]
+        product_map: [feat-dashboard, feat-onboarding, feat-core-run-binding-snapshot]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -69,6 +69,18 @@ routes:
         product_map: [feat-governance-stack]
         sidebar_group: controls
         sidebar_order: 10
+        type: page
+        <<: *community
+        deprecated: false
+        exact: true
+
+    /workspace-rules:
+        name: workspace-rules
+        breadcrumb: Workspace rules
+        parent: /
+        product_map: [feat-core-workspace-rules]
+        sidebar_group: controls
+        sidebar_order: 15
         type: page
         <<: *community
         deprecated: false
@@ -279,11 +291,48 @@ routes:
         <<: *community
         deprecated: false
 
+    /agents:
+        name: agent-list
+        breadcrumb: Agents
+        parent: /
+        product_map: [feat-agents]
+        sidebar_group: configuration
+        sidebar_order: 35
+        type: list_page
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
+        deprecated: false
+
+    /agents/snippets:
+        name: agent-snippets
+        breadcrumb: Snippets
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
+        <<: *admin_viewer
+        required_permissions: [snippet.list]
+        visibility: unreleased
+        deprecated: false
+
+    /agents/catalogue:
+        name: agent-catalogue
+        breadcrumb: Agents catalogue
+        parent: /agents
+        product_map: [feat-agents-catalogue]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
+        <<: *community
+        deprecated: false
+
     /agents/new:
         name: agent-create
         breadcrumb: New Agent
         parent: /pipelines
-        product_map: [feat-pipelines]
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -291,11 +340,27 @@ routes:
         required_permissions: [agent.create]
         deprecated: false
 
+    /agents/:id:
+        name: agent-detail
+        breadcrumb: Agent
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: detail_page
+        pattern: /agents/:id
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
+        deprecated: false
+
     /agents/:id/edit:
         name: agent-edit
         breadcrumb: Edit Agent
         parent: /pipelines
-        product_map: [feat-pipelines]
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -308,13 +373,29 @@ routes:
 
     /agents/:id/versions:
         name: agent-versions
+        breadcrumb: Agent Versions
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: page
+        pattern: /agents/:id/versions
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
+        deprecated: false
+
+    /agents/:id/version:
+        name: agent-version
         breadcrumb: Agent Version
         parent: /pipelines
-        product_map: [feat-pipelines]
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: detail_page
-        pattern: /agents/:id/versions
+        pattern: /agents/:id/version
         dynamic_params:
           - id
         query_params:
@@ -327,7 +408,7 @@ routes:
         name: run-detail
         breadcrumb: Run Detail
         parent: /runs
-        product_map: [feat-runs, feat-support]
+        product_map: [feat-runs, feat-support, feat-core-run-binding-snapshot]
         sidebar_group: pipelines
         sidebar_order: 8
         type: detail_page
@@ -511,7 +592,7 @@ routes:
         name: settings-sso
         breadcrumb: SSO
         parent: /
-        product_map: [feat-sso]
+        product_map: [feat-sso, feat-scim]
         sidebar_group: administration
         sidebar_order: 60
         type: form_page
@@ -581,7 +662,6 @@ routes:
         sidebar_group: system
         sidebar_order: 10
         type: form_page
-        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -593,7 +673,6 @@ routes:
         sidebar_group: system
         sidebar_order: 20
         type: form_page
-        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -629,7 +708,6 @@ routes:
         sidebar_group: system
         sidebar_order: 50
         type: form_page
-        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -679,7 +757,6 @@ routes:
         sidebar_order: 80
         type: form_page
         <<: *community
-        visibility: unreleased
         deprecated: false
 
     /admin/users:
@@ -744,11 +821,13 @@ routes:
         sidebar_group: administration
         sidebar_order: 90
         type: page
-        # FAR-3137: opt-in version-notification update check. The status read is
-        # gated by the org-level configuration read key (GET
+        # FAR-3137 / FAR-3579: opt-in version-notification update check. The
+        # status read is gated by the org-level configuration read key (GET
         # /api/v1/admin/update-check, org.config viewer floor); the mutating
         # controls (config/run/import) are gated by the system-admin
         # system.config.manage permission and render a permission state on 403.
+        # The manual Check for updates button renders only for system admins and
+        # is disabled when FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED blocks egress.
         # Community-tier with an explicit ["admin"] role list — the FAR-462
         # pattern used by /admin/users and /admin/org.
         <<: *community
@@ -1059,6 +1138,7 @@ routes:
         system_admin_only: true
         type: page
         <<: *community
+        visibility: unreleased
         deprecated: false
 
     /admin/system/orgs:
@@ -1448,6 +1528,36 @@ elements:
       - testid: first-run-wizard-failure-reason
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-goal-continue
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-fieldset
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-heading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-hidden-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-options
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-rule
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-supporting-line
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-trust-line
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-unavailable
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-handoff
         type: element
         dynamic_testid: false
@@ -1502,6 +1612,42 @@ elements:
       - testid: first-run-wizard-model-visibility
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-model-backend-choice
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-checking
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-not-applicable
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-list-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-submit
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-next-connector
         type: link
         dynamic_testid: false
@@ -1544,10 +1690,37 @@ elements:
       - testid: first-run-wizard-receipt
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-receipt-binding-snapshot
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-receipt-pipeline-id
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-receipt-run-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-check
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-commands
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-path
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-probe
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-receipt-provenance
@@ -1566,6 +1739,51 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-identity
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-digest
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-minted-at
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-result-screen
@@ -1867,6 +2085,106 @@ elements:
       - testid: lock-icon
         type: element
         dynamic_testid: false
+    /workspace-rules:
+      - testid: workspace-rules
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-unavailable
+        type: alert
+        dynamic_testid: false
+      - testid: workspace-rules-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-rules-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-author
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-disclosure
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-card
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-drift-state
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-detail
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-repository-source
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-source-link
+        type: link
+        dynamic_testid: false
+      - testid: workspace-rules-source-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-source-files
+        type: list
+        dynamic_testid: false
+      - testid: workspace-rules-source-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-compiled-artefact
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-read-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-digest
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-files
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-projected-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-provenance
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-detection-only
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs-table
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-row
+        type: element
+        dynamic_testid: false
     /library/collections/:id:
       - testid: collection-install
         type: button
@@ -2062,6 +2380,9 @@ elements:
       - testid: update-check-enabled
         type: element
         dynamic_testid: false
+      - testid: update-check-egress-allowed
+        type: element
+        dynamic_testid: false
       - testid: update-check-latest-version
         type: element
         dynamic_testid: false
@@ -2128,6 +2449,9 @@ elements:
       - testid: update-check-run
         type: button
         dynamic_testid: false
+      - testid: update-check-egress-blocked
+        type: element
+        dynamic_testid: false
       - testid: update-check-import-manifest-input
         type: element
         dynamic_testid: false
@@ -2157,6 +2481,30 @@ elements:
         type: element
         dynamic_testid: false
       - testid: admin-audit-chain-result
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-status
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-loading
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-last-verified
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-last-event
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-continuous-since
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-gap
         type: element
         dynamic_testid: false
       - testid: admin-audit-actor
@@ -2720,6 +3068,9 @@ elements:
       - testid: hk-refresh
         type: button
         dynamic_testid: false
+      - testid: hk-scan-banner
+        type: element
+        dynamic_testid: false
       - testid: hk-loading
         type: element
         dynamic_testid: false
@@ -2746,6 +3097,18 @@ elements:
         dynamic_testid: false
       - testid: hk-candidate-checkbox
         type: input
+        dynamic_testid: false
+      - testid: hk-select-page
+        type: input
+        dynamic_testid: false
+      - testid: hk-prev-page
+        type: button
+        dynamic_testid: false
+      - testid: hk-next-page
+        type: button
+        dynamic_testid: false
+      - testid: hk-page-label
+        type: element
         dynamic_testid: false
       - testid: hk-confirm-dialog
         type: element
@@ -2894,6 +3257,36 @@ elements:
         dynamic_testid: false
       - testid: admin-model-backends-presets-error
         type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-action-menu
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-edit
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-delete
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-dialog
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-retry
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-empty
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-table
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-prev
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-next
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-close
+        type: button
         dynamic_testid: false
     /admin/my-profile:
       - testid: lock-icon
@@ -3509,6 +3902,18 @@ elements:
         dynamic_testid: false
       - testid: admin-users-add-user
         type: button
+        dynamic_testid: false
+      - testid: admin-users-system-admin-badge
+        type: element
+        dynamic_testid: false
+      - testid: admin-users-system-admin-cancel
+        type: button
+        dynamic_testid: false
+      - testid: admin-users-system-admin-confirm
+        type: button
+        dynamic_testid: false
+      - testid: admin-users-show-deactivated
+        type: input
         dynamic_testid: false
       - testid: admin-users-previous
         type: button
@@ -5402,6 +5807,36 @@ elements:
       - testid: composite-editor-publish
         type: button
         dynamic_testid: false
+      - testid: composite-editor-node-panel
+        type: element
+        dynamic_testid: false
+      - testid: composite-editor-node-close
+        type: button
+        dynamic_testid: false
+      - testid: composite-editor-runner-status
+        type: element
+        dynamic_testid: false
+      - testid: composite-editor-runner-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-effective
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-source
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-error
+        type: element
+        dynamic_testid: false
       - testid: composite-save-as-name
         type: input
         dynamic_testid: false
@@ -5537,6 +5972,27 @@ elements:
         dynamic_testid: false
       - testid: pipeline-editor-environment-profile-status
         type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-effective
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-source
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-edit-composite-template
+        type: button
         dynamic_testid: false
       - testid: pipeline-editor-circuit-breaker-threshold
         type: input
@@ -6217,11 +6673,14 @@ elements:
       - testid: assistant-only-view
         type: element
         dynamic_testid: false
-      - testid: assistant-only-return-home
+      - testid: assistant-only-loading
+        type: element
+        dynamic_testid: false
+      - testid: assistant-only-retry
         type: button
         dynamic_testid: false
-      - testid: assistant-only-banner
-        type: element
+      - testid: assistant-only-return-home
+        type: button
         dynamic_testid: false
       - testid: assistant-only-unavailable
         type: element
@@ -6234,6 +6693,12 @@ elements:
         dynamic_testid: false
       - testid: assistant-only-chat
         type: element
+        dynamic_testid: false
+      - testid: assistant-chat-input
+        type: input
+        dynamic_testid: false
+      - testid: assistant-chat-send
+        type: button
         dynamic_testid: false
       - testid: assistant-analytics-card
         type: element
@@ -6304,6 +6769,12 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-detail-evidence-export-error
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-capability-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-capability-delta-row
         type: element
         dynamic_testid: false
       - testid: run-detail-queue-banner
@@ -6525,6 +6996,21 @@ elements:
       - testid: run-detail-seam-coverage-row
         type: element
         dynamic_testid: false
+      - testid: run-detail-not-proven
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-item
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-empty
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-unavailable
+        type: element
+        dynamic_testid: false
       - testid: run-detail-field-provenance
         type: element
         dynamic_testid: false
@@ -6664,6 +7150,54 @@ elements:
         type: link
         dynamic_testid: false
       - testid: run-agent-provenance-reported-none
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-identity
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-digest
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-minted-at
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: run-detail-override-guardrail
@@ -8095,6 +8629,122 @@ elements:
       - testid: variant-batch-new-comparison
         type: element
         dynamic_testid: false
+    /agents:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/snippets:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agent-snippets-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id:
+      - testid: agent-detail-back-link
+        type: link
+        dynamic_testid: false
+      - testid: agent-detail-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id/versions:
+      - testid: agent-versions-back-link
+        type: link
+        dynamic_testid: false
+      - testid: agent-versions-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/catalogue:
+      - testid: agent-catalogue
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-intro
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copy-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-bundles
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-kind-badge
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-version
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copy-button
+        type: button
+        dynamic_testid: false
+      - testid: agent-catalogue-add-button
+        type: button
+        dynamic_testid: false
+      - testid: agent-catalogue-copies
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copies-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copies-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copies-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copy-provenance
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-copy-status
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-edit-copy
+        type: button
+        dynamic_testid: false
+      - testid: agent-catalogue-add-dialog
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-add-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-add-pipelines-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-add-pipelines-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-add-pipelines-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-catalogue-pipeline-picker
+        type: radiogroup
+        dynamic_testid: false
+      - testid: agent-catalogue-add-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-catalogue-add-confirm
+        type: button
+        dynamic_testid: false
     /agents/new:
       - testid: agent-editor-name
         type: input
@@ -8142,6 +8792,15 @@ elements:
         type: element
         dynamic_testid: false
       - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-catalogue-source
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-catalogue-source-status
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-catalogue-source-provenance
         type: element
         dynamic_testid: false
     /agents/:id/edit:
@@ -8193,7 +8852,16 @@ elements:
       - testid: agent-editor-submit-error
         type: element
         dynamic_testid: false
-    /agents/:id/versions:
+      - testid: agent-editor-catalogue-source
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-catalogue-source-status
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-catalogue-source-provenance
+        type: element
+        dynamic_testid: false
+    /agents/:id/version:
       - testid: agent-version-view-title
         type: element
         dynamic_testid: false
@@ -8349,9 +9017,10 @@ features:
             - "[x] Sanitised logging: invalid listing cursors are logged sanitised (never raw CR/LF control characters)"
 
             # Chain verification
-            - "[x] GET /api/v1/admin/audit/verify recomputes the whole chain and returns {valid, total_events, checked_events, truncated, first_gap_index, first_tampered_id, chain_head_match, chain_count_mismatch, detail}; a missing chain head, a chain-head event_count mismatch, truncation, or a degenerate zero-fetch result all fail CLOSED as not valid"
+            - "[x] GET /api/v1/admin/audit/verify recomputes the whole chain and returns {valid, total_events, checked_events, truncated, first_gap_index, first_tampered_id, chain_head_match, chain_count_mismatch, detail, inconclusive}; a missing chain head, a chain-head event_count mismatch, truncation, or a degenerate zero-fetch result all fail CLOSED as not valid, while retry exhaustion over changing snapshots sets inconclusive=true (the continuity evaluator and the /admin/audit verify result notice report that as unverified/inconclusive, not broken_chain; a persistent identical mismatch across fresh retries stays broken_chain only for an untruncated chain, while a truncated chain is unverified)"
             - "[x] Tamper evidence is actionable: on a break the response reports the expected vs stored previous_hash at the first gap in a human-readable detail string (test_verify_chain_break_detail_first_event / test_verify_chain_break_detail_reports_expected_vs_actual_hash)"
             - "[x] Verification is bounded to the most recent 10,000 events (truncated=true beyond that, reported not valid rather than silently partial)"
+            - "[x] Audit-chain continuity is visible and alarmed (FAR-1465): one server-side evaluator (backend/src/farna/core/audit_logger/continuity.py evaluate_chain_continuity) classifies the chain as verified / lapse_detected / broken_chain / unverified with last_verified_at (null while unverified), last_event_at, continuous_since and detected gap info, refreshes the chain head across verification retries (concurrent-append retry exhaustion is unverified, never broken_chain); GET /api/v1/admin/audit/verify carries it as an additive continuity block while keeping the existing verify keys, the /admin/audit page renders a persistent chain-health block loaded on mount (verified / last verified / continuous since / gap), the dispatcher_reconcile audit_chain_lapse alert discovers orgs with chain heads or audit events, notifies once per incident through the Notifier (admin scope, Redis dedup) and clears open state only on verified, and the compliance evidence index audit_chain artifact carries an explicit continuity_gap marker (never silently omitted)"
 
             # Browse / export API (all under /api/v1/admin/audit, permission audit.manage)
             - "[x] GET '' lists events with forward-only composite-cursor pagination (JSON {'c':created_at,'i':id} over created_at DESC, id DESC), clamps limit (API default 50) into 1..1000 at the core, filters by event_type / user_id / entity_type / from_date / to_date, always returns total, and an invalid user_id format is 422 while an invalid cursor falls back to the first page"
@@ -8567,7 +9236,7 @@ features:
         description: Read-only governance-hierarchy taxonomy readout (/governance)
         status: covered
         behaviours:
-            - "[x] The /governance route renders Modulo's seven-level governance hierarchy (Models, Tools, MCP, Agents, Commands, Autonomy, Telemetry) as a single read-only inventory, each level composing an existing list API client-side (no new backend endpoint, no migration, no schema change)"
+            - "[x] The /governance route renders Modulo's seven-level governance hierarchy (Models, Tools, MCP, Agent definitions, Commands, Autonomy, Telemetry) as a single read-only inventory, each level composing an existing list API client-side (no new backend endpoint, no migration, no schema change)"
             - "[x] Each level loads independently and shows a live count plus a configured/empty state, or its own restricted (402 feature-gated / 403 permission) state, or a retry-able per-level error state; one level's failure or restriction never blanks another level or the page"
             - "[x] Levels deep-link to their existing management surfaces: /admin/model-backends, /admin/connectors, /settings/mcp, /library, /pipelines, /settings/observability, /admin/errors, /admin/notification-delivery"
             - "[x] Level 6 (Autonomy) summarises the pipeline list as total pipelines plus the distribution across the three rungs from earned_autonomy_level, falling back to default_autonomy_level when earned is null; the distribution is read across every cursor page of GET /api/v1/pipelines (page_size 100, bounded at 20 pages) so the three rungs sum to the count shown, a failure on any page fails the level, and a truncated walk is labelled 'first {sampled} of {total} pipelines' instead of presenting a prefix as the whole ladder"
@@ -8575,20 +9244,21 @@ features:
             - "[x] A level's state is never fabricated from a source it could not read: level 7 (Telemetry) publishes its aggregate destination count only when BOTH enrichment reads (error groups, notification endpoints) returned a readable payload, because an unreadable source (402/403/transport failure) contributes UNKNOWN rather than 0 — the level renders an explicit Unknown state with a 'count unavailable' label when nothing readable is configured, keeps Configured with 'count unavailable' when the OTel export is configured, and the per-source detail line still names every value it could read (frontend/src/views/GovernanceStackView.vue, frontend/src/__tests__/GovernanceStackView.spec.ts)"
         deferrals:
             - "Upstream MCP-server inventory and a pinned tool-definition allowlist are not yet governed (Beta, G3); the MCP card states the boundary and draws no fabricated data"
-            - "An org-wide inventory of agents Modulo did not dispatch is not yet governed (Beta, G3); the Agents card states the boundary"
+            - "An org-wide inventory of agents Modulo did not dispatch is not yet governed (Beta, G3); the Agent definitions card states the boundary"
             - "The interactive earned-autonomy panel and promote/demote controls are FAR-1696(b) / ADR-043-S5; this surface is a readout only"
             - "The telemetry level's single count sums error groups and notification endpoints into one number, and GET /api/v1/errors is read unfiltered so resolved groups count toward it; the per-source breakdown in the detail line is the accurate reading until 'telemetry destination' is decided"
     feat-environments:
         description: Environment profiles
         status: covered
         behaviours:
-            # Bundled Runner (Docker) — seeded profile (FAR-590 D4)
-            - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and any operator-pinned image survives); an install that predates the hook gains it from the idempotent re-seed of the first tenant org at API boot, which never rewrites an existing row"
-            - "[x] The seeded profile pins provider runner_docker, the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
-            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
+            # Seeded runner profiles — provider-conditional (FAR-590 D4 + FAR-3490)
+            - "[x] Runner environment profiles are seeded at org-creation (owned by the org's admin account) ONLY for execution providers the runtime-provider hub actually registers, via the shared configured_runner_providers() gate (which also requires each provider's module to import): 'Bundled Runner (Docker)' (provider_type runner_docker) when an explicit Docker endpoint (FARNA_CONTROL_DOCKER_HOST or DOCKER_HOST) is configured and passes the FAR-1038 TLS gate, and 'Kubernetes Runner' (provider_type kubernetes) when FARNA_CONTROL_KUBERNETES_ENABLED is enabling and the kubernetes-asyncio SDK imports; an install with no registered runner provider — including a default fresh install and an E2B-only install — seeds no profile (the skip warning names the missing configuration, Docker TLS remediation or missing SDK). Seeding is idempotent per provider: an existing live row of that provider is kept and any operator-pinned image survives, and the first tenant org is also re-seeded idempotently at API boot, which never rewrites an existing row"
+            - "[x] Each seeded profile pins its own provider type (runner_docker for 'Bundled Runner (Docker)', kubernetes for 'Kubernetes Runner'), the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the shared hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), and its provider's shipped config_json (template identifier bundled-runner-docker for Docker and kubernetes-runner for Kubernetes, so an existing seeded Docker row does not drift on upgrade; the Docker config carries the dedicated modulo-runner-workspace bridge network and the Kubernetes config omits it — Kubernetes pods run in the cluster namespace, not a Docker bridge). The Docker profile's persistence is LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError); the Kubernetes Runner template also ships persistence_policy 'ephemeral'"
+            - "[x] Template drift is computed LIVE against each seeded provider's own shipped constants (no fingerprint lifecycle): only the seeded runner rows participate — every runner_docker row and a kubernetes row carrying the seeded 'Kubernetes Runner' name; an operator-created Kubernetes profile with another name reports not-seeded/no drift and an apply is inert — a divergent seeded row ('Bundled Runner (Docker)' or 'Kubernetes Runner', each checked against its own template-owned fields and config_json) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply resolves the row's own provider template and refreshes THAT provider's template-owned fields (network_policy/persistence_policy and its own config_json keys) while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
             - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); a local binding resolves the OS-sandboxed local route (FAR-3279) only when the profile declares config_json.sandbox.engine and a usable MXC executor is discovered, else it fails closed with the typed SandboxDispatchUnboundError naming the missing executor and remediation; a legacy-inert local_docker binding still raises the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
+            - "[x] The pipeline editor and composite template editor expose per-node and composite runner selection for sandbox_agent and composite nodes (FAR-3515): the node panel renders a labelled Runner selector for sandbox_agent nodes and a Runner scope selector for composite nodes, with inherit (pipeline default or enclosing composite scope, labelled from the effective inherited source) plus explicit environment profiles labelled by provider tier and an unresolvable bound-profile placeholder; choosing a profile or inheritance updates environment_profile_id on the node (null clears) and saves through the graph save path in the pipeline editor or the editor PUT for composite template sub-nodes, while unsupported node types never show the selector. A composite node in the pipeline editor opens its template with the composite scope and live pipeline default in the route context; the composite editor lets template sub-nodes override or inherit the enclosing composite scope or pipeline default and persists the binding. The inspector shows the effective runner and its source for a sandbox node (node override, composite scope, pipeline default, or the unbound default route) and for composite scope, using frozen snapshot pins on expanded historic graphs. Server validation and error responses for node/composite runner bindings are scoped to the named node (and inherited pipeline-default null-node runner issues apply only to nodes whose effective source is pipeline_default or legacy_default or whose effective profile is named), render in an assertive alert next to the node with guidance, and never show a client-computed mismatch badge or a non-runner node error; a save error a node-specific runner section cannot claim still surfaces in the composite editor aside, profile load failures render with a retry affordance, and the selector respects the environment_profiles plan feature gate and is disabled when read-only (frontend/src/views/PipelineEditorView.vue, frontend/src/views/pipeline/CompositeEditorView.vue, frontend/src/components/pipeline/NodeRunnerSection.vue, frontend/src/components/pipeline/nodeRunner.ts, frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue, frontend/src/__tests__/PipelineEditorViewNodeRunner.spec.ts, frontend/src/__tests__/PipelineEditorHistoricVersion.spec.ts, frontend/src/__tests__/pipeline/CompositeEditorView.spec.ts, frontend/src/components/pipeline/NodeRunnerSection.spec.ts)"
             - "[x] The pipeline editor assigns or clears the pipeline owner team from a labelled Owner team select in the toolbar settings group (FAR-2279, PipelineEditorViewOwnerTeam.spec.ts): options are the teams from GET /api/v1/teams after a None (org-wide) option, an untouched select sends nothing, choosing a team PATCHes owner_team_id with its id, None sends an explicit owner_team_id null, and the control never changes visibility; the server enforces membership of the current and new team and re-validates the bound environment profile, so a refused write (422/403) reverts the control and surfaces an alert region with the API error, and a connector_rebind_required response adds a re-save-the-graph notice to the status region (frontend/src/views/PipelineEditorView.vue; backend PATCH /api/v1/pipelines/{pipeline_id})"
             # Dispatch-time team-scope backstop (FAR-1598) + read / non-REST surface exposure (FAR-1599)
             - "[x] The FAR-1558 team rule has a dispatch-time backstop as its last line of defence (FAR-1598): when the snapshot-bound environment profile is loaded for dispatch, runner_dispatch re-validates it with the SAME shared predicate (core.team_visibility.environment_profile_team_mismatch) against the pipeline's EFFECTIVE owner team, read team-blind through set_rls_execution_context + include_soft_deleted so a team-private pipeline or profile is never hidden from the internal execution context - a team-private profile not owned by that team raises the typed SandboxDispatchUnboundError carrying the named environment_profile_team_mismatch code BEFORE any provider or hub is selected, so a binding forged or drifted outside the three REST writers (a direct DB write, a race) can never silently fall back to another provider or the default route; org-visible profiles and NULL bindings resolve exactly as before, and an unresolvable owner team is fail-closed (treated as 'no owner team', so a team-private profile mismatches every pipeline). Locked by backend/tests/integration/test_dispatch_team_scope_backstop.py, which exercises the PRODUCTION consumption chain (executor ctx seeding -> node_runner _resolve_sandbox_dispatch_route_for_run -> shared predicate) under real Postgres RLS: it asserts the premise first (an org-only session cannot see the team-private profile), then the typed refusal with no provider selected, then the same-team mirror resolving the e2b route - the test fails if the dispatch enforcement is removed"
@@ -8688,6 +9358,13 @@ features:
             - "[x] Composite library-primitive content is masked on every read surface (FAR-1380): the shared LibraryPrimitiveResponse._mask_composite_graph_credentials validator masks credential-bearing node fields inside a composite primitive's content_json for the library list/get/create/patch/delete/restore/adapt responses, the fixture contributions list, and the MCP modulo://library/{type}/{slug} resource masks composite nodes before rendering; non-composite primitives pass through byte-identical. The FAR-1374 sentinel rule applies on write: POST /api/v1/libraries, PATCH /api/v1/libraries/{id} resolve a submitted mask echo against the stored sub-graph (resolve_and_reject_mask_sentinels) and refuse an unmappable sentinel with 422 COMPOSITE_SUBGRAPH_MASKED_CREDENTIAL, and a masked-read -> patch round-trip preserves the stored secret (backend/tests/unit/api/test_library_primitive_masking.py, api/routes/library.py, api/mcp_server.py; control statement docs/deployment-security.md 2.6)"
         deferrals:
             - "Collections authoring is gated behind the default-off library_collection feature flag per org (FAR-760); collection install/uninstall + registry trust gates are tracked under feat-library-collections"
+    feat-agents-catalogue:
+        description: Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline
+        status: covered
+        behaviours:
+            - "[x] AGT-01: the Agents catalogue lists prebuilt runtime and persona bundles with no ratings, purchasing, listing or commerce affordance; copy and navigation labels use Agents only for the catalogue (backend/tests/architecture/test_agents_catalogue_copy.py, frontend/src/__tests__/AgentCatalogueView.spec.ts)"
+            - "[x] AGT-02: copy-to-edit creates an editable Agent copy that records the based-on source bundle identifier, version and digest, starts matching its source, diverges on the first edit, and keeps the source provenance after editing (backend/tests/unit/api/test_agent_catalogue_routes.py, backend/tests/unit/api/test_agent_catalogue_roundtrip.py, frontend/src/__tests__/AgentCatalogueView.spec.ts, frontend/src/__tests__/AgentEditorView.spec.ts)"
+            - "[x] AGT-03: adding a catalogue agent to a pipeline creates the existing Agent entity and agent node; interface copy keeps catalogue Agents distinct from the existing Agent definition on every surface (backend/tests/unit/api/test_agent_catalogue_roundtrip.py, frontend/tests/e2e/agent-catalogue.spec.ts, backend/tests/architecture/test_agents_catalogue_copy.py)"
     feat-library-collections:
         description: Install, uninstall, and manage library collection installs
         status: covered
@@ -8768,6 +9445,9 @@ features:
         description: Model backend management and setup
         status: covered
         behaviours:
+            # Model Backends table actions (FAR-3497)
+            - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
+            - "[x] POST /api/v1/model-backends/{backend_id}/health-check returns a stable reason_code on an unhealthy result (invalid_credentials, rate_limited, model_not_found, unreachable, timeout or unknown) classified from the sanitized provider result (status code, transport error kind or detail) via farna.model_backends.health.classify_health_failure, keeping the existing bounded health-check timeout, credential redaction and model_backend.update (operator) permission; healthy and not_applicable results carry no reason_code (backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/model_backends/test_health_classification.py, backend/tests/unit/api/test_model_backend_health_check_classification.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
@@ -8855,10 +9535,11 @@ features:
             - "[x] The action screen needs only a model backend: when the org already has one the model form collapses to a configured summary with a Change control, otherwise the inline form creates one through POST /api/v1/model-backends with the shared model-backend form contract, and the screen always renders the spec input and a Run action (frontend/src/components/onboarding/FirstRunWizardActionScreen.vue)"
             - "[x] The runner prerequisite gate states the honest runner readiness from GET /api/v1/onboarding/first-run (ready, not_ready or unknown with reason and fix), offers a recheck through the readiness reload and a copyable admin request, and never blocks the in-process first run (frontend/src/components/onboarding/RunnerPrerequisiteGate.vue)"
             - "[x] Run materialises the shipped Simplest Workflow bundle (slug simplest-workflow) into a REAL pipeline graph through POST /api/v1/libraries/{primitive_id}/onboarding-pipeline (FAR-2838: shared collection materialiser, 422 when a bundle assembles no nodes, idempotent on the item's version lineage, install readiness with unmet requirements) and starts a real run with the spec as input via POST /api/v1/runs (frontend/src/composables/useFirstRun.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the eval result from GET /api/v1/runs/{id}/evals and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
+            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the check results from GET /api/v1/runs/{id}/checks and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
             - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
+            - "[x] The onboarding model step (FAR-3567) is the live model UI in FirstRunWizardActionScreen: it reuses an active model backend silently with a compact summary and Change control, shows the shared model-backend form only when no suitable backend exists, lists configured models with provider and model identity, and runs the bounded POST /api/v1/model-backends/{id}/health-check before enabling Run; unhealthy results carry a stable reason_code (invalid_credentials, rate_limited, model_not_found, unreachable, timeout, unknown) with specific recovery copy and Retry / Choose another actions, and not_applicable is shown truthfully as unverified. The selected active backend id is carried through FirstRunWizardModal/useFirstRun as model_backend_id on POST /api/v1/libraries/{id}/onboarding-pipeline, validated server-side (same-org, active, usable, typed model_backend_not_found / model_backend_inactive / model_backend_unusable refusals plus the 409 model_backend_team_mismatch rule against the eventual pipeline/install owner) and bound to the materialised agents; POST /api/v1/libraries/{id}/create-pipeline accepts the same optional selection so an org with multiple backends avoids model_backend_choice_required and enforces the same team-visibility rule before any write. Secrets never enter emitted events, URLs, logs or onboarding state (frontend/src/components/onboarding/OnboardingModelStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/src/farna/api/routes/library.py, frontend/src/__tests__/components/OnboardingModelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardModal.spec.ts, backend/tests/unit/api/test_model_backend_health_check_classification.py, backend/tests/unit/api/test_library_onboarding_pipeline.py, backend/tests/unit/api/test_library_endpoint.py)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
@@ -8879,17 +9560,29 @@ features:
             - "[x] The readiness payload's category list is the STATIC curated registry: each category carries `available` curated ids (empty for a known-gap category) and every category with no capable entry carries a `gap` reason that is also present in `known_gaps`; separately, `incompatible_configured` reports factual counts of the org's configured connector instances, model backends and environment profiles whose type is not air-gap capable, in BOTH modes (they describe configured state, not the switch), as aggregate integers with no ids, names or configuration; the response reads the same hot-reloadable air-gap toggle that filters the catalogue and environment-profile listings (backend/src/farna/api/routes/air_gap.py, backend/src/farna/core/air_gap.py, backend/tests/unit/api/test_air_gap_readiness.py)"
             - "[x] The page renders loading (announced with accessible text), error-with-retry and empty states; announces the mode state through a persistent polite live region that exists before the read resolves; presents the categories in a table with a caption and scoped column and row headers so a gap is never conveyed by colour alone; and falls back to the payload's known_gaps map when a per-category gap is absent and to the raw category id when no label key exists (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
     feat-update-check:
-        description: Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls)
+        description: Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus egress and automatic-check settings, manual check and import controls)
         status: covered
         behaviours:
-            - "[x] The /admin/update-check page reports the running version, whether the check is enabled, the configured feed URL and interval, the last check time and result, the latest known version, and the security advisories with an affected or not-affected badge for the running version sorted by severity; the state headline is the server's own message rendered verbatim, so a disabled or never-run (unknown) check reads exactly as the server intends and never as up to date (GET /api/v1/admin/update-check, org.config viewer read; frontend/src/views/AdminUpdateCheckView.vue)"
-            - "[x] The controls enable or disable the check, set the feed URL and interval, run a check now, and import a signed manifest from a file for an air-gapped instance (PUT /api/v1/admin/update-check/config, POST .../run, POST .../import multipart); they are gated on the system.config.manage permission the routes enforce, and a 403 renders a clear permission state rather than an error toast; every action reports its result through a persistent polite (success) or assertive (failure) live region, and a failed check surfaces the server error (frontend/src/views/AdminUpdateCheckView.vue, frontend/src/__tests__/AdminUpdateCheckView.spec.ts)"
+            - "[x] The /admin/update-check page reports the running version, whether outbound egress is allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED), whether automatic checks are enabled, the configured feed URL and interval, the last check time and result, the latest known version, and the security advisories with an affected or not-affected badge for the running version sorted by severity; the state headline is the server's own message rendered verbatim, so an egress-blocked (disabled) or never-run (unknown) check reads exactly as the server intends and never as up to date (GET /api/v1/admin/update-check, org.config viewer read; frontend/src/views/AdminUpdateCheckView.vue)"
+            - "[x] The controls save the stored automatic-check toggle (auto_check_enabled), feed URL and interval, run a manual check, and import a signed manifest from a file for an air-gapped instance (PUT /api/v1/admin/update-check/config, POST .../run, POST .../import multipart); the Check for updates button is visible to system administrators only and is disabled with copy naming FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED when egress is blocked; the mutating endpoints are gated on the system.config.manage permission and a 403 renders a clear permission state rather than an error toast; every action reports its result through a persistent polite (success) or assertive (failure) live region, and a failed check surfaces the server error (frontend/src/views/AdminUpdateCheckView.vue, frontend/src/__tests__/AdminUpdateCheckView.spec.ts)"
+    feat-agents:
+        description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
+        status: partial
+        behaviours:
+            - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The four placeholder routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation until FAR-3526/FAR-3527 deliver the UIs)"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
+            - "[ ] Agent list, detail, create, edit, publish and version history management UI"
+            - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
+            - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
+            - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
+        deferrals:
+            - "Agent management UI is delivered by FAR-3527"
+            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
-            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
@@ -8948,7 +9641,7 @@ features:
         behaviours:
             - "[x] The assistant settings page configures providers, models, and system prompts"
             - "[x] Skills can be added, edited, and deleted with triggers"
-            - "[x] The /assistant page provides a single-conversation chat interface with a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI"
+            - "[x] The /assistant page provides a single-conversation chat interface with the chat body, message input, a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI, and the chat input offers no slash-command menu there. The page is gated fail-closed before any session request by the runner role, a loaded plan with the assistant feature flag and dev-mode visibility, and the capability endpoint's chat capability (bounded by a timeout): a failed or malformed check shows the unavailable state with a Try again action, a policy refusal shows the unavailable state naming the cause, and neither exposes the chat input or New conversation control"
             - "[x] The assistant has no UI navigation or interaction tools: the stream advertises and dispatches MCP tool definitions only, and a model call for a removed navigation or browser-driving tool (get_manifest, navigate, go_back, get_url, click, fill, select, press, extract, wait) fails fast with an SSE error instead of executing. The admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
             - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route (enforcing the access list is FAR-3013 and is not duplicated here)"
@@ -8957,6 +9650,19 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+    feat-core-workspace-rules:
+        description: Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
+        status: covered
+        behaviours:
+            - "[x] RULES-01: The Workspace rules page renders the read-only compiled rule artefact and links its repository source; the API does not accept edit attempts to the compiled artefact and answers 405 (backend/src/farna/api/routes/workspace_rules.py, backend/src/farna/composition_root/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-02: The four named drift states (in sync, source changed, compiled stale, source missing) are displayed by the interface and computed by the rules-projection port; the compiled artefact digest is recorded in the run snapshot and historical reads resolve from that snapshot (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/binding_snapshot/build.py, backend/src/farna/binding_snapshot/mint.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-03: Projected rule files and hook outputs carry reported provenance and detection-only wording in interface and API, and a prevention claim attached to projected rules or hooks fails the copy and audit checks (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/architecture/test_workspace_rules_copy.py, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+    feat-core-run-binding-snapshot:
+        description: Immutable per-run binding snapshot with its identity and provenance rendered on the run record, first-run receipt and signed evidence record
+        status: covered
+        behaviours:
+            - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
+            - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered
@@ -9008,7 +9714,7 @@ features:
             - "[x] GET /api/v1/runs/{run_id}/attempts returns the run's attempt history ordered by attempt_index ascending, gated on the SAME viewer-level run.status permission as run detail (require_permission_any_credential, so JWT and org API-key callers both work, deliberately not a new permission key): the run is loaded org-scoped behind set_rls_org, so a missing run AND another organisation's run both answer 404 — never an empty list, which would leak existence semantics; items is capped at 100 while total carries the run's true attempt count so a truncated page is visible rather than silently reported as complete, and the route follows the shared database-error convention (backend/src/farna/api/routes/runs.py, test_run_attempts_endpoint.py)"
             - "[x] The run detail page renders the attempt history (RunAttemptHistory.vue) as a STATIC record, deliberately NOT an aria-live region: 1-based attempt numbers over the 0-based wire index, started time, duration (an OPEN attempt reads as running and an unparseable interval as a dash, never a fabricated duration), terminal reason translated from the closed vocabulary (an unrecognised value reads as a translated Unknown, never the raw enum), model and error code; loading, empty (older runs with no recorded attempts) and an inline unavailable + Retry state are all handled without breaking the rest of the page (a 404 or generic fetch failure degrades to unavailable), a monotonic request id discards a stale response when the run id changes mid-flight, and a truncation note appears when total exceeds the returned items (frontend/src/components/runs/RunAttemptHistory.vue, frontend/src/views/RunDetailView.vue, frontend/src/__tests__/RunAttemptHistory.spec.ts)"
             # FAR-3530: run detail and evidence provenance for Farna Agent pins
-            - "[x] Run detail and the signed evidence-pack run record expose Farna Agent pin provenance for the run's frozen snapshot (FAR-3530): the run detail response carries agent_provenance with three separate blocks (derived snapshot pins from agent_pins_json and environment_profile_pins_json — agent name/id/version id/version_no, parent version, resolved_digest, bundle_digest, harness, model class/id, bootstrapper requirement/target, effective environment profile id/scope/digest, capabilities and snippet/file/MCP summaries with no secret references or values; observed run status/error code, typed bootstrap failure code/stage and observed runner exit codes from telemetry; reported agent output.json status/summary/pr_url with author agent, secret values masked), and the evidence run-record.json carries the same pins/observed blocks (omitted for pin-less runs) and canonical error code; the release-evidence record_sha256 matches that signed record; the run-detail Dispatched with card renders the three classes with distinct provenance badges, links to the viewer-permitted Agent Version read view (/agents/:id/versions?version=...) when the caller holds agent.list and shows the exact pinned version id, shows typed bootstrap/mismatch codes and stages, and never styles agent-reported output as observed (backend/src/farna/core/run_field_provenance.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/audit.py, backend/src/farna/api/routes/agents.py, backend/src/farna/core/evidence_pack/run_record.py, backend/src/farna/core/release_evidence/collect.py, frontend/src/components/runs/RunAgentProvenance.vue, frontend/src/views/RunDetailView.vue, frontend/src/views/AgentVersionView.vue, backend/tests/unit/core/test_run_agent_provenance.py, backend/tests/unit/api/test_runs_agent_provenance.py, backend/tests/unit/api/test_agent_version_read_endpoint.py, backend/tests/integration/test_run_agent_provenance_e2e.py, backend/tests/unit/core/release_evidence/test_collect.py, frontend/src/__tests__/RunAgentProvenance.spec.ts, frontend/src/__tests__/AgentVersionView.spec.ts)"
+            - "[x] Run detail and the signed evidence-pack run record expose Farna Agent pin provenance for the run's frozen snapshot (FAR-3530): the run detail response carries agent_provenance with three separate blocks (derived snapshot pins from agent_pins_json and environment_profile_pins_json — agent name/id/version id/version_no, parent version, resolved_digest, bundle_digest, harness, model class/id, bootstrapper requirement/target, effective environment profile id/scope/digest, capabilities and snippet/file/MCP summaries with no secret references or values; observed run status/error code, typed bootstrap failure code/stage and observed runner exit codes from telemetry; reported agent output.json status/summary/pr_url with author agent, secret values masked), and the evidence run-record.json carries the same pins/observed blocks (omitted for pin-less runs) and canonical error code; the release-evidence record_sha256 matches that signed record; the run-detail Dispatched with card renders the three classes with distinct provenance badges, links to the viewer-permitted Agent Version read view (/agents/:id/version?version=...) when the caller holds agent.list and shows the exact pinned version id, shows typed bootstrap/mismatch codes and stages, and never styles agent-reported output as observed (backend/src/farna/core/run_field_provenance.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/audit.py, backend/src/farna/api/routes/agents.py, backend/src/farna/core/evidence_pack/run_record.py, backend/src/farna/core/release_evidence/collect.py, frontend/src/components/runs/RunAgentProvenance.vue, frontend/src/views/RunDetailView.vue, frontend/src/views/AgentVersionView.vue, backend/tests/unit/core/test_run_agent_provenance.py, backend/tests/unit/api/test_runs_agent_provenance.py, backend/tests/unit/api/test_agent_version_read_endpoint.py, backend/tests/integration/test_run_agent_provenance_e2e.py, backend/tests/unit/core/release_evidence/test_collect.py, frontend/src/__tests__/RunAgentProvenance.spec.ts, frontend/src/__tests__/AgentVersionView.spec.ts)"
     feat-runtime:
         description: Runtime configuration, rate limits, retention, sandbox concurrency, and the Runners page (D5)
         status: covered
@@ -9018,11 +9724,11 @@ features:
             # FAR-591 D5: Runners page + health-probe cache
             - "[x] A per-machine health-probe system cron (runner_health_probe, every 60s, retries=2, unique=True) probes the deployment's Docker engine THROUGH the socket-proxy and upserts one runner_probe_cache row per (organisation, machine): engine reachability, pinned-image presence, and the engine's /info CPU/memory for the concurrency preflight — the Runners page and node editor read ONLY this cache, never a synchronous engine probe on the request path"
             - "[x] The probe tick is three-phase (engine probe + image inspects run BEFORE any DB transaction opens; the write tx is scoped to the upserts), prunes (org, machine) rows not refreshed within a 24h retention window, and upserts per org inside a SAVEPOINT so one poisoned org rolls back only itself; a per-org infrastructure error (SQLAlchemyError) marks the org failed and re-raises at the end of the tick so SAQ's retries engage, while the wrapper persists the saq:cron:stats:runner_health_probe liveness key on success AND failure (failure records zero counts + error=probe_failed; the last_run_at refresh keeps the /healthz/ready staleness check honest; the FAR-538 per-machine cron heartbeat is refreshed per successful tick)"
-            - "[x] A deployment with no Docker engine is not an error (FAR-2239): GET /api/v1/runners/status carries engine_configured (false when neither FARNA_CONTROL_DOCKER_HOST/DOCKER_HOST nor a local Docker socket exists), and the Runners status strip then reads a neutral 'Docker runner not available on this deployment' and the Bundled Runner profile badge reads 'not available' instead of a red 'engine unreachable'; a configured-but-failing engine keeps the red engine-unreachable state. A profile still carrying the release placeholder digest shows neutral 'Bundled runner image not yet pinned' guidance (badge 'image not yet pinned'), while real digests that fail to resolve (image not pulled) keep their warning (frontend/src/components/runners/RunnerStatusStrip.vue, frontend/src/views/runners/RunnersProfilesTab.vue, frontend/src/__tests__/runners/RunnerStatusStrip.spec.ts, frontend/src/__tests__/runners/RunnersProfilesTab.spec.ts)"
+            - "[x] A deployment with no configured execution engine is not an error (FAR-2239): GET /api/v1/runners/status carries the Docker-specific engine_configured flag (false when no explicit Docker endpoint (FARNA_CONTROL_DOCKER_HOST or DOCKER_HOST) passes the FAR-1038 TLS gate — a local Docker socket registers nothing unless the native launcher exported that env), so on any install without a Docker engine (including a Kubernetes- or E2B-configured install carrying a leftover Docker profile) the Runners status strip reads a neutral 'Docker runner not available on this deployment' and the Docker profile badge reads 'not available' instead of a red 'engine unreachable'; a configured-but-failing Docker engine keeps the red engine-unreachable state. The separate execution_engine_configured flag is false only when no execution engine at all is configured (no Docker endpoint that registers, no registered Kubernetes runtime provider (enable flag + SDK), and no E2B API key (environment variable or runtime-config override)), and drives execution_path. A Kubernetes Runner profile is available only when the Kubernetes runtime provider is registered (never Docker-probed), an E2B profile is always available, and a Docker profile resolves health/availability from the cached probe rows (not engine_configured). A profile still carrying the release placeholder digest shows neutral 'Bundled runner image not yet pinned' guidance (badge 'image not yet pinned'), while real digests that fail to resolve (image not pulled) keep their warning (frontend/src/components/runners/RunnerStatusStrip.vue, frontend/src/views/runners/RunnersProfilesTab.vue, frontend/src/__tests__/runners/RunnerStatusStrip.spec.ts, frontend/src/__tests__/runners/RunnersProfilesTab.spec.ts)"
             - "[x] Pinned-image presence aggregates over NON-placeholder refs only — a placeholder-digest org reads unknown (None), never a permanent false 'image not pulled'; a non-404 inspect failure records unknown (a transient error must not read as absent); the worst-of strip state is stale > engine_unreachable > image_not_pulled > healthy, and a stale cache can never read green — a dead probe renders 'status unknown (last checked Xs ago)'"
             - "[x] A healthy→unreachable transition emits BOTH an error-dashboard entry (signal runner_unavailable) and an in-app notification (category runner, action URL /admin/runners/concurrency) — detected against the previous cached row so a dead probe never loops alerts, the FIRST down probe also alerts (no previous row defaults to was-reachable), and re-alerting requires a recovery in between"
             - "[x] GET /api/v1/runners/status (runners.status, environment_profiles feature) returns the per-machine strip states with server-side staleness, the worst-of aggregate, per-profile health + live template drift, and the org's sandbox-concurrency contract with the engine-resource preflight; multi-machine preflight sizes against WORST-OF (min reported CPU, min reported memory) because dispatches can land on any machine; corpse rows beyond the 24h retention window are invisible to both the tick and the read; the profile read paginates instead of silently capping at 100"
-            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
+            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) resolves the row's own seeded runner template ('Bundled Runner (Docker)' or 'Kubernetes Runner') and refreshes THAT provider's template-owned fields (network_policy/persistence_policy + that provider's config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
             - "[x] The Runners page (route-per-tab under /admin/runners/profiles + /admin/runners/concurrency) renders a persistent status strip (60s auto-refetch, worst-of across machines, loading/unknown/unavailable states never render confident green, probe error surfaced with remediation copy pointing at docs/security/bundled-runner-operator-guide.md), the Profiles tab (health badges, per-row template-apply, sandbox-agent style test-connection events), and the Concurrency tab (the D3b org sandbox-concurrency cap with the ge=0 le=100 clamp, effective-cap display refetched after a successful save, preflight warnings); every legacy route (/environment-profiles, /environment-profiles/new, /environment-profiles/:id, /admin/sandbox-concurrency) redirects"
             - "[x] A hung socket-proxy cannot stall the probe: the aiodocker client carries a bounded timeout (total 10s, connect 5s), so the hang becomes a recorded unreachable with a real transition alert well under the 120s job timeout, and any Docker URL userinfo in engine error strings is scrubbed to ***@ before persisting or logging (credential-bearing FARNA_CONTROL_DOCKER_HOST)"
         deferrals:
@@ -9117,7 +9823,21 @@ features:
             - "[x] A browser-facing SSO callback failure (OIDC callback / SAML ACS) redirects with HTTP 303 to the login page carrying a whitelisted error code (`not_invited` / `auth_failed` / `provider_unavailable`) instead of rendering a raw JSON error page (FAR-1791): a denied join carries its org so the user lands on `/login/{slug}`, any other handled callback failure — including an unknown, disabled or non-SAML provider slug on the ACS — falls back to `/login`; the ACS attempt is still audited with an honest `outcome=error` (the failure RAISES, so the `saml_acs_attempted` audit dependency sees it), the real error is still logged server-side, exception text never reaches the URL (the code is a fixed whitelist), and the success path keeps its 307. `LoginView.vue` / `OrgLoginView.vue` read `?sso_error` synchronously — via the shared `lib/ssoError.ts` normaliser — and render it in the shared ErrorAlert (unknown codes fall back to the `auth_failed` copy; the raw value is never rendered)"
         deferrals:
             - IdP-initiated SSO and ACS paths are exercised with the XML-signature step mocked (xmlsec cannot sign/verify round-trip on this Windows host); a Linux CI job with a real signed response would close the gap
-            - SAML single logout (SLO) is not implemented yet. SCIM user/group provisioning is implemented in code but DISABLED by default under FAR-2956, and it is not offered - the router mounts only when FARNA_CONTROL_SCIM_ENABLED=true, so the /scim/v2 paths are absent from the API. It is planned for Beta and tracked under feat-scim.
+            - SAML single logout (SLO) is not implemented yet.
+    feat-scim:
+        description: "SCIM 2.0 provisioning (API-only; disabled by default, planned for Beta)"
+        status: partial
+        behaviours:
+            - "[x] Auth + gating: shared-secret boot-configured bearer token (FARNA_CONTROL_SCIM_TOKEN) with missing/invalid token 401, unconfigured 501, explicit FARNA_CONTROL_SCIM_DEFAULT_ORG_ID (no first-org fallback), token strength checked at boot, and the scim plan feature gate (402 rendered as the SCIM error envelope); every shipped front door routes /scim and /scim/ to the backend"
+            - "[x] User and Group provisioning (/scim/v2/Users and /Groups): POST/GET/PUT/PATCH/DELETE, RFC 7644 discovery (/ServiceProviderConfig, /Schemas, /ResourceTypes), list pagination/filtering, externalId persistence and idempotent create, strict group member resolution, schema/PATCH validation, and User attributes/EnterpriseUser extension/read-only groups"
+            - "[x] Lifecycle and audit: active=false deactivates the org membership without writing accounts.active and remains readable as active=false; DELETE stamps deactivated_at and scim_deleted_at, then GET returns 404 noTarget and LIST excludes; a repeat DELETE is an idempotent 204, active=true reactivates a deactivated membership, a SCIM-deleted membership can be recreated by POST with the same externalId, break-glass accounts are 404 across lifecycle operations, and every mutation writes one machine-attributed scim-channel audit event atomically inside its transaction (fail-closed)"
+            - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
+            - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
+            - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
+        deferrals:
+            - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
+            - "The SCIM surface is a supported subset of RFC 7643 and RFC 7644: non-goals (bulk, sorting, ETag/conditional requests, /Me, POST /.search, password change, per-tenant tokens) and unimplemented RFC 7643 attributes stay outside it; the conformance matrix records no known gaps"
+            - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"
     feat-support:
         description: Canonical support references and redacted, bounded support bundles
         status: covered
@@ -9143,6 +9863,7 @@ features:
             - "[x] System configuration endpoints are accessible and return configuration values"
             - "[x] System config entries support create, update, delete with proper access control"
             - "[x] DELETE coverage for system config entries is BDD-tested"
+            - "[x] The /admin/system/config UI route is registered with visibility: unreleased (FAR-3582): the page stays a system-admin route, and its SYSTEM sidebar row, command-palette entry and direct navigation are available only with developer mode on, matching /risk-assessment (frontend/src/manifest.yaml, frontend/src/config/navigation.ts, frontend/src/router/roleTierVisibility.ts; frontend/src/__tests__/manifestNavMembership.spec.ts, frontend/src/__tests__/CommandPalette.spec.ts)"
     feat-system-orgs:
         description: System-level organization administration
         status: covered
@@ -9188,6 +9909,7 @@ features:
             - "[x] Team management supports creating teams, adding members, and setting roles"
             - "[x] Role-based access control enforces permissions across endpoints"
             - "[x] User invitations work with email-based enrollment"
+            - "[x] The admin user list filters deactivated org memberships server-side: GET /api/v1/admin/users takes include_deactivated (default false) so deactivated memberships are hidden unless requested, with the filter applied to the total, pagination, search and role filters; the /admin/users Show Deactivated checkbox toggles the parameter, starts unchecked, resets to page one on change, and the route stays admin-only (backend/src/farna/api/routes/admin.py, backend/tests/unit/api/test_admin_coverage_gaps.py, backend/tests/integration/test_per_org_deactivation.py, frontend/src/views/AdminUsersView.vue, frontend/src/__tests__/AdminUsersView.spec.ts)"
             - "[x] Team-level resource scoping and cross-team data isolation ship end to end: a team cannot see or enumerate another team's team-scoped pipelines (404 / omitted counts, no 'N hidden' enumeration leak), cross-team connector binding is refused as connector_team_mismatch, team-scoped pipeline visibility + view-as-team admin flows are enforced, and RBAC roles (admin/operator/runner/viewer) gate team surfaces (backend/src/farna/core/team_visibility.py, backend/src/farna/auth/team_rbac.py; cross_team_isolation.feature / team_pipeline_visibility.feature / view_as_team.feature, test_team_visibility.py)"
             - "[x] DB team RLS covers every team-scoped table (FAR-1514): lifecycle_maps, check_datasets and check_suites joined the five 0124 tables — the migration drops their org-ONLY rls_org_isolation policy and creates the shared rls_team_isolation policy carrying the full visibility matrix (organisation_id = current org AND (visibility='org' OR visibility IS NULL OR owner_team_id IS NULL OR owner_team_id IN my team_memberships OR org_role='admin' OR app.execution_context='true')) — Postgres ORs permissive policies, so an org-only policy sitting beside a team policy made the team policy dead weight (the cross-team leak 0124 fixed); the org check stays an AND gate so the execution-context escape hatch only widens the team-visibility clause WITHIN the org, never across orgs; background machinery (executor, cron, SAQ suite-run dispatch, housekeeping, seed) sets app.execution_context='true' (set_rls_execution_context) so team-private rows stay readable to background work, and the FAR-1515 team-scope seams team_blind_org_scope / pipeline_team_scope_team_blind widen on the request path for the duration of a scoped gate check then restore the caller's context, so user-facing list/read paths stay team-filtered; the four core-table resolvers (connectors / model_backends / environment_profiles / library_primitives) remain INTENTIONALLY unwired from route dependencies because their DB RLS alone 404s a non-member before any handler code runs (wiring them would add a redundant second transaction + membership query per request); data safety is policy-DDL only, existence-guarded for idempotent upgrade, Postgres-only (migration 0287_team_rls_lifecycle_checks, docs/product-map/teams/teams.md, backend/tests/integration/test_rls_isolation.py, backend/tests/unit/db/test_migration_team_visibility_rls.py, backend/tests/architecture/test_team_scope_wiring.py)"
         deferrals:

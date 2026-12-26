@@ -62,7 +62,7 @@ def test_migration_passes_the_expand_only_gate() -> None:
 
 def test_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
-    assert head == "0394_agent_bundle_grants"
+    assert head == "0395_secret_use_grandfather"
 
 
 def test_migration_carries_claims_fks_rls_and_lookup_function() -> None:

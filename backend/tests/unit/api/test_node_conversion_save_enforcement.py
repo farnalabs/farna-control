@@ -191,6 +191,7 @@ async def _save(
         org_id=_ORG_ID,
         principal=_principal(),
         pipeline_owner_team_id=pipeline_owner_team,
+        pipeline_config=None,
         nodes=nodes if nodes is not None else [_converted_node()],
         edges=[],
     )
@@ -374,6 +375,40 @@ async def test_resolve_graph_references_receives_the_pipeline_owner_team() -> No
 # ---------------------------------------------------------------------------
 # 4. _validate_graph_save runs AFTER the write and sees the new binding
 # ---------------------------------------------------------------------------
+
+
+async def test_save_locked_graph_rejects_over_scoped_onboarding_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.api.routes.pipelines import _save_locked_graph
+    from tests.unit.graph_validator._helpers import session_returning
+
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review", "push"]}}
+    node = {
+        "id": str(_NODE_ID),
+        "node_type": "manual",
+        "position": {"x": 0, "y": 0},
+        "label": "qa",
+        "output_schema_json": {"type": "object"},
+    }
+    session = session_returning([])
+    monkeypatch.setattr("farna.db.crud.guardrail_config.load_pipeline_guardrail_rows", AsyncMock(return_value=[]))
+    with (
+        patch(f"{_PREFIX}_enforce_connector_team_bindings", new=AsyncMock()),
+        patch(f"{_PREFIX}_resolve_graph_references", new=AsyncMock(return_value=([], []))),
+        patch(f"{_PREFIX}_save_graph", new=AsyncMock(return_value=([node], []))),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _save_locked_graph(
+            session,
+            pipeline_id=_PIPELINE_ID,
+            org_id=_ORG_ID,
+            principal=_principal(),
+            pipeline_owner_team_id=None,
+            pipeline_config=policy,
+            nodes=[node],
+            edges=[],
+        )
+    assert excinfo.value.status_code == 422
+    assert "credential_scope_exceeded" in str(excinfo.value.detail)
 
 
 async def test_validate_graph_save_runs_after_the_write() -> None:

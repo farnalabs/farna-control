@@ -33,6 +33,8 @@ from farna.connectors.base import (
     ConnectorResult,
     ConnectorType,
     HealthResult,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
@@ -82,6 +84,7 @@ _WRITE_SCOPE_REQUIREMENTS: dict[str, str] = {
     "files": "write_repository",
     "commit": "write_repository",
     "file_delete": "write_repository",
+    "branch": "write_repository",
     "mr": "api",
     "merge_request": "api",
     "mr_comment": "api",
@@ -338,7 +341,7 @@ class GitLabConnector(ConnectorBase):
       "milestones"        — list project milestones
       "issue_notes"       — list notes on an issue
       "issue_discussions" — list discussions on an issue
-      "merge_requests"    — list merge requests (filters: state, labels, milestone)
+      "merge_requests"    — list merge requests (filters: state, labels, milestone, source_branch, target_branch)
       "merge_request"     — get single MR by IID
       "mr_changes"        — get the diff/changed files of a merge request (records[0]["changes"])
       "branch"            — get single branch
@@ -738,6 +741,10 @@ class GitLabConnector(ConnectorBase):
         match q.resource:
             case "projects":
                 return await self._query_projects(q)
+            case "project" | "repo":
+                return await self._query_project(q)
+            case "ref":
+                return await self._query_ref(q)
             case "file":
                 return await self._query_file(q)
             case "tree":
@@ -800,6 +807,21 @@ class GitLabConnector(ConnectorBase):
         data = _safe_json(r)
         return self._result(data, r)
 
+    async def _query_project(self, q: ConnectorQuery) -> ConnectorResult:
+        """Get a single project by URL-encoded path or numeric ID."""
+        encoded = self._query_project_encoded(q)
+        r = await self._call_api("GET", f"/projects/{encoded}")
+        return _single_result(r)
+
+    async def _query_ref(self, q: ConnectorQuery) -> ConnectorResult:
+        encoded = self._query_project_encoded(q)
+        ref = validate_code_source_ref(self._require_filter(q.filters, "ref", q.resource))
+        r = await self._call_api(
+            "GET",
+            f"/projects/{encoded}/repository/branches/{quote(ref, safe='')}",
+        )
+        return _single_result(r)
+
     async def _query_file(self, q: ConnectorQuery) -> ConnectorResult:
         """Read a single repository file, base64-decoding its content."""
         project = self._require_filter(q.filters, "project", q.resource)
@@ -840,9 +862,9 @@ class GitLabConnector(ConnectorBase):
         return self._result(entries, r)
 
     async def _query_merge_requests(self, q: ConnectorQuery) -> ConnectorResult:
-        """List project merge requests (filters: state, labels, milestone)."""
+        """List project merge requests (filters: state, labels, milestone, source_branch, target_branch)."""
         encoded = self._query_project_encoded(q)
-        mr_params = self._list_params(q, ("state", "labels", "milestone"))
+        mr_params = self._list_params(q, ("state", "labels", "milestone", "source_branch", "target_branch"))
         r = await self._call_api(
             "GET",
             f"/projects/{encoded}/merge_requests",
@@ -854,7 +876,7 @@ class GitLabConnector(ConnectorBase):
     async def _query_merge_request(self, q: ConnectorQuery) -> ConnectorResult:
         """Get a single merge request by IID."""
         project = self._require_filter(q.filters, "project", q.resource)
-        mr_iid = self._require_filter(q.filters, "iid", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
         encoded = _project_path(project)
         r = await self._call_api(
             "GET",
@@ -1030,6 +1052,8 @@ class GitLabConnector(ConnectorBase):
                 return await self._write_files(payload)
             case "file_delete":
                 return await self._write_file_delete(payload)
+            case "branch":
+                return await self._write_branch(payload)
             case "mr" | "merge_request":
                 return await self._write_merge_request(payload)
             case "mr_comment" | "mr_note":
@@ -1218,6 +1242,18 @@ class GitLabConnector(ConnectorBase):
         )
         return _safe_json_object(r)
 
+    async def _write_branch(self, payload: ConnectorPayload) -> dict[str, Any]:
+        """Create a repository branch from a ref."""
+        encoded = self._write_project_encoded(payload)
+        branch = validate_code_source_ref(self._require_filter(payload.data, "branch", payload.resource))
+        ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
+        r = await self._call_api(
+            "POST",
+            f"/projects/{encoded}/repository/branches",
+            json={"branch": branch, "ref": ref},
+        )
+        return _safe_json_object(r)
+
     async def _write_merge_request(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Create a merge request."""
         encoded = self._write_project_encoded(payload)
@@ -1291,7 +1327,7 @@ class GitLabConnector(ConnectorBase):
         posted review artefact (the approval id, or the note id).
         """
         encoded = self._write_project_encoded(payload)
-        mr_iid = self._require_filter(payload.data, "iid", payload.resource)
+        mr_iid = validate_code_source_number(self._require_filter(payload.data, "iid", payload.resource))
         decision = self._require_filter(payload.data, "decision", payload.resource)
         if decision not in _MR_REVIEW_DECISIONS:
             raise ValueError(

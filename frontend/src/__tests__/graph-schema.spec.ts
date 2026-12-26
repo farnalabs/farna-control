@@ -69,6 +69,67 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.nodes[0].licence_inventory_input_key).toBe('licence_inventory')
   })
 
+  it('accepts environment_profile_id on canonical nodes and preserves it', () => {
+    const sandbox = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-node',
+    })
+    expect(sandbox.environment_profile_id).toBe('prof-node')
+
+    const composite = validateCanonicalGraph({
+      nodes: [
+        {
+          ...node,
+          id: TARGET_ID,
+          node_type: 'composite',
+          composite_ref: '00000000-0000-0000-0000-000000000005',
+          environment_profile_id: 'prof-scope',
+        },
+      ],
+      edges: [],
+    })
+    expect(composite.nodes[0].environment_profile_id).toBe('prof-scope')
+
+    const cleared = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: null,
+    })
+    expect(cleared.environment_profile_id).toBeNull()
+  })
+
+  it('accepts the agent version pin and environment profile binding serialized on every node', () => {
+    // FAR-3521: PipelineGraphNode now serializes agent_version_id and
+    // environment_profile_id on every node (null when unbound) via
+    // model_dump(mode="json"). The strict schema rejects unknown keys, so
+    // omitting either from NODE_FIELDS broke every editor save/arrange.
+    const environmentProfileId = '00000000-0000-0000-0000-000000000005'
+    const agentVersionId = '00000000-0000-0000-0000-000000000006'
+    const parsed = validateCanonicalGraph({
+      nodes: [
+        {
+          ...node,
+          node_type: 'sandbox_agent',
+          environment_profile_id: environmentProfileId,
+          agent_version_id: agentVersionId,
+        },
+      ],
+      edges: [],
+    })
+
+    expect(parsed.nodes[0].environment_profile_id).toBe(environmentProfileId)
+    expect(parsed.nodes[0].agent_version_id).toBe(agentVersionId)
+
+    // Backend output emits the keys as null on unbound nodes too.
+    const unbound = validateCanonicalGraph({
+      nodes: [{ ...node, environment_profile_id: null, agent_version_id: null }],
+      edges: [],
+    })
+    expect(unbound.nodes[0].environment_profile_id).toBeNull()
+    expect(unbound.nodes[0].agent_version_id).toBeNull()
+  })
+
   it('accepts a canonical edge and applies port defaults', () => {
     const parsed = CanonicalPipelineGraphEdgeSchema.parse(edge)
 
@@ -98,6 +159,19 @@ describe('canonical pipeline graph schema', () => {
     })
 
     expect(result.success).toBe(false)
+  })
+
+  it('accepts a node with a per-node environment_profile_id binding', () => {
+    const parsed = validateCanonicalGraph({
+      nodes: [
+        { ...node, node_type: 'sandbox_agent', environment_profile_id: 'prof-e2b' },
+        { ...node, id: TARGET_ID, node_type: 'manual', environment_profile_id: null },
+      ],
+      edges: [],
+    })
+
+    expect(parsed.nodes[0].environment_profile_id).toBe('prof-e2b')
+    expect(parsed.nodes[1].environment_profile_id).toBeNull()
   })
 
   it('accepts loop and conditional routing edge fields', () => {

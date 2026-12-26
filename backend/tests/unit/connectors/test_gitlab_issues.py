@@ -11,6 +11,7 @@ from farna.connectors.gitlab import GitLabConnector
 
 TOKEN = "glpat_test_token"
 _API = "https://gitlab.com/api/v4"
+_TOKEN_INFO = "https://gitlab.com/oauth/token/info"
 
 
 @pytest.fixture
@@ -617,5 +618,59 @@ async def test_write_issue_api_error(connector):
             ConnectorPayload(
                 resource="issue",
                 data={"project": "group/project", "title": ""},
+            )
+        )
+
+
+@respx.mock
+async def test_query_project(connector):
+    route = respx.get(f"{_API}/projects/group%2Fproject")
+    route.mock(return_value=httpx.Response(200, json={"id": 1, "path_with_namespace": "group/project"}))
+    result = await connector.query(ConnectorQuery(resource="project", filters={"project": "group/project"}))
+    assert result.records[0]["path_with_namespace"] == "group/project"
+
+
+@respx.mock
+async def test_query_project_missing_filter(connector):
+    with pytest.raises(ValueError, match="Missing required filter"):
+        await connector.query(ConnectorQuery(resource="project", filters={}))
+
+
+@respx.mock
+async def test_write_branch(connector):
+    route = respx.post(f"{_API}/projects/group%2Fproject/repository/branches")
+    route.mock(return_value=httpx.Response(201, json={"name": "feature/test", "commit": {"id": "abc"}}))
+    result = await connector.write(
+        ConnectorPayload(
+            resource="branch",
+            data={"project": "group/project", "branch": "feature/test", "ref": "main"},
+        )
+    )
+    assert result["name"] == "feature/test"
+    request = route.calls.last.request
+    body = json.loads(request.content)
+    assert body["branch"] == "feature/test"
+    assert body["ref"] == "main"
+
+
+@respx.mock
+async def test_write_branch_requires_branch(connector):
+    with pytest.raises(ValueError, match="Missing required filter"):
+        await connector.write(
+            ConnectorPayload(
+                resource="branch",
+                data={"project": "group/project", "ref": "main"},
+            )
+        )
+
+
+@respx.mock
+async def test_write_branch_blocked_without_write_repository_scope(connector):
+    respx.get(_TOKEN_INFO).mock(return_value=httpx.Response(200, json={"scope": ["read_api"]}))
+    with pytest.raises(ValueError, match="requires scope 'write_repository'"):
+        await connector.write(
+            ConnectorPayload(
+                resource="branch",
+                data={"project": "group/project", "branch": "feature/test", "ref": "main"},
             )
         )

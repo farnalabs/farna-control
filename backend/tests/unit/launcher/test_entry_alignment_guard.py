@@ -63,5 +63,8 @@ def test_service_unit_does_not_restart_into_the_legacy_refusal_status(tmp_path: 
     from farna.launcher.service import render_unit
 
     unit = render_unit(tmp_path / "farna-control")
+    prevent_line = next(line for line in unit.splitlines() if line.startswith("RestartPreventExitStatus="))
+    prevented = {int(value) for value in prevent_line.split("=", 1)[1].split()}
 
-    assert f"RestartPreventExitStatus={alignment.EXIT_DATABASE_AHEAD}" in unit
+    assert alignment.EXIT_DATABASE_AHEAD in prevented
+    assert alignment.EXIT_SCHEMA_PIN_REFUSED in prevented

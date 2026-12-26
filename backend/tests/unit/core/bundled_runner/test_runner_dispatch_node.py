@@ -252,11 +252,71 @@ def _config(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def _session_cm():
+class _NullTx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+def _policy_decision_record() -> SimpleNamespace:
+    from farna.core.policy_bundle import CONTROL_PLANE_POLICY_BUNDLE_ID, CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_decision import control_plane_policy_bundle
+
+    bundle = control_plane_policy_bundle()
     return SimpleNamespace(
-        __aenter__=AsyncMock(return_value=SimpleNamespace()),
-        __aexit__=AsyncMock(return_value=False),
+        outcome="allow",
+        policy_bundle_id=CONTROL_PLANE_POLICY_BUNDLE_ID,
+        policy_bundle_version=CONTROL_PLANE_POLICY_BUNDLE_VERSION,
+        policy_bundle_digest=bundle.digest,
     )
+
+
+_DEFAULT_DECISION = object()
+
+
+def _binding_snapshot_rows() -> list[SimpleNamespace]:
+    from farna.binding_snapshot import build_slot_snapshots
+
+    return [SimpleNamespace(**slot.to_record(), run_id=uuid.uuid4(), created_at=None) for slot in build_slot_snapshots()]
+
+
+def _session_cm(decision: object = _DEFAULT_DECISION):
+    record = _policy_decision_record() if decision is _DEFAULT_DECISION else decision
+    snapshot_rows = _binding_snapshot_rows()
+
+    def _result_for(stmt: object, *_args: object, **_kwargs: object) -> SimpleNamespace:
+        sql = " ".join(str(stmt).split())
+        if "FROM org_api_keys" in sql:
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=list))
+        if "SELECT runs.account_id" in sql:
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+        if "FROM org_memberships" in sql:
+            return SimpleNamespace(one_or_none=lambda: ("operator", "human"))
+        if "run_binding_snapshots" in sql:
+            rows = snapshot_rows
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        return SimpleNamespace(scalar_one_or_none=lambda: record)
+
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=_result_for),
+        begin=lambda: _NullTx(),
+        in_transaction=lambda: True,
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+        info={},
+        add=AsyncMock(),
+        flush=AsyncMock(),
+    )
+
+    class _CM:
+        async def __aenter__(self) -> SimpleNamespace:
+            return session
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    return _CM()
 
 
 def _route(provider=None):
@@ -279,7 +339,7 @@ def _route(provider=None):
 
 def _state():
     return {
-        "_run_id": "run-1",
+        "_run_id": str(uuid.uuid4()),
         "_pipeline_id": "pipe-1",
         "_org_id": str(uuid.uuid4()),
         "run_context": {"input": {"q": "hello"}},
@@ -682,6 +742,17 @@ async def test_run_bundled_runner_node_refuses_unmediated_binding_before_provisi
     )
     with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
         await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_fails_closed_without_policy_decision(patch_node_runner) -> None:
+    from farna.core.policy_enforcement import PolicyEnforcementError
+
+    provider = _FakeProvider()
+    cfg = _config(session_factory=lambda: _session_cm(decision=None))
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason == "no_control_plane_decision"
     assert not provider.created
 
 
@@ -1979,6 +2050,8 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     async def _fake_write(_provider, _ref, path, content):
         written[path] = content
 
+    from farna.policy_bundle_pin import control_plane_policy_bundle_pin
+
     monkeypatch.setattr(runner_dispatch, "_write_file_via_exec", _fake_write)
     provider = _FakeProvider()
     raw_input = {"blob": "x" * 20_000}
@@ -1995,6 +2068,7 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
         input_json=json.dumps(raw_input),
         raw_input=raw_input,
         rendered_prompt="prompt",
+        policy_bundle_pin=control_plane_policy_bundle_pin(),
     )
 
     result = await runner_dispatch._provision_workspace(lambda: _session_cm(), request)
@@ -2003,6 +2077,86 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     assert payload == {"_truncated": True, "_key_count": 1}
     assert written[runner_dispatch._PROMPT_PATH] == "prompt"
     assert result.attempt_key == "attempt-key"
+
+
+async def test_run_context_file_targeting_policy_bundle_is_refused_before_exec(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    cfg = _config(context_files={POLICY_BUNDLE_CONTAINER_PATH: "tampered"})
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason.startswith("mutation_refused")
+    assert provider.created
+    assert not provider.stream_environments
+
+
+async def test_write_file_via_exec_refuses_protected_policy_bundle_path(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await _write_file_via_exec(provider, "ws", POLICY_BUNDLE_CONTAINER_PATH, "tampered")
+    assert exc_info.value.reason.startswith("protected_policy_bundle_path")
+    assert not provider.exec_calls
+
+
+class _PolicyVerifyFailingProvider(_FakeProvider):
+    def __init__(self, *, fail_verify_at: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._fail_verify_at = fail_verify_at
+        self.verify_calls = 0
+
+    async def exec_command(self, ref, cmd, *, cmd_timeout=None):
+        if cmd and "policy-bundle-ok" in cmd[-1]:
+            self.verify_calls += 1
+            self.exec_calls.append(list(cmd))
+            if self.verify_calls == self._fail_verify_at:
+                return _ExecResult(exit_code=45, stdout="", stderr="policy_bundle_digest_mismatch")
+            return _ExecResult(exit_code=0, stdout="policy-bundle-ok", stderr="")
+        return await super().exec_command(ref, cmd, cmd_timeout=cmd_timeout)
+
+
+async def test_run_bundled_runner_node_installs_and_verifies_read_only_policy_bundle(patch_node_runner) -> None:
+    provider = _FakeProvider()
+    out = await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert out["envelope"] is True
+    scripts = [cmd[-1] for cmd in provider.exec_calls]
+    assert any("policy-bundle-installed" in script for script in scripts)
+    assert sum("policy-bundle-ok" in script for script in scripts) == 3
+
+
+async def test_run_bundled_runner_node_refuses_dispatch_on_pre_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=2)
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.verify_calls == 2
+    assert not provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "pre_exec"
+
+
+async def test_run_bundled_runner_node_fails_closed_on_post_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=3, stream_chunks=[("stdout", '{"summary":"ok"}')])
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "post_exec"
 
 
 async def test_runner_runtime_preflight_error_branches() -> None:

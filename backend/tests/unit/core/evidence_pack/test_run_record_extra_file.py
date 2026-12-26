@@ -166,7 +166,7 @@ class TestBuildRunRecord:
 
         assert build_run_record(run)["total_cost_usd"] is None
 
-    def test_pinless_legacy_error_code_preserves_historical_canonical_bytes(self) -> None:
+    def test_pinless_legacy_error_code_record_omits_agent_provenance_and_is_canonical(self) -> None:
         run = _fake_run()
         run.error_code = "executor_stalled"
 
@@ -175,8 +175,8 @@ class TestBuildRunRecord:
 
         assert record["error_code"] == "executor_stalled"
         assert "agent_provenance" not in record
-        assert len(encoded) == 1421
-        assert hashlib.sha256(encoded).hexdigest() == "c577230b17288b4ba16745c676d7b6e776416c6642aea6214dcb80b7c823e0a4"
+        assert len(encoded) == 1610
+        assert hashlib.sha256(encoded).hexdigest() == "eba11fbe3879ffa2273251f148ee73cb88ea31372e4e7fae4a16766491062ecc"
 
     @pytest.mark.parametrize("raw_code", ["executor_stalled", "unmapped-raw-code", "   "])
     def test_pinless_non_bootstrap_error_code_is_kept_verbatim(self, raw_code: str) -> None:
@@ -436,3 +436,57 @@ class TestRunRecordAgentProvenance:
         assert redacted["agent_provenance"]["observed"]["provenance_class"] == "observed"
         assert redacted["agent_provenance"]["reported"]["author"] == "agent"
         assert "node_id" in fields
+
+
+class TestRunRecordNotProven:
+    def test_signed_record_carries_not_proven_and_keeps_existing_fields(self) -> None:
+        run = _fake_run()
+        run.seam_coverage_json = [
+            {
+                "seam": "ingestion_edge",
+                "state": "degraded",
+                "provenance": "attested",
+                "reason": "1 ingestion-edge guardrail failed to evaluate",
+            },
+            {
+                "seam": "node_output_edge",
+                "state": "enforced",
+                "provenance": "attested",
+                "reason": "1 node-output guardrail(s) bound at the node-output seam",
+            },
+            {
+                "seam": "runtime_loop",
+                "state": "not_applicable",
+                "provenance": "derived",
+                "reason": "runtime does not expose a tool-event contract Farna Control can verify",
+            },
+        ]
+
+        record = build_run_record(run)
+        encoded = encode_run_record(run)
+
+        assert record["not_proven"] == [
+            "ingestion_edge: 1 ingestion-edge guardrail failed to evaluate",
+            "runtime_loop: runtime does not expose a tool-event contract Farna Control can verify",
+            "run_classification.delivered_pr_urls: reported by agent; not independently verified by Farna Control",
+        ]
+        assert record["record_version"] == "1"
+        assert record["status"] == "complete"
+        assert record["execution_origin"] == "dispatched"
+        assert record["provenance"] == "reported"
+        assert record["run_classification"]["value"] == "delivered"
+        assert len(record["field_provenance"]) == 4
+        assert b'"not_proven":' in encoded
+
+    def test_signed_record_reports_missing_seam_coverage_as_not_proven(self) -> None:
+        run = _fake_run()
+        run.seam_coverage_json = None
+
+        record = build_run_record(run)
+
+        assert record["not_proven"] == [
+            "seam_coverage: guardrail seam coverage was not recorded for this run",
+            "run_classification.delivered_pr_urls: reported by agent; not independently verified by Farna Control",
+        ]
+        assert record["status"] == "complete"
+        assert record["run_classification"]["delivered_pr_urls"] == ["https://github.com/farnalabs/farna-control/pull/1"]

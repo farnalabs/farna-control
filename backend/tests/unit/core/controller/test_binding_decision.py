@@ -14,7 +14,9 @@ from farna.ports import (
     REFUSAL_PORT_MISMATCH,
     REFUSAL_PROBE_FAILED,
     REFUSAL_UNDECLARED_CAPABILITY,
+    BindingDecision,
     CapabilityProbeResult,
+    binding_refusal_message,
 )
 
 EXECUTION_ENVIRONMENT = "execution_environment"
@@ -184,6 +186,89 @@ def test_undeclared_observed_capability_fails_closed() -> None:
     )
     assert decision.eligible is False
     assert decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY
+
+
+def test_declared_degraded_mode_mapping_supplies_the_optional_delta_reason_and_effect() -> None:
+    @dataclass(frozen=True)
+    class _ManifestWithModes:
+        port: str
+        contract_version: str
+        supported_capabilities: frozenset[str]
+        degraded_modes: object
+
+    manifest = _ManifestWithModes(
+        port=EXECUTION_ENVIRONMENT,
+        contract_version="1.0",
+        supported_capabilities=frozenset({"a"}),
+        degraded_modes=({"capability": "optional-x", "reason": "declared reason", "effect": "declared effect"},),
+    )
+    decision = decide_binding(
+        manifest,
+        _probe(("a",)),
+        required_capabilities=("a",),
+        optional_capabilities=("optional-x",),
+    )
+    delta = decision.capability_deltas[0]
+    assert delta.capability == "optional-x"
+    assert delta.reason == "declared reason"
+    assert delta.effect == "declared effect"
+
+
+def test_malformed_declared_degraded_modes_fall_back_to_the_computed_reason_and_generic_effect() -> None:
+    @dataclass(frozen=True)
+    class _ManifestWithModes:
+        port: str
+        contract_version: str
+        supported_capabilities: frozenset[str]
+        degraded_modes: object
+
+    for raw_modes in (42, "not-a-collection", [{"capability": "optional-x"}], [object()]):
+        manifest = _ManifestWithModes(
+            port=EXECUTION_ENVIRONMENT,
+            contract_version="1.0",
+            supported_capabilities=frozenset({"a"}),
+            degraded_modes=raw_modes,
+        )
+        decision = decide_binding(
+            manifest,
+            _probe(("a",)),
+            required_capabilities=("a",),
+            optional_capabilities=("optional-x",),
+        )
+        delta = decision.capability_deltas[0]
+        assert delta.reason == DELTA_REASON_NOT_DECLARED
+        assert "Optional capability" in delta.effect
+
+
+def test_binding_refusal_message_names_the_actual_port_for_non_execution_environment_slots() -> None:
+    decision = decide_binding(
+        _manifest(("a",), port="tracker"),
+        _probe(("a",), port="tracker"),
+        required_capabilities=("a", "ticket.write"),
+    )
+    message = binding_refusal_message(decision)
+    assert "tracker" in message
+    assert "ticket.write" in message
+    assert "execution environment" not in message
+    for refusal_code in (
+        REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        REFUSAL_PORT_MISMATCH,
+        REFUSAL_CONTRACT_VERSION_MISMATCH,
+        REFUSAL_PROBE_FAILED,
+        REFUSAL_UNDECLARED_CAPABILITY,
+        None,
+    ):
+        port_decision = BindingDecision(
+            port="tracker",
+            eligible=False,
+            refusal_code=refusal_code,
+            missing_required=("ticket.write",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        port_message = binding_refusal_message(port_decision)
+        assert "tracker" in port_message
+        assert "execution environment" not in port_message
 
 
 def test_decision_ignores_adapter_identity_on_the_manifest() -> None:

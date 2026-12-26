@@ -10,32 +10,14 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 799 of 1015 ticked behaviours (410 node, 155 feature, 234 module strength).
-Weak bindings (module-only): 234. This count is ratcheted shrink-only in the baseline.
+Bound today: 888 of 1092 ticked behaviours (509 node, 152 feature, 227 module strength).
+Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
 Derived status: `partial`
 
-- `product-analytics-06` - Reporting is gated by the instance-level master switch, which the dump
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/saml-integration.md
-
-Derived status: `partial`
-
-- `saml-integration-05` - Signed vs unsigned responses fail closed (no silent unsigned response accept)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/sso-provider-ui.md
-
-Derived status: `partial`
-
-- `sso-provider-ui-08` - Adds/edits/deletes/toggles raise audit events
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -130,7 +112,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `guardrails-01` - A guardrail is bound as an `EvalDefinition` with `eval_type="guardrail"`;
+- `guardrails-01` - A guardrail is bound as a `Check` with `check_type="guardrail"`;
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `guardrails-02` - Four actions with distinct semantics: `observe` computes + validates +
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -288,7 +270,7 @@ Derived status: `partial`
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `hitl-gates-21` - Approaching-deadline warning (FAR-1270): while an undecided, unclaimed
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `hitl-gates-22` - Conditional HITL: an eval condition decides whether a gate activates at
+- `hitl-gates-22` - Conditional HITL: a check condition decides whether a gate activates at
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `hitl-gates-23` - Fire-time decision briefing: a fired gate captures a bounded, redacted
   - why: behaviour text cites a test artefact that does not resolve to a proving test
@@ -309,35 +291,35 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `evals-01` - Five eval types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- `evals-01` - Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-02` - Eval outputs are evaluated against delimited `---BEGIN/END EVALUATED
+- `evals-02` - Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-03` - Each eval carries an internal-only `failure_behaviour` (`warn` | `block`);
+- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-05` - The `/evals` list shows every eval in the organisation in one table
+- `evals-05` - The `/checks` list shows every check in the organisation in one table
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `evals-06` - The eval surface is three route-per-tab destinations rendered by the
+- `evals-06` - The check surface is three route-per-tab destinations rendered by the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-07` - Eval definitions are org-scoped CRUD whose permissions come from the
+- `evals-07` - Check definitions are org-scoped CRUD whose permissions come from the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-08` - Policy-gate permissions are separate from eval-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly
+- `evals-08` - Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-11` - Results are queryable per run (`GET /api/v1/runs/{run_id}/evals`) and
+- `evals-11` - Results are queryable per run (`GET /api/v1/runs/{run_id}/checks`) and
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-12` - Leaderboards aggregate pass/fail over a window grouped by pipeline, node,
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-13` - Coverage surfaces: an eval coverage map for a pipeline
+- `evals-13` - Coverage surfaces: a check coverage map for a pipeline
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-14` - Suite orchestration resolves an immutable baseline snapshot and a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-15` - Suite regression detection delegates to `detect_regressions` and routes
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-16` - Proposal queue: eval-gap feedback records are listed as eval proposals
+- `evals-16` - Proposal queue: check-gap feedback records are listed as check proposals
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-17` - The proposal queue's audience is permissions, not a role check (FAR-2621):
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-18` - The `/evals/editor` view authors evals against a pipeline + node with a
+- `evals-18` - The `/checks/editor` view authors checks against a pipeline + node with a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/improve/variants.md
@@ -369,13 +351,6 @@ Derived status: `partial`
 - `container-deployment-18` - The Kubernetes conformance gate lints the Helm chart on every chart
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/infra/deployment-drain.md
-
-Derived status: `partial`
-
-- `deployment-drain-11` - The production deploy composes the control: it enters the drain before
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/infra/native-single-install.md
 
 Derived status: `partial`
@@ -388,30 +363,6 @@ Derived status: `partial`
 Derived status: `partial`
 
 - `support-diagnostics-10` - Kubernetes / Helm needs no extra install: the same module runs inside the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/library/library-collections.md
-
-Derived status: `partial`
-
-- `library-collections-02` - Uninstall deletes unmodified entities (matching `collection_install_id`) and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-04` - `compute_runnable` is a pure read-time check: `True` when every
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-05` - Registry-sourced collections restrict agent
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-06` - Each unique `connector_type_id` referenced by any agent in the collection
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-09` - Collection authors cut a new version via
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-11` - The collection detail view surfaces the FAR-759 flow: an update-available
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
-## docs/product-map/licensing/license.md
-
-Derived status: `partial`
-
-- `license-18` - Both license scopes are durable and the precedence order is explicit
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/monitor/evidence.md
@@ -450,7 +401,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `observability-09` - Frontend views behind the shipped routes render the settings and the admin
+- `observability-09` - Frontend views behind the shipped routes render the settings, monitor
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/pipelines/lifecycle-maps.md
@@ -628,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 410  Feature: 155  Module (weak): 234
+Node: 509  Feature: 152  Module (weak): 227
 
 ### Weak (module-only) bindings
 
@@ -698,7 +649,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `audit-trail-14` - Org-lifecycle audit records survive a hard delete via an org-independent
   - refs: backend/tests/integration/test_system_audit_org_deletion.py, backend/tests/unit/core/test_system_audit_logger.py
 - `audit-trail-15` - Background, cron and boot write paths are audited or explicitly
-  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/eval_engine/test_execute_suite_run.py, backend/tests/unit/cli/test_users_cli.py
+  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py, backend/tests/unit/cli/test_users_cli.py
 - `audit-trail-16` - The durable org-lifecycle ledger has a system-admin read surface
   - refs: backend/tests/unit/api/test_admin_system_audit.py, backend/tests/unit/crud/test_system_audit_event.py
 - `auth-01` - Login authenticates credentials, resolves org membership, and mints JWT
@@ -707,8 +658,8 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/scripts/test_restore.py
 - `backup-restore-11` - `scripts/backup-prune.py` applies the documented retention policy (7 daily,
   - refs: backend/tests/unit/scripts/test_backup_prune.py, backend/tests/unit/scripts/test_backup_prune_classify_one.py
-- `backup-restore-13` - Both upgrade paths take a pre-upgrade snapshot immediately before the
-  - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py
+- `backup-restore-13` - The Compose, native and Helm upgrade paths take a pre-upgrade snapshot
+  - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py, backend/tests/unit/test_helm_snapshot.py
 - `backup-restore-14` - The snapshot refuses the upgrade before writing anything when the output
   - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py
 - `backup-restore-15` - A dump is accepted only when it is PROVEN complete at dump time:
@@ -762,11 +713,11 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `environments-16` - The binding is exposed on the read and non-REST surfaces (FAR-1599):
   - refs: backend/tests/unit/cli/test_apply_environment_profile.py, backend/tests/unit/api/test_mcp_update_pipeline.py, backend/tests/unit/api/test_snapshot_environment_profile_coercion.py
 - `evals-04` - Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
-  - refs: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_eval_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
-- `evals-09` - Policy-gate binding (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`)
+  - refs: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_check_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
+- `evals-09` - Policy-gate binding (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`)
   - refs: backend/tests/unit/core/evidence/test_author_warnings.py
 - `evals-10` - Policy-gate operator control and pin-set integrity (FAR-967 chunk 10):
-  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
+  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
 - `evidence-store-02` - RLS org-isolation is enforced by the baseline RLS migration
   - refs: backend/tests/architecture/test_evidence_deletion_carveout.py
 - `evidence-store-04` - First production write path (FAR-1293): `append_evidence()` in
@@ -811,12 +762,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_library_primitive_masking.py
 - `library-09` - Library collections (FAR-760): a `library_collection` primitive can be created as a
   - refs: backend/tests/unit/api/test_library_collection.py
-- `library-collections-01` - Install resolves manifest pins to visible org primitives, materializes
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-03` - Re-install of the same version is idempotent: missing entities are
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-10` - Installed orgs preview and apply the upgrade (FAR-759, operator-initiated
-  - refs: backend/tests/unit/library_service/test_collection_upgrade.py, backend/tests/unit/library_service/test_collection_upgrade_service.py, backend/tests/unit/library_service/test_install_snapshot.py
 - `license-01` - The license trust anchor is explicit and fails closed (FAR-2091). The
   - refs: backend/tests/unit/core/test_license_anchor.py, backend/tests/unit/api/test_admin_license.py
 - `license-07` - Caller-scoped plan bootstrap: GET `/api/v1/plan` answers 200 for ANY
@@ -1019,10 +964,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/core/test_schema_validation.py, backend/tests/unit/core/test_schema_sanitize.py
 - `schemas-10` - Parameter-schema CRUD for pipeline parameters is an admin surface under the same
   - refs: backend/tests/unit/api/test_parameter_schemas_endpoint.py
-- `scim-provisioning-04` - `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new account is
-  - refs: backend/tests/unit/scim/test_scim_provisioning.py
-- `scim-provisioning-07` - `POST /scim/v2/Groups` maps an IdP group to a Farna Control team (duplicate
-  - refs: backend/tests/unit/api/test_scim_route_branch.py, backend/tests/unit/db/crud/test_scim.py
 - `snapshot-versioning-11` - Snapshot save, list, get, diff and rollback are Community-tier: the
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
 - `snapshot-versioning-12` - Snapshots carry FAR-402 P6 live-edit history + release-channel tagging:
@@ -1099,7 +1040,3 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/integration/test_trigger_streak_engine_sql.py
 - `trigger-engine-25` - A polling trigger's connector reference is team-scoped at BOTH save and
   - refs: backend/tests/unit/trigger_engine/test_polling_acl.py, backend/tests/unit/api/test_triggers_routes_coverage.py, backend/tests/unit/mcp/test_trigger_crud_tools.py, backend/tests/unit/mcp/test_trigger_mgmt_tools.py
-- `variants-07` - Per-token breakdown comparison across variants ships: each variant's
-  - refs: backend/tests/unit/api/test_variant_batches.py, backend/tests/unit/api/test_variants.py
-- `variants-10` - A terminal `rejected` run (FAR-1487) aggregates exactly like `cancelled`
-  - refs: backend/tests/unit/api/test_variant_batches.py

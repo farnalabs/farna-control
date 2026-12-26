@@ -16,7 +16,7 @@ from farna.api.db_error_handling import (
     raise_lock_timeout_conflict_if,
     raise_session_contract_error,
 )
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -229,14 +229,14 @@ async def list_parameter_schemas_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_PARAMETER_SCHEMA_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_PARAMETER_SCHEMA_LIST),
 ) -> SchemaListResponse:
     validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_schemas(session, org_id=principal.organisation_id, limit=page_size)
+            result = await list_schemas(session, org_id=principal.organisation_id, page=page, limit=page_size)
     except IntegrityError:
         logger.exception("parameter_schemas.list_parameter_schemas_endpoint")
         raise HTTPException(

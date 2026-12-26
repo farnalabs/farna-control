@@ -28,11 +28,15 @@ code:
   - frontend/src/components/runs/RunAgentProvenance.vue
   - frontend/src/components/runs/agentProvenance.ts
   - frontend/src/views/AgentVersionView.vue
-  - backend/src/farna/api/routes/agents.py
+  - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/core/line_diff.py
+  - backend/src/farna/core/run_not_proven.py
+  - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
+  - frontend/src/components/runs/RunNotProven.vue
+  - frontend/src/views/RunDetailView.vue
 unit-tests:
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/unit/api/test_runs_rerun_endpoint.py
@@ -62,6 +66,9 @@ unit-tests:
   - backend/tests/unit/api/test_agent_version_read_endpoint.py
   - backend/tests/unit/api/test_run_start_team_gate.py
   - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
+  - backend/tests/unit/core/test_run_not_proven.py
+  - backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py
+  - frontend/src/__tests__/RunDetailNotProven.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -100,7 +107,7 @@ A non-terminal run is in exactly one class: `queued` (`pending`), `in_flight`
 (`running`, `claimed`), `recovering` (`unknown`, holds its slot but is not fresh
 work) or `parked` (`awaiting_human`, `hitl_parked`). A terminal status has no
 outgoing transition except a declared `reopens_terminal` operator-recovery edge
-(only `failed` / `eval_failed` may be re-opened, and only back into `running` /
+(only `failed` / `check_failed` may be re-opened, and only back into `running` /
 `pending`); every non-terminal status has at least one.
 
 Every entry into execution is capacity-admitted against the pipeline's
@@ -269,15 +276,16 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       <!-- behaviour: runs-16 | tests: backend/tests/unit/pipeline_engine/test_run_classification.py -->
 - [x] Business-expected run outcomes (FAR-707): a pipeline may declare explicit
       benign signatures (`benign_signatures` JSON column on `pipelines`, migration
-      0296 – a list of `{"error_code": "<exact runs.error_code>", "error_detail_contains":
+      0296 – a list of `{"error_code": "<canonical runs.error_code spelling>", "error_detail_contains":
       "<case-insensitive substring, optional>"}` entries) via
       `PATCH /api/v1/pipelines/{id}`, whose wire validation is STRICT: a non-list
       value, a missing/non-string `error_code`, a non-string detail, or any key
       outside the accepted pair is a 422 (a typo'd key must never silently widen
       a signature to match any detail); `null` clears the config. At
-      terminalization a countable failure (`failed` / `eval_failed` / `stalled` /
+      terminalization a countable failure (`failed` / `check_failed` / `stalled` /
       `compensation_failed`) whose `(error_code, error_detail)` matches a
-      signature classifies `benign` (reason `benign_outcome`) INSTEAD of
+      signature (the code comparison canonicalises legacy and raw exception-class
+      spellings to the same dotted code) classifies `benign` (reason `benign_outcome`) INSTEAD of
       `no_delivery` – checked only in that branch, so `excluded` / `delivered` /
       non-terminal verdicts are never re-routed by a signature. A pipeline with
       no signatures (NULL / `[]`) classifies identically to the pre-FAR-707
@@ -509,24 +517,26 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       evidence `run-record.json` carries the same derived pins and observed
       bootstrap facts (omitted when the run has no pins) and canonicalises
       bootstrap-domain error codes while keeping legacy/non-bootstrap codes
-      verbatim (pin-less historical bytes unchanged), verifies offline, and
+      verbatim (pin-less records omit the `agent_provenance` block), verifies offline, and
       the release-evidence collector hashes that same pinned record. The run detail "Dispatched with" card
       renders the three classes with distinct provenance badges, links to the
       viewer-permitted Agent Version read view
-      (`/agents/:id/versions?version=<agent_version_id>`, `agent.list`) when the
+      (`/agents/:id/version?version=<agent_version_id>`, `agent.list`) when the
       caller holds `agent.list`, shows the exact pinned version id, and shows
       typed bootstrap/mismatch failures and stages (`RunAgentProvenance.vue`,
-      `AgentVersionView.vue`, `AgentVersionView.spec.ts`; the read view is
-      served by viewer-level `GET /api/v1/agents/{agent_id}/versions/{version_id}`
-      returning immutable version metadata only)
+      `AgentVersionView.vue`, `AgentVersionView.spec.ts`; the read view reads
+      the existing viewer-level `GET /api/v1/agents/{agent_id}/versions/{version_id}`
+      and renders only its immutable version metadata fields)
       (`test_run_agent_provenance.py`, `test_runs_agent_provenance.py`,
       `test_agent_version_read_endpoint.py`,
       `test_run_agent_provenance_e2e.py`, `test_collect.py`,
       `RunAgentProvenance.spec.ts`, `RunDetailAgentProvenance.spec.ts`)
-      <!-- behaviour: runs-30 | tests: backend/tests/unit/core/test_run_agent_provenance.py::test_derived_pin_carries_resolved_metadata_and_pin_summaries, backend/tests/unit/core/test_run_agent_provenance.py::test_pin_allowlist_never_leaks_secret_references_or_values, backend/tests/unit/core/test_run_agent_provenance.py::test_observed_bootstrap_failure_is_derived_from_run_error_code, backend/tests/unit/core/test_run_agent_provenance.py::test_reported_block_carries_agent_output_fields, backend/tests/integration/test_run_agent_provenance_e2e.py::test_failed_bootstrap_run_provenance_in_detail_and_evidence, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail -->
+      <!-- behaviour: runs-31 | tests: backend/tests/unit/core/test_run_agent_provenance.py::test_derived_pin_carries_resolved_metadata_and_pin_summaries, backend/tests/unit/core/test_run_agent_provenance.py::test_pin_allowlist_never_leaks_secret_references_or_values, backend/tests/unit/core/test_run_agent_provenance.py::test_observed_bootstrap_failure_is_derived_from_run_error_code, backend/tests/unit/core/test_run_agent_provenance.py::test_reported_block_carries_agent_output_fields, backend/tests/integration/test_run_agent_provenance_e2e.py::test_failed_bootstrap_run_provenance_in_detail_and_evidence, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._
+- [x] A run summary and its compliance evidence export carry a first-class NOT PROVEN field listing what the run did not cover or verify: every seam-coverage statement resolved from the persisted record whose state is not enforced (with its recorded reason, including synthesized missing or malformed coverage), a legacy row with no recorded seam coverage as an explicit unrecorded-coverage entry rather than full coverage, and every reported or unavailable per-field provenance fact; the list is deterministic (`[]` only when the composer finds nothing uncovered or unverified — in Alpha `runtime_loop` is always `not_applicable`, so a stored run normally reports at least that entry), is additive on `RunResponse` and the signed `run-record.json` (an omitted `RunResponse` field stays `null`, never collapsed to `[]`), and run detail renders the items with an explicit empty state for `[]` and a distinct unavailable state when the field is absent or null (`backend/src/farna/core/run_not_proven.py`, `backend/src/farna/core/evidence_pack/run_record.py`, `backend/src/farna/api/routes/runs.py`, `frontend/src/components/runs/RunNotProven.vue`, `frontend/src/views/RunDetailView.vue`; `test_run_not_proven.py`, `test_runs_endpoint.py`, `test_run_record_extra_file.py`, `RunDetailNotProven.spec.ts`)
+      <!-- behaviour: runs-30 | tests: backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_is_empty_when_nothing_is_uncovered_or_unverified, backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_lists_non_enforced_seams_in_order, backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_reports_legacy_coverage_and_unverified_fields, backend/tests/unit/core/test_run_not_proven.py::test_build_run_not_proven_reads_persisted_coverage_and_provenance, backend/tests/unit/core/test_run_not_proven.py::test_build_run_not_proven_reports_missing_coverage_on_legacy_row, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_not_proven_lists_uncovered_items_and_keeps_existing_fields, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_not_proven_reports_missing_coverage_for_legacy_run, backend/tests/unit/api/test_runs_endpoint.py::test_run_response_not_proven_absence_is_not_collapsed_to_empty_list, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_not_proven_and_keeps_existing_fields, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_reports_missing_seam_coverage_as_not_proven, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders every not proven item the run did not cover or verify, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders an explicit empty state when there is nothing to report, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders an unavailable state when the field is missing rather than claiming nothing -->
 
 ## Known Gaps
 

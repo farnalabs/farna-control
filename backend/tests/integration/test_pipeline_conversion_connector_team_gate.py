@@ -48,6 +48,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._agent_cleanup import delete_agent_rows
 
 pytestmark = pytest.mark.integration
 
@@ -232,7 +233,7 @@ async def _cleanup(
         await conn.execute(text("DELETE FROM pipelines WHERE id = :id"), {"id": str(scenario.pipeline_id)})
         for connector_id in (*extra_connector_ids, scenario.connector_id):
             await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
-        await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(scenario.agent_id)})
+        await delete_agent_rows(conn, org_id=org_id, agent_ids=[scenario.agent_id])
         await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(scenario.backend_id)})
         for team_id in (scenario.team_a, scenario.team_b):
             await conn.execute(text("DELETE FROM team_memberships WHERE team_id = :tid"), {"tid": str(team_id)})
@@ -340,8 +341,7 @@ async def _cleanup_partial_seed(
                 await conn.execute(text("DELETE FROM pipelines WHERE id = :id"), {"id": str(pipeline_id)})
             for connector_id in created["connectors"]:
                 await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
-            for agent_id in created["agents"]:
-                await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await delete_agent_rows(conn, org_id=org_id, agent_ids=list(created["agents"]))
             for backend_id in created["backends"]:
                 await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(backend_id)})
             for team_id in created["teams"]:

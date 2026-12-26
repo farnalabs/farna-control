@@ -495,6 +495,25 @@ def test_regenerate_api_key_success(api: tuple[TestClient, AsyncMock], monkeypat
     assert data["lookup_prefix"] == "abcdef12"
 
 
+def test_regenerate_api_key_audits_secret_use_grant(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = api
+    key = MagicMock()
+    key.id = uuid.uuid4()
+    key.scope = "org"
+    monkeypatch.setattr("farna.auth.api_key.create_api_key", AsyncMock(return_value=(key, "mk_abcdef1234567890")))
+    audit = AsyncMock(return_value=None)
+    monkeypatch.setattr(admin, "append_audit_event_isolated", audit)
+    resp = client.post("/api/v1/admin/org/regenerate-api-key")
+    assert resp.status_code == 200
+    audit.assert_awaited_once()
+    kwargs = audit.await_args.kwargs
+    assert kwargs["event_type"] == "api_key_created"
+    assert kwargs["resource_id"] == key.id
+    assert kwargs["payload"]["role"] == "operator"
+    assert kwargs["payload"]["secret_use_granted"] is True
+    assert kwargs["payload"]["lookup_prefix"] == "mk_abcdef12****"
+
+
 @pytest.mark.parametrize(("exc", "expected"), _DB_ERROR_PARAMS)
 def test_regenerate_api_key_error_mapping(
     api: tuple[TestClient, AsyncMock],
@@ -528,6 +547,54 @@ def test_list_users_with_search_and_role_filters(api: tuple[TestClient, AsyncMoc
     assert data["page"] == 2
     assert data["items"][0]["email"] == "target@test"
     assert data["items"][0]["org_role"] == "runner"
+
+
+def _list_users_statements(session: AsyncMock) -> list[str]:
+    return [str(call.args[0]) for call in session.execute.call_args_list]
+
+
+def test_list_users_excludes_deactivated_memberships_by_default(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner")
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users")
+
+    assert resp.status_code == 200
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "org_memberships.deactivated_at IS NULL" in sql
+
+
+def test_list_users_include_deactivated_omits_membership_filter(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner", deactivated_at=_NOW)
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["is_active"] is False
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "deactivated_at IS NULL" not in sql
+
+
+def test_list_users_remains_admin_only_with_include_deactivated(viewer: TestClient) -> None:
+    resp = viewer.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+    assert resp.status_code == 403
 
 
 def test_list_users_programming_error_501(api: tuple[TestClient, AsyncMock]) -> None:

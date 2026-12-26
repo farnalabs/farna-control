@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from farna.auth.api_key import create_api_key
 from farna.auth.jwt import create_access_token
 from farna.core.agent_bundle_grants import generate_bundle_token, hash_bundle_token
-from farna.core.credential_issuer import ModuloCredentialIssuer
+from farna.core.credential_issuer import default_credential_issuer
 from farna.db.background import background_session
 from tests.integration._agent_bundle_seed import (
     NODE_ID,
@@ -83,7 +83,7 @@ def _jwt(org_id: uuid.UUID, account_id: uuid.UUID, role: str = "admin") -> str:
 
 
 async def _mint(app_engine: AsyncEngine, *, org_id: uuid.UUID, run_id: uuid.UUID, version_id: uuid.UUID, attempt_id: str) -> object:
-    return await ModuloCredentialIssuer().issue_agent_bundle_grant(
+    return await default_credential_issuer().issue_agent_bundle_grant(
         session_factory=_factory(app_engine),
         org_id=org_id,
         run_id=run_id,

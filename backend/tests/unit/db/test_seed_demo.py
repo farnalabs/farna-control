@@ -54,6 +54,7 @@ from farna.db.crud import pipeline as pipeline_crud
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_run_node_outputs
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
@@ -98,9 +99,18 @@ _DEMO_EMAIL = "demo@modulo.run"
 _DEMO_PASSWORD = "demo-passphrase-123"
 _DEMO_FIXTURE_NOW = datetime(2026, 11, 6, 23, 59, tzinfo=UTC)
 
+
+@pytest.fixture(autouse=True)
+def _configured_docker_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+
+
 # Tables required by the seed incl. FK dependencies. Scoped create_all because
 # unrelated models use Postgres-only column types SQLite cannot render.
 _SEED_TABLES = {
+    "agent_versions",
     "organisations",
     "accounts",
     "org_memberships",
@@ -271,6 +281,7 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
     # FAR-977: 2 agents; FAR-1248: + Implementer, PR Risk Scorer, PR Opener,
     # Docs Maintainer (every seeded agent node binds an agent).
     assert await _count(session, Agent) == 6
+    assert await _count(session, AgentVersion) == 6
     # FAR-977: 2 triggers (webhook + cron); FAR-1248: + "Ticket ready".
     assert await _count(session, Trigger) == 3
     assert await _count(session, HitlClaim) == 3
@@ -1690,6 +1701,38 @@ async def test_seed_preserves_governance_surface_provenance_on_refresh(session: 
     assert refreshed_notification.title == "Run completed"
 
 
+async def test_seed_converges_agent_prompt_with_autoflush_disabled(engine, session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _run_seed(session, monkeypatch, _demo_settings())
+    agent = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    agent.prompt_template = "stale prompt"
+    await session.commit()
+
+    maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with maker() as autoflush_session:
+        await _run_seed(autoflush_session, monkeypatch, _demo_settings())
+
+    async with maker() as verify_session:
+        converged = (await verify_session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+        versions = list((await verify_session.execute(select(AgentVersion).where(AgentVersion.agent_id == converged.id).order_by(AgentVersion.version_no))).scalars())
+    assert "code reviewer" in converged.prompt_template
+    assert versions[-1].id == converged.current_version_id
+    assert "code reviewer" in versions[-1].prompt_template
+
+
+async def test_seed_repairs_agent_missing_current_version(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _run_seed(session, monkeypatch, _demo_settings())
+    agent = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    agent.current_version_id = None
+    await session.commit()
+
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    repaired = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    assert repaired.current_version_id is not None
+    versions = list((await session.execute(select(AgentVersion).where(AgentVersion.agent_id == repaired.id))).scalars())
+    assert any(version.id == repaired.current_version_id for version in versions)
+
+
 async def test_seed_converges_agent_description_and_prompt(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """Agent description and prompt_template are converged to spec."""
     await _run_seed(session, monkeypatch, _demo_settings())
@@ -1704,6 +1747,14 @@ async def test_seed_converges_agent_description_and_prompt(session: AsyncSession
     converged = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
     assert "Analyses code changes" in converged.description
     assert "code reviewer" in converged.prompt_template
+    versions = list((await session.execute(select(AgentVersion).where(AgentVersion.agent_id == converged.id).order_by(AgentVersion.version_no))).scalars())
+    assert [version.version_no for version in versions] == [1, 2]
+    assert versions[-1].id == converged.current_version_id
+    assert "code reviewer" in versions[-1].prompt_template
+
+    agents = list((await session.execute(select(Agent))).scalars())
+    assert all(agent.slug for agent in agents)
+    assert all(agent.current_version_id is not None for agent in agents)
 
 
 async def test_seed_converges_trigger_config_json(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:

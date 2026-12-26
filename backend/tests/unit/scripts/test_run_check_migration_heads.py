@@ -110,6 +110,31 @@ class TestChangedNames:
         assert mod._changed_names(None) == ["0062_add_widget.py", "0063_fix.py"]
         assert calls[0] == ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 
+    def test_merge_commit_excludes_files_inherited_unchanged_from_merge_parent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
+        merge_diff = "backend/src/farna/db/migrations/versions/0400_ours.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(0, stdout="deadbeef\n")
+            if "MERGE_HEAD" in cmd:
+                return _Completed(0, stdout=merge_diff)
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0400_ours.py"]
+
+    def test_non_merge_commit_keeps_staged_migrations(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\nbackend/src/farna/db/migrations/versions/0400_ours.py\n"
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(1, stdout="")
+            return _Completed(0, stdout=staged)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0393_dup_main.py", "0400_ours.py"]
+
     def test_diff_range_forwards_the_range(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[list[str]] = []
 

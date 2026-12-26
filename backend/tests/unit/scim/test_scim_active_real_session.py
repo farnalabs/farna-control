@@ -1,8 +1,9 @@
 """Real-session coverage for the SCIM ``active`` revive and echo (FAR-3229).
 
-The SCIM ``active`` value is MEMBERSHIP-scoped (``org_memberships.deactivated_at``),
-never the operator-only ``accounts.active`` global ban. Two defects hid behind
-mocked tests:
+The SCIM ``active`` value is the conjunction of the operator-only global
+``accounts.active`` flag and a live membership (``org_memberships.deactivated_at``
+null); the global flag is never emitted on its own. Deactivation (``active=false``)
+stays visible; only DELETE hides. Two defects hid behind mocked tests:
 
 1. PUT/PATCH ``active=true`` on a tombstoned membership was a no-op — the
    request was accepted, the tombstone stayed, and the response echoed
@@ -49,7 +50,6 @@ from tests.unit.scim.helpers import (
     PATCH_USER_ACTIVATE_BODY,
     PATCH_USER_BODY,
     USER_CREATE_BODY,
-    assert_scim_error,
     make_settings,
 )
 
@@ -75,12 +75,19 @@ def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bo
     )
 
 
-def _membership(account_id: uuid.UUID, *, role: str = "runner", deactivated_at: datetime | None = None) -> OrgMembership:
+def _membership(
+    account_id: uuid.UUID,
+    *,
+    role: str = "runner",
+    deactivated_at: datetime | None = None,
+    scim_deleted_at: datetime | None = None,
+) -> OrgMembership:
     return OrgMembership(
         organisation_id=ORG_ID,
         account_id=account_id,
         role=role,
         deactivated_at=deactivated_at,
+        scim_deleted_at=scim_deleted_at,
     )
 
 
@@ -101,7 +108,7 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(_membership(_ADMIN_ID, role="admin"))
         session.add(_membership(_SUSPENDED_ID, role="operator", deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
         session.add(_membership(_LIVE_ID))
-        session.add(_membership(_BANNED_ID, deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
+        session.add(_membership(_BANNED_ID))
         session.add(_membership(_BREAK_GLASS_ID, role="admin"))
 
 
@@ -214,18 +221,17 @@ def test_patch_active_true_revives_a_tombstoned_membership(real_client: tuple[Te
         ("PATCH", PATCH_USER_BODY),
     ],
 )
-def test_deactivation_echo_reports_inactive_and_following_get_is_404(
+def test_deactivation_echo_reports_inactive_and_following_get_is_200_inactive(
     real_client: tuple[TestClient, AsyncEngine],
     method: str,
     body: dict[str, object],
 ) -> None:
-    """The mutation echo observes the raw-SQL tombstone; GET then treats it as gone.
+    """FAR-3549: deactivation stays visible (200 active=false), not 404.
 
     ``scim_deactivate_user`` is replaced by a seam that performs the SAME raw
     UPDATE the SECURITY DEFINER does; ``scim_user_active`` is REAL. The echo
-    must report ``active=false`` (FAR-3229), and because the membership is now
-    tombstoned it is no longer a SCIM resource for external GET (FAR-3228):
-    404 ``noTarget``.
+    must report ``active=false`` and the following GET must still return the
+    resource with ``active=false`` (deactivation is not SCIM deletion).
     """
     client, engine = real_client
 
@@ -235,7 +241,8 @@ def test_deactivation_echo_reports_inactive_and_following_get_is_404(
     assert resp.status_code == 200, resp.text
     assert resp.json()["active"] is False
     get_resp = client.get(f"/scim/v2/Users/{_LIVE_ID}", headers=AUTH_HEADERS)
-    assert_scim_error(get_resp, 404, scim_type="noTarget")
+    assert get_resp.status_code == 200, get_resp.text
+    assert get_resp.json()["active"] is False
     _role, live = _read_membership(engine, _LIVE_ID)
     assert live is False
 
@@ -248,9 +255,10 @@ def test_revive_does_not_lift_an_operator_ban(real_client: tuple[TestClient, Asy
     resp = client.put(f"/scim/v2/Users/{_BANNED_ID}", json=body, headers=AUTH_HEADERS)
 
     assert resp.status_code == 200, resp.text
-    # The membership revive succeeds; the operator ban survives.
-    assert resp.json()["active"] is True
+    assert resp.json()["active"] is False
     assert _read_account_active(engine, _BANNED_ID) is False
+    _role, live = _read_membership(engine, _BANNED_ID)
+    assert live is True
 
 
 def test_break_glass_user_is_still_404(real_client: tuple[TestClient, AsyncEngine]) -> None:

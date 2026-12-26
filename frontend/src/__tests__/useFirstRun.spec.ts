@@ -234,6 +234,30 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(firstRun.readinessRunnable.value).toBe(true)
   })
 
+  it('sends the selected model backend id to onboarding pipeline creation', async () => {
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function', 'backend-chosen')
+
+    const onboardingCall = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(onboardingCall?.[1]?.body).toMatchObject({
+      name: 'Simplest Workflow',
+      model_backend_id: 'backend-chosen',
+    })
+    expect(firstRun.phase.value).toBe('done')
+  })
+
+  it('sends a null model backend id when no backend was selected', async () => {
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    const onboardingCall = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(onboardingCall?.[1]?.body).toMatchObject({ model_backend_id: null })
+  })
+
   it('polls an in-flight run until it reaches a terminal status', async () => {
     vi.useFakeTimers()
     try {

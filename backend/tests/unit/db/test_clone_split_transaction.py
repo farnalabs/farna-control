@@ -275,6 +275,31 @@ async def test_step_a_commits_before_step_b_writes(monkeypatch: pytest.MonkeyPat
     assert events[-1] == "step_a_committed"
 
 
+async def test_clone_preserves_pipeline_config_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = AsyncMock()
+    monkeypatch.setattr("farna.db.crud.pipeline.append_audit_event", audit)
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    source = _make_source()
+    source.config_json = policy
+    read_session = _make_read_session(
+        events=[],
+        on_held=None,
+        source=source,
+        edges=[],
+        snapshots=[],
+        pins_by_snap={},
+    )
+    cloned = await clone_pipeline(
+        _make_main_session(),
+        org_id=uuid.uuid4(),
+        pipeline_id=source.id,
+        account_id=uuid.uuid4(),
+        _read_session_factory=_read_factory(read_session),
+    )
+    assert cloned is not None
+    assert cloned.config_json == policy
+
+
 async def test_step_a_held_fires_while_read_transaction_open() -> None:
     events: list[str] = []
     source = _make_source()

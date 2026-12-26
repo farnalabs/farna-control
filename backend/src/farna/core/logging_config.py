@@ -264,13 +264,40 @@ class ErrorTrackingLogHandler(logging.Handler):
             _log.exception("ErrorTrackingLogHandler.ingest_failed")
 
 
+_PYTEST_HANDLER_MODULE_PREFIX = "_pytest."
+
+
+def _is_pytest_capture_handler(handler: logging.Handler) -> bool:
+    """Return True for pytest's own log-capture handlers.
+
+    pytest attaches its capture and report handlers to the root logger for each
+    test phase. They are not application logging and never exist in production;
+    leaving them in place keeps ``caplog`` working when a lifespan under test
+    calls ``configure_logging``.
+    """
+    return type(handler).__module__.startswith(_PYTEST_HANDLER_MODULE_PREFIX)
+
+
+def _resolve_root_log_level() -> int:
+    """Resolve the root log level from FARNA_CONTROL_LOG_LEVEL (INFO default)."""
+    level_name = os.environ.get("FARNA_CONTROL_LOG_LEVEL", "INFO").upper()
+    return logging.getLevelNamesMapping().get(level_name, logging.INFO)
+
+
 def configure_logging() -> None:
     """Configure the root logger for structured JSON output.
 
-    Call once at application startup.
+    Replaces any pre-existing non-pytest root handlers -- including the
+    ``RichHandler`` the mcp SDK adds via ``logging.basicConfig`` when
+    ``farna.api.mcp_server`` is imported -- so the application has exactly one
+    logging pipeline. Call once at application startup; calling it again
+    replaces the handlers it installed.
     """
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.DEBUG)
+    for existing in root_logger.handlers[:]:
+        if not _is_pytest_capture_handler(existing):
+            root_logger.removeHandler(existing)
+    root_logger.setLevel(_resolve_root_log_level())
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setLevel(logging.DEBUG)
@@ -294,13 +321,17 @@ def configure_logging() -> None:
     # redis-py 8.x attempts `CLIENT MAINT_NOTIFICATIONS` on every RESP3 connect
     # and logs a DEBUG failure per connection when the server lacks the command
     # (`redis:8-alpine` does). Both the async `redis.asyncio.connection` logger
-    # and the sync `redis.connection` logger emit it, so a targeted filter on the
-    # shared handler drops only that record while keeping real redis diagnostics,
-    # independent of the redis-py version.
-    handler.addFilter(RedisMaintenanceNotificationFilter())
+    # and the sync `redis.connection` logger emit it, so the targeted filter is
+    # attached to every root handler we configure: it drops only that record
+    # while keeping real redis diagnostics, independent of the redis-py version.
+    noise_filter = RedisMaintenanceNotificationFilter()
+    handler.addFilter(noise_filter)
+
+    error_tracking_handler = ErrorTrackingLogHandler()
+    error_tracking_handler.addFilter(noise_filter)
 
     root_logger.addHandler(handler)
-    root_logger.addHandler(ErrorTrackingLogHandler())
+    root_logger.addHandler(error_tracking_handler)
 
     _apply_per_module_levels()
 

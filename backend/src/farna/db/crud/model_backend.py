@@ -5,10 +5,11 @@ All functions require RLS org context to be set by the caller.
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,8 +17,10 @@ from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 
@@ -191,7 +194,14 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         if binding_count:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(f"Cannot delete model backend: it is in use by {binding_count} agent runner binding(s). Re-bind or delete the agents' bindings first."),
+                detail=(f"Cannot delete model backend: it is in use by {binding_count} Agent definition runner binding(s). Re-bind or delete the Agent definitions' bindings first."),
+            )
+        agent_count = (await session.execute(include_soft_deleted(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_uuid, Agent.model_backend_id == model_backend_id)))).scalar_one()
+        version_count = (await session.execute(select(func.count()).select_from(AgentVersion).where(AgentVersion.organisation_id == org_uuid, AgentVersion.model_backend_id == model_backend_id))).scalar_one()
+        if agent_count or version_count:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"Cannot delete model backend: it is still in use by {agent_count} agent(s) and {version_count} agent version(s). Re-bind or delete them first."),
             )
         await session.delete(mb)
         await session.flush()
@@ -206,7 +216,7 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=("Cannot delete model backend: it is still in use by one or more agents or runner bindings. Re-bind them first."),
+            detail=("Cannot delete model backend: it is still in use by one or more Agent definitions or runner bindings. Re-bind them first."),
         ) from exc
     return True
 
@@ -240,14 +250,16 @@ async def list_backends_referencing_fallback(
     return referencing
 
 
-def _parse_agent_ids(nodes: list[dict[str, Any]] | None) -> list[uuid.UUID]:
+def _parse_agent_ids(nodes: list[Any] | None) -> list[uuid.UUID]:
     """Extract well-formed agent UUIDs from a pipeline's graph nodes.
 
-    Malformed ``agent_id`` values (non-UUID strings, wrong types) are
-    skipped so legacy graph data cannot break the reference scan.
+    Malformed ``agent_id`` values (non-UUID strings, wrong types, non-mapping
+    nodes) are skipped so legacy graph data cannot break the reference scan.
     """
     agent_ids: list[uuid.UUID] = []
     for node in nodes or []:
+        if not isinstance(node, Mapping):
+            continue
         agent_id_raw = node.get("agent_id")
         if not agent_id_raw:
             continue
@@ -279,13 +291,24 @@ async def _lookup_agent_names_for_backend(
     backend_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, str]:
-    """Batch-resolve which of ``agent_ids`` bind ``backend_id`` (org-scoped)."""
+    """Batch-resolve which of ``agent_ids`` block deletion of ``backend_id`` (org-scoped).
+
+    Includes soft-deleted agents (delete_model_backend counts them) and agents
+    whose immutable AgentVersion rows still reference the backend, so the
+    references endpoint reports the same blocking agents the delete guard sees.
+    """
     if not agent_ids:
         return {}
-    agents_stmt = select(Agent).where(
-        Agent.id.in_(agent_ids),
-        Agent.model_backend_id == backend_id,
-        Agent.organisation_id == org_id,
+    version_agent_ids = select(AgentVersion.agent_id).where(
+        AgentVersion.organisation_id == org_id,
+        AgentVersion.model_backend_id == backend_id,
+    )
+    agents_stmt = include_soft_deleted(
+        select(Agent).where(
+            Agent.id.in_(agent_ids),
+            Agent.organisation_id == org_id,
+            or_(Agent.model_backend_id == backend_id, Agent.id.in_(version_agent_ids)),
+        )
     )
     return {agent.id: agent.name for agent in (await session.execute(agents_stmt)).scalars()}
 

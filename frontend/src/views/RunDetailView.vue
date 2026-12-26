@@ -167,6 +167,8 @@
         :stale="isHeartbeatStale(heartbeatAge)"
       />
 
+      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
+
       <!-- FAR-3410: per-field provenance classes for the run record. -->
       <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
         <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
@@ -486,7 +488,8 @@
           </div>
         </div>
       </BaseCard>
-
+      <RunNotProven :items="run.not_proven" />
+      <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
       <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
@@ -1082,16 +1085,20 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
 import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
+import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
+import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import { formatApiError } from '../lib/api/formatError'
+import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
 import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, type RunCapacity } from '../utils/runUtils'
@@ -1123,7 +1130,6 @@ type RunResponse = components['schemas']['RunResponse'] & {
   deadline_triage?: DeadlineTriageEntry[] | null
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
-
 interface ChildRunRef {
   run_id: string
   run_number?: number | null
@@ -1255,7 +1261,6 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
-
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
 
 const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
@@ -1263,38 +1268,6 @@ const runNodeLabels = computed<Record<string, string>>(() => {
   const labels = runIO.value?.node_labels
   return labels && typeof labels === 'object' ? (labels as Record<string, string>) : {}
 })
-
-function stateClass(state: string): string {
-  const classes: Record<string, string> = {
-    enforced: 'bg-success/10 text-success-text',
-    degraded: 'bg-warning/10 text-warning-text',
-    not_applicable: 'bg-muted text-muted-foreground',
-  }
-  return classes[state] || 'bg-muted text-muted-foreground'
-}
-
-function provenanceClass(provenance: string): string {
-  const classes: Record<string, string> = {
-    attested: 'bg-success/10 text-success-text',
-    observed: 'bg-info/10 text-info-text',
-    derived: 'bg-muted text-muted-foreground',
-    reported: 'bg-warning/10 text-warning-text',
-  }
-  return classes[provenance] || 'bg-muted text-muted-foreground'
-}
-
-function bucketClass(key: string): string {
-  const classes: Record<string, string> = {
-    evaluated: 'bg-muted text-muted-foreground',
-    passed: 'bg-success/10 text-success-text',
-    violated: 'bg-destructive/10 text-destructive-text',
-    observed: 'bg-warning/10 text-warning-text',
-    errored: 'bg-destructive/10 text-destructive-text',
-    redacted: 'bg-redaction-marker/10 text-redaction-marker-text',
-    skipped: 'bg-muted text-muted-foreground',
-  }
-  return classes[key] || 'bg-muted text-muted-foreground'
-}
 
 function openOverrideDialog() {
   overrideInput.value = ''
@@ -2570,7 +2543,6 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
   },
   { immediate: true },
 )
-
 onUnmounted(() => {
   stopPolling()
   runEventStream.stop()

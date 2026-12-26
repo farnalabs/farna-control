@@ -125,13 +125,20 @@ def _sign_license_payload(payload: dict[str, Any], private_key: str = _TEST_PRIV
     return f"{payload_b64}.{sig_b64}"
 
 
-def _valid_license_key(tier: str = "team") -> str:
+def _valid_license_key(
+    tier: str = "team",
+    *,
+    org_id: str = "test-org",
+    starts_at: str | None = None,
+) -> str:
     payload: dict[str, Any] = {
         "tier": tier,
         "features": ["sso", "team_rbac", "audit_viewer"],
         "expires_at": (datetime.now(UTC) + timedelta(days=365)).isoformat(),
-        "org_id": "test-org",
+        "org_id": org_id,
     }
+    if starts_at is not None:
+        payload["starts_at"] = starts_at
     return _sign_license_payload(payload)
 
 
@@ -1975,6 +1982,25 @@ class TestBuildRegistryEnvKeyVerification:
         registry = await _build_registry_with(_settings_with_key(""), org=org)
         assert registry.has_license_key is False
 
+    async def test_foreign_org_key_is_not_counted(self) -> None:
+        """FAR-3538: a valid key claiming a different org must not count."""
+        key = _valid_license_key(org_id="some-other-org")
+        org = _org("community", settings_json={"license_key": key})
+        registry = await _build_registry_with(_settings_with_key(""), org=org)
+        assert registry.has_license_key is False
+
+    async def test_future_dated_org_key_is_not_counted(self) -> None:
+        """FAR-3538: a parked key (starts_at in the future) is not active yet."""
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        org = _org("community", settings_json={"license_key": key})
+        registry = await _build_registry_with(_settings_with_key(""), org=org)
+        assert registry.has_license_key is False
+
+    async def test_future_dated_env_key_is_not_counted(self) -> None:
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        registry = await _build_registry_with(_settings_with_key(key))
+        assert registry.has_license_key is False
+
 
 class TestLicenseIsValid:
     """FAR-1733: the licence block's is_valid reflects a REAL resolution."""
@@ -2042,6 +2068,27 @@ class TestLicenseIsValid:
         org_id = uuid.uuid4()
         with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
             assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_foreign_org_key_reports_invalid(self) -> None:
+        """FAR-3538: a key whose org_id claim names another org is not valid here."""
+        org = _org("community", settings_json={"license_key": _valid_license_key(org_id="some-other-org")})
+        session = _session()
+        org_id = uuid.uuid4()
+        with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
+            assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_future_dated_org_key_reports_invalid(self) -> None:
+        """FAR-3538: a parked org key is not active yet and reports invalid."""
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        org = _org("community", settings_json={"license_key": key})
+        session = _session()
+        org_id = uuid.uuid4()
+        with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
+            assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_future_dated_env_key_reports_invalid(self) -> None:
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        assert await _license_is_valid(_settings_with_key(key), _session(), None) is False
 
 
 # ---------------------------------------------------------------------------

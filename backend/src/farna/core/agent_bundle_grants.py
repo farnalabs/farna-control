@@ -46,6 +46,7 @@ from farna.util.uuid import coerce_uuid
 _log = logging.getLogger(__name__)
 
 BUNDLE_TOKEN_PREFIX = "abg_"
+_BOOTSTRAP_CODE_PREFIX = "bootstrap."
 BUNDLE_TOKEN_PREFIX_LEN = 8
 BUNDLE_TOKEN_SECRET_LEN = 32
 _BUNDLE_TOKEN_RE = re.compile(r"^abg_[A-Za-z0-9_-]{32}$")
@@ -268,7 +269,7 @@ def active_dispatch_attempt_key(marker: Any) -> str | None:
     return attempt_key
 
 
-def _parse_legacy_ipv4_host(host: str) -> ipaddress.IPv4Address | None:
+def _parse_legacy_ipv4_host(host: str) -> ipaddress.IPv4Address | None:  # NOSONAR S3776 - one legacy IPv4 literal parse over documented validation arms
     """Parse legacy numeric IPv4 forms (``127.1``, decimal, hex, octal)."""
     if not host or ":" in host:
         return None
@@ -341,7 +342,7 @@ def _is_local_or_unspecified_host(host: str) -> bool:
     return False
 
 
-def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
+def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  # NOSONAR S3776 - ordered control URL resolution across provider and environment arms
     """Resolve the runner-reachable control URL for bundle fetches."""
     from farna.core.runtime_config.key_bridge import get_public_url
     from farna.settings import get_settings
@@ -399,8 +400,8 @@ def _typed_bootstrap_error(payload: dict[str, Any] | None, tail: str) -> AgentBu
         code = "agent_bundle.digest_mismatch"
     elif code == "missing_config":
         code = "bootstrap.control_url_missing"
-    elif code.startswith("bootstrap.") and "." not in code.removeprefix("bootstrap."):
-        code = "bootstrap." + code.removeprefix("bootstrap.")
+    elif code.startswith(_BOOTSTRAP_CODE_PREFIX) and "." not in code.removeprefix(_BOOTSTRAP_CODE_PREFIX):
+        code = _BOOTSTRAP_CODE_PREFIX + code.removeprefix(_BOOTSTRAP_CODE_PREFIX)
     return AgentBundleGrantError(code, detail)
 
 
@@ -484,7 +485,7 @@ async def _revoke_live_grants_in_session(
     return _rowcount(result)
 
 
-async def mint_agent_bundle_grant(
+async def mint_agent_bundle_grant(  # NOSONAR S3776 - one fail-closed mint orchestration over pin, attempt and expiry checks
     session_factory: Callable[..., Any],
     *,
     org_id: str | uuid.UUID,
@@ -627,7 +628,7 @@ async def _audit_denial(
         _log.warning("agent_bundle_grant.denial_audit_failed", extra={"org_id": str(org_id)})
 
 
-async def _validate_and_load_bundle(
+async def _validate_and_load_bundle(  # NOSONAR S3776 - one bundle validation pass over schema, identity and digest arms
     session: AsyncSession,
     *,
     org_id: uuid.UUID,

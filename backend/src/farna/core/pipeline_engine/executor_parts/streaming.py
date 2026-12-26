@@ -46,7 +46,7 @@ from farna.core.check_engine import CheckBlockedError
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
-from farna.core.pipeline_engine.error_codes import is_check_blocked_code
+from farna.core.pipeline_engine.error_codes import exception_error_code, is_check_blocked_code
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import (
@@ -346,7 +346,7 @@ class StreamingMixin(_ExecutorHost):
         # HITL gates: a plain node (no gate) now gets its node-scoped checks
         # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
         # propagates and the existing ``except CheckBlockedError`` below
-        # transitions the run to ``check_failed`` with ``error_code="check_blocked"``.
+        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
         # If this node ALSO feeds a HITL gate with check-before-interrupt,
         # the checks run twice (once here post-node, once in the gate) —
         # acceptable for now, the gate's check is a separate node.
@@ -447,7 +447,7 @@ class StreamingMixin(_ExecutorHost):
             return _terminal_outcome(
                 broker,
                 "check_failed",
-                "check_blocked",
+                "check.blocked",
                 _ref("_sanitize_detail")(exc, limit=None),
                 node_token_usage,
             )
@@ -684,10 +684,14 @@ class StreamingMixin(_ExecutorHost):
             extra={"run_id": str(run_id), "exc_type": type(exc).__name__},
             exc_info=exc,
         )
+        # Resolve through the exception-aware helper (own error_code / full
+        # MRO) so an unaliased RuntimeProviderError subclass uses the same
+        # canonical code as exception_error_code rather than the generic
+        # harness fallback from its raw class name.
         return _terminal_outcome(
             broker,
             "failed",
-            type(exc).__name__,
+            exception_error_code(exc),
             _ref("_failure_reason")(exc),
             state.node_token_usage or None,
         )

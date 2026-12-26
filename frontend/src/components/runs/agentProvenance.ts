@@ -24,7 +24,7 @@ export function agentVersionLabel(pin: AgentPinProvenance): string {
 }
 
 export function agentVersionLink(pin: AgentPinProvenance): string {
-  return `/agents/${encodeURIComponent(pin.agent_id)}/versions?version=${encodeURIComponent(pin.agent_version_id)}`
+  return `/agents/${encodeURIComponent(pin.agent_id)}/version?version=${encodeURIComponent(pin.agent_version_id)}`
 }
 
 export function shortDigest(digest: string | null | undefined, length = 12): string {

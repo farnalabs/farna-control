@@ -62,8 +62,11 @@ account a system admin going forward, but it does not backfill installs created
 before that change, so their only recovery was manual SQL. This command sets
 ``accounts.is_system_admin`` directly and records the grant (``user_system_admin_granted``,
 SYSTEM actor, ``actor_source=cli_system_admin_grant``) on the org audit chain in
-the same transaction. It is grant-only — a revoke command would risk locking an
-install out of its last system admin. It refuses service principals
+the same transaction. This CLI command is grant-only — there is no CLI revoke
+command; revoking runs through the in-product REST route
+``PUT /api/v1/admin/users/{user_id}/system-admin``, which refuses a
+revoke that would leave zero active, non-break-glass human system admins. It
+refuses service principals
 (``kind != human``; ADR 058 makes them structurally unable to hold the flag) and
 the demo user (positively identified by the configured demo email or membership
 in the demo organisation — the boot seed forces the demo account back to a
@@ -396,58 +399,17 @@ async def _reset_password(url: str, email: str, password: str) -> str:
 
 
 async def _is_demo_user(session: AsyncSession, account: Any) -> bool:
-    """Positively identify the demo account so ``grant-system-admin`` can refuse it.
+    """CLI alias for the shared demo-account predicate (``db.crud.account.is_demo_account``).
 
-    The demo seed (``farna.db.seed_demo``) identifies its account two ways, and
-    both are reachable from the CLI, so this is a positive identification rather
-    than a guess:
-
-    * the configured demo email (``farna.core.demo.demo_login_config`` — the very
-      ``FARNA_CONTROL_DEMO_USER`` value ``_seed_demo_account`` looks up), and
-    * membership in the demo organisation (slug ``demo``), which is where the
-      seed places that account and stays true even after the demo feature is
-      switched off.
-
-    Either marker means the boot seed will force ``is_system_admin`` back off on
-    the next run (``_seed_demo_account``), so granting the flag would be silently
-    reverted — refusing is the honest answer. A demo feature that is disabled
-    seeds nothing, so there is no active demo account to protect in that case;
-    the org-membership marker still catches an account left behind by an earlier
-    enabled seed.
+    The predicate positively identifies the demo account by the configured
+    demo email (``FARNA_CONTROL_DEMO_USER``) or membership in the demo
+    organisation (slug ``demo``); either marker means the boot seed forces the
+    account back to a non-admin viewer on every run. ``grant-system-admin``
+    refuses it because granting the flag would be silently reverted.
     """
-    from farna.core.demo import DEMO_ORG_SLUG, demo_login_config
-    from farna.db.models.org_membership import OrgMembership
-    from farna.db.models.organisation import Organisation
-    from farna.db.rls import set_rls_org
-    from farna.settings import get_settings
+    from farna.db.crud.account import is_demo_account
 
-    email = account.email
-    if email is not None:
-        try:
-            config = demo_login_config(get_settings())
-        except Exception:
-            # A settings/config read failure must not disable the demo guard:
-            # log it so it is observable, then fall through to the demo-org
-            # membership marker (which needs no settings).
-            _log.warning("cli.users.demo_config_read_failed", exc_info=True)
-            config = None
-        if config is not None and email == config[0]:
-            return True
-
-    demo_org_id = (await session.execute(select(Organisation.id).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one_or_none()
-    if demo_org_id is None:
-        return False
-    # ``org_memberships`` is RLS-scoped; bind the demo org before the read.
-    await set_rls_org(session, demo_org_id)
-    membership = (
-        await session.execute(
-            select(OrgMembership.id).where(
-                OrgMembership.account_id == account.id,
-                OrgMembership.organisation_id == demo_org_id,
-            )
-        )
-    ).first()
-    return membership is not None
+    return await is_demo_account(session, account)
 
 
 async def _grant_system_admin(url: str, email: str) -> str:
@@ -455,8 +417,11 @@ async def _grant_system_admin(url: str, email: str) -> str:
 
     The supported recovery path for an install with no system admin (FAR-3079):
     FAR-348 grants the flag to the first human account going forward but never
-    backfills pre-existing installs. Grant-only — a revoke could strand an
-    install with no system admin.
+    backfills pre-existing installs. Grant-only — this CLI command has no
+    revoke counterpart; revoking runs through the in-product REST route
+    ``PUT /api/v1/admin/users/{user_id}/system-admin``, which
+    refuses a revoke that would leave zero active, non-break-glass human
+    system admins.
 
     Refuses (exit code 1) an unknown email, a service principal and the demo
     user. Idempotent: an account that already carries the flag is reported and
@@ -645,9 +610,11 @@ def grant_system_admin(email: str, force: bool, data_dir: Path | None) -> None:
     """Grant the instance-wide system-admin flag to an existing human account.
 
     The supported recovery path for an install that has no system admin
-    (FAR-348 only backfills installs created after it). Grant-only: there is no
-    revoke command, because revoking the last system admin would lock the
-    install out. Refuses service accounts, the demo user and an unknown email;
+    (FAR-348 only backfills installs created after it). This CLI command is
+    grant-only: there is no CLI revoke command. Revoking is the in-product REST
+    route ``PUT /api/v1/admin/users/{user_id}/system-admin``, which refuses a
+    revoke that would leave zero active, non-break-glass human system
+    admins. Refuses service accounts, the demo user and an unknown email;
     idempotent (re-running on an existing system admin reports it and records
     nothing new).
     """

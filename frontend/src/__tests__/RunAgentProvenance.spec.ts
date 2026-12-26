@@ -136,7 +136,7 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     const wrapper = mountWith(provenance())
 
     const link = wrapper.get('[data-testid="run-agent-provenance-agent-link"]')
-    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/versions?version=${VERSION_ID}`)
+    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/version?version=${VERSION_ID}`)
     expect(link.attributes('aria-label')).toBe('Open agent PR Reviewer version v3')
     expect(wrapper.get('[data-testid="run-agent-provenance-agent-version"]').attributes('title')).toBe(VERSION_ID)
     expect(wrapper.get('[data-testid="run-agent-provenance-agent-version-id"]').text()).toContain(VERSION_ID)
@@ -277,7 +277,7 @@ describe('agentProvenance helpers (FAR-3530)', () => {
     expect(agentVersionLabel(pin({ agent_version_no: null }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 0 }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 1.5 }))).toBe('')
-    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/versions?version=${VERSION_ID}`)
+    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/version?version=${VERSION_ID}`)
   })
 
   it('shortens digests and validates bootstrap stages and HTTP URLs', () => {

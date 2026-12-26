@@ -15,8 +15,8 @@ const VERSION_ID = '33333333-3333-4333-8333-333333333333'
 
 const versionPayload = {
   id: VERSION_ID,
+  organisation_id: AGENT_ID,
   agent_id: AGENT_ID,
-  agent_name: 'PR Reviewer',
   version_no: 3,
   status: 'published',
   kind: 'harness',
@@ -28,6 +28,8 @@ const versionPayload = {
   source: 'authored',
   required_environment_capabilities: ['harness:opencodev1'],
   published_at: '2026-12-01T10:00:00Z',
+  created_at: '2026-12-01T09:00:00Z',
+  updated_at: '2026-12-01T09:00:00Z',
 }
 
 const useRouteMock = useRoute as unknown as { mockReturnValue: (value: unknown) => void }
@@ -55,7 +57,7 @@ describe('AgentVersionView', () => {
     expect(getMock).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
       params: { path: { agent_id: AGENT_ID, version_id: VERSION_ID } },
     })
-    expect(wrapper.get('[data-testid="agent-version-view-agent"]').text()).toContain('PR Reviewer')
+    expect(wrapper.get('[data-testid="agent-version-view-agent"]').text()).toContain(AGENT_ID)
     expect(wrapper.get('[data-testid="agent-version-view-version"]').text()).toContain('v3')
     expect(wrapper.get('[data-testid="agent-version-view-version-id"]').text()).toContain(VERSION_ID)
     expect(wrapper.get('[data-testid="agent-version-view-status"]').text()).toContain('published')
@@ -117,7 +119,6 @@ describe('AgentVersionView', () => {
       data: {
         id: VERSION_ID,
         agent_id: AGENT_ID,
-        agent_name: null,
         version_no: 1,
         status: 'draft',
         kind: 'inline_llm',

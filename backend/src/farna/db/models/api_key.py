@@ -65,3 +65,8 @@ class OrgApiKey(OrgScoped):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # KEYS-04: why the key was revoked (operator / key_rotation / run_teardown /
+    # account_decommissioned). Lets the run token-mint gate distinguish a
+    # security revocation (blocks new tokens) from the run-teardown seal
+    # (recovery legitimately rotates to a fresh credential). NULL on legacy rows.
+    revocation_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)

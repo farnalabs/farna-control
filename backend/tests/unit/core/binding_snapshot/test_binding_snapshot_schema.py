@@ -94,6 +94,9 @@ def _mint_inputs() -> dict[str, Any]:
                 "model_backend_id": backend_id,
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -181,6 +184,11 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.manifest_digest.startswith("sha256:")
         if snapshot.slot in {"model_endpoint", "execution_environment"}:
             assert snapshot.resolved_capabilities
+        elif snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.resolved_capabilities
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            assert len(snapshot.binding_config["policy_bundle"]["digest"]) == 64
         else:
             assert not snapshot.resolved_capabilities
             assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
@@ -214,17 +222,21 @@ def test_base_cell_run_populates_every_slot_field() -> None:
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert model_slot.model_requested_classes == ("builder",)
     assert model_slot.model_requested_identities == ("planner-model",)
-    assert not model_slot.model_served_identities
-    assert model_slot.model_identity_origins == ("node_model_class",)
+    assert model_slot.model_served_identities == ("planner-model",)
+    assert model_slot.model_identity_origins == (
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    )
     assert model_slot.model_identity_provenance["model_requested_classes"].provenance_class == "derived"
     assert model_slot.model_identity_provenance["model_requested_classes"].method
     assert model_slot.model_identity_provenance["model_requested_identities"].provenance_class == "derived"
     assert model_slot.model_identity_provenance["model_requested_identities"].method != "binding_snapshot.mint_model_endpoint"
     assert model_slot.model_identity_provenance["model_identity_origins"].provenance_class == "derived"
     served_provenance = model_slot.model_identity_provenance["model_served_identities"]
-    assert served_provenance.provenance_class == "unavailable"
-    assert served_provenance.reason
-    assert "observed" in served_provenance.reason
+    assert served_provenance.provenance_class == "derived"
+    assert served_provenance.method == "run_snapshot.node_model_served_identity_resolution"
     backend_id = str(inputs["model_backend_pins_json"][0]["model_backend_id"])
     assert frozen_model_backends(model_slot)[backend_id]["model_id"] == "planner-model"
     assert model_slot.resolved_capabilities == ("completion.invoke", "completion.stream", "health.probe")
@@ -385,8 +397,22 @@ def test_multiple_model_classes_and_identities_are_not_collapsed() -> None:
     backend_b = str(uuid.uuid4())
     graph_json = {
         "nodes": [
-            {"id": "n1", "model_class": "builder", "model_backend_id": backend_a, "_model_origin": "node_model_class"},
-            {"id": "n2", "model_class": "reviewer", "model_backend_id": backend_b, "_model_origin": "model_backend_pin"},
+            {
+                "id": "n1",
+                "model_class": "builder",
+                "model_backend_id": backend_a,
+                "_model_origin": "node_model_class",
+                "_model_served_identity": "model-a",
+                "_model_served_origin": "gateway_served_class",
+            },
+            {
+                "id": "n2",
+                "model_class": "reviewer",
+                "model_backend_id": backend_b,
+                "_model_origin": "model_backend_pin",
+                "_model_served_identity": "model-b",
+                "_model_served_origin": "gateway_served_class",
+            },
         ],
         "edges": [],
     }
@@ -406,8 +432,13 @@ def test_multiple_model_classes_and_identities_are_not_collapsed() -> None:
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert model_slot.model_requested_classes == ("builder", "reviewer")
     assert model_slot.model_requested_identities == ("model-a", "model-b")
-    assert model_slot.model_identity_origins == ("model_backend_pin", "node_model_class")
-    assert not model_slot.model_served_identities
+    assert model_slot.model_served_identities == ("model-a", "model-b")
+    assert model_slot.model_identity_origins == (
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    )
 
 
 def test_snapshot_rejects_unknown_slot_and_bad_digests() -> None:
@@ -439,8 +470,15 @@ def test_identity_provenance_must_be_per_field() -> None:
 
 
 def test_unavailable_served_identity_cannot_carry_a_served_value() -> None:
-    snapshots = build_slot_snapshots(**_mint_inputs())
+    inputs = _mint_inputs()
+    node = inputs["graph_json"]["nodes"][0]
+    node.pop("model_class")
+    node.pop("_model_requested_class")
+    node.pop("_model_served_identity")
+    node.pop("_model_served_origin")
+    snapshots = build_slot_snapshots(**inputs)
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.model_identity_provenance["model_served_identities"].provenance_class == "unavailable"
     with pytest.raises(BindingSnapshotValidationError):
         SlotBindingSnapshot(**_snapshot_kwargs(model_slot, model_served_identities=("claimed-model",)))
 
@@ -526,6 +564,41 @@ def test_execution_environment_capabilities_follow_concrete_provider_class(
     assert {delta.capability for delta in execution_slot.capability_deltas} == expected_deltas
 
 
+def test_execution_environment_slot_pins_identity_digest_contract_capabilities_and_degrades() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
+    inputs = _mint_inputs()
+    inputs["environment_profile"].provider_type = "e2b"
+    slot = next(snapshot for snapshot in build_slot_snapshots(**inputs) if snapshot.slot == "execution_environment")
+    assert slot.slot == "execution_environment"
+    assert slot.contract_version == "1.0"
+    assert slot.adapter_identifier == "e2b"
+    assert slot.adapter_version
+    assert slot.adapter_digest.startswith("sha256:")
+    assert slot.manifest_digest.startswith("sha256:")
+    assert set(slot.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+    assert "log.tail" in slot.resolved_capabilities
+    assert slot.capability_deltas
+    for delta in slot.capability_deltas:
+        assert delta.port == Port.EXECUTION_ENVIRONMENT
+        assert delta.contract_version == slot.contract_version
+        assert delta.adapter_identifier == slot.adapter_identifier
+        assert delta.adapter_version == slot.adapter_version
+        assert delta.reason
+        assert delta.effect
+        assert delta.reference
+    assert {delta.capability for delta in slot.capability_deltas} == {"egress.mediate"}
+
+    docker_inputs = _mint_inputs()
+    docker_inputs["environment_profile"].provider_type = "runner_docker"
+    docker_slot = next(snapshot for snapshot in build_slot_snapshots(**docker_inputs) if snapshot.slot == "execution_environment")
+    assert docker_slot.adapter_identifier == "runner_docker"
+    docker_degrades = {delta.capability: delta for delta in docker_slot.capability_deltas}
+    assert set(docker_degrades) == {"egress.mediate", "isolation.enforce", "log.tail"}
+    assert docker_degrades["log.tail"].required is False
+    assert docker_degrades["log.tail"].reason == "not_declared"
+
+
 def test_unresolved_execution_environment_provider_records_unbound_state() -> None:
     inputs = _mint_inputs()
     inputs["environment_profile"].provider_type = "not-a-real-provider"
@@ -574,9 +647,20 @@ def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
     assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
 
 
-def test_unbound_run_records_honest_deltas_without_claimed_capabilities() -> None:
+def test_default_run_pins_default_execution_adapter_and_records_honest_unbound_slots() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
     snapshots = build_slot_snapshots()
+    execution = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    assert execution.adapter_identifier == "e2b"
+    assert set(execution.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     for snapshot in snapshots:
+        if snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            continue
+        if snapshot.slot == "execution_environment":
+            continue
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
         assert not snapshot.resolved_capabilities
         assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities
@@ -728,3 +812,18 @@ def test_execution_environment_capabilities_parity_across_provider_types(provide
     assert manifest.supported_capabilities == expected
     assert manifest.supported_capabilities == frozenset(execution_environment_capabilities_for_provider_type(provider_type))
     assert set(manifest.required_capabilities) <= set(manifest.supported_capabilities)
+
+
+def test_policy_slots_pin_the_bundle_identity_and_digest() -> None:
+    from farna.policy_bundle_pin import PolicyBundlePin
+
+    pin = PolicyBundlePin(bundle_id="pinned-floor", version="2026.12.7", digest="a" * 64)
+    snapshots = build_slot_snapshots(policy_bundle_pin=pin)
+    for slot in ("policy_decision", "policy_enforcement"):
+        snapshot = next(item for item in snapshots if item.slot == slot)
+        assert snapshot.adapter_identifier == pin.bundle_id
+        assert snapshot.adapter_version == pin.version
+        assert snapshot.adapter_digest == f"sha256:{pin.digest}"
+        assert snapshot.binding_config["policy_bundle"] == pin.to_dict()
+        assert snapshot.binding_config["read_only"] is True
+        assert not snapshot.capability_deltas

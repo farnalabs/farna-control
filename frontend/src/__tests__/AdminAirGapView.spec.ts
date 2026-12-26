@@ -220,6 +220,18 @@ describe('AdminAirGapView', () => {
     expect(wrapper.get('[data-testid="air-gap-mode-live"]').text()).toContain('Air-gap mode is enabled')
   })
 
+  it('makes the scrollable table wrapper a keyboard-reachable named region', async () => {
+    resolveGet(readinessPayload)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const region = wrapper.get('.table-wrapper')
+    expect(region.attributes('tabindex')).toBe('0')
+    expect(region.attributes('role')).toBe('region')
+    expect(region.attributes('aria-label')).toBe('Air-gap readiness by registration category')
+  })
+
   it('exposes table caption and scoped column and row headers', async () => {
     resolveGet(readinessPayload)
 

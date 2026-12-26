@@ -180,5 +180,5 @@ def test_map_bootstrap_error_code_handles_raw_digest_missing_config_and_unknown(
 
 def test_attempt_reset_error_code_uses_bootstrap_code_before_class_name() -> None:
     assert _attempt_reset_error_code(AgentBundleGrantError("bootstrap.runtime_missing", "x"), None) == "bootstrap.runtime_missing"
-    assert _attempt_reset_error_code(ValueError("generic"), None) == "ValueError"
+    assert _attempt_reset_error_code(ValueError("generic"), None) == "harness.executor_failed"
     assert _attempt_reset_error_code(ValueError("generic"), "provider.code") == "provider.code"
