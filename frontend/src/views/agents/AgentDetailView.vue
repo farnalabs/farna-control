@@ -15,7 +15,7 @@
       </PageHeader>
       <div class="mt-6 grid gap-4 md:grid-cols-2">
         <BaseCard as="section" data-testid="agent-detail-summary">
-          <CardHeader heading-level="h2" header-class="mb-3" :title="$t('views.AgentDetailView.summary')" />
+          <CardHeader heading-level="h2" header-class="mb-3!" :title="$t('views.AgentDetailView.summary')" />
           <dl class="space-y-2 text-sm">
             <div>
               <dt class="text-muted-foreground">{{ $t('views.AgentDetailView.kind') }}</dt>
@@ -52,7 +52,7 @@
           </dl>
         </BaseCard>
         <BaseCard as="section" data-testid="agent-detail-preview">
-          <CardHeader heading-level="h2" header-class="mb-3" :title="$t('views.AgentDetailView.preview')" />
+          <CardHeader heading-level="h2" header-class="mb-3!" :title="$t('views.AgentDetailView.preview')" />
           <pre class="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(previewText) }}</pre>
         </BaseCard>
       </div>

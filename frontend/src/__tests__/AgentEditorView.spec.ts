@@ -1980,6 +1980,7 @@ describe('AgentEditorView', () => {
       'Based on persona-pull-request-reviewer, version 1.0.0, digest ' + source.digest,
     )
     expect(status().text()).toBe('Matches source')
+    expect(wrapper.find('[data-testid="agent-editor-catalogue-source"]').classes()).toContain('card-base')
 
     await wrapper.find('[data-testid="agent-editor-prompt"]').setValue('Edited prompt')
     await wrapper.find('form').trigger('submit.prevent')

@@ -14,7 +14,7 @@
       <BaseCard v-for="version in versions" :key="version.id" as="article" :data-testid="`agent-version-${version.id}`">
         <CardHeader
           heading-level="h2"
-          header-class="mb-3"
+          header-class="mb-3!"
           :title="$t('views.AgentVersionsView.version_number', { version: version.version_no })"
           :description="`${label('status', version.status)} · ${label('source', version.source)}`"
         >
