@@ -1,5 +1,5 @@
 {
-  "attempt": 5,
+  "attempt": 6,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_head_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
   "batch_id": "1798300647-c88e17e7",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "4aaf4af2-866b-46f5-94fc-487aa81d20e1",
   "created_at": "2026-12-26T15:57:27Z",
-  "dispatched_at": "2026-12-26T22:09:50Z",
+  "dispatched_at": "2026-12-26T22:43:52Z",
   "excluded": [
     {
       "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
@@ -155,37 +154,6 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "failed_at": "2026-12-26T22:38:37Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160837212926,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160839586134,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 5,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160837212926,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160839586134,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52016026348
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -320,12 +288,13 @@
     "batch_size": 13,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     51996625829,
     52004156485,
     52009228301,
-    52012514886
+    52012514886,
+    52016026348
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -457,25 +426,8 @@
     }
   ],
   "repair_commit": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: sonarcloud"
-    ],
-    "run_id": 52016026348
-  },
-  "run_id": 52016026348,
-  "updated_at": "2026-12-26T22:43:48Z",
-  "validation_conclusion": "failure",
+  "run_id": 52019935258,
+  "updated_at": "2026-12-26T22:44:23Z",
   "validation_pr_number": 4785,
   "version": 1
 }
