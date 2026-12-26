@@ -195,7 +195,7 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             r"\b(?:automatic|automated|database|node|cluster|replica|server|host|postgres(?:ql)?|redis|service)\s+failover\b"
             r"|\bfailover\s+(?:is|are)\s+(?:automatic(?:ally)?|supported|available|configured|enabled|instant|seamless|transparent|built[- ]in|handled)\b"
             r"|\bfailover\s+(?:takes|happens|occurs|readiness|deployment|topology|targets?|RTO|RPO)\b"
-            r"|\bfailover\s+(?:to|between)\s+(?:a\s+)?(?:standby|nodes?|hosts?|replicas?)\b",
+            r"|\bfailover\s+(?:to|between)\s+(?:(?:a|an|the)\s+)?(?:standby|nodes?|hosts?|replicas?|secondary)\b",
             re.IGNORECASE,
         ),
     ),
@@ -217,12 +217,17 @@ _PREFIX_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
 
 #: A disclaimer attached to the claim phrase's own predicate; a trailing
 #: unrelated clause ("..., and the upgrade is deferred") does not qualify.
+_TOPOLOGY_ADJECTIVE = r"(?:multi[- ]?host|high(?:er)?[- ]availability|multi[- ]node|zero[- ]downtime)"
 _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^(?:"
-    r"\s*(?:(?:[A-Za-z][\w-]*)(?:,\s*which\s+(?:is|are|was|were|remains?)\s+(?:deferred|parked|not\s+yet\s+supported|not\s+supported|unsupported)[^,]*,\s*|\s+)|\([^)]*\)\s*){0,4}"
+    r"\s*(?:"
+    r"(?:(?!\b(?:and|but|or)\b)[A-Za-z][\w-]*)(?:,\s*which\s+(?:is|are|was|were|remains?)\s+(?:deferred|parked|not\s+yet\s+supported|not\s+supported|unsupported)[^,]*,\s*|\s+)"
+    r"|\([^)]*\)\s*"
+    r"|\b(?:and|or)\s+" + _TOPOLOGY_ADJECTIVE + r"[\w-]*\s+[A-Za-z][\w-]*\s+"
+    r"){0,4}"
     r"(?:"
     r"\(\s*(?:deferred|parked|out\s+of\s+scope|excluded|unsupported|not\s+(?:yet\s+|currently\s+)?supported)(?:\s+[^)]*)?\)"
-    r"|(?:is|are|was|were|remains?|stays?|stay)\s+"
+    r"|(?:and\s+)?(?:is|are|was|were|remains?|stays?|stay)\s+"
     r"(?:(?:explicitly|currently|still|formally|deliberately)\s+)?"
     r"(?:(?:recorded|tracked|listed|kept|classed|categorised|treated)\s+as\s+)?"
     r"(?:not\s+(?:yet\s+|currently\s+|now\s+)?(?:supported|claimed|available|implied|offered|provided|in\s+scope|part\s+of|a\s+(?:supported|claim|feature|topology|shape|requirement|surface|recommendation|option))"
@@ -234,7 +239,10 @@ _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
-_SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
+_SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,()\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
+
+#: A failover owned by the model-routing feature is unrelated to topology availability.
+_MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backend)?|hub)\s+$", re.IGNORECASE)
 
 #: The Beta proven packaging shape is one host and one runner.
 BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one host, one runner"
@@ -373,6 +381,8 @@ def find_high_availability_claims(text: str) -> tuple[str, ...]:
                 if _claim_is_disclaimed(clause, match):
                     continue
                 phrase = match.group(0).strip()
+                if phrase.lower().startswith("failover") and _MODEL_FAILOVER_PREFIX.search(clause[: match.start()]):
+                    continue
                 if phrase not in claims:
                     claims.append(phrase)
     return tuple(claims)

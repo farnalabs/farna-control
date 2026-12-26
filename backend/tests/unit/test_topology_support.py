@@ -196,6 +196,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "The stack survives one replica loss at full load.",
         "Behind a reverse proxy/load balancer.",
         "HA deployment is supported, and TLS is not proven.",
+        "High availability is supported and TLS is not supported.",
+        "HA is supported and upgrades are deferred.",
+        "High availability is offered and multi-host is deferred.",
+        "HA deployment is supported (TLS is not proven).",
+        "Failover to the standby node.",
+        "Failover to the replica is automatic.",
     ],
     ids=[
         "high-availability",
@@ -232,6 +238,12 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "survive-one-replica-loss",
         "behind-reverse-proxy-load-balancer",
         "proven-in-unrelated-clause",
+        "coordinated-clause-and",
+        "coordinated-tense-and",
+        "coordinated-subject-and",
+        "parenthetical-unrelated-not-proven",
+        "failover-to-the-standby",
+        "failover-to-the-replica-automatic",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -263,6 +275,9 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Multi-host topology (out of scope).",
         "High availability (not supported).",
         "High availability is not part of the Beta shape.",
+        "Model-backend failover is configured through the fallback chain.",
+        "Model backend failover is enabled.",
+        "Hub failover is configured.",
     ],
     ids=[
         "empty",
@@ -287,6 +302,9 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "parenthetical-out-of-scope",
         "parenthetical-not-supported",
         "not-part-of-beta",
+        "model-backend-failover-configured",
+        "model-backend-failover-enabled",
+        "hub-failover-configured",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:

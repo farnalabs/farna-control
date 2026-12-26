@@ -1362,8 +1362,8 @@ the single uvicorn process per replica saturates (~1 core) and uvicorn's
 of planning capacity per replica**.
 
 A deployment that keeps serving through a lost replica or rolling deploy is a
-higher-availability topology and that is deferred design work (PKG-10), not a
-Beta or v1 supported shape; the Helm chart's two-replica default is design
+higher-availability topology and is deferred design work (PKG-10), not a Beta
+or v1 supported shape; the Helm chart's two-replica default is design
 evidence only. A third replica would require raising PostgreSQL
 `max_connections` (or adding a pooler): two replicas already reached 82 of the
 stock 100 connections under high concurrency. Full numbers, limiting-factor
