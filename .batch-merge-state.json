@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
-  "batch_head_sha": "10d33fc5778e5714e002d8e4e5edce7df76f8b36",
+  "batch_head_sha": "4f1e11e06fbe44388037643ab8ec08850882136f",
   "batch_id": "1798326872-1ae8f0d0",
   "branch": "batch/1798326872-1ae8f0d0",
   "checkpointed_at": "2026-12-26T23:14:46Z",
@@ -53,13 +53,7 @@
       ],
       "number": 4676,
       "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3546-runner-workspace-allowlist",
       "head_sha": "3acaf0bfb56598a2775d69814d5b78b2eefd50bf",
@@ -74,7 +68,13 @@
       ],
       "number": 4656,
       "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3530-run-provenance",
       "head_sha": "a4c230fdb77dfc869df116d0dc33dfa777ff7802",
@@ -161,6 +161,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T23:25:05Z",
+  "updated_at": "2026-12-26T23:26:22Z",
   "version": 1
 }
