@@ -31,18 +31,90 @@
   ],
   "conflict_retries": {
     "1798281038-723531f2::4774": {
-      "agent_returncode": 124,
-      "attempts": 1,
+      "agent_returncode": 0,
+      "attempts": 2,
       "batch_id": "1798281038-723531f2",
       "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "g_2b2a3c7ba0013Jwkqc4ZbMLmXh\",\"sessionID\":\"ses_d4d5d156bffeU6WheWOwH07UKl\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798293411834,\"sessionID\":\"ses_d4d5d156bffeU6WheWOwH07UKl\",\"part\":{\"id\":\"prt_2b2a3d5cf001voLFILf9zA7MuP\",\"messageID\":\"msg_2b2a3c7ba0013Jwkqc4ZbMLmXh\",\"sessionID\":\"ses_d4d5d156bffeU6WheWOwH07UKl\",\"type\":\"text\",\"text\":\"Resolved all three conflicted files:\\n- `pipeline_snapshot.py`: kept existing top-level import, removed duplicate local import.\\n- `test_housekeeping_scanners.py`: kept the equivalent null-secret-key orphan test and assertion.\\n- `sonar-project.properties`: kept the current detailed S107 exclusion comment.\\n\\nQuick gates passed: `git diff --check`, `py_compile`, and `ruff check` / `ruff format --check` on changed Python files.\",\"time\":{\"start\":1798293411280,\"end\":1798293411785}}}\n{\"type\":\"step_finish\",\"timestamp\":1798293411835,\"sessionID\":\"ses_d4d5d156bffeU6WheWOwH07UKl\",\"part\":{\"id\":\"prt_2b2a3d7ce001z57ArCo5Ew6JhH\",\"reason\":\"stop\",\"messageID\":\"msg_2b2a3c7ba0013Jwkqc4ZbMLmXh\",\"sessionID\":\"ses_d4d5d156bffeU6WheWOwH07UKl\",\"type\":\"step-finish\",\"tokens\":{\"total\":32211,\"input\":344,\"output\":99,\"reasoning\":24,\"cache\":{\"write\":0,\"read\":31744}},\"cost\":0}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T13:51:06Z",
-      "last_reason": "conflict_agent_timeout",
+      "last_failure_at": "2026-12-26T13:56:52Z",
+      "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4774,
-      "timed_out": true,
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/adapters/rules_projection/__init__.py",
+          "backend/src/farna/core/repository_probe/__init__.py",
+          "backend/src/farna/core/repository_probe/probe.py",
+          "backend/src/farna/db/crud/agent_version.py",
+          "backend/src/farna/version_manifest/manifest.yaml",
+          "backend/tests/architecture/test_typescript_supported_stack.py",
+          "backend/tests/fixtures/typescript_supported_stack/README.md",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/eslint.config.mjs",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/package.json",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/src/calculator.test.ts",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/src/calculator.ts",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/tsconfig.json",
+          "backend/tests/fixtures/typescript_supported_stack/fixture/vitest.config.ts",
+          "backend/tests/fixtures/typescript_supported_stack/receipt.json",
+          "backend/tests/unit/api/test_onboarding_repository_probe.py",
+          "backend/tests/unit/core/conformance_kit/test_rules_projection_conformance.py",
+          "backend/tests/unit/core/repository_probe/test_repository_probe.py",
+          "backend/tests/unit/scripts/test_run_typescript_stack_proof.py",
+          "backend/tests/unit/test_version_manifest.py",
+          "docs/architecture.md",
+          "docs/product-map/core/reference-stack-tuples.md",
+          "docs/product-map/core/repository-probe.md",
+          "docs/product-map/core/rules-projection.md",
+          "docs/product-map/unbound-behaviours.md",
+          "docs/version-manifest.md",
+          "scripts/run_typescript_stack_proof.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "F811 Redefinition of unused `load_agent_versions` from line 469\n   --> backend/src/farna/db/crud/agent_version.py:734:11\n    |\n734 | async def load_agent_versions(\n    |           ^^^^^^^^^^^^^^^^^^^ `load_agent_versions` redefined here\n735 |     session: AsyncSession,\n736 |     org_id: uuid.UUID | None,\n    |\n   ::: backend/src/farna/db/crud/agent_version.py:469:11\n    |\n469 | async def load_agent_versions(\n    |           ------------------- previous definition of `load_agent_versions` here\n470 |     session: Any,\n471 |     org_id: uuid.UUID | None,\n    |\nhelp: Remove definition: `load_agent_versions`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          },
+          {
+            "name": "json_parse",
+            "status": "passed"
+          },
+          {
+            "detail": "backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml: expected a single document in the stream\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 2, column 1\nbut found another document\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 177, column 1",
+            "name": "yaml_parse",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "F811 Redefinition of unused `load_agent_versions` from line 469\n   --> backend/src/farna/db/crud/agent_version.py:734:11\n    |\n734 | async def load_agent_versions(\n    |           ^^^^^^^^^^^^^^^^^^^ `load_agent_versions` redefined here\n735 |     session: AsyncSession,\n736 |     org_id: uuid.UUID | None,\n    |\n   ::: backend/src/farna/db/crud/agent_version.py:469:11\n    |\n469 | async def load_agent_versions(\n    |           ------------------- previous definition of `load_agent_versions` here\n470 |     session: Any,\n471 |     org_id: uuid.UUID | None,\n    |\nhelp: Remove definition: `load_agent_versions`\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          },
+          {
+            "detail": "backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml: expected a single document in the stream\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 2, column 1\nbut found another document\n  in \"backend/tests/fixtures/typescript_supported_stack/fixture/pnpm-lock.yaml\", line 177, column 1",
+            "name": "yaml_parse"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "timed_out": false,
       "timeout_seconds": 900.0
     }
   },
@@ -303,6 +375,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T13:52:18Z",
+  "updated_at": "2026-12-26T13:56:52Z",
   "version": 1
 }
