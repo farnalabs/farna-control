@@ -141,12 +141,13 @@ async def test_parameter_schema_crud_all_paths() -> None:
     assert await parameter_schema.restore_schema(session(result(one=deleted)), deleted.id) is deleted
 
     agent_id, set_id = uuid.uuid4(), uuid.uuid4()
-    refs_db = session(result(rows=[agent_id]), result(rows=[set_id]))
+    refs_db = session(result(rows=[agent_id]), result(rows=[]), result(rows=[set_id]))
     assert await parameter_schema.get_schema_references(refs_db, schema.id) == {"agents": [agent_id], "sets": [set_id]}
     assert await parameter_schema.delete_schema(session(result(scalar=1)), schema.id) is False
     assert await parameter_schema.delete_schema(session(result(scalar=0), result(scalar=1)), schema.id) is False
-    assert await parameter_schema.delete_schema(session(result(scalar=0), result(scalar=0), result(one=None)), schema.id) is False
-    delete_db = session(result(scalar=0), result(scalar=0), result(one=schema))
+    assert await parameter_schema.delete_schema(session(result(scalar=0), result(scalar=0), result(scalar=1)), schema.id) is False
+    assert await parameter_schema.delete_schema(session(result(scalar=0), result(scalar=0), result(scalar=0), result(one=None)), schema.id) is False
+    delete_db = session(result(scalar=0), result(scalar=0), result(scalar=0), result(one=schema))
     assert await parameter_schema.delete_schema(delete_db, schema.id) is True
 
 

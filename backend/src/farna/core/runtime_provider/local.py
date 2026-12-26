@@ -18,20 +18,6 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by an ``asyncio.Semaphore`` (default 2) configurable
-via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``. The semaphore is shared by every
-:class:`LocalRuntimeProvider` instance on the same event loop: each dispatch
-resolves its own provider (a fresh hub, per-provision disposal), so a
-per-instance semaphore would bound a single dispatch only instead of the
-process. Production workers run one event loop, so the bound is process-wide
-per configured limit; the registry is keyed by event loop only so independent
-test loops never share a primitive. A changed limit gets a fresh semaphore for
-new executions while executions already holding the old semaphore finish under
-the old bound, so old and new limits can overlap briefly during a change.
-The command timeout starts once a slot is acquired (queue wait is not counted),
-and a queued acquire is abort-aware: aborting a queued command returns promptly
-without running it and without consuming a slot.
-
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads
 ``output.json`` after the run), mapping the container-shaped ``/home/user/...``
@@ -89,57 +75,42 @@ _DESTROY_WAIT_TIMEOUT = 30.0
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
 
-#: Concurrency bounds, one per (event loop, configured limit). Each dispatch
-#: builds a fresh LocalRuntimeProvider (its own hub, released at dispatch end),
-#: so the bound must outlive any single instance to cap the process. Keyed by
-#: event loop so independent loops (tests) never share an asyncio primitive;
-#: keyed by the limit so a changed limit gets a fresh bound - executions
-#: already holding the old semaphore finish under the old bound, so old and new
-#: limits can overlap briefly during a change. Weak on the loop so a closed
-#: loop's entry is collected.
 _PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
 
 
-def resolve_max_local_concurrency() -> int:
-    """Resolve the effective local concurrency limit from override > env > settings.
-
-    The ONE resolver every production builder uses (``build_hub``, the
-    environment-profile route, ``runner_dispatch`` and
-    :func:`create_local_provider_from_env`) so they all pass the SAME limit to
-    :class:`LocalRuntimeProvider` and therefore share one semaphore per event
-    loop. An unparseable or non-positive value falls back to the default 2.
-    """
-    from farna.core.runtime_config.key_bridge import override_or
-    from farna.settings import get_settings
-
-    env_raw = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
-    if env_raw is not None:
-        fallback_raw = env_raw
-    else:
-        try:
-            fallback_raw = str(get_settings().max_local_concurrency)
-        except Exception:
-            fallback_raw = "2"
-    raw = override_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", fallback_raw)
+def _positive_concurrency(source: str, raw: object) -> int | None:
+    if raw is None:
+        return None
     try:
-        value = int(raw)
+        value = int(str(raw))
     except (TypeError, ValueError):
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s', falling back to 2", raw)
-        return 2
+        value = 0
     if value < 1:
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s' (< 1), falling back to 2", raw)
-        return 2
+        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value %r from %s, ignoring it", raw, source)
+        return None
     return value
 
 
-def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
-    """The local-sandbox bound for *max_concurrency* on this event loop.
+def resolve_max_local_concurrency() -> int:
+    from farna.core.runtime_config.key_bridge import get_override
+    from farna.settings import get_settings
 
-    Effectively process-wide in production (one event loop per worker): every
-    provider instance configured with the same limit shares it. A changed
-    limit gets a fresh semaphore; executions already running under the old one
-    keep the old bound until they finish.
-    """
+    resolved = _positive_concurrency("runtime override", get_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    resolved = _positive_concurrency("environment", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    try:
+        settings_value: object = get_settings().max_local_concurrency
+    except (RuntimeError, ValueError) as exc:
+        _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
+        return effective_local_concurrency(2)
+    resolved = _positive_concurrency("settings", settings_value)
+    return effective_local_concurrency(resolved if resolved is not None else 2)
+
+
+def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     by_limit = _PROCESS_CONCURRENCY_SEMAPHORES.get(loop)
     if by_limit is None:
@@ -156,45 +127,39 @@ async def _acquire_semaphore_or_abort(
     semaphore: asyncio.Semaphore,
     abort_event: asyncio.Event | None,
 ) -> bool:
-    """Acquire *semaphore*, or give up promptly when *abort_event* fires.
-
-    Returns ``True`` only while a slot is held for the caller. Returns
-    ``False`` without running anything when the abort fires before a slot is
-    obtained, and never leaks a slot: if the acquire completed in the same tick
-    as the abort (or the waiting task is cancelled while unwinding), the slot
-    it took is released before returning or re-raising.
-    """
     if abort_event is None:
         await semaphore.acquire()
         return True
     if abort_event.is_set():
         return False
     held = False
+    keep = False
+    succeeded = False
 
     async def _acquire() -> None:
         nonlocal held
         await semaphore.acquire()
-        # Set only once a slot is actually held, so the unwind path can never
-        # release a slot this call did not obtain.
         held = True
 
     acquire_task: asyncio.Task[None] = asyncio.create_task(_acquire())
     abort_task: asyncio.Task[bool] = asyncio.create_task(abort_event.wait())
-    keep = False
     try:
-        await asyncio.wait(
-            {acquire_task, abort_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        keep = held and not abort_event.is_set()
-    finally:
-        abort_task.cancel()
-        if not acquire_task.done():
-            acquire_task.cancel()
+        try:
+            await asyncio.wait(
+                {acquire_task, abort_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            keep = held and not abort_event.is_set()
+        finally:
+            abort_task.cancel()
+            if not acquire_task.done():
+                acquire_task.cancel()
         await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
-        if held and not keep:
+        succeeded = keep
+        return keep
+    finally:
+        if held and not succeeded:
             semaphore.release()
-    return keep
 
 
 @dataclass(frozen=True)
@@ -769,9 +734,6 @@ class LocalRuntimeProvider(RuntimeProvider):
             extra_env=config.extra_env,
         )
         container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
-        # The command timeout starts once the slot is acquired; queue time is
-        # not counted. The wait is abort-aware so kill() of a queued command
-        # returns promptly, runs nothing and consumes no slot.
         semaphore = _process_concurrency_semaphore(self._max_concurrency)
         if not await _acquire_semaphore_or_abort(semaphore, abort_event):
             return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)
@@ -835,5 +797,4 @@ def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str | 
 
 def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> LocalRuntimeProvider:
     """Build a LocalRuntimeProvider configured from the runtime store / environment."""
-    max_concurrency = effective_local_concurrency(resolve_max_local_concurrency())
-    return LocalRuntimeProvider(max_concurrency=max_concurrency, sandbox=sandbox)
+    return LocalRuntimeProvider(max_concurrency=resolve_max_local_concurrency(), sandbox=sandbox)

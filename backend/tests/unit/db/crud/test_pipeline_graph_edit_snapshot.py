@@ -43,6 +43,8 @@ from farna.db.models.pipeline_edge import PipelineEdge
 _TABLE_NAMES = {
     "accounts",
     "agents",
+    "agent_versions",
+    "composite_templates",
     "org_memberships",
     "pipelines",
     "pipeline_edges",

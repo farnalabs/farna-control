@@ -12,6 +12,12 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.adapters.source_host import GitLabSourceHostAdapter
+from farna.adapters.tracker import JiraTrackerAdapter
+from farna.composition_root.source_host import build_gitlab_source_host_adapter
+from farna.composition_root.tracker import build_jira_tracker_adapter
+from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorResult, ConnectorType
+from farna.connectors.ticket_tracker.base import TicketTrackerBase
 from farna.core.check_engine.evidence_layer import append_evidence
 from farna.core.policy_bundle import PolicyOutcome, PolicyRule
 from farna.core.policy_decision import author_policy_bundle
@@ -1688,3 +1694,104 @@ async def test_resume_with_a_custom_allowing_gate_keeps_the_stored_decisions_res
     )
     assert completed.pull_request_url == _PR_URL
     assert (await _deliveries(service_factory))[0].status == DELIVERY_STATUS_COMPLETED
+
+
+class _JiraConnectorForTicketToPr:
+    connector_type = ConnectorType.JIRA
+
+    def __init__(self) -> None:
+        self.queries: list[ConnectorQuery] = []
+        self.writes: list[ConnectorPayload] = []
+
+    async def query(self, query: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(query)
+        if query.resource == "issue":
+            return ConnectorResult(
+                records=[
+                    {
+                        "id": "10001",
+                        "key": "PROJ-123",
+                        "self": "https://jira.example.test/rest/api/3/issue/10001",
+                        "fields": {
+                            "summary": "Jira governed ticket-to-PR",
+                            "status": {"name": "In Progress"},
+                            "assignee": {"displayName": "Dana"},
+                            "updated": "2026-12-24T10:00:00.000+0000",
+                        },
+                    },
+                ],
+            )
+        if query.resource == "issue_comments":
+            return ConnectorResult(records=[])
+        raise AssertionError(f"unexpected Jira query {query.resource!r}")
+
+    async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
+        self.writes.append(payload)
+        if payload.resource == "issue_comment":
+            return {"id": "10003", "body": payload.data["body"]}
+        raise AssertionError(f"unexpected Jira write {payload.resource!r}")
+
+
+class _GitLabConnectorForTicketToPr:
+    connector_type = ConnectorType.GITLAB
+
+    def __init__(self) -> None:
+        self.queries: list[ConnectorQuery] = []
+        self.writes: list[ConnectorPayload] = []
+
+    async def query(self, query: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(query)
+        raise AssertionError(f"unexpected GitLab query {query.resource!r}")
+
+    async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
+        self.writes.append(payload)
+        if payload.resource == "branch":
+            branch = str(payload.data["branch"])
+            return {
+                "name": branch,
+                "commit": {"id": "a" * 40},
+                "web_url": f"https://gitlab.example.test/acme/repo/-/tree/{branch}",
+            }
+        if payload.resource == "merge_request":
+            return {
+                "id": 4201,
+                "iid": 17,
+                "title": payload.data["title"],
+                "state": "opened",
+                "source_branch": payload.data["source_branch"],
+                "target_branch": payload.data["target_branch"],
+                "web_url": "https://gitlab.example.test/acme/repo/-/merge_requests/17",
+            }
+        raise AssertionError(f"unexpected GitLab write {payload.resource!r}")
+
+
+async def test_execute_governed_loop_with_real_jira_and_gitlab_adapters(service_factory: SessionFactory) -> None:
+    run_id = await _seed_run(
+        service_factory,
+        work_item_refs=[{"kind": "jira", "ref": "PROJ-123", "source": "derived"}],
+    )
+    jira_connector = _JiraConnectorForTicketToPr()
+    gitlab_connector = _GitLabConnectorForTicketToPr()
+    tracker = build_jira_tracker_adapter(jira_connector)
+    source_host = build_gitlab_source_host_adapter(gitlab_connector)
+    assert isinstance(tracker, JiraTrackerAdapter)
+    assert isinstance(source_host, GitLabSourceHostAdapter)
+
+    outcome = await _execute(service_factory, run_id, tracker=tracker, source_host=source_host)
+    assert outcome.ticket_ref == "PROJ-123"
+    assert outcome.branch_name == "farna/ticket/proj-123"
+    assert outcome.pull_request_url == "https://gitlab.example.test/acme/repo/-/merge_requests/17"
+    assert outcome.pull_request_number == 17
+    assert outcome.delivery_id is not None
+    assert jira_connector.writes[0].resource == "issue_comment"
+    assert jira_connector.writes[0].data["body"] == (f"{TicketTrackerBase.COMMENT_PREFIX}Linked pull request: https://gitlab.example.test/acme/repo/-/merge_requests/17")
+    assert [write.resource for write in gitlab_connector.writes] == ["branch", "merge_request"]
+    linkage_records = _ticket_ref_evidence(dict(outcome.ticket_linkage_evidence))
+    assert linkage_records["ticket_title"]["value"] == "Jira governed ticket-to-PR"
+    assert linkage_records["link_comment_id"]["value"] == "10003"
+    pr_records = _ticket_ref_evidence(dict(outcome.pull_request_evidence))
+    assert pr_records["pull_request_url"]["value"] == "https://gitlab.example.test/acme/repo/-/merge_requests/17"
+    assert pr_records["pull_request_number"]["value"] == "17"
+    assert pr_records["pull_request_head_branch"]["value"] == "farna/ticket/proj-123"
+    assert pr_records["pull_request_base_branch"]["value"] == "main"
+    assert pr_records["branch_ref"]["provenance_class"] == "unavailable"

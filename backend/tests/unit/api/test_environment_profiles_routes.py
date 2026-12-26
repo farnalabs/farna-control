@@ -941,6 +941,33 @@ class TestDeleteProfile:
         assert "hidden-template" in caplog.text
         delete.assert_not_awaited()
 
+    def test_delete_race_in_use_conflict_returns_generic_409(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        labels = ["pipeline:hidden-pipeline"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=[])),
+            patch(
+                f"{_ROUTES}.soft_delete_environment_profile",
+                new=AsyncMock(side_effect=EnvironmentProfileInUseError(_PROFILE_ID, labels)),
+            ),
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-pipeline" in caplog.text
+
 
 class TestRestoreProfile:
     URL = "/api/v1/environment-profiles"
@@ -1566,13 +1593,16 @@ def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.Monke
     from farna.api.routes import environment_profiles as routes
 
     captured: list[int] = []
+    real_build_hub = routes.build_hub
 
-    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
-        captured.append(max_local_concurrency)
-        return SimpleNamespace()
+    def fake_build_hub(max_local_concurrency: int | None = None) -> Any:
+        hub = real_build_hub(max_local_concurrency=max_local_concurrency)
+        captured.append(hub.get("local")._max_concurrency)
+        return hub
 
     monkeypatch.setattr(routes, "build_hub", fake_build_hub)
-    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+    monkeypatch.setattr(key_bridge, "get_override", lambda key: "3" if key == "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" else None)
     monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
     monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
     monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)

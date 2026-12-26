@@ -5,6 +5,7 @@ adr: [ADR 021 (worker-resilience)]
 delivery-tasks: []
 code:
   - backend/src/farna/api/routes/health.py
+  - backend/src/farna/core/health.py
   - backend/src/farna/core/health_alerts.py
   - backend/src/farna/core/alert_context.py
   - backend/src/farna/core/watchdog/worker_liveness.py
@@ -15,6 +16,7 @@ unit-tests:
   - backend/tests/unit/api/test_health.py
   - backend/tests/unit/api/routes/test_health.py
   - backend/tests/unit/core/test_health_alerts.py
+  - backend/tests/unit/core/test_health_branches.py
   - backend/tests/unit/core/test_alert_context.py
   - backend/tests/unit/core/watchdog/test_worker_liveness.py
   - backend/tests/unit/test_watchdog_config.py
@@ -137,7 +139,7 @@ surface via `feat-infra-health`.
       `event_loop_lag`, `stale_run_recovery`, `slot_reconciliation`, `hitl_park_sweep`,
       `runner_workspace_reconcile`, `runner_marker_sweep`, `runner_health_probe`, the
       `degraded` tier of `dispatcher_reconcile`, and a database-hygiene probe that did
-      not complete (FAR-1510). Source of truth: `evaluate_readiness` in health.py
+      not complete (FAR-1510). Source of truth: `evaluate_readiness` in `core/health.py`
       <!-- behaviour: health-checks-16 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_all_ok, backend/tests/unit/api/test_health.py::test_healthz_ready_degraded_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_system_worker_lag_is_degraded_200, backend/tests/unit/api/test_health.py::test_healthz_ready_dispatcher_degraded_stays_advisory, backend/tests/unit/api/test_health.py::test_hygiene_cannot_supply_the_503 -->
 - [x] 503 status code when overall unavailable
       <!-- behaviour: health-checks-17 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall -->
@@ -175,7 +177,7 @@ surface via `feat-infra-health`.
       except that a confirmed RECOVERY edge while excluded closes the incident
       record silently so a distinct later incident can alert after
       re-inclusion (`core/health_alerts.py`, `core/saq_worker.py`,
-      `api/routes/health.py` `evaluate_readiness`, `test_health_alerts.py`)
+      `core/health.py` `evaluate_readiness`, `test_health_alerts.py`)
       <!-- behaviour: health-checks-22 | tests: backend/tests/unit/core/test_health_alerts.py -->
 - [x] Advisory / dead-sweep failures alert in-app (FAR-1571): the readiness
       aggregate deliberately EXCLUDES the advisory checks, so keying
@@ -195,7 +197,7 @@ surface via `feat-infra-health`.
       failure already gates the aggregate, while its not-measured probe is advisory
       per FAR-1510) never page, and `event_loop_lag` (a transient stall diagnostic)
       is gated by magnitude rather than silenced outright (FAR-1771): under 250 ms
-      (`_LOOP_LAG_DEGRADED_MS`, `api/routes/health.py`) it reads `ok` and stays
+      (`_LOOP_LAG_DEGRADED_MS`, `core/health.py`) it reads `ok` and stays
       quiet, 250 ms to 1 s reads `degraded` and is visible in the readiness payload
       but never pages, and 1 s or above (`SEVERE_EVENT_LOOP_STALL_MS`,
       `core/health_alerts.py`) reads `degraded`, flips `observed_state` and is

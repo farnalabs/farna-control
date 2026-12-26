@@ -10,6 +10,8 @@ per-check probes patched to a known status, so no live Postgres/Redis/browser
 is required.
 """
 
+import subprocess
+import sys
 from contextlib import ExitStack
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -18,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from farna.api.routes.health import CheckResult
+from farna.core.health import CheckResult
 from farna.settings import Settings
 
 scenarios("health.feature")
@@ -93,7 +95,7 @@ def _bdd_readiness(request: Any) -> None:
         for name, status in statuses.items():
             stack.enter_context(
                 patch(
-                    f"farna.api.routes.health._check_{name}",
+                    f"farna.core.health._check_{name}",
                     AsyncMock(return_value=_result(name, status)),
                 )
             )
@@ -141,3 +143,21 @@ def _bdd_check_fields(request: Any) -> None:
         assert "status" in entry, f"check {name!r} missing 'status'"
         assert "latency_ms" in entry, f"check {name!r} missing 'latency_ms'"
         assert "detail" in entry, f"check {name!r} missing 'detail'"
+
+
+@when("the full application module is imported in a fresh interpreter")
+def _bdd_import_full_app(request: Any) -> None:
+    script = "from farna.api.main import app\nfrom farna.core.agent_resolution import load_agent_versions\nassert app is not None\nassert callable(load_agent_versions)\n"
+    request.node._app_import = subprocess.run(  # noqa: S603 - fixed argv; current interpreter, no shell
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+@then("the application import succeeds")
+def _bdd_app_import_succeeded(request: Any) -> None:
+    completed = request.node._app_import
+    assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"

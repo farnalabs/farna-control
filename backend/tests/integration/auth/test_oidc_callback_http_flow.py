@@ -858,3 +858,13 @@ async def test_oidc_callback_is_reachable_without_authorization_header(oidc_app)
     # settings the 303 handler reads directly (not the DI override this client
     # installs), so assert the path+suffix rather than a fixed origin.
     assert location.endswith("/login?sso_error=auth_failed"), location
+
+
+def test_agent_version_service_exports_shared_model_class_helper() -> None:
+    """The API import chain must expose the shared model-class resolver helper."""
+    from farna.api.main import app
+    from farna.core.agent_version_service import _model_for_class
+    from farna.core.model_class_registry import _model_for_class as registry_model_for_class
+
+    assert app is not None
+    assert _model_for_class is registry_model_for_class

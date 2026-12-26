@@ -60,7 +60,14 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
-def _changed_names(diff_range: str | None) -> list[str]:
+def _changed_names(diff_range: str | None) -> list[str] | None:
+    """Return changed migration filenames, or None for a merge with no new ones.
+
+    In a merge commit, staged migration changes that are byte-identical to the
+    merge parent are inherited from that parent and are not introduced by this
+    commit; returning None distinguishes that case from a standalone run with
+    nothing staged, which still falls back to checking every file.
+    """
     if diff_range:
         if not _DIFF_RANGE_RE.match(diff_range):
             print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
@@ -79,11 +86,30 @@ def _changed_names(diff_range: str | None) -> list[str]:
             check=False,
         )
     prefix = "backend/src/farna/db/migrations/versions/"
-    names = []
+    names: list[str] = []
     for raw_line in result.stdout.splitlines():
         line = raw_line.strip()
         if line.startswith(prefix) and line.endswith(".py"):
             names.append(Path(line).name)
+    if diff_range is None:
+        merge_head = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if merge_head.returncode == 0:
+            vs_merge = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "MERGE_HEAD", "--", prefix],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if vs_merge.returncode == 0:
+                merge_changed = {Path(raw_line.strip()).name for raw_line in vs_merge.stdout.splitlines() if raw_line.strip().startswith(prefix) and raw_line.strip().endswith(".py")}
+                names = [name for name in names if name in merge_changed]
+                if not names:
+                    return None
     return names
 
 
@@ -287,6 +313,12 @@ def _main(argv: list[str] | None = None) -> int:
     files = sorted(p.name for p in Path(versions_dir).iterdir() if p.name.endswith(".py") and p.name != "__init__.py")
 
     changed_names = _changed_names(args.diff_range)
+    if changed_names is None:
+        print(
+            "check-migration-heads: no new migration files relative to the merge parent - OK",
+            file=sys.stderr,
+        )
+        return 0
     if not changed_names:
         if args.diff_range:
             print(

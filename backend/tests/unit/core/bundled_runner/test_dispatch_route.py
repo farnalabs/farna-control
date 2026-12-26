@@ -392,13 +392,16 @@ async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_
     from farna.core.bundled_runner import runner_dispatch
 
     captured: list[int] = []
+    real_build_hub = runner_dispatch.build_hub
 
-    def fake_build_hub(*, max_local_concurrency: int) -> Any:
-        captured.append(max_local_concurrency)
-        return SimpleNamespace(aclose=AsyncMock())
+    def fake_build_hub(max_local_concurrency: int | None = None) -> Any:
+        hub = real_build_hub(max_local_concurrency=max_local_concurrency)
+        captured.append(hub.get("local")._max_concurrency)
+        return hub
 
     monkeypatch.setattr(runner_dispatch, "build_hub", fake_build_hub)
-    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: fallback)
+    monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+    monkeypatch.setattr(key_bridge, "get_override", lambda key: None)
     monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=4))
     monkeypatch.setattr(
         selection,

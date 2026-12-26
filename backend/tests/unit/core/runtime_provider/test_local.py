@@ -16,6 +16,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path as FsPath
+from typing import Any, cast
 
 import pytest
 from anyio import Path
@@ -40,6 +41,12 @@ from farna.core.runtime_provider.workspace_naming import WORKSPACE_DIR_PREFIX
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
+@pytest.fixture(autouse=True)
+def _isolate_saq_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -53,6 +60,40 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+class _BlockingSandbox:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def discover(self) -> object:
+        return None
+
+    async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        return ExecResult(exit_code=0, stdout="done", stderr="")
+
+
+class _FirstCallBlockingSandbox:
+    def __init__(self) -> None:
+        self.first_started = asyncio.Event()
+        self.release_first = asyncio.Event()
+        self.calls: list[list[str]] = []
+
+    async def discover(self) -> object:
+        return None
+
+    async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+        self.calls.append(list(command))
+        if len(self.calls) == 1:
+            self.first_started.set()
+            await self.release_first.wait()
+            return ExecResult(exit_code=0, stdout="first", stderr="")
+        return ExecResult(exit_code=0, stdout="later", stderr="")
 
 
 @pytest.fixture
@@ -276,32 +317,13 @@ class TestExec:
         await provider.destroy_workspace(ref)
 
     async def test_concurrency_semaphore_blocks(self, spec: WorkspaceSpec) -> None:
-        class _BlockingSandbox:
-            def __init__(self) -> None:
-                self.started = asyncio.Event()
-                self.release = asyncio.Event()
-                self.calls = 0
-
-            async def discover(self) -> object:
-                return None
-
-            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
-                self.calls += 1
-                self.started.set()
-                await self.release.wait()
-                return ExecResult(exit_code=0, stdout="done", stderr="")
-
         blocking = _BlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
         ref = await provider.create_workspace(spec)
 
         first = asyncio.create_task(provider.exec_command(ref, ["first"]))
         await blocking.started.wait()
         second = asyncio.create_task(provider.exec_command(ref, ["second"]))
-        # Yield event-loop turns until the second task reaches its first
-        # suspension point (the semaphore wait). No wall-clock sleep: if the
-        # semaphore were not shared/bounding, the second task would enter
-        # blocking.run and increment calls during these turns.
         for _ in range(20):
             await asyncio.sleep(0)
         assert blocking.calls == 1
@@ -313,32 +335,9 @@ class TestExec:
         await provider.destroy_workspace(ref)
 
     async def test_concurrency_semaphore_is_process_wide_across_provider_instances(self, spec: WorkspaceSpec) -> None:
-        """The bound is shared by every provider instance on this event loop.
-
-        Each dispatch resolves its own LocalRuntimeProvider (a fresh hub, per
-        provision disposal), so a per-instance semaphore would let N dispatches
-        each run ``max_concurrency`` commands. Two independent instances with a
-        limit of one must still run at most one command at a time.
-        """
-
-        class _BlockingSandbox:
-            def __init__(self) -> None:
-                self.started = asyncio.Event()
-                self.release = asyncio.Event()
-                self.calls = 0
-
-            async def discover(self) -> object:
-                return None
-
-            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
-                self.calls += 1
-                self.started.set()
-                await self.release.wait()
-                return ExecResult(exit_code=0, stdout="done", stderr="")
-
         blocking = _BlockingSandbox()
-        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
-        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
+        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
         first_ref = await first_provider.create_workspace(spec)
         second_ref = await second_provider.create_workspace(spec)
         first = asyncio.create_task(first_provider.exec_command(first_ref, ["first"]))
@@ -353,10 +352,6 @@ class TestExec:
 
             second = asyncio.create_task(_run_second())
             await asyncio.wait_for(second_started.wait(), timeout=5.0)
-            # Let the second task reach its first suspension point inside
-            # exec_command. If the semaphore were NOT shared, it would acquire
-            # its own instance's semaphore immediately, enter blocking.run and
-            # bump calls to 2 during these event-loop turns.
             for _ in range(20):
                 await asyncio.sleep(0)
             assert blocking.calls == 1
@@ -375,34 +370,10 @@ class TestExec:
             await second_provider.destroy_workspace(second_ref)
 
     async def test_queued_exec_abort_returns_promptly_without_running_or_holding_a_slot(self, spec: WorkspaceSpec) -> None:
-        """A command queued behind the process-wide bound is abort-aware.
-
-        With the limit at one and the slot held by a first command, a second
-        streaming command waits for a slot. Killing it must end the wait
-        promptly without running command two, and the slot must not leak: once
-        the first finishes, a third command acquires the freed slot.
-        """
         import farna.core.runtime_provider.local as local_mod
 
-        class _BlockingSandbox:
-            def __init__(self) -> None:
-                self.first_started = asyncio.Event()
-                self.release_first = asyncio.Event()
-                self.calls: list[list[str]] = []
-
-            async def discover(self) -> object:
-                return None
-
-            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
-                self.calls.append(list(command))
-                if len(self.calls) == 1:
-                    self.first_started.set()
-                    await self.release_first.wait()
-                    return ExecResult(exit_code=0, stdout="first", stderr="")
-                return ExecResult(exit_code=0, stdout="later", stderr="")
-
-        sandbox = _BlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=sandbox)  # type: ignore[arg-type]
+        sandbox = _FirstCallBlockingSandbox()
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, sandbox))
         ref = await provider.create_workspace(spec)
         first_process = None
         queued_process = None
@@ -428,7 +399,6 @@ class TestExec:
             first_chunks = [chunk async for chunk in first_process.chunks]
             assert first_process.exit_code == 0, f"the first command failed: {first_process.error}"
             _ = first_chunks
-            # The aborted wait leaked no slot: a third command runs now.
             third_process = await provider.exec_command_stream(ref, ["third"], cmd_timeout=30)
             third_chunks = [chunk async for chunk in third_process.chunks]
             assert third_process.exit_code == 0, f"the slot leaked after the aborted wait: {third_process.error}"
@@ -449,7 +419,6 @@ class TestExec:
         assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
         semaphore.release()
 
-        # An unset abort event on a free semaphore acquires normally.
         pending_abort = asyncio.Event()
         assert await local_mod._acquire_semaphore_or_abort(semaphore, pending_abort) is True
         assert semaphore.locked()
@@ -458,7 +427,6 @@ class TestExec:
         pre_set_abort = asyncio.Event()
         pre_set_abort.set()
         assert await local_mod._acquire_semaphore_or_abort(semaphore, pre_set_abort) is False
-        # The refused pre-set abort consumed no slot.
         assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
         semaphore.release()
 
@@ -476,6 +444,26 @@ class TestExec:
         racing = _AbortRacingSemaphore(1)
         assert await local_mod._acquire_semaphore_or_abort(racing, abort) is False
         assert not racing.locked(), "an acquire that completed with the abort set leaked its slot"
+
+    async def test_acquire_semaphore_or_abort_releases_slot_when_cancelled_during_cleanup(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        semaphore = asyncio.Semaphore(1)
+        abort = asyncio.Event()
+        entered_gather = asyncio.Event()
+
+        async def _blocking_gather(*_args: Any, **_kwargs: Any) -> Any:
+            entered_gather.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(local_mod.asyncio, "gather", _blocking_gather)
+        task = asyncio.create_task(local_mod._acquire_semaphore_or_abort(semaphore, abort))
+        await asyncio.wait_for(entered_gather.wait(), timeout=5.0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+        assert not semaphore.locked(), "cancellation during cleanup leaked the acquired slot"
 
     async def test_acquire_semaphore_or_abort_cancelled_while_queued_consumes_no_slot(self) -> None:
         import farna.core.runtime_provider.local as local_mod
@@ -883,9 +871,6 @@ class TestCoverageEdgePaths:
     async def test_destroy_workspace_refuses_when_active_command_never_terminates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         import farna.core.runtime_provider.local as local_mod
 
-        # 0.2s: ~13x the Windows event loop's ~15.6ms timer granularity. A
-        # 0.01s wait_for expired even for an event that was already set, and
-        # 0.05s (3x) is too close to the granularity under load.
         monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.2)
         ref = await provider.create_workspace(spec)
         workspace_dir = provider._workspaces[ref]
@@ -1067,23 +1052,189 @@ class TestSupportsAndEnv:
         assert p._max_concurrency == 2
 
     def test_resolve_max_local_concurrency_cases(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.runtime_config.store import get_runtime_config_store
         from farna.core.runtime_provider.local import resolve_max_local_concurrency
 
-        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
-        assert resolve_max_local_concurrency() == 2
-        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
-        assert resolve_max_local_concurrency() == 5
-        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "0")
-        assert resolve_max_local_concurrency() == 2
-        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "nope")
-        assert resolve_max_local_concurrency() == 2
-        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        try:
+            monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+            assert resolve_max_local_concurrency() == 2
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
+            assert resolve_max_local_concurrency() == 5
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "0")
+            assert resolve_max_local_concurrency() == 2
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "nope")
+            assert resolve_max_local_concurrency() == 2
+            monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
 
-        def _settings_unavailable() -> object:
-            raise RuntimeError("settings unavailable")
+            def _settings_unavailable() -> object:
+                raise RuntimeError("settings unavailable")
 
-        monkeypatch.setattr("farna.settings.get_settings", _settings_unavailable)
-        assert resolve_max_local_concurrency() == 2
+            monkeypatch.setattr("farna.settings.get_settings", _settings_unavailable)
+            assert resolve_max_local_concurrency() == 2
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    def test_resolve_precedence_override_env_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        try:
+            assert resolve_max_local_concurrency() == 7
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "6")
+            assert resolve_max_local_concurrency() == 6
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
+            assert resolve_max_local_concurrency() == 5
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    def test_resolve_invalid_override_falls_through_to_next_rung(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        try:
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "lots")
+            with caplog.at_level(logging.WARNING, logger="farna.core.runtime_provider.local"):
+                assert resolve_max_local_concurrency() == 7
+            assert any("runtime override" in record.getMessage() for record in caplog.records)
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "6")
+            assert resolve_max_local_concurrency() == 6
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "0")
+            assert resolve_max_local_concurrency() == 6
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    def test_resolve_invalid_env_falls_through_to_settings_or_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        try:
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "nope")
+            monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+            assert resolve_max_local_concurrency() == 7
+
+            monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=0))
+            assert resolve_max_local_concurrency() == 2
+
+            def _settings_down() -> object:
+                raise RuntimeError("settings unavailable")
+
+            monkeypatch.setattr("farna.settings.get_settings", _settings_down)
+            assert resolve_max_local_concurrency() == 2
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    async def test_production_builders_follow_the_resolver_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+
+        import farna.core.runtime_provider.local as local_mod
+        from farna.api.routes.environment_profiles import _get_hub
+        from farna.core.bundled_runner.runner_dispatch import _build_dispatch_hub_provider
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider import build_hub
+        from farna.core.runtime_provider.hub import RuntimeProviderHub
+
+        for env_name in (
+            "FARNA_CONTROL_E2B_API_KEY",
+            "FARNA_CONTROL_DOCKER_HOST",
+            "DOCKER_HOST",
+            "FARNA_CONTROL_KUBERNETES_ENABLED",
+        ):
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
+        monkeypatch.setattr(local_mod, "resolve_max_local_concurrency", lambda: 9)
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        hubs: list[RuntimeProviderHub] = []
+        try:
+            hub = build_hub()
+            hubs.append(hub)
+            route_hub = _get_hub()
+            hubs.append(route_hub)
+            dispatch_hub, dispatch_provider = await _build_dispatch_hub_provider(SimpleNamespace(provider_type="local"))
+            hubs.append(dispatch_hub)
+            providers = [
+                cast(LocalRuntimeProvider, hub.get("local")),
+                cast(LocalRuntimeProvider, route_hub.get("local")),
+                cast(LocalRuntimeProvider, dispatch_provider),
+                create_local_provider_from_env(),
+            ]
+            assert [provider._max_concurrency for provider in providers] == [9, 9, 9, 9]
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+            for created_hub in hubs:
+                await created_hub.aclose()
+
+    async def test_production_builders_share_the_resolved_limit_and_semaphore(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+
+        from farna.api.routes.environment_profiles import _get_hub
+        from farna.core.bundled_runner.runner_dispatch import _build_dispatch_hub_provider
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider import build_hub
+        from farna.core.runtime_provider.hub import RuntimeProviderHub
+        from farna.core.runtime_provider.local import _process_concurrency_semaphore, resolve_max_local_concurrency
+
+        for env_name in (
+            "FARNA_CONTROL_E2B_API_KEY",
+            "FARNA_CONTROL_DOCKER_HOST",
+            "DOCKER_HOST",
+            "FARNA_CONTROL_KUBERNETES_ENABLED",
+        ):
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
+        hubs: list[RuntimeProviderHub] = []
+        try:
+            assert resolve_max_local_concurrency() == 7
+            hub = build_hub()
+            hubs.append(hub)
+            route_hub = _get_hub()
+            hubs.append(route_hub)
+            dispatch_hub, dispatch_provider = await _build_dispatch_hub_provider(SimpleNamespace(provider_type="local"))
+            hubs.append(dispatch_hub)
+            providers = [
+                cast(LocalRuntimeProvider, hub.get("local")),
+                cast(LocalRuntimeProvider, route_hub.get("local")),
+                cast(LocalRuntimeProvider, dispatch_provider),
+                create_local_provider_from_env(),
+            ]
+            assert [provider._max_concurrency for provider in providers] == [7, 7, 7, 7]
+            semaphores = {id(_process_concurrency_semaphore(provider._max_concurrency)) for provider in providers}
+            assert len(semaphores) == 1
+            assert _process_concurrency_semaphore(7) is not _process_concurrency_semaphore(8)
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+            for created_hub in hubs:
+                await created_hub.aclose()
 
 
 class TestEffectiveLocalConcurrency:
