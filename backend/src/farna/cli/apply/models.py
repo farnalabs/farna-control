@@ -329,7 +329,7 @@ class ModelBackendEntity(BaseModel):
         return payload
 
 
-TRIGGER_TYPE_PATTERN = re.compile(r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention)$")
+TRIGGER_TYPE_PATTERN = re.compile(r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention|observability_alert)$")
 
 
 class ApplyEntityResolutionError(ValueError):

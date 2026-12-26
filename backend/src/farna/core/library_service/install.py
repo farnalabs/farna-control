@@ -220,7 +220,7 @@ TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
 # ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
 # refused before any write so an install can never smuggle an unpersistable row.
 _KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
-    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention", "observability_alert"},
 )
 
 # Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
@@ -627,6 +627,13 @@ async def _validate_trigger_declarations_pre_write(
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
         _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        if fields["trigger_type"] == "observability_alert":
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                await resolve_alert_provider_from_config(session, config=fields["config_json"], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' is invalid: {exc.reason}") from exc
         selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
         await _validate_trigger_connector_scope(
             session,
@@ -732,6 +739,15 @@ async def _materialise_bundle_triggers(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        if fields["trigger_type"] == "observability_alert":
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                provider = await resolve_alert_provider_from_config(session, config=fields["config_json"], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' is invalid: {exc.reason}") from exc
+            fields["trigger_type"] = "webhook"
+            fields["alert_provider"] = provider
         trigger = Trigger(
             id=uuid.uuid4(),
             organisation_id=org_id,

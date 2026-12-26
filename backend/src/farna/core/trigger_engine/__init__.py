@@ -2079,10 +2079,12 @@ class TriggerEngine:
         error_detail: str | None = None,
         trigger_type: str | None = None,
     ) -> TriggerEvent:
+        stored_type = getattr(trigger, "stored_trigger_type", None)
+        resolved_type = trigger_type if trigger_type is not None else (stored_type if isinstance(stored_type, str) else trigger.trigger_type)
         event = TriggerEvent(
             organisation_id=org_id,
             trigger_id=trigger.id,
-            trigger_type=trigger_type or trigger.trigger_type,
+            trigger_type=resolved_type,
             raw_payload_hash=payload_hash,
             validation_result=result,
             run_id=run_id,

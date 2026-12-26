@@ -1,43 +1,3 @@
-"""Observability alert trigger intake (Sentry / Datadog alert webhooks).
-
-First-class trigger type ``observability_alert``. The type is stored as the
-frozen CHECK-allowed ``webhook`` trigger_type plus the nullable
-``alert_provider`` discriminator (``sentry`` or ``datadog``) and exposed as
-``observability_alert`` by the ``Trigger.trigger_type`` hybrid property (see
-``farna.db.models.trigger`` and migration 0405). Widening the legacy
-trigger-type CHECK constraints is contraction, forbidden in an expand-only
-migration, so the storage vocabulary stays unchanged.
-
-Authentication reuses the existing connector credential path and connector
-implementation - there is no trigger-level webhook secret:
-
-* the trigger's ``config_json.connector_instance_id`` names a ``sentry`` or
-  ``datadog`` ``ConnectorInstance`` owned by the organisation;
-* its encrypted credential JSON carries the provider's existing API
-  credentials plus an optional ``webhook_secret`` key (the Sentry integration
-  Client Secret / Datadog webhook secret);
-* this module decrypts that credential through the same secrets-backend +
-  ciphertext path the connector hub uses and builds the real
-  ``SentryConnector`` / ``DatadogConnector``, whose ``verify_webhook_signature``
-  validates the raw-body HMAC before any payload parse, dedup or run.
-
-Mapped pipeline input (before an optional ``payload_mapping`` override):
-
-* ``provider`` - ``sentry`` or ``datadog``;
-* ``error_group`` - Sentry issue/event group id, or Datadog alert/monitor id;
-* ``severity`` - Sentry event level, or Datadog alert type / priority;
-* ``stack_trace_ref`` - Sentry event id (or URL), or Datadog stack trace/event
-  URL reference;
-* ``alert_id``, ``title``, ``url``, ``action`` - supporting alert metadata.
-
-Delivery ordering mirrors the generic webhook path: authenticate over the raw
-body first, pause kill-switch, parse the payload, create the snapshot,
-deduplicate, enforce concurrency/rate limits, map fields, create the run,
-record the accepted TriggerEvent and store the raw payload. Every refusal is
-recorded as a TriggerEvent inside the caller's transaction (the route catches
-the typed refusal in-transaction so the record commits).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -59,17 +19,17 @@ from farna.connectors.sentry import SentryConnector
 from farna.core.exceptions import RateLimitConflictError
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.trigger_engine import (
-    ConcurrentRunLimitError,
-    DuplicateWebhookError,
     PipelineRateLimitError,
     TriggerEngine,
+    WorkItemRefsRequiredHTTPError,
     _apply_payload_mapping,
     _extract_field,
     _extract_work_item_refs,
     _warn_unrecognised_config_keys,
+    _WebhookDelivery,
     sha256_hex,
 )
-from farna.db.crud.run import create_run
+from farna.db.crud.run import WorkItemRefsRequiredError, create_run
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
 from farna.db.models.trigger import (
@@ -79,13 +39,11 @@ from farna.db.models.trigger import (
     Trigger,
 )
 from farna.db.models.trigger_event import TriggerEvent
-from farna.db.rls import set_rls_execution_context
 from farna.db.settings_resolver import ensure_triggers_resumable
 from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
 
-_DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 3600
 _SECRETS_FETCH_TIMEOUT_SECONDS = 30.0
 _DATADOG_SITE_ALIASES: dict[str, str] = {
     "us": "us",
@@ -102,14 +60,6 @@ _DATADOG_SITE_ALIASES: dict[str, str] = {
 
 
 class ObservabilityAlertError(Exception):
-    """A base class for observability-alert delivery refusals.
-
-    ``status_code`` is the HTTP status the webhook route answers with and
-    ``validation_result`` is the ``TriggerEvent.validation_result`` vocabulary
-    value the refusal is persisted under (the vocabulary is CHECK-constrained,
-    so refusals reuse existing values rather than adding a migration).
-    """
-
     status_code: int = 400
     validation_result: str = "validation_failed"
 
@@ -119,33 +69,21 @@ class ObservabilityAlertError(Exception):
 
 
 class ObservabilityAlertConfigError(ObservabilityAlertError):
-    """The trigger/connector observability-alert configuration is unusable."""
-
     status_code = 400
     validation_result = "validation_failed"
 
 
 class ObservabilityAlertSignatureError(ObservabilityAlertError):
-    """The webhook signature is missing or invalid (or the secret is unset)."""
-
     status_code = 401
     validation_result = "hmac_failed"
 
 
 class ObservabilityAlertPayloadError(ObservabilityAlertError):
-    """The alert payload is not a recognised Sentry / Datadog alert object."""
-
     status_code = 400
     validation_result = "parse_failed"
 
 
-# ---------------------------------------------------------------------------
-# Provider payload mapping
-# ---------------------------------------------------------------------------
-
-
 def _text_value(payload: dict[str, Any], *paths: str) -> str | None:
-    """Return the first non-empty scalar string/number at a dotted payload path."""
     for path in paths:
         value = _extract_field(payload, path)
         if value is None or isinstance(value, (bool, dict, list)):
@@ -167,7 +105,6 @@ def _normalised_alert(
     url: str | None,
     action: str | None,
 ) -> dict[str, Any]:
-    """Build the canonical mapped-input payload for one alert."""
     return {
         "provider": provider,
         "error_group": error_group,
@@ -181,7 +118,6 @@ def _normalised_alert(
 
 
 def parse_sentry_alert(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map a Sentry alert webhook payload to the canonical pipeline input."""
     event_id = _text_value(payload, "data.event.event_id", "data.event.eventID", "data.event.id", "event.event_id", "event.id", "event_id", "id")
     issue_id = _text_value(payload, "data.event.issue_id", "data.event.group_id", "data.issue.id", "data.issue_id", "data.group.id", "issue.id", "group_id")
     title = _text_value(payload, "data.event.title", "data.event.message", "data.issue.title", "event.title", "title")
@@ -204,7 +140,6 @@ def parse_sentry_alert(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def parse_datadog_alert(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map a Datadog alert webhook payload to the canonical pipeline input."""
     alert_id = _text_value(payload, "alert_id", "monitor_id", "monitor.id", "id")
     title = _text_value(payload, "alert_title", "title", "event_title")
     url = _text_value(payload, "event_url", "url", "link", "href", "monitor.url")
@@ -227,7 +162,6 @@ def parse_datadog_alert(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def parse_alert_payload(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Dispatch to the provider's alert mapper; unknown providers fail closed."""
     if provider == "sentry":
         return parse_sentry_alert(payload)
     if provider == "datadog":
@@ -235,13 +169,7 @@ def parse_alert_payload(provider: str, payload: dict[str, Any]) -> dict[str, Any
     raise ObservabilityAlertConfigError(f"unsupported observability alert provider: {provider!r}")
 
 
-# ---------------------------------------------------------------------------
-# Connector credential resolution + signature authentication
-# ---------------------------------------------------------------------------
-
-
 def _decode_connector_credentials(raw: str, connector_type_id: str) -> dict[str, Any]:
-    """Decode stored connector credential JSON (bare scalar wrapped as before)."""
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -257,14 +185,11 @@ async def _load_connector_credentials(
     connector: ConnectorInstance,
     settings: Settings,
 ) -> dict[str, Any]:
-    """Resolve a connector's decrypted credentials via the shared credential path.
-
-    Mirrors ``ConnectorHub._fetch_raw_credentials``: the secrets backend first,
-    then the Fernet ``credentials_ciphertext`` column fallback. The webhook
-    secret lives in that same credential JSON - there is no second credential
-    path.
-    """
-    backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
+    backend = create_secrets_backend(
+        fernet_key=settings.fernet_key,
+        old_fernet_key=settings.fernet_key_old,
+        session=session,
+    )
     raw: str | None
     try:
         raw = await asyncio.wait_for(backend.get_secret(str(connector.id)), timeout=_SECRETS_FETCH_TIMEOUT_SECONDS)
@@ -305,9 +230,7 @@ def _build_alert_connector(
     provider: str,
     credentials: dict[str, Any],
     config: dict[str, Any],
-    webhook_secret: str,
 ) -> SentryConnector | DatadogConnector:
-    """Build the real provider connector from the connector's stored credentials."""
     if provider == "sentry":
         organization = config.get("organization") or config.get("organization_slug") or ""
         base_url = config.get("base_url") or "https://sentry.io"
@@ -315,18 +238,15 @@ def _build_alert_connector(
             token=_require_credential(credentials, "token"),
             organization=str(organization),
             base_url=base_url,
-            webhook_secret=webhook_secret,
         )
     return DatadogConnector(
         api_key=_require_credential(credentials, "api_key"),
         app_key=_require_credential(credentials, "application_key"),
         site=_datadog_site(config.get("site", "us")),
-        webhook_secret=webhook_secret,
     )
 
 
 async def _lookup_connector(session: AsyncSession, *, trigger: Trigger, org_id: uuid.UUID) -> ConnectorInstance:
-    """Resolve the trigger's configured connector instance (org-scoped, live)."""
     raw_id = (trigger.config_json or {}).get("connector_instance_id")
     try:
         connector_id = uuid.UUID(str(raw_id))
@@ -351,13 +271,6 @@ async def resolve_alert_provider_from_config(
     config: dict[str, Any] | None,
     org_id: uuid.UUID,
 ) -> str:
-    """Resolve an observability alert trigger's provider from its connector.
-
-    Used at trigger create/update time: the referenced connector must exist in
-    the organisation (live) and be a ``sentry`` or ``datadog`` connector. The
-    connector's type IS the provider discriminator, so the API needs no second
-    provider field.
-    """
     raw_id = (config or {}).get("connector_instance_id")
     try:
         connector_id = uuid.UUID(str(raw_id))
@@ -387,7 +300,6 @@ async def resolve_observability_connector(
     org_id: uuid.UUID,
     settings: Settings,
 ) -> SentryConnector | DatadogConnector:
-    """Build the trigger's provider connector from its encrypted credentials."""
     provider = trigger.alert_provider
     if provider not in OBSERVABILITY_ALERT_PROVIDERS:
         raise ObservabilityAlertConfigError("trigger is not configured with an observability alert provider")
@@ -396,8 +308,6 @@ async def resolve_observability_connector(
         raise ObservabilityAlertConfigError(
             f"connector type {connector.connector_type_id!r} does not match alert provider {provider!r}",
         )
-    # Reuse the polling path's read ACL + team-scope gate before any credential
-    # decryption (same connector read boundary as a trigger-initiated read).
     from farna.core.trigger_engine.polling import enforce_polling_read_acl, enforce_polling_team_scope
 
     try:
@@ -406,10 +316,7 @@ async def resolve_observability_connector(
     except ConnectorPermissionError as exc:
         raise ObservabilityAlertConfigError(str(exc)) from None
     credentials = await _load_connector_credentials(session, connector, settings)
-    webhook_secret = credentials.get("webhook_secret")
-    if not isinstance(webhook_secret, str) or not webhook_secret:
-        raise ObservabilityAlertSignatureError("connector webhook_secret credential is not configured")
-    return _build_alert_connector(provider, credentials, connector.config_json or {}, webhook_secret)
+    return _build_alert_connector(provider, credentials, connector.config_json or {})
 
 
 async def authenticate_observability_alert(
@@ -422,7 +329,6 @@ async def authenticate_observability_alert(
     headers: Mapping[str, str],
     settings: Settings | None = None,
 ) -> None:
-    """Verify the trigger/provider match and the provider webhook signature."""
     if trigger.trigger_type != OBSERVABILITY_ALERT_TRIGGER_TYPE:
         raise ObservabilityAlertConfigError("trigger is not an observability alert trigger")
     if trigger.alert_provider != provider:
@@ -447,11 +353,6 @@ async def record_observability_refusal(
     raw_body: bytes,
     error: ObservabilityAlertError,
 ) -> TriggerEvent:
-    """Record a pre-engine refusal (signature or configuration) on the event log.
-
-    Each branch passes a literal ``validation_result`` value so the prompt's
-    static TriggerEvent write-vocabulary guard can verify the write site.
-    """
     engine = TriggerEngine()
     common: dict[str, Any] = {
         "trigger": trigger,
@@ -467,124 +368,8 @@ async def record_observability_refusal(
     return await engine._log_event(session, result="validation_failed", **common)
 
 
-# ---------------------------------------------------------------------------
-# Engine handler
-# ---------------------------------------------------------------------------
-
-
 def _alert_dedup_hash(provider: str, raw_body: bytes) -> str:
-    """Namespace the raw-body digest by provider so alerts never collide."""
     return hashlib.sha256(f"observability_alert:{provider}:".encode() + raw_body).hexdigest()
-
-
-async def _load_pipeline_rate_limit(session: AsyncSession, pipeline_id: uuid.UUID) -> dict[str, Any] | None:
-    from farna.db.models.pipeline import Pipeline
-    from farna.db.soft_delete import include_soft_deleted
-
-    await set_rls_execution_context(session)
-    result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == pipeline_id)))
-    pipeline = result.scalar_one_or_none()
-    return pipeline.rate_limit_config if pipeline is not None else None
-
-
-async def _resolve_rate_limit(
-    session: AsyncSession,
-    *,
-    engine: TriggerEngine,
-    trigger: Trigger,
-    org_id: uuid.UUID,
-    input_payload: dict[str, Any],
-    cfg: dict[str, Any],
-    dedup_hash: str,
-) -> tuple[str | None, int, int]:
-    rate_limit_config = cfg.get("rate_limit")
-    if rate_limit_config is None:
-        rate_limit_config = await _load_pipeline_rate_limit(session, trigger.pipeline_id)
-    if not rate_limit_config or not rate_limit_config.get("max_triggers"):
-        return None, 0, 0
-    max_triggers = int(rate_limit_config["max_triggers"])
-    window_seconds = int(rate_limit_config.get("window_seconds", _DEFAULT_RATE_LIMIT_WINDOW_SECONDS))
-    key = engine._compute_rate_limit_key(input_payload, rate_limit_config)
-    recent = await engine._count_recent_rate_limited(session, trigger.pipeline_id, key, window_seconds)
-    if recent >= max_triggers:
-        await engine._log_event(
-            session,
-            trigger=trigger,
-            org_id=org_id,
-            payload_hash=dedup_hash,
-            result="rate_limited",
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
-        )
-        raise PipelineRateLimitError(trigger.pipeline_id, key, max_triggers, window_seconds)
-    return key, max_triggers, window_seconds
-
-
-async def _enforce_concurrency_limit(
-    session: AsyncSession,
-    *,
-    engine: TriggerEngine,
-    trigger: Trigger,
-    org_id: uuid.UUID,
-    dedup_hash: str,
-) -> None:
-    """Refuse at the run-creation site when the trigger is at its concurrency cap."""
-    active_count = await engine._count_active_runs(session, trigger.id)
-    if active_count < trigger.max_concurrent_runs:
-        return
-    _log.warning(
-        "Observability alert concurrency limit reached for trigger %s (%d active >= %d limit) — delivery refused",
-        trigger.id,
-        active_count,
-        trigger.max_concurrent_runs,
-    )
-    await engine._log_event(
-        session,
-        trigger=trigger,
-        org_id=org_id,
-        payload_hash=dedup_hash,
-        result="concurrency_limit_reached",
-        trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
-    )
-    raise ConcurrentRunLimitError(trigger.id, trigger.max_concurrent_runs)
-
-
-async def _create_accept_run(
-    session: AsyncSession,
-    *,
-    engine: TriggerEngine,
-    trigger: Trigger,
-    org_id: uuid.UUID,
-    trigger_id: uuid.UUID,
-    snapshot_id: uuid.UUID,
-    input_payload: dict[str, Any],
-    cfg: dict[str, Any],
-    dedup_hash: str,
-    rate_limit: tuple[str | None, int, int],
-) -> Run:
-    rate_limit_key, max_triggers, window_seconds = rate_limit
-    refs = _extract_work_item_refs(input_payload, cfg.get("work_item_ref_paths"))
-    try:
-        return await create_run(
-            session,
-            org_id=org_id,
-            pipeline_id=trigger.pipeline_id,
-            snapshot_id=snapshot_id,
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
-            input_payload=input_payload,
-            trigger_id=trigger_id,
-            rate_limit_key=rate_limit_key,
-            work_item_refs=refs,
-        )
-    except RateLimitConflictError as exc:
-        await engine._log_event(
-            session,
-            trigger=trigger,
-            org_id=org_id,
-            payload_hash=dedup_hash,
-            result="rate_limited",
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
-        )
-        raise PipelineRateLimitError(trigger.pipeline_id, exc.rate_limit_key, max_triggers, window_seconds) from exc
 
 
 async def _map_or_record_payload(
@@ -597,7 +382,6 @@ async def _map_or_record_payload(
     raw_body: bytes,
     raw_payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Map the alert payload, recording a ``parse_failed`` event before raising."""
     try:
         return parse_alert_payload(provider, raw_payload)
     except ObservabilityAlertPayloadError as exc:
@@ -613,28 +397,58 @@ async def _map_or_record_payload(
         raise
 
 
-async def _dedup_or_refuse(
+async def _create_accept_run(
     session: AsyncSession,
     *,
     engine: TriggerEngine,
     trigger: Trigger,
     org_id: uuid.UUID,
     trigger_id: uuid.UUID,
-    provider: str,
-    raw_body: bytes,
-) -> str:
-    dedup_hash = _alert_dedup_hash(provider, raw_body)
-    if await engine._try_insert_dedup(session, trigger_id, org_id, dedup_hash):
-        return dedup_hash
-    await engine._log_event(
-        session,
-        trigger=trigger,
-        org_id=org_id,
-        payload_hash=dedup_hash,
-        result="deduplicated",
-        trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
-    )
-    raise DuplicateWebhookError(dedup_hash)
+    snapshot_id: uuid.UUID,
+    input_payload: dict[str, Any],
+    cfg: dict[str, Any],
+    dedup_hash: str,
+    rate_limit_state: Any,
+) -> Run:
+    refs = _extract_work_item_refs(input_payload, cfg.get("work_item_ref_paths"))
+    try:
+        return await create_run(
+            session,
+            org_id=org_id,
+            pipeline_id=trigger.pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            input_payload=input_payload,
+            trigger_id=trigger_id,
+            rate_limit_key=rate_limit_state.key,
+            work_item_refs=refs,
+        )
+    except RateLimitConflictError as exc:
+        await engine._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=dedup_hash,
+            result="rate_limited",
+            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+        )
+        raise PipelineRateLimitError(
+            trigger.pipeline_id,
+            exc.rate_limit_key,
+            rate_limit_state.max_triggers,
+            rate_limit_state.window_seconds,
+        ) from exc
+    except WorkItemRefsRequiredError as exc:
+        await engine._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=dedup_hash,
+            result="required_refs_missing",
+            error_detail=str(exc),
+            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+        )
+        raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
 
 
 async def handle_observability_alert(
@@ -649,16 +463,6 @@ async def handle_observability_alert(
     create_snapshot: Callable[[], Awaitable[Any]],
     pre_authenticated: bool = False,
 ) -> tuple[Run, TriggerEvent, dict[str, Any]]:
-    """Authenticate, map and admit one observability alert delivery.
-
-    The caller must have set the RLS org context on *session*. When
-    ``pre_authenticated`` is False the delivery is authenticated here and a
-    signature failure is recorded as an ``hmac_failed`` TriggerEvent before
-    raising. Refusals raise typed exceptions
-    (``ObservabilityAlertError``, ``DuplicateWebhookError``,
-    ``ConcurrentRunLimitError``, ``PipelineRateLimitError``,
-    ``TriggersPausedError``); the route maps them.
-    """
     engine = TriggerEngine()
     await engine._acquire_trigger_lock(session, trigger_id)
     try:
@@ -690,6 +494,31 @@ async def handle_observability_alert(
             trigger_id=trigger_id,
             trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
         )
+        raw_payload_hash = sha256_hex(raw_body)
+        delivery = _WebhookDelivery(
+            org_id=org_id,
+            trigger=trigger,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            snapshot_id=uuid.uuid4(),
+        )
+        await engine._enforce_event_acceptance(
+            session,
+            delivery,
+            payload_hash=raw_payload_hash,
+            log_prefix="Observability alert",
+            payload_subject="observability alert",
+            use_dot_notation=False,
+        )
+        post_guardrail_payload, _, guardrail_results = await engine._run_pre_trigger_guardrail(
+            session,
+            org_id=org_id,
+            trigger=trigger,
+            raw_payload=raw_payload,
+            raw_body=raw_body,
+            payload_hash=raw_payload_hash,
+            is_replay=False,
+        )
         mapping = cfg.get("payload_mapping") or {}
         if not isinstance(mapping, dict):
             raise_error = ObservabilityAlertConfigError("payload_mapping must be an object")
@@ -708,35 +537,32 @@ async def handle_observability_alert(
             org_id=org_id,
             provider=provider,
             raw_body=raw_body,
-            raw_payload=raw_payload,
+            raw_payload=post_guardrail_payload,
         )
-        snapshot = await create_snapshot()
-        dedup_hash = await _dedup_or_refuse(
+        dedup_hash = _alert_dedup_hash(provider, raw_body)
+        if not await engine._try_insert_dedup(session, trigger_id, org_id, dedup_hash):
+            await engine._reject_duplicate_webhook(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                dedup_hash=dedup_hash,
+                trigger_id=trigger_id,
+            )
+        await engine._enforce_concurrency_limit(
             session,
-            engine=engine,
-            trigger=trigger,
-            org_id=org_id,
-            trigger_id=trigger_id,
-            provider=provider,
-            raw_body=raw_body,
-        )
-        await _enforce_concurrency_limit(
-            session,
-            engine=engine,
             trigger=trigger,
             org_id=org_id,
             dedup_hash=dedup_hash,
+            trigger_id=trigger_id,
         )
         input_payload = _apply_payload_mapping(alert_fields, mapping)
-        rate_limit = await _resolve_rate_limit(
+        rate_limit_state = await engine._resolve_rate_limit_state(
             session,
-            engine=engine,
-            trigger=trigger,
-            org_id=org_id,
+            delivery,
             input_payload=input_payload,
-            cfg=cfg,
-            dedup_hash=dedup_hash,
+            payload_hash=dedup_hash,
         )
+        snapshot = await create_snapshot()
         run = await _create_accept_run(
             session,
             engine=engine,
@@ -747,7 +573,7 @@ async def handle_observability_alert(
             input_payload=input_payload,
             cfg=cfg,
             dedup_hash=dedup_hash,
-            rate_limit=rate_limit,
+            rate_limit_state=rate_limit_state,
         )
         trigger_event = await engine._log_event(
             session,
@@ -757,6 +583,12 @@ async def handle_observability_alert(
             result="accepted",
             run_id=run.id,
             trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+        )
+        engine._persist_pre_trigger_guardrail_evidence(
+            session,
+            org_id=org_id,
+            trigger_event_id=trigger_event.id,
+            guardrail_results=guardrail_results,
         )
         await engine._store_raw_payload(
             session,

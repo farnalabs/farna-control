@@ -338,9 +338,10 @@ rate-limited by the `TriggerEngine`.
       `observability_alert` trigger type (stored as `webhook` + `alert_provider`
       inside the frozen CHECK vocabulary, migration 0405) receives Sentry and
       Datadog alert webhooks on the trigger's webhook URL, authenticates the raw
-      body against the connector's stored `webhook_secret` through the real
-      SentryConnector / DatadogConnector `verify_webhook_signature` helpers (no
-      second credential path), rejects invalid signatures with 401 and no run,
+      body using the connector's own API credential (Sentry token / Datadog
+      api_key) through the real SentryConnector / DatadogConnector
+      `verify_webhook_signature` helpers (no second credential path), rejects
+      invalid signatures with 401 and no run,
       and maps alert fields (`error_group`, `severity`, `stack_trace_ref`, plus
       alert_id/title/url/action) into the run input
       <!-- behaviour: trigger-engine-26 | tests: backend/tests/unit/trigger_engine/test_observability_alert.py::test_handle_sentry_alert_starts_run_with_mapped_fields, backend/tests/unit/api/test_observability_alert_route.py::test_observability_invalid_signature_returns_401_and_no_run -->

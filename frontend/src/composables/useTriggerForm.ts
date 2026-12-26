@@ -223,7 +223,6 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
     return ''
   }
 
-  /** Build the config_json payload for an observability_alert (Sentry / Datadog) trigger. */
   function buildObservabilityAlertConfigJson(): Record<string, unknown> {
     return { connector_instance_id: form.value.connector_instance_id.trim() }
   }

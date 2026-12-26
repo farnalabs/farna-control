@@ -104,17 +104,15 @@ async def _seed_connector(
     user_id: uuid.UUID,
     *,
     provider: str,
-    webhook_secret: str,
+    signing_secret: str,
 ) -> uuid.UUID:
     connector_id = uuid.uuid4()
-    credentials = {"webhook_secret": webhook_secret}
     config: dict[str, Any] = {}
     if provider == "sentry":
-        credentials["token"] = "sentry-api-token"
+        credentials: dict[str, Any] = {"token": signing_secret}
         config = {"organization": "acme", "base_url": "https://sentry.io"}
     else:
-        credentials["api_key"] = "datadog-api-key"
-        credentials["application_key"] = "datadog-application-key"
+        credentials = {"api_key": signing_secret, "application_key": "datadog-application-key"}
         config = {"site": "us"}
     ciphertext = _encrypt_credentials(credentials)
     async with db_engine.connect() as conn, conn.begin():
@@ -246,7 +244,7 @@ async def seeded_sentry(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
     org_id = await _seed_org(db_engine)
     user_id = await _seed_user(db_engine, org_id)
     pipeline_id = await _seed_pipeline(db_engine, org_id, user_id)
-    connector_id = await _seed_connector(db_engine, org_id, user_id, provider="sentry", webhook_secret=_SENTRY_WEBHOOK_SECRET)
+    connector_id = await _seed_connector(db_engine, org_id, user_id, provider="sentry", signing_secret=_SENTRY_WEBHOOK_SECRET)
     trigger_id = await _seed_observability_trigger(db_engine, org_id, pipeline_id, user_id, provider="sentry", connector_id=connector_id)
     return org_id, trigger_id
 
@@ -256,7 +254,7 @@ async def seeded_datadog(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
     org_id = await _seed_org(db_engine)
     user_id = await _seed_user(db_engine, org_id)
     pipeline_id = await _seed_pipeline(db_engine, org_id, user_id)
-    connector_id = await _seed_connector(db_engine, org_id, user_id, provider="datadog", webhook_secret=_DATADOG_WEBHOOK_SECRET)
+    connector_id = await _seed_connector(db_engine, org_id, user_id, provider="datadog", signing_secret=_DATADOG_WEBHOOK_SECRET)
     trigger_id = await _seed_observability_trigger(db_engine, org_id, pipeline_id, user_id, provider="datadog", connector_id=connector_id)
     return org_id, trigger_id
 

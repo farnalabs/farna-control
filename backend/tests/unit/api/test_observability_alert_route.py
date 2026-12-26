@@ -26,11 +26,13 @@ from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import TriggersPausedError
+from farna.core.trigger_engine import DuplicateWebhookError, EventNotAcceptedError
 from farna.core.trigger_engine.observability_alert import (
     ObservabilityAlertConfigError,
     ObservabilityAlertPayloadError,
     ObservabilityAlertSignatureError,
 )
+from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
 from farna.db.models.trigger_event import TriggerEvent
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -218,7 +220,7 @@ def test_observability_invalid_signature_returns_401_and_no_run(setup_client: An
 def test_observability_config_error_returns_400(setup_client: Any) -> None:
     trigger = _make_trigger()
     client, _session = setup_client(trigger)
-    authenticate = AsyncMock(side_effect=ObservabilityAlertConfigError("connector webhook_secret credential is not configured"))
+    authenticate = AsyncMock(side_effect=ObservabilityAlertConfigError("connector credentials are missing 'token'"))
     handle = AsyncMock()
 
     with (
@@ -229,7 +231,7 @@ def test_observability_config_error_returns_400(setup_client: Any) -> None:
         resp = client.post(f"/api/v1/triggers/{_TRIGGER_ID}/webhook", json=_sentry_body())
 
     assert resp.status_code == 400
-    assert "webhook_secret" in resp.json()["detail"]
+    assert "missing" in resp.json()["detail"]
     handle.assert_not_awaited()
 
 
@@ -342,3 +344,88 @@ async def test_create_observability_snapshot_binding_error_returns_422() -> None
 
     assert exc_info.value.status_code == 422
     assert "node_environment_profile_invalid" in exc_info.value.detail
+
+
+def test_observability_duplicate_delivery_returns_400_and_no_dispatch(setup_client: Any) -> None:
+    trigger = _make_trigger()
+    client, _session = setup_client(trigger)
+    authenticate = AsyncMock()
+    handle = AsyncMock(side_effect=DuplicateWebhookError("dedup-hash"))
+    dispatch = AsyncMock()
+
+    with (
+        patch("farna.api.routes.webhooks.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.webhooks.authenticate_observability_alert", new=authenticate),
+        patch("farna.api.routes.webhooks.handle_observability_alert", new=handle),
+        patch("farna.api.routes.webhooks.dispatch_run", new=dispatch),
+    ):
+        resp = client.post(f"/api/v1/triggers/{_TRIGGER_ID}/webhook", json=_sentry_body())
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Duplicate webhook payload"
+    dispatch.assert_not_awaited()
+
+
+def test_observability_guardrail_block_returns_400_and_no_dispatch(setup_client: Any) -> None:
+    trigger = _make_trigger()
+    client, _session = setup_client(trigger)
+    authenticate = AsyncMock()
+    handle = AsyncMock(side_effect=GuardrailBlockedAtIntakeError("blocked by guardrail", guardrail_name="g"))
+    dispatch = AsyncMock()
+
+    with (
+        patch("farna.api.routes.webhooks.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.webhooks.authenticate_observability_alert", new=authenticate),
+        patch("farna.api.routes.webhooks.handle_observability_alert", new=handle),
+        patch("farna.api.routes.webhooks.dispatch_run", new=dispatch),
+    ):
+        resp = client.post(f"/api/v1/triggers/{_TRIGGER_ID}/webhook", json=_sentry_body())
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "blocked by guardrail"
+    dispatch.assert_not_awaited()
+
+
+def test_observability_event_not_accepted_returns_400_and_no_dispatch(setup_client: Any) -> None:
+    trigger = _make_trigger()
+    client, _session = setup_client(trigger)
+    authenticate = AsyncMock()
+    handle = AsyncMock(side_effect=EventNotAcceptedError(_TRIGGER_ID, reason="not accepted"))
+    dispatch = AsyncMock()
+
+    with (
+        patch("farna.api.routes.webhooks.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.webhooks.authenticate_observability_alert", new=authenticate),
+        patch("farna.api.routes.webhooks.handle_observability_alert", new=handle),
+        patch("farna.api.routes.webhooks.dispatch_run", new=dispatch),
+    ):
+        resp = client.post(f"/api/v1/triggers/{_TRIGGER_ID}/webhook", json=_sentry_body())
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Event type not accepted by trigger configuration"
+    dispatch.assert_not_awaited()
+
+
+async def test_replay_intake_rejects_observability_alert_trigger() -> None:
+    from farna.api.routes import webhooks
+
+    trigger = _make_trigger()
+    with (
+        patch("farna.api.routes.webhooks.load_trigger_and_org_global", new=AsyncMock(return_value=(trigger, _ORG_ID))),
+        patch("farna.api.routes.webhooks._bind_webhook_org_context"),
+        patch("farna.api.routes.webhooks.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.webhooks.set_rls_execution_context", new=AsyncMock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await webhooks._replay_webhook_intake(
+            session=AsyncMock(),
+            system_session=AsyncMock(),
+            principal=None,
+            trigger_id=_TRIGGER_ID,
+            event_id=uuid.uuid4(),
+            request=MagicMock(),
+            state=webhooks._WebhookState(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "replay" in exc_info.value.detail

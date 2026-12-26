@@ -673,12 +673,6 @@ async def _resolve_observability_provider(
     org_id: uuid.UUID,
     config: dict[str, Any] | None,
 ) -> str:
-    """Resolve an observability-alert trigger's provider from its connector.
-
-    The referenced connector must exist in the organisation and be a ``sentry``
-    or ``datadog`` connector; its type is the trigger's provider discriminator.
-    A missing/invalid reference is a 422 validation error.
-    """
     try:
         return await resolve_alert_provider_from_config(session, config=config, org_id=org_id)
     except ObservabilityAlertConfigError as exc:
@@ -1385,9 +1379,6 @@ async def create_trigger(
                 pipeline_owner_team_id=pipeline_row.owner_team_id,
                 config=req.config_json,
             )
-            # FAR-59: an observability-alert trigger is stored as
-            # trigger_type='webhook' + alert_provider resolved from the
-            # referenced sentry/datadog connector (frozen CHECK vocabulary).
             stored_trigger_type = req.trigger_type
             alert_provider: str | None = None
             if req.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
@@ -1527,9 +1518,6 @@ async def _apply_trigger_update(
         merged = _merge_trigger_config(trigger.config_json, req.config_json)
         _validate_trigger_config_keys(merged, context="merged config_json")
         if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
-            # Re-resolve the provider from the merged connector reference so a
-            # provider swap stays in step with the connector; a removal of the
-            # reference is a 422, never a silently broken trigger.
             trigger.alert_provider = await _resolve_observability_provider(
                 session,
                 org_id=trigger.organisation_id,
@@ -1923,10 +1911,12 @@ async def test_trigger(
             raw_body = json.dumps(req.payload, sort_keys=True).encode()
             payload_hash = hashlib.sha256(raw_body).hexdigest()
 
+            stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
+            event_trigger_type = stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type
             event = TriggerEvent(
                 organisation_id=principal.organisation_id,
                 trigger_id=trigger.id,
-                trigger_type=trigger.trigger_type,
+                trigger_type=event_trigger_type,
                 raw_payload_hash=payload_hash,
                 validation_result="test",
                 error_detail=None,

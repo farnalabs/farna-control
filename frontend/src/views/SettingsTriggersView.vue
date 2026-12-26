@@ -430,7 +430,6 @@
           </Field>
         </template>
 
-        <!-- Observability alert config (Sentry / Datadog alert webhooks) -->
         <template v-if="form.trigger_type === 'observability_alert'">
           <Field id="settingstriggersview-observability-connector" :label="$t('views.SettingsTriggersView.connector_instance_id')">
             <Input

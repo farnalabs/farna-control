@@ -25,10 +25,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 from farna.db.pipeline_ownership import stamp_owner_from_pipeline
 
-#: Logical first-class trigger type for Sentry / Datadog alert webhooks.
-#: Stored as the frozen CHECK-allowed ``webhook`` trigger_type plus the
-#: ``alert_provider`` discriminator (ADR 075 R1 compatibility shape: widening a
-#: CHECK is contraction and forbidden in an expand-only migration).
 OBSERVABILITY_ALERT_TRIGGER_TYPE = "observability_alert"
 OBSERVABILITY_ALERT_STORED_TYPE = "webhook"
 OBSERVABILITY_ALERT_PROVIDERS: frozenset[str] = frozenset({"sentry", "datadog"})
@@ -41,9 +37,6 @@ class Trigger(SoftDeleteMixin, OrgScoped):
             "trigger_type IN ('manual', 'webhook', 'cron', 'polling', 'agent_signal', 'ongoing', 'slack_app_mention')",
             name="ck_triggers_type",
         ),
-        # An observability-alert trigger is stored as trigger_type='webhook'
-        # plus an alert_provider discriminator (sentry / datadog). NULL on every
-        # other trigger. Matches migration 0405.
         CheckConstraint(
             "alert_provider IS NULL OR (trigger_type = 'webhook' AND alert_provider IN ('sentry', 'datadog'))",
             name="ck_triggers_alert_provider",
@@ -98,12 +91,7 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     # is also the declarative-apply identity. Backfilled and made NOT NULL by
     # migration 0339.
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    # Stored trigger type. The public attribute is the ``trigger_type`` hybrid
-    # below, which surfaces ``observability_alert`` when ``alert_provider`` is
-    # set while the column itself stays inside the frozen CHECK vocabulary.
     stored_trigger_type: Mapped[str] = mapped_column("trigger_type", String(20), nullable=False)
-    # FAR-59: observability alert provider discriminator ('sentry' / 'datadog').
-    # NULL for every classic trigger; set only on observability-alert triggers.
     alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
@@ -135,10 +123,6 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     # ``pipeline_id`` remains NOT NULL as the suite's owning/placeholder pipeline.
     check_suite_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("check_suites.id", ondelete="RESTRICT"), nullable=True, index=True)
 
-    # FAR-59: the logical trigger type. An observability-alert trigger (stored
-    # as trigger_type='webhook' + alert_provider) reads as ``observability_alert``
-    # in Python and in SQL predicates, so serializers, list filters and MCP
-    # reads all agree without rewriting the frozen CHECK vocabulary.
     @hybrid_property
     def trigger_type(self) -> str:
         if self.alert_provider is not None:

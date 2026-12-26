@@ -21,12 +21,12 @@ def _datadog_sig(body: bytes, secret: str = _SECRET) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
-def _sentry(secret: str | None = _SECRET) -> SentryConnector:
-    return SentryConnector(token="sentry-token", organization="acme", webhook_secret=secret)
+def _sentry(token: str = _SECRET) -> SentryConnector:
+    return SentryConnector(token=token, organization="acme")
 
 
-def _datadog(secret: str | None = _SECRET) -> DatadogConnector:
-    return DatadogConnector(api_key="dd-api", app_key="dd-app", site="us", webhook_secret=secret)
+def _datadog(api_key: str = _SECRET) -> DatadogConnector:
+    return DatadogConnector(api_key=api_key, app_key="dd-app", site="us")
 
 
 class TestSentryWebhookSignature:
@@ -60,12 +60,12 @@ class TestSentryWebhookSignature:
         body = b"payload"
         headers = {"Sentry-Hook-Signature": _sentry_sig(body)}
 
-        assert _sentry(secret=None).verify_webhook_signature(body, headers) is False
+        assert _sentry(token="").verify_webhook_signature(body, headers) is False
 
     def test_non_ascii_signature_header_rejected_without_raising(self) -> None:
         assert _sentry().verify_webhook_signature(b"payload", {"Sentry-Hook-Signature": "sig-\u00e9"}) is False
 
-    def test_webhook_secret_is_redacted(self) -> None:
+    def test_api_credential_is_redacted(self) -> None:
         connector = _sentry()
 
         assert _SECRET in connector._credential_values()
@@ -103,12 +103,12 @@ class TestDatadogWebhookSignature:
         body = b"payload"
         headers = {"X-Datadog-Webhook-Signature": _datadog_sig(body)}
 
-        assert _datadog(secret=None).verify_webhook_signature(body, headers) is False
+        assert _datadog(api_key="").verify_webhook_signature(body, headers) is False
 
     def test_non_ascii_signature_header_rejected_without_raising(self) -> None:
         assert _datadog().verify_webhook_signature(b"payload", {"X-Datadog-Webhook-Signature": "sig-\u00e9"}) is False
 
-    def test_webhook_secret_is_redacted(self) -> None:
+    def test_api_credential_is_redacted(self) -> None:
         connector = _datadog()
 
         assert _SECRET in connector._credential_values()

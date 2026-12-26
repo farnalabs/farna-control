@@ -25,7 +25,13 @@ from cryptography.fernet import Fernet
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.sentry import SentryConnector
 from farna.core.exceptions import TriggersPausedError
-from farna.core.trigger_engine import ConcurrentRunLimitError, DuplicateWebhookError, PipelineRateLimitError
+from farna.core.trigger_engine import (
+    ConcurrentRunLimitError,
+    DuplicateWebhookError,
+    EventNotAcceptedError,
+    PipelineRateLimitError,
+    WorkItemRefsRequiredHTTPError,
+)
 from farna.core.trigger_engine import observability_alert as alert_mod
 from farna.core.trigger_engine.observability_alert import (
     ObservabilityAlertConfigError,
@@ -34,9 +40,7 @@ from farna.core.trigger_engine.observability_alert import (
     _datadog_site,
     _decode_connector_credentials,
     _load_connector_credentials,
-    _load_pipeline_rate_limit,
     _require_credential,
-    _resolve_rate_limit,
     authenticate_observability_alert,
     handle_observability_alert,
     parse_alert_payload,
@@ -46,6 +50,8 @@ from farna.core.trigger_engine.observability_alert import (
     resolve_alert_provider_from_config,
     resolve_observability_connector,
 )
+from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
+from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.models.trigger import Trigger
 from farna.settings import Settings
 
@@ -251,26 +257,25 @@ class TestCredentialLoading:
     async def test_secrets_backend_value_used_first(self) -> None:
         settings = _settings()
         backend = MagicMock()
-        backend.get_secret = AsyncMock(return_value=json.dumps({"token": "t", "webhook_secret": "s"}))
+        backend.get_secret = AsyncMock(return_value=json.dumps({"token": "t"}))
         connector = _connector()
 
         with patch.object(alert_mod, "create_secrets_backend", return_value=backend):
             creds = await _load_connector_credentials(AsyncMock(), connector, settings)
 
-        assert creds["webhook_secret"] == "s"
-        assert creds["token"] == "t"
+        assert creds == {"token": "t"}
 
     async def test_ciphertext_fallback_when_secret_missing(self) -> None:
         settings = _settings()
         key = settings.fernet_key
         backend = MagicMock()
         backend.get_secret = AsyncMock(side_effect=KeyError("missing"))
-        connector = _connector(ciphertext=_encrypted(json.dumps({"token": "t", "webhook_secret": "s"}), key))
+        connector = _connector(ciphertext=_encrypted(json.dumps({"token": "t"}), key))
 
         with patch.object(alert_mod, "create_secrets_backend", return_value=backend):
             creds = await _load_connector_credentials(AsyncMock(), connector, settings)
 
-        assert creds["webhook_secret"] == "s"
+        assert creds == {"token": "t"}
 
     async def test_ciphertext_bare_scalar_fallback(self) -> None:
         settings = _settings()
@@ -335,7 +340,7 @@ class TestConnectorBuildAndAuth:
         connector = _connector(
             connector_type_id="sentry",
             config_json={"organization": "acme"},
-            ciphertext=_encrypted(json.dumps({"token": "t", "webhook_secret": "sec"}), key),
+            ciphertext=_encrypted(json.dumps({"token": "t"}), key),
         )
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
@@ -357,7 +362,7 @@ class TestConnectorBuildAndAuth:
         connector = _connector(
             connector_type_id="datadog",
             config_json={"site": "datadoghq.com"},
-            ciphertext=_encrypted(json.dumps({"api_key": "a", "application_key": "b", "webhook_secret": "sec"}), key),
+            ciphertext=_encrypted(json.dumps({"api_key": "a", "application_key": "b"}), key),
         )
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
@@ -373,16 +378,16 @@ class TestConnectorBuildAndAuth:
 
         assert isinstance(built, DatadogConnector)
 
-    async def test_connector_without_webhook_secret_fails_closed(self) -> None:
+    async def test_connector_missing_required_credential_rejected(self) -> None:
         settings = _settings()
         key = settings.fernet_key
-        connector = _connector(ciphertext=_encrypted(json.dumps({"token": "t"}), key))
+        connector = _connector(ciphertext=_encrypted(json.dumps({"token": ""}), key))
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
 
         with patch.object(alert_mod, "create_secrets_backend") as factory:
             factory.return_value.get_secret = AsyncMock(side_effect=KeyError("missing"))
-            with pytest.raises(ObservabilityAlertSignatureError):
+            with pytest.raises(ObservabilityAlertConfigError):
                 await resolve_observability_connector(
                     session,
                     trigger=SimpleNamespace(alert_provider="sentry", config_json={"connector_instance_id": str(_CONNECTOR)}, pipeline_id=_PIPELINE),
@@ -555,12 +560,21 @@ def _patch_engine(
     recent_rate_limited: int = 0,
     create_run_side_effect: Exception | None = None,
     resumable_side_effect: Exception | None = None,
+    guardrail_side_effect: Exception | None = None,
+    guardrail_post_payload: dict[str, Any] | None = None,
+    guardrail_results: list[Any] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]], AsyncMock]:
     logged: list[dict[str, Any]] = []
 
     async def _log_event(self: Any, _session: Any, **kwargs: Any) -> SimpleNamespace:
         logged.append(kwargs)
         return SimpleNamespace(id=uuid.uuid4())
+
+    async def _guardrail(self: Any, _session: Any, **kwargs: Any) -> tuple[dict[str, Any], str, list[Any]]:
+        if guardrail_side_effect is not None:
+            raise guardrail_side_effect
+        payload = guardrail_post_payload if guardrail_post_payload is not None else kwargs["raw_payload"]
+        return payload, "guardrail-hash", guardrail_results if guardrail_results is not None else []
 
     create_run = AsyncMock(return_value=SimpleNamespace(id=_RUN), side_effect=create_run_side_effect)
     patches = [
@@ -573,9 +587,9 @@ def _patch_engine(
         patch.object(alert_mod.TriggerEngine, "_store_raw_payload", new=AsyncMock()),
         patch.object(alert_mod.TriggerEngine, "_count_recent_rate_limited", new=AsyncMock(return_value=recent_rate_limited)),
         patch.object(alert_mod.TriggerEngine, "_compute_rate_limit_key", return_value="rl-key"),
+        patch.object(alert_mod.TriggerEngine, "_run_pre_trigger_guardrail", new=_guardrail),
         patch.object(alert_mod, "create_run", new=create_run),
         patch.object(alert_mod, "ensure_triggers_resumable", new=AsyncMock(side_effect=resumable_side_effect)),
-        patch.object(alert_mod, "_load_pipeline_rate_limit", new=AsyncMock(return_value=None)),
     ]
     return patches, logged, create_run
 
@@ -713,6 +727,7 @@ async def test_handle_duplicate_delivery_records_and_raises(stubbed_snapshot: As
         )
 
     create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
     assert any(entry.get("result") == "deduplicated" for entry in logged)
 
 
@@ -735,6 +750,7 @@ async def test_handle_concurrency_cap_refuses_with_no_run(stubbed_snapshot: Asyn
         )
 
     create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
     assert any(entry.get("result") == "concurrency_limit_reached" for entry in logged)
 
 
@@ -757,6 +773,7 @@ async def test_handle_rate_limit_refuses_with_no_run(stubbed_snapshot: AsyncMock
         )
 
     create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
     assert any(entry.get("result") == "rate_limited" for entry in logged)
 
 
@@ -900,27 +917,6 @@ async def test_record_observability_refusal_writes_event() -> None:
     assert logged[0]["trigger_type"] == "webhook"
 
 
-async def test_load_pipeline_rate_limit_reads_pipeline_config() -> None:
-    session = AsyncMock()
-    pipeline = SimpleNamespace(rate_limit_config={"max_triggers": 3})
-    session.execute = AsyncMock(return_value=_result(pipeline))
-
-    with patch.object(alert_mod, "set_rls_execution_context", new=AsyncMock()):
-        config = await _load_pipeline_rate_limit(session, _PIPELINE)
-
-    assert config == {"max_triggers": 3}
-
-
-async def test_load_pipeline_rate_limit_missing_pipeline_returns_none() -> None:
-    session = AsyncMock()
-    session.execute = AsyncMock(return_value=_result(None))
-
-    with patch.object(alert_mod, "set_rls_execution_context", new=AsyncMock()):
-        config = await _load_pipeline_rate_limit(session, _PIPELINE)
-
-    assert config is None
-
-
 def test_sentry_alert_skips_blank_field_values() -> None:
     mapped = parse_sentry_alert({"data": {"event": {"issue_id": "   ", "title": "Fallback title"}}})
 
@@ -932,24 +928,6 @@ def test_require_credential_missing_or_empty_rejected() -> None:
         _require_credential({}, "token")
     with pytest.raises(ObservabilityAlertConfigError):
         _require_credential({"token": ""}, "token")
-
-
-async def test_resolve_rate_limit_loads_pipeline_config_when_trigger_config_omits_it() -> None:
-    engine = MagicMock()
-    trigger = _trigger(config_json={"connector_instance_id": str(_CONNECTOR)})
-
-    with patch.object(alert_mod, "_load_pipeline_rate_limit", new=AsyncMock(return_value=None)):
-        result = await _resolve_rate_limit(
-            AsyncMock(),
-            engine=engine,
-            trigger=trigger,
-            org_id=_ORG,
-            input_payload={"error_group": "g"},
-            cfg={},
-            dedup_hash="hash",
-        )
-
-    assert result == (None, 0, 0)
 
 
 async def test_record_observability_refusal_records_payload_failure() -> None:
@@ -970,3 +948,116 @@ async def test_record_observability_refusal_records_payload_failure() -> None:
         )
 
     assert logged[0]["result"] == "parse_failed"
+
+
+async def test_handle_uses_post_guardrail_payload_and_persists_evidence(stubbed_snapshot: AsyncMock) -> None:
+    trigger = _trigger()
+    raw = _sentry_payload()
+    post_guardrail = {
+        "action": "triggered",
+        "data": {"event": {"event_id": "evt-1", "issue_id": "redacted-group", "level": "error", "title": "Boom"}},
+    }
+    guardrail_results = [object()]
+    patches, _logged, create_run = _patch_engine(
+        trigger,
+        guardrail_post_payload=post_guardrail,
+        guardrail_results=guardrail_results,
+    )
+    persist = MagicMock()
+
+    with (
+        _PatchStack(patches),
+        patch.object(alert_mod.TriggerEngine, "_persist_pre_trigger_guardrail_evidence", new=persist),
+    ):
+        _run, _event, input_payload = await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=json.dumps(raw).encode(),
+            raw_payload=raw,
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    assert input_payload["error_group"] == "redacted-group"
+    assert create_run.call_args.kwargs["input_payload"]["error_group"] == "redacted-group"
+    persist.assert_called_once()
+    assert persist.call_args.kwargs["guardrail_results"] == guardrail_results
+
+
+async def test_handle_guardrail_block_propagates_without_run(stubbed_snapshot: AsyncMock) -> None:
+    trigger = _trigger()
+    blocked = GuardrailBlockedAtIntakeError("blocked by guardrail", guardrail_name="test-guardrail")
+    patches, _logged, create_run = _patch_engine(trigger, guardrail_side_effect=blocked)
+    payload = _sentry_payload()
+
+    with _PatchStack(patches), pytest.raises(GuardrailBlockedAtIntakeError):
+        await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=json.dumps(payload).encode(),
+            raw_payload=payload,
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
+
+
+async def test_handle_event_not_accepted_records_and_creates_no_run(stubbed_snapshot: AsyncMock) -> None:
+    trigger = _trigger(
+        config_json={
+            "connector_instance_id": str(_CONNECTOR),
+            "rate_limit": {},
+            "accepted_events": ["issue"],
+        },
+    )
+    patches, logged, create_run = _patch_engine(trigger)
+    payload = _sentry_payload()
+
+    with _PatchStack(patches), pytest.raises(EventNotAcceptedError):
+        await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=json.dumps(payload).encode(),
+            raw_payload=payload,
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
+    assert any(entry.get("result") == "event_type_not_accepted" for entry in logged)
+
+
+async def test_handle_required_refs_missing_maps_to_422(stubbed_snapshot: AsyncMock) -> None:
+    trigger = _trigger()
+    missing = WorkItemRefsRequiredError(_PIPELINE)
+    patches, logged, create_run = _patch_engine(trigger, create_run_side_effect=missing)
+    payload = _sentry_payload()
+
+    with _PatchStack(patches), pytest.raises(WorkItemRefsRequiredHTTPError) as exc_info:
+        await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=json.dumps(payload).encode(),
+            raw_payload=payload,
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    assert exc_info.value.status_code == 422
+    create_run.assert_awaited_once()
+    assert any(entry.get("result") == "required_refs_missing" for entry in logged)

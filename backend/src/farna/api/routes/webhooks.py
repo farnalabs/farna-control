@@ -807,6 +807,7 @@ class _WebhookState:
     event_not_accepted: bool = False
     guardrail_block_detail: str | None = None
     observability_refusal: ObservabilityAlertError | None = None
+    observability_duplicate: bool = False
 
 
 async def _parse_webhook_body(request: Request) -> dict[str, Any]:
@@ -900,11 +901,6 @@ async def _receive_webhook_intake(
     await set_rls_org(session, org_id)
     await set_rls_execution_context(session)
 
-    # FAR-59: an observability-alert trigger (stored as trigger_type='webhook'
-    # + alert_provider) authenticates through its provider connector and maps
-    # alert fields; the generic HMAC/timestamp scheme does not apply. Branch
-    # before the generic auth so an observability trigger can never be accepted
-    # unauthenticated by the HMAC-less webhook path.
     if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
         await _receive_observability_alert_intake(
             session=session,
@@ -1031,7 +1027,6 @@ async def _receive_webhook_intake(
 
 
 async def _create_observability_snapshot(session: AsyncSession, pipeline_id: uuid.UUID) -> Any:
-    """Create the pipeline snapshot for an authenticated observability alert run."""
     try:
         snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
     except EnvironmentProfileBindingError as exc:
@@ -1061,13 +1056,6 @@ async def _receive_observability_alert_intake(
     headers: dict[str, str],
     state: _WebhookState,
 ) -> None:
-    """Authenticate and admit one Sentry / Datadog alert delivery.
-
-    Authentication reuses the configured connector's credentials and signature
-    verification. Refusals are recorded on the TriggerEvent log inside this
-    transaction and caught here so the record commits; the route answers with
-    the refusal's status afterwards.
-    """
     provider = str(trigger.alert_provider or "")
     try:
         await authenticate_observability_alert(
@@ -1089,8 +1077,6 @@ async def _receive_observability_alert_intake(
         )
         state.observability_refusal = exc
         return
-    # FAR-1516 provenance promotion: the signature verified against the
-    # connector's stored webhook secret, so this delivery authenticated.
     bind_audit_actor_source(request, "signature_verified")
     try:
         state.run, _event, _payload = await handle_observability_alert(
@@ -1113,6 +1099,12 @@ async def _receive_observability_alert_intake(
             raw_body=raw_body,
         )
         state.paused_ack = {"run_id": None, "status": "paused"}
+    except DuplicateWebhookError:
+        state.observability_duplicate = True
+    except GuardrailBlockedAtIntakeError as exc:
+        state.guardrail_block_detail = exc.detail
+    except EventNotAcceptedError:
+        state.event_not_accepted = True
     except ObservabilityAlertError as exc:
         state.observability_refusal = exc
 
@@ -1148,6 +1140,12 @@ async def _replay_webhook_intake(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
+
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Observability alert triggers do not support generic webhook replay",
+        )
 
     if principal is None:
         # ADR 047: unauthenticated replay requires a valid HMAC signature over
@@ -1745,12 +1743,14 @@ async def receive_webhook(
         )
 
     if state.observability_refusal is not None:
-        # An observability-alert refusal (signature, configuration or payload)
-        # was recorded on the TriggerEvent log inside the committed transaction;
-        # answer with its documented status now.
         raise HTTPException(
             status_code=state.observability_refusal.status_code,
             detail=state.observability_refusal.reason,
+        ) from None
+    if state.observability_duplicate:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Duplicate webhook payload",
         ) from None
     if state.paused_ack is not None:
         return state.paused_ack
