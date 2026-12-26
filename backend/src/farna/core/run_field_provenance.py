@@ -59,6 +59,8 @@ _FETCH_STAGE_BOOTSTRAP_CODES = frozenset(
         "bootstrap.token_missing",
     }
 )
+_BOOTSTRAP_ERROR_PREFIX = "bootstrap."
+_AGENT_BUNDLE_ERROR_PREFIX = "agent_bundle."
 _BOOTSTRAP_FETCH_RAW_CODES = frozenset({"digest_mismatch", "missing_config"})
 _MAX_REPORTED_SUMMARY_CHARS = 2000
 _MAX_REPORTED_PR_URL_CHARS = 2048
@@ -211,11 +213,11 @@ class RunAgentProvenance(BaseModel):
 
 
 def bootstrap_stage_for_error_code(code: str) -> str | None:
-    if code.startswith("agent_bundle."):
+    if code.startswith(_AGENT_BUNDLE_ERROR_PREFIX):
         return BOOTSTRAP_STAGE_FETCH
     if code in _FETCH_STAGE_BOOTSTRAP_CODES:
         return BOOTSTRAP_STAGE_FETCH
-    if code.startswith("bootstrap."):
+    if code.startswith(_BOOTSTRAP_ERROR_PREFIX):
         return BOOTSTRAP_STAGE_BOOTSTRAP
     return None
 
@@ -224,7 +226,7 @@ def _is_bootstrap_error_code(code: str) -> bool:
     from farna.core.pipeline_engine.error_codes import LEGACY_ALIASES
 
     alias_target = LEGACY_ALIASES.get(code)
-    return bool(code.startswith(("bootstrap.", "agent_bundle.", "agent_bundle_")) or code in _BOOTSTRAP_FETCH_RAW_CODES or (isinstance(alias_target, str) and alias_target.startswith(("bootstrap.", "agent_bundle."))))
+    return bool(code.startswith((_BOOTSTRAP_ERROR_PREFIX, _AGENT_BUNDLE_ERROR_PREFIX, "agent_bundle_")) or code in _BOOTSTRAP_FETCH_RAW_CODES or (isinstance(alias_target, str) and alias_target.startswith((_BOOTSTRAP_ERROR_PREFIX, _AGENT_BUNDLE_ERROR_PREFIX))))
 
 
 def canonicalize_run_error_code(code: str | None) -> str | None:

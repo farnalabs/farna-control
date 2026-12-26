@@ -1204,11 +1204,11 @@ async def enforce_agent_row_secret_use(  # NOSONAR S3776 - one agent-row deliver
     for template_id, graph in templates:
         if not isinstance(graph, Mapping):
             continue
-        nodes = graph.get("nodes")
-        if not isinstance(nodes, list):
+        template_nodes = graph.get("nodes")
+        if not isinstance(template_nodes, list):
             continue
         stored_nodes, incoming_nodes, matched = _agent_delivery_nodes(
-            nodes,
+            template_nodes,
             agent_id_text=agent_text,
             old_fields=old_fields,
             new_fields=new_fields,
