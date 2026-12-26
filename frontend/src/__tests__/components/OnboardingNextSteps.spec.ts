@@ -139,7 +139,7 @@ describe('OnboardingNextSteps - capability gating', () => {
     expect(wrapper.emitted('start-job')).toEqual([['find_bug'], ['deliver_ticket']])
   })
 
-  it('offers System Maps only when the organisation feature is enabled and available', () => {
+  it('offers System Maps only when the organisation feature is enabled and available', async () => {
     const hidden = mountSteps()
     expect(hidden.find('[data-testid="first-run-wizard-next-system-maps"]').exists()).toBe(false)
 
@@ -147,6 +147,8 @@ describe('OnboardingNextSteps - capability gating', () => {
     const link = shown.find('[data-testid="first-run-wizard-next-system-maps"]')
     expect(link.exists()).toBe(true)
     expect(link.attributes('data-route')).toBe('system-maps')
+    await link.trigger('click')
+    expect(shown.emitted('navigate')).toHaveLength(1)
   })
 
   it('renders run-again and view-evidence only when available', async () => {

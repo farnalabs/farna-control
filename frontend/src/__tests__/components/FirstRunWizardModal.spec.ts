@@ -699,6 +699,23 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     wrapper.unmount()
   })
 
+  it('emits a null review in a review-fix request when no review is supplied', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('fix-review', null)
+    await settle(4)
+
+    expect(wrapper.emitted('fix-review')).toEqual([[
+      { intent: 'fix_review', goal: 'deliver_ticket', review: null },
+    ]])
+    wrapper.unmount()
+  })
+
   it('keeps a fresh deliver-ticket choice distinct from a review-fix request', async () => {
     mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
     const wrapper = mountShell()

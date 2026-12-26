@@ -316,7 +316,7 @@ function handleFixReview(review: ResolvedPostedReview | null = null): void {
   emit('fix-review', {
     intent: 'fix_review',
     goal: 'deliver_ticket',
-    review: review ?? null,
+    review,
   })
 }
 

@@ -133,6 +133,20 @@ describe('AgentSnippetsView', () => {
     expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_created'))
   })
 
+  it('selects the created snippet even when the reloaded list does not contain it', async () => {
+    const created = { ...SNIPPET, id: 'snippet-new', name: 'Brand new', slug: 'brand-new' }
+    postMock.mockResolvedValue({ data: created, error: undefined })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-new-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-name', 'Brand new')
+    setNativeValue('snippet-editor-slug', 'brand-new')
+    setNativeValue('snippet-editor-body', 'body')
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="snippet-viewer"]').text()).toContain('Brand new')
+  })
+
   it('reloads when the route query changes externally without duplicating its own replace', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { wrapper, router } = await makeWrapper('/agents/snippets?search=alpha&folder=folder-1&tag=security')
@@ -436,6 +450,67 @@ describe('AgentSnippetsView', () => {
     expect(putMock).toHaveBeenCalled()
   })
 
+  it('surfaces a version creation error and does not update tags or close the editor', async () => {
+    postMock.mockResolvedValue({ error: { detail: 'Version conflict' } })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-body', 'changed body')
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(postMock).toHaveBeenCalledWith('/api/v1/snippets/{snippet_id}/versions', expect.anything())
+    expect(putMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('Version conflict')
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
+  })
+
+  it('surfaces a tags update error after patching the snippet', async () => {
+    putMock.mockResolvedValue({ error: { detail: 'Tags rejected' } })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(putMock).toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('Tags rejected')
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
+  })
+
+  it('skips saving an edit whose selection cleared and ignores the stale edit action', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { wrapper, router } = await makeWrapper()
+    const editButton = wrapper.get('[data-testid="snippet-edit-button"]').element as HTMLButtonElement
+    await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
+
+    getMock.mockImplementation((path: string) => path === '/api/v1/snippet-folders'
+      ? Promise.resolve({ data: [], error: undefined })
+      : Promise.resolve({ data: { items: [], total: 0, has_more: false }, error: undefined }))
+    await router.push({ path: '/agents/snippets', query: { search: 'missing' } })
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="snippet-viewer"]').exists()).toBe(false)
+
+    patchMock.mockClear()
+    postMock.mockClear()
+    putMock.mockClear()
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(patchMock).not.toHaveBeenCalled()
+    expect(postMock).not.toHaveBeenCalled()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
+
+    editButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
+  })
+
   it('shows folder creation errors inside the folder dialog without replacing the page', async () => {
     postMock.mockResolvedValue({ error: { detail: 'Folder name already exists' } })
     const { wrapper } = await makeWrapper()
@@ -446,6 +521,20 @@ describe('AgentSnippetsView', () => {
     await flushPromises()
     expect(document.querySelector('[data-testid="snippet-folder-error"]')?.textContent).toContain('Could not create the folder: Folder name already exists')
     expect(wrapper.find('[data-testid="snippet-content"]').exists()).toBe(true)
+  })
+
+  it('creates a folder, closes the folder dialog and reloads the library', async () => {
+    postMock.mockResolvedValue({ data: FOLDER, error: undefined })
+    const { wrapper } = await makeWrapper()
+    getMock.mockClear()
+    await wrapper.get('[data-testid="snippet-new-folder-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-folder-name', 'New folder')
+    clickDialogButton('snippet-folder-save')
+    await flushPromises()
+    expect(postMock).toHaveBeenCalledWith('/api/v1/snippet-folders', { body: { name: 'New folder' } })
+    expect(document.querySelector('[data-testid="snippet-folder-dialog"]')).toBeNull()
+    expect(getMock).toHaveBeenCalledWith('/api/v1/snippet-folders', expect.anything())
   })
 
   it('blocks deletion with the server usage conflict and keeps the snippet', async () => {
@@ -481,5 +570,24 @@ describe('AgentSnippetsView', () => {
     expect(deleteMock).toHaveBeenCalledWith('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: SNIPPET.id } } })
     expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_deleted'))
     expect(wrapper.find('[data-testid="snippet-empty"]').exists()).toBe(true)
+  })
+
+  it('keeps the delete dialog safe when the selection disappears before confirmation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { wrapper, router } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-delete-button"]').trigger('click')
+    await flushPromises()
+
+    getMock.mockImplementation((path: string) => path === '/api/v1/snippet-folders'
+      ? Promise.resolve({ data: [], error: undefined })
+      : Promise.resolve({ data: { items: [], total: 0, has_more: false }, error: undefined }))
+    await router.push({ path: '/agents/snippets', query: { search: 'missing' } })
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+
+    expect(document.querySelector('[data-testid="snippet-delete-dialog"]')).not.toBeNull()
+    clickDialogButton('snippet-delete-confirm')
+    await flushPromises()
+    expect(deleteMock).not.toHaveBeenCalled()
   })
 })

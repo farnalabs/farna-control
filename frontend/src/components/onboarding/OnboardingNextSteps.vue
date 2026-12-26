@@ -210,7 +210,6 @@ function hasJob(goal: FirstRunGoal): boolean {
 }
 
 function emitFixReview(): void {
-  const review = changeFacts.value.postedReview
-  if (review) emit('fix-review', review)
+  emit('fix-review', changeFacts.value.postedReview as ResolvedPostedReview)
 }
 </script>

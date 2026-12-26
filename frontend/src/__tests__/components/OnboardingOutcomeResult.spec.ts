@@ -138,6 +138,9 @@ describe('OnboardingOutcomeResult - failure', () => {
     expect(details.text()).toBe('View run details')
     expect(details.attributes('data-route')).toBe('run-detail')
 
+    await logs.trigger('click')
+    await details.trigger('click')
+    expect(wrapper.emitted('navigate')).toHaveLength(2)
     await wrapper.find('[data-testid="first-run-wizard-retry"]').trigger('click')
     await wrapper.find('[data-testid="first-run-wizard-change-setup"]').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
@@ -353,6 +356,13 @@ describe('OnboardingOutcomeResult - evidence compact row and expander', () => {
     wrapper.vm.openEvidence()
     await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-evidence-toggle"]').exists()).toBe(false)
+  })
+
+  it('openEvidence tolerates a missing evidence section when the record row is hidden', async () => {
+    const wrapper = mountOutcome({ evidenceAvailable: true, showRecord: false })
+    expect(() => wrapper.vm.openEvidence()).not.toThrow()
+    await nextTick()
+    expect(wrapper.find('[data-testid="first-run-wizard-evidence"]').exists()).toBe(false)
   })
 
   it('renders the evidence expander open by default and toggles it closed and open', async () => {
