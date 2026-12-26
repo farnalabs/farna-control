@@ -4,6 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { createI18n } from 'vue-i18n'
 import AgentSnippetsView from '../views/agents/AgentSnippetsView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
+import Input from '../components/ui/Input.vue'
 import enUS from '../locales/en-US.js'
 
 const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
@@ -168,6 +169,16 @@ describe('AgentSnippetsView', () => {
     expect(clearedRequest?.[1]).toEqual(expect.objectContaining({
       params: { query: { folder_id: null, search: null, tag: null, limit: 100 } },
     }))
+  })
+
+  it('clears the search query when the search input emits null', async () => {
+    const { wrapper, router } = await makeWrapper('/agents/snippets?search=alpha')
+    const searchInput = wrapper.findAllComponents(Input)
+      .find((input) => input.find('[data-testid="snippet-search"]').exists())
+    expect(searchInput).toBeTruthy()
+    searchInput!.vm.$emit('update:modelValue', null)
+    await flushPromises()
+    expect(router.currentRoute.value.query.search).toBeUndefined()
   })
 
   it('debounces search input and ignores a stale response that resolves after a newer one', async () => {
