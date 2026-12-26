@@ -846,6 +846,9 @@ frontend/src/components/onboarding/OnboardingBanner.vue	1
 frontend/src/components/settings/McpOauthClientsCard.vue	1
 frontend/src/components/variants/VariantGroupBuilder.vue	1
 frontend/src/composables/useLoginPrefs.ts	2
+# FAR-3293: the localStorage key `modulo.pipeline.layoutOwnership` is an internal
+# identifier, not brand copy; it moved here from PipelineEditorView.vue.
+frontend/src/composables/usePipelineEditorLayout.ts	1
 frontend/src/config/flagCache.ts	1
 frontend/src/config/runtime.ts	1
 frontend/src/lib/api/auth.ts	8
@@ -881,7 +884,7 @@ frontend/src/views/GovernanceStackView.vue	1
 frontend/src/views/LibraryView.vue	1
 frontend/src/views/LoginView.vue	1
 frontend/src/views/OrgLoginView.vue	1
-frontend/src/views/PipelineEditorView.vue	2
+frontend/src/views/PipelineEditorView.vue	1
 frontend/src/views/PipelineListView.vue	1
 frontend/src/views/RunDetailView.vue	3
 frontend/src/views/RunsListView.vue	1
