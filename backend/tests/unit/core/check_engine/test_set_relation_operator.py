@@ -9,11 +9,12 @@ config validator at the shared write chokepoint.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core.check_engine import CheckBlockedError, CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.builtin_operators import (
@@ -313,7 +314,7 @@ class TestBuiltinOperatorWriteValidation:
 
 class TestBuiltinOperatorChokepoint:
     @pytest.fixture
-    async def session(self):
+    async def session(self) -> AsyncGenerator[AsyncSession, None]:
         engine = create_async_engine("sqlite+aiosqlite://")
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__])

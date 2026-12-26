@@ -146,7 +146,7 @@ values.
   * `disjoint` – A and B share no element.
 * Unknown `function_config` keys are rejected. A malformed `set_relation`
   config is rejected with HTTP 422 at the shared check-definition write
-  chokepoint (`check_definition_write.py`) when a definition is written through
+  chokepoint (`core/check_engine/check_definition_write.py`) when a definition is written through
   the REST, MCP or feedback-publish surface. A check pin installed or upgraded
   through a library collection writes the row directly and does not pass
   through that chokepoint; a pinned check carries no node binding, so pipeline
