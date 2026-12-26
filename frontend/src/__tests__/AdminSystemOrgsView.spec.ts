@@ -1206,16 +1206,27 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
   })
 
-  it('steps back a page when the last member on the last page is removed', async () => {
+  it('keeps the current page after removing a member because the tombstoned row stays listed', async () => {
+    let removed = false
     mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
       if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
       const page = options?.params?.query?.page ?? 1
-      const item = page === 2 ? MEMBERS_RESPONSE.items[1] : MEMBERS_RESPONSE.items[0]
+      const item =
+        page === 2
+          ? {
+              ...MEMBERS_RESPONSE.items[1],
+              is_active: !removed,
+              deactivated_at: removed ? '2026-02-02T00:00:00Z' : null,
+            }
+          : MEMBERS_RESPONSE.items[0]
       return Promise.resolve({
         data: { items: [{ ...item }], total: 21, page, page_size: 20 },
       })
     })
-    mockDelete.mockResolvedValueOnce({})
+    mockDelete.mockImplementationOnce(() => {
+      removed = true
+      return Promise.resolve({})
+    })
 
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-members-next"]').trigger('click')
@@ -1225,9 +1236,14 @@ describe('AdminSystemOrgsView members panel', () => {
     await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
     await settle()
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
-      params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
+    const memberCalls = mockGet.mock.calls.filter(
+      ([url]) => url === '/api/v1/admin/orgs/{org_id}/members',
+    )
+    const lastCall = memberCalls.at(-1)
+    expect(lastCall?.[1]).toEqual({
+      params: { path: { org_id: 'org-1' }, query: { page: 2, page_size: 20 } },
     })
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-2"]').exists()).toBe(true)
   })
 
   it('ignores a stale members load that resolves after switching organisations', async () => {

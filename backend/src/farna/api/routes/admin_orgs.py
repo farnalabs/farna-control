@@ -406,10 +406,7 @@ async def _rename_org_in_session(
     request: Request,
 ) -> ListOrgItem:
     async with session.begin():
-        await set_rls_org(session, org_id)
-        org = await get_organisation(session, org_id)
-        if org is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+        org = await _load_org_in_org_scope(session, org_id)
 
         updates = await _rename_org_updates(session, req, org)
         if updates:
@@ -751,10 +748,7 @@ async def admin_list_org_members(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await set_rls_org(session, org_id)
-            org = await get_organisation(session, org_id)
-            if org is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            await _load_org_in_org_scope(session, org_id)
             rows, total = await list_members_for_org_page(
                 session,
                 org_id,
@@ -791,10 +785,7 @@ async def admin_update_org_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await set_rls_org(session, org_id)
-            org = await get_organisation(session, org_id)
-            if org is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            await _load_org_in_org_scope(session, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
@@ -846,10 +837,7 @@ async def admin_delete_org_member(
         )
     try:
         async with session.begin():
-            await set_rls_org(session, org_id)
-            org = await get_organisation(session, org_id)
-            if org is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            await _load_org_in_org_scope(session, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
@@ -903,10 +891,7 @@ async def admin_restore_org_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await set_rls_org(session, org_id)
-            org = await get_organisation(session, org_id)
-            if org is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            await _load_org_in_org_scope(session, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)

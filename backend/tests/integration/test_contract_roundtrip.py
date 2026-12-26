@@ -881,25 +881,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
     },
     {
-        # FAR-3578 re-validated the environment-profile binding on composite
-        # publishes. A live call needs a seeded composite template, so the wire
-        # shape is pinned deterministically against ``PublishResponse``.
         "path": "/api/v1/composite-templates/{template_id}/publish",
         "method": "post",
         "operation_id": "publish_composite_endpoint_api_v1_composite_templates__template_id__publish_post",
     },
     {
-        # FAR-3578 added the restore secret-use gate. A live call needs a seeded
-        # deleted template, so the wire shape is pinned deterministically
-        # against ``CompositeTemplateResponse``.
         "path": "/api/v1/composite-templates/{template_id}/restore",
         "method": "post",
         "operation_id": "restore_composite_template_endpoint_api_v1_composite_templates__template_id__restore_post",
     },
     {
-        # FAR-3578 added the restore secret-use gate. A live call needs a seeded
-        # deleted pipeline, so the wire shape is pinned deterministically against
-        # ``PipelineResponse``.
         "path": "/api/v1/pipelines/{pipeline_id}/restore",
         "method": "post",
         "operation_id": "restore_pipeline_endpoint_api_v1_pipelines__pipeline_id__restore_post",

@@ -358,9 +358,6 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
     if (!isCurrentMutation(accountId, token, epoch)) return
     removeConfirmId.value = null
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_removed')
-    if (members.value.length === 1 && page.value > 1) {
-      page.value -= 1
-    }
     await loadMembers()
     emit('changed')
   } catch (err) {
