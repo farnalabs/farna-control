@@ -94,6 +94,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['snippet.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
       '/agents/new': {
         name: 'agent-create',
@@ -132,7 +133,6 @@ describe('Agents navigation and route scaffolding', () => {
         expect(route[key as keyof ManifestRouteEntry], `${path} ${key}`).toEqual(value)
       }
     }
-    expect(manifest.routes['/agents/snippets'].visibility).toBeUndefined()
   })
 
   it('registers feat-agents as a partially covered feature with named deferrals', () => {
