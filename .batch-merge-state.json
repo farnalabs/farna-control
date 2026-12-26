@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
   "batch_head_sha": "ba83a4691437c23853ba7ab066d7d032a3a0baac",
   "batch_id": "1798251153-b5f9c9c2",
@@ -24,7 +24,7 @@
   ],
   "continuation_run_id": "7ddfe6e5-3fa9-4ad5-a86b-0dab0a52c850",
   "created_at": "2026-12-26T02:12:33Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-26T05:35:37Z",
   "excluded": [
     {
       "head_sha": "c5433092f6090898f806b8ba8d962f4b76f2f910",
@@ -175,6 +175,12 @@
       "number": 4774,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
+    },
+    {
+      "head_sha": "10415c647e53d573b8fc120e80aff863612708ab",
+      "number": 4776,
+      "reason": "PR head changed before compose",
+      "title": "chore(deps): update dependency rollup to v5.2.1"
     }
   ],
   "included": [
@@ -248,19 +254,10 @@
     "batch_size": 17,
     "max_batch_size": 100
   },
-  "pending_prs": [
-    {
-      "head_ref": "renovate/javascript-dependencies",
-      "head_sha": "10415c647e53d573b8fc120e80aff863612708ab",
-      "labels": [
-        "area: frontend"
-      ],
-      "number": 4776,
-      "title": "chore(deps): update dependency rollup to v5.2.1"
-    }
-  ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-26T05:34:13Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51903775749,
+  "updated_at": "2026-12-26T05:36:08Z",
+  "validation_pr_number": 4778,
   "version": 1
 }
