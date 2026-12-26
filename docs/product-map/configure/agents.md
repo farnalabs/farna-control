@@ -13,7 +13,7 @@ unit-tests:
   - frontend/src/__tests__/AgentSnippetsView.spec.ts
   - frontend/src/__tests__/AgentEditorView.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
-status: gap
+status: partial
 ---
 
 # Farna Agents
@@ -24,14 +24,15 @@ Snippets tabs; `/agents/snippets` hosts the snippet library (folders, tags,
 search, plain-text source viewer and editor, delete guard), and the agent
 detail and version-history routes live under `/agents`. The four placeholder
 routes (`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`)
-are `visibility: unreleased` (dev-mode only) until FAR-3526/FAR-3527 deliver the
-UIs; `/agents/new` and `/agents/:id/edit` stay live and keep their live
-`/pipelines` parent so cancelling or following the breadcrumb never bounces a
-normal-mode user to the Dashboard.
+are `visibility: unreleased` (dev-mode only, hidden from the sidebar and normal
+navigation until the agent management UIs unlock them); `/agents/new` and
+`/agents/:id/edit` stay live and keep their live `/pipelines` parent so
+cancelling or following the breadcrumb never bounces a normal-mode user to the
+Dashboard.
 
 ## Known Gaps
 
-- Agent list, detail, create, edit, publish and version-history management UI is
-  delivered by FAR-3527.
+- Agent list, detail, publish and version-history management UI is delivered by
+  FAR-3527.
 - Pipeline node picker pinned-version selection and run-detail provenance are not
   part of this scaffolding slice.

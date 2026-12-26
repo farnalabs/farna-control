@@ -103,6 +103,12 @@ describe('AgentSnippetsView', () => {
     expect(wrapper.find('b').exists()).toBe(false)
   })
 
+  it('keeps a single h1 heading for the snippet page', async () => {
+    const { wrapper } = await makeWrapper()
+    expect(wrapper.findAll('h1')).toHaveLength(1)
+    expect(wrapper.findAll('[data-page-heading]')).toHaveLength(1)
+  })
+
   it('renders translated accessible labels and grouped controls', async () => {
     const { wrapper } = await makeWrapper()
     expect(wrapper.get('[data-testid="snippet-library"] aside').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.folders_aria_label'))
@@ -490,15 +496,23 @@ describe('AgentSnippetsView', () => {
     expect(putMock).not.toHaveBeenCalled()
   })
 
-  it('surfaces a tag save error after updating the snippet fields', async () => {
+  it('surfaces a tag save error after updating the snippet fields and does not duplicate the version on retry', async () => {
     putMock.mockResolvedValue({ error: { detail: 'Tags rejected' } })
     const { wrapper } = await makeWrapper()
     await wrapper.get('[data-testid="snippet-edit-button"]').trigger('click')
     await flushPromises()
+    setNativeValue('snippet-editor-body', 'changed body')
     clickDialogButton('snippet-editor-save')
     await flushPromises()
     expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).not.toBeNull()
     expect(document.querySelector('[data-testid="snippet-editor-error"]')?.textContent).toContain('Tags rejected')
+    const versionCalls = () => postMock.mock.calls.filter((args) => args[0] === '/api/v1/snippets/{snippet_id}/versions')
+    expect(versionCalls()).toHaveLength(1)
+    putMock.mockResolvedValue({ data: { snippet_id: SNIPPET.id, tags: ['review'] }, error: undefined })
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(versionCalls()).toHaveLength(1)
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
   })
 
   it('falls back to the saved response when the reloaded list omits the snippet', async () => {

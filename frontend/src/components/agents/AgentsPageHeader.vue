@@ -3,6 +3,7 @@
     :title="$t('views.AgentsPageHeader.title')"
     :subtitle="$t('views.AgentsPageHeader.subtitle')"
     :tabs="tabs"
+    :title-as="titleAs"
   />
 </template>
 
@@ -10,6 +11,8 @@
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../shared/PageHeader.vue'
 import type { Tab } from '../PageTabs.vue'
+
+withDefaults(defineProps<{ titleAs?: 'h1' | 'p' }>(), { titleAs: 'h1' })
 
 const { t } = useI18n()
 

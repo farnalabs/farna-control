@@ -6274,7 +6274,6 @@ export default {
       "item_evidence_redaction": "Evidence Redaction",
       "item_feature_flags": "Features",
       "item_runners": "Runners",
-      "item_agents": "Agents",
       "item_snippets": "Snippets",
       "item_run_retention": "Run Retention",
       "item_error_dashboard": "Error Dashboard",

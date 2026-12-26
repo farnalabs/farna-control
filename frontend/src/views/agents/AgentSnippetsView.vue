@@ -1,6 +1,6 @@
 <template>
   <div class="page-wide py-8">
-    <AgentsPageHeader />
+    <AgentsPageHeader title-as="p" />
     <PageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
       <template #right>
         <Button data-testid="snippet-new-button" @click="openCreate">
@@ -273,6 +273,8 @@ const savingFolder = ref(false)
 const deleting = ref(false)
 const folderName = ref('')
 const editorMode = ref<'create' | 'edit'>('create')
+const editingSnippetId = ref<string | null>(null)
+const editingBaseBody = ref('')
 const draft = ref({ name: '', slug: '', kind: 'guidance' as Kind, folderId: '', tagsText: '', body: '' })
 let queryLoadRequest = 0
 let loadTimer: ReturnType<typeof setTimeout> | undefined
@@ -366,6 +368,8 @@ function selectSnippet(snippet: Snippet) {
 
 function openCreate() {
   editorMode.value = 'create'
+  editingSnippetId.value = null
+  editingBaseBody.value = ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = { name: '', slug: '', kind: 'guidance', folderId: selectedFolder.value ?? '', tagsText: '', body: '' }
@@ -375,6 +379,8 @@ function openCreate() {
 function openEdit() {
   if (!selected.value) return
   editorMode.value = 'edit'
+  editingSnippetId.value = selected.value.id
+  editingBaseBody.value = selected.value.latest_version?.body ?? ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = {
@@ -383,7 +389,7 @@ function openEdit() {
     kind: selected.value.kind === 'role' ? 'role' : 'guidance',
     folderId: selected.value.folder_id ?? '',
     tagsText: (selected.value.tags ?? []).join(', '),
-    body: selected.value.latest_version?.body ?? '',
+    body: editingBaseBody.value,
   }
   editorOpen.value = true
 }
@@ -402,15 +408,16 @@ async function saveSnippet() {
       const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
       if (response.error) throw response.error
       snippet = response.data as Snippet
-    } else if (selected.value) {
-      const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: selected.value.id } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
+    } else if (editingSnippetId.value) {
+      const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: editingSnippetId.value } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
       if (response.error) throw response.error
       snippet = response.data as Snippet
-      if (draft.value.body !== (selected.value.latest_version?.body ?? '')) {
-        const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: selected.value.id } }, body: { body: draft.value.body } })
+      if (draft.value.body !== editingBaseBody.value) {
+        const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: editingSnippetId.value } }, body: { body: draft.value.body } })
         if (version.error) throw version.error
+        editingBaseBody.value = draft.value.body
       }
-      const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: selected.value.id } }, body: { tags: tagValues() } })
+      const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: editingSnippetId.value } }, body: { tags: tagValues() } })
       if (tags.error) throw tags.error
     }
     editorOpen.value = false

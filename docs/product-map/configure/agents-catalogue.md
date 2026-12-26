@@ -33,7 +33,7 @@ status: covered
 
 # Agents catalogue
 
-The Agents surface (`/agents`) is the buyer-facing catalogue of prebuilt runtime
+The Agents surface (`/agents/catalogue`) is the buyer-facing catalogue of prebuilt runtime
 and persona bundles. It has copy-to-edit provenance and no marketplace chrome:
 there are no ratings, purchasing, listing or commerce affordances. Buyer-facing
 "Agents" names these bundles only; the existing Agent entity keeps its name and
