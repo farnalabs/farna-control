@@ -238,8 +238,8 @@
       </form>
     </ModalDialog>
 
-    <ModalDialog v-model:visible="deleteOpen" :header="$t('views.AgentSnippetsView.delete_title')" data-testid="snippet-delete-dialog">
-      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: selected?.name ?? '' }) }}</p>
+    <ModalDialog v-if="selected" v-model:visible="deleteOpen" :header="$t('views.AgentSnippetsView.delete_title')" data-testid="snippet-delete-dialog">
+      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: selected.name }) }}</p>
       <p v-if="deleteError" class="mt-3 text-sm text-destructive-text" role="alert" aria-live="assertive" data-testid="snippet-delete-error">{{ deleteError }}</p>
       <div class="mt-5 flex justify-end gap-2">
         <Button variant="secondary" data-testid="snippet-delete-cancel" @click="deleteOpen = false">{{ $t('views.AgentSnippetsView.cancel') }}</Button>
