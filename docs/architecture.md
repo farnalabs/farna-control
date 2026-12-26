@@ -1639,8 +1639,9 @@ module-level skip rejects the module rather than risking a false pass, while a
 skipped sibling in the same module is ignored. Constructs beyond the forms above
 (for example computed or non-constant `getattr` attribute names, non-literal
 `collect_ignore` values, a fixture name computed by a non-constant expression or
-function call, `functools.partial`, starred unpacking, or a skip helper defined
-in a non-conftest external module) are outside this static check. Together with
+function call, a skip callable stored inside a container or mapping element such
+as `fs[0]()` or `d["s"]()`, `functools.partial`, starred unpacking, or a skip
+helper defined in a non-conftest external module) are outside this static check. Together with
 manifest validation and the supported-stack row check, generation also rejects
 any entry marked supported that lacks a tuple version, the support window, the
 probe or declined outcome, or the proof cell, so an unproven tuple is never

@@ -2808,6 +2808,202 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "helper_returns_local_skip_list",
+        """
+        import pytest
+
+        def marks():
+            m = [pytest.mark.skip(reason="later")]
+            return m
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_alias_skip_list",
+        """
+        import pytest
+
+        def marks():
+            mark = pytest.mark.skip(reason="later")
+            return [mark]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_appended_skip_list",
+        """
+        import pytest
+
+        def marks():
+            m = []
+            if True:
+                m.append(pytest.mark.skip(reason="later"))
+            return m
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_alias_skip_decorator",
+        """
+        import pytest
+
+        def deco():
+            d = pytest.mark
+            return d.skip(reason="later")
+
+        @deco()
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_helper_returns_skip_list",
+        """
+        import pytest
+
+        marks = lambda: [pytest.mark.skip(reason="later")]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_helper_returns_skip_decorator",
+        """
+        import pytest
+
+        deco = lambda f: pytest.mark.skip(reason="later")(f)
+
+        @deco
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_skip_callable",
+        """
+        import pytest
+
+        def get_skip():
+            return pytest.skip
+
+        def test_fake_stack_end_to_end() -> None:
+            get_skip()("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        (_, (s, _)) = (None, (pytest.skip, None))
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_decorator_alias",
+        """
+        import pytest
+
+        (_, (s, _)) = (None, (pytest.mark.skip, None))
+
+        @s(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            (_, (s, _)) = (None, (pytest.skip, None))
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_setitem_skip",
+        """
+        import pytest
+
+        pytestmark = [None]
+        pytestmark.__setitem__(0, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_iadd_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pytestmark.__iadd__([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_attribute_mutation_skip",
+        """
+        import pytest
+
+        class C:
+            marks = []
+
+        C.marks.append(pytest.mark.skip(reason="later"))
+        pytestmark = C.marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_fixture_skips_via_parameter",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    ),
+    (
+        "lambda_fixture_skips_via_getfixturevalue",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue("stack_ready")
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2819,6 +3015,54 @@ def test_supported_stack_e2e_gate_rejects_every_skip_and_xfail_form(tmp_path: Pa
     problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
     assert problems, f"skip form {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_accepts_module_level_non_alias_calls(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        LABEL = "abc".strip()
+        PARTS = "a,b".split(",")
+        X = (lambda: 1)()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert LABEL == "abc"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+        import pytest
+
+        fs = [pytest.skip]
+
+        def test_fake_stack_end_to_end() -> None:
+            fs[0]("later")
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        d = {"s": pytest.skip}
+
+        def test_fake_stack_end_to_end() -> None:
+            d["s"]("later")
+            assert 1 == 1
+        """,
+    ],
+    ids=["list_element", "dict_element"],
+)
+def test_supported_stack_e2e_gate_accepts_documented_boundary_container_skip_callable(tmp_path: Path, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_supported_stack_e2e_gate_accepts_non_skipped_dedicated_test(tmp_path: Path) -> None:
