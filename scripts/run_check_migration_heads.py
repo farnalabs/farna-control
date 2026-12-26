@@ -15,12 +15,7 @@ numbers/down_revisions from before this check existed, so it ONLY evaluates
 files that are staged/changed in the current commit — it flags a collision only
 when a file being committed right now shares a number, revision, or
 down_revision with another file (new or old). Pre-existing collisions between
-two files neither of which is part of this commit are left alone. In a merge
-commit, the changed set is the union of changes against both parents so a
-collision created by combining the two histories is still detected, while a
-collision group inherited unchanged from one parent is still pre-existing and
-ignored; a merge that introduces no migration change at all is skipped instead
-of falling back to the every-file check.
+two files neither of which is part of this commit are left alone.
 
 Intentional forks are exempt: a migration whose own `revision` id appears as a
 parent in any merge migration's tuple-form `down_revision` is an intentional
@@ -84,12 +79,6 @@ def _migration_names_from_diff(cmd: list[str]) -> set[str]:
 
 
 def _merge_parent_diffs() -> tuple[set[str], set[str]]:
-    """Return migration files changed relative to HEAD and to MERGE_HEAD.
-
-    A file absent from both sets is unchanged from both parents. A file in only
-    one set is inherited unchanged from the OTHER parent; a file in both sets
-    was changed by the merge resolution itself.
-    """
     prefix = "backend/src/farna/db/migrations/versions/"
     head_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
     merge_changed = _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", prefix])
@@ -235,9 +224,6 @@ def _collision_groups(
 
     Intentional forks whose own revision appears as a parent in a merge
     migration's tuple-form down_revision are exempt from every collision arm.
-    In a merge, a colliding group whose files are all inherited unchanged from
-    the same parent is pre-existing and skipped; a group spanning files from
-    both parents (or changed by the resolution) is introduced by the merge.
     """
     files = _versions_files(versions_dir)
     merge_parent_revisions, file_revisions = _collect_merge_parent_revisions(files, versions_dir=versions_dir)

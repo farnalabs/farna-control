@@ -99,7 +99,11 @@
         </BaseCard>
 
         <BaseCard v-if="loading" padding="lg" aria-live="polite" data-testid="snippet-loading">
-          {{ $t('views.AgentSnippetsView.loading') }}
+          <span class="sr-only">{{ $t('views.AgentSnippetsView.loading') }}</span>
+          <div class="space-y-3" aria-hidden="true">
+            <SkeletonBlock height-class="h-4 w-40" />
+            <SkeletonBlock height-class="h-24 w-full" />
+          </div>
         </BaseCard>
         <ErrorAlert v-else-if="error" :message="error" :on-retry="loadLibrary" retry-test-id="snippet-retry" />
         <EmptyState
@@ -265,6 +269,7 @@ import Textarea from '../../components/ui/Textarea.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import ModalDialog from '../../components/shared/ModalDialog.vue'
+import SkeletonBlock from '../../components/shared/SkeletonBlock.vue'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { api, type components } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
