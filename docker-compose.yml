@@ -112,6 +112,7 @@ services:
       # rotation) use the same URL. Same password as farna_control_app by design.
       FARNA_CONTROL_SYSTEM_DATABASE_URL: postgresql+asyncpg://farna_control_system:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
       FARNA_CONTROL_DB: postgres
+      FARNA_CONTROL_SNAPSHOT_DIR: /tmp/farna-pre-upgrade-snapshots
       SECRET_KEY: farna-docker-compose-secret-key-32bytes!
       # FAR-2181: FERNET_KEY encrypts every stored credential. `Settings` only
       # checks its LENGTH (>= 32 bytes), so the 47-char placeholder this file

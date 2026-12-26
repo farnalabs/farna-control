@@ -146,9 +146,12 @@ def test_the_fly_gap_is_the_only_excluded_migration_path() -> None:
     for path in (_FLY_ENTRYPOINT, _FLY_RELEASE):
         text = path.read_text(encoding="utf-8")
         assert "farna.launcher.upgrade" not in text, f"{path} must not call the snapshot helper"
-        assert "alembic upgrade" in text, f"{path} still migrates without a snapshot"
+    assert "alembic upgrade" in _FLY_RELEASE.read_text(encoding="utf-8"), "the Fly release command still migrates (without a snapshot, now gated)"
     assert "farna.db.alignment" in _FLY_ENTRYPOINT.read_text(encoding="utf-8")
     assert "farna.db.alignment" in _FLY_RELEASE.read_text(encoding="utf-8")
+    fly_boot_executable = "\n".join(line for line in _FLY_ENTRYPOINT.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#"))
+    assert "alembic upgrade" not in fly_boot_executable, "the Fly boot entrypoint must not migrate"
+    assert "farna.launcher.backup_gate" in _FLY_RELEASE.read_text(encoding="utf-8"), "the Fly release command must run the shared backup acknowledgement gate"
 
 
 # ---------------------------------------------------------------------------
