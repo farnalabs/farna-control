@@ -33,6 +33,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.composition_root.execution_environment import execution_environment_refusal_message
 from farna.composition_root.installation import mint_installation_bindings
+from farna.core.agent_validation import validate_profile_capability_tokens
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
@@ -325,6 +326,7 @@ async def create_profile(
             if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
                 network_policy = "none"
             _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
+            validate_profile_capability_tokens(req.capabilities, subject=f"environment profile '{req.name}'")
             incoming_profile = {
                 "provider_type": req.provider_type,
                 "image_ref": req.image_ref,
@@ -716,6 +718,8 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
+            if updates.get("capabilities_json") is not None:
+                validate_profile_capability_tokens(updates["capabilities_json"], subject=f"environment profile '{profile_id}'")
             secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "persistence_policy", "workspace_inputs", "max_node_seconds", "secret_refs", "secret_refs_json"}
             if any(field in updates for field in secret_use_fields):
                 current_profile = await get_environment_profile(session, profile_id)

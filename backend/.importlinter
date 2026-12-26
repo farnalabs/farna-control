@@ -197,10 +197,6 @@ ignore_imports =
     # seam) — same narrow cross-boundary category as the guardrail/policy-pin
     # exemptions above.
     farna.db.crud.pipeline_snapshot -> farna.core.model_class_registry
-    # Pin materialisation resolves each pinned agent version through the shared
-    # core.agent_resolution loader; the DB layer only invokes the read helper,
-    # resolution and pin-summary semantics stay in core.
-    farna.db.crud.pipeline_snapshot -> farna.core.agent_resolution
     # FAR-189 — the shared fenced terminal write (update_run_status / the fenced
     # variant / transition_run / request_cancellation) invokes the run-outcome
     # classifier inline, so every terminalizer that funnels through db.crud.run
