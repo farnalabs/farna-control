@@ -31,15 +31,15 @@
   ],
   "conflict_retries": {
     "1798281038-723531f2::4677": {
-      "agent_returncode": 1,
-      "attempts": 1,
+      "agent_returncode": -9,
+      "attempts": 2,
       "batch_id": "1798281038-723531f2",
       "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Sat, 26 Dec 2026 10:46:42 GMT\",\"fly-request-id\":\"01MARZBFGYY46KKAYPP6X70QWN-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"dfbb4466-1694-4a4b-9306-553601b8b73a\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/3f8fcc21-0ec4-493b-9728-24393946db6b/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
+        "agent_stderr": "",
+        "agent_stdout": ""
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T10:46:43Z",
+      "last_failure_at": "2026-12-26T10:58:30Z",
       "last_reason": "conflict_agent_exit",
       "pr_number": 4677,
       "timed_out": false,
@@ -330,6 +330,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T10:47:25Z",
+  "updated_at": "2026-12-26T10:58:30Z",
   "version": 1
 }
