@@ -562,6 +562,34 @@ const originalSchemas = reactive({
   output_schema_id: null as string | null,
 })
 
+type PreservableSettings = {
+  token_budget?: number | null
+  parameter_schema_id?: string | null
+  schema_profile?: string | null
+}
+
+const preservedSettings = reactive<{
+  token_budget: number | null
+  parameter_schema_id: string | null
+  schema_profile: string | null
+}>({ token_budget: null, parameter_schema_id: null, schema_profile: null })
+
+function setPreservedSettings(source: PreservableSettings): void {
+  preservedSettings.token_budget = source.token_budget ?? null
+  preservedSettings.parameter_schema_id = source.parameter_schema_id ?? null
+  preservedSettings.schema_profile = source.schema_profile ?? null
+}
+
+function preservedSettingsFields(): Pick<AgentVersionCreate, 'token_budget' | 'parameter_schema_id' | 'schema_profile'> {
+  const fields: Pick<AgentVersionCreate, 'token_budget' | 'parameter_schema_id' | 'schema_profile'> = {}
+  if (preservedSettings.token_budget !== null) fields.token_budget = preservedSettings.token_budget
+  if (preservedSettings.parameter_schema_id !== null) fields.parameter_schema_id = preservedSettings.parameter_schema_id
+  if (preservedSettings.schema_profile !== null) {
+    fields.schema_profile = preservedSettings.schema_profile as AgentVersionCreate['schema_profile']
+  }
+  return fields
+}
+
 const modelBackends = ref<ModelBackendResponse[]>([])
 const schemas = ref<SchemaResponse[]>([])
 const submitted = ref(false)
@@ -654,6 +682,10 @@ const basedOnText = computed(() => {
     return t('views.AgentEditorView.based_on', { agent: selectedAgent.value.name, version: version.version_no })
   }
   if (basedOnParentNo.value == null) return ''
+  const parentBelongsToAgent = agentVersions.value.some((version) => version.id === parentVersionId.value)
+  if (!parentBelongsToAgent) {
+    return t('views.AgentEditorView.based_on_version', { version: basedOnParentNo.value })
+  }
   return t('views.AgentEditorView.based_on', { agent: form.name, version: basedOnParentNo.value })
 })
 
@@ -661,6 +693,7 @@ function resetForm(): void {
   Object.assign(form, initialAgentForm())
   originalSchemas.input_schema_id = null
   originalSchemas.output_schema_id = null
+  setPreservedSettings({})
   createdId.value = null
   draftVersionId.value = null
 }
@@ -689,6 +722,11 @@ function applyAgent(agent: AgentResponse): void {
   originalSchemas.output_schema_id = agent.output_schema_id
   catalogueSource.value = agent.catalogue_source ?? null
   divergedFromSource.value = agent.diverged_from_source ?? false
+  setPreservedSettings({
+    token_budget: agent.token_budget ?? null,
+    parameter_schema_id: agent.parameter_schema_id ?? null,
+    schema_profile: agent.schema_profile ?? null,
+  })
 }
 
 function applyVersionConfig(version: AgentVersionResponse): void {
@@ -703,6 +741,9 @@ function applyVersionConfig(version: AgentVersionResponse): void {
   form.agent_commands = (version.agent_commands ?? []).join('\n')
   originalSchemas.input_schema_id = form.input_schema_id ?? null
   originalSchemas.output_schema_id = form.output_schema_id ?? null
+  if (version.token_budget != null) preservedSettings.token_budget = version.token_budget
+  if (version.parameter_schema_id != null) preservedSettings.parameter_schema_id = version.parameter_schema_id
+  if (version.schema_profile != null) preservedSettings.schema_profile = version.schema_profile
 }
 
 function applySourceVersion(): void {
@@ -712,6 +753,11 @@ function applySourceVersion(): void {
     clearSourceSelection()
     return
   }
+  setPreservedSettings({
+    token_budget: agent.token_budget ?? null,
+    parameter_schema_id: agent.parameter_schema_id ?? null,
+    schema_profile: agent.schema_profile ?? null,
+  })
   form.name = t('views.AgentEditorView.copy_name', { name: agent.name })
   form.description = agent.description ?? ''
   form.slug = ''
@@ -733,6 +779,7 @@ function applySourceExample(): void {
     clearSourceSelection()
     return
   }
+  setPreservedSettings({})
   const content = (example.content_json ?? {}) as Record<string, unknown>
   form.name = example.name
   form.description = example.description ?? ''
@@ -909,11 +956,21 @@ watch(
     publishAttempted.value = false
     submitError.value = null
     publishedNotice.value = null
-    createdId.value = null
-    draftVersionId.value = null
     parentVersionId.value = ''
     basedOnParentNo.value = null
     agentVersions.value = []
+    resetForm()
+    startMode.value = route.query.start_from === 'existing' || route.query.start_from === 'seeded' ? route.query.start_from : 'blank'
+    selectedAgentId.value = ''
+    selectedAgentVersionId.value = ''
+    selectedExampleId.value = ''
+    sourceAgents.value = []
+    sourceVersions.value = []
+    sourceExamples.value = []
+    sourceAgentsLoaded.value = false
+    sourceExamplesLoaded.value = false
+    sourceError.value = null
+    startFromLibraryId.value = null
     if (fetched.value) void reload()
   },
 )
@@ -984,7 +1041,7 @@ function agentCreateBody(): AgentCreate {
     slug: normalizedSlug(form.name, form.slug),
   }
   if (startFromLibraryId.value) body.library_id = startFromLibraryId.value
-  return body
+  return Object.assign(body, preservedSettingsFields())
 }
 
 function agentUpdateBody(): AgentUpdate {
@@ -1006,7 +1063,7 @@ function agentUpdateBody(): AgentUpdate {
   if ((form.output_schema_id ?? null) !== originalSchemas.output_schema_id) {
     body.output_schema_id = form.output_schema_id ?? null
   }
-  return body
+  return Object.assign(body, preservedSettingsFields())
 }
 
 function versionCreateBody(): AgentVersionCreate {
@@ -1022,22 +1079,25 @@ function versionCreateBody(): AgentVersionCreate {
     output_schema_id: form.output_schema_id,
   }
   if (parentVersionId.value) body.parent_version_id = parentVersionId.value
-  return body
+  return Object.assign(body, preservedSettingsFields())
 }
 
 function versionUpdateBody(): AgentVersionUpdate {
   const created = versionCreateBody()
-  return {
-    parent_version_id: parentVersionId.value || null,
-    harness: created.harness,
-    model_class: created.model_class,
-    model_backend_id: created.model_backend_id,
-    prompt_template: created.prompt_template,
-    agent_commands: created.agent_commands,
-    required_environment_capabilities: created.required_environment_capabilities,
-    input_schema_id: created.input_schema_id,
-    output_schema_id: created.output_schema_id,
-  }
+  return Object.assign(
+    {
+      parent_version_id: parentVersionId.value || null,
+      harness: created.harness,
+      model_class: created.model_class,
+      model_backend_id: created.model_backend_id,
+      prompt_template: created.prompt_template,
+      agent_commands: created.agent_commands,
+      required_environment_capabilities: created.required_environment_capabilities,
+      input_schema_id: created.input_schema_id,
+      output_schema_id: created.output_schema_id,
+    },
+    preservedSettingsFields(),
+  )
 }
 
 async function saveAgentBasics(): Promise<string | null> {

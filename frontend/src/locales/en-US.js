@@ -1747,6 +1747,7 @@ export default {
       "start_example_placeholder": "Select an example",
       "version_option": "v{version}",
       "based_on": "Based on {agent} v{version}",
+      "based_on_version": "Based on version v{version}",
       "copy_name": "{name} copy",
       "how_it_runs": "How it runs",
       "harness": "Harness target",

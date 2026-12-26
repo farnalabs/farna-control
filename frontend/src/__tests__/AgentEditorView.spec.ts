@@ -722,6 +722,25 @@ describe('AgentEditorView', () => {
     expect(submitError().exists()).toBe(false)
     wrapper.unmount()
   })
+  it('clears edit form values when switching from edit to create', async () => {
+    const reactiveRoute = reactive({
+      name: 'agent-edit' as string | null,
+      params: { id: 'agent-1' } as Record<string, string>,
+      query: {} as Record<string, string>,
+    })
+    ;(useRoute as unknown as { mockReturnValue: (r: unknown) => void }).mockReturnValue(reactiveRoute)
+    seedEditAgentWith()
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe('Agent One'))
+
+    reactiveRoute.name = 'agent-create'
+    reactiveRoute.params = {}
+    await vi.waitFor(() => expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe(''))
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('')
+    wrapper.unmount()
+  })
+
   it('creates an inline LLM agent without creating a version draft and hides publish', async () => {
     apiPOST.mockResolvedValue({ data: { id: 'agent-inline' }, error: undefined })
     const wrapper = mountEdit()
@@ -767,7 +786,7 @@ describe('AgentEditorView', () => {
         return Promise.resolve({
           data: {
             items: [
-              { id: 'ver-7', version_no: 7, status: 'published', kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Version prompt', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', required_environment_capabilities: ['docker'], agent_commands: ['echo hi'] },
+              { id: 'ver-7', version_no: 7, status: 'published', kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Version prompt', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', required_environment_capabilities: ['docker'], agent_commands: ['echo hi'], token_budget: 512, parameter_schema_id: 'ps-7', schema_profile: 'provider-strict' },
               { id: 'ver-8', version_no: 8, status: 'draft', kind: 'harness', harness: 'opencodev1', prompt_template: 'Draft', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' },
             ],
           },
@@ -800,6 +819,10 @@ describe('AgentEditorView', () => {
     expect(versionCall[1].body.prompt_template).toBe('Version prompt')
     expect(versionCall[1].body.required_environment_capabilities).toEqual(['docker'])
     expect(versionCall[1].body.agent_commands).toEqual(['echo hi'])
+    expect(versionCall[1].body.token_budget).toBe(512)
+    expect(versionCall[1].body.parameter_schema_id).toBe('ps-7')
+    expect(versionCall[1].body.schema_profile).toBe('provider-strict')
+    expect(apiPOST.mock.calls[0][1].body.token_budget).toBe(512)
     wrapper.unmount()
   })
 
