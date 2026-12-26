@@ -1,7 +1,7 @@
 {
   "attempt": 4,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "3151c4a8329d913564dc24c48d8e25c6a35dc334",
+  "batch_head_sha": "ce3b92abee3a4a4b307eb4aa2a01fbdd3d3a6e61",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -435,11 +435,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "3151c4a8329d913564dc24c48d8e25c6a35dc334"
+    },
+    {
+      "attempt": 4,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: coverage + changed lines",
+      "group_total": 1,
+      "partial": false,
+      "sha": "ce3b92abee3a4a4b307eb4aa2a01fbdd3d3a6e61"
     }
   ],
-  "repair_commit": "3151c4a8329d913564dc24c48d8e25c6a35dc334",
+  "repair_commit": "ce3b92abee3a4a4b307eb4aa2a01fbdd3d3a6e61",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: coverage + changed lines"
+        ],
+        "key": "job:Validation: coverage + changed lines",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: coverage + changed lines"
+    ],
+    "run_id": 52012514886
+  },
   "run_id": 52012514886,
-  "updated_at": "2026-12-26T22:02:02Z",
+  "updated_at": "2026-12-26T22:09:47Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4785,
   "version": 1
