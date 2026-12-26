@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.agent import AGENT_KINDS
 from farna.db.models.base import JSONB_COL, OrgScoped
+from farna.util.coded_error import CodedValueError
 from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 
 HARNESS_TARGETS: tuple[str, ...] = ("claudecode", "opencode", "opencodev1")
@@ -89,13 +90,8 @@ def agent_version_required_capabilities(version: Any) -> list[str]:
     return [str(cap) for cap in (getattr(version, "required_environment_capabilities", None) or [])]
 
 
-class AgentVersionDefinitionError(ValueError):
+class AgentVersionDefinitionError(CodedValueError):
     """Typed fail-closed failure raised by pure agent-version definition checks."""
-
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = code
-        self.detail = detail
-        super().__init__(f"{code}: {detail}")
 
 
 def harness_capability_token(harness: str) -> str:

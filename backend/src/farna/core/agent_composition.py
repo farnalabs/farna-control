@@ -26,6 +26,7 @@ from farna.core.secrets_backend.references import CredentialReferenceError, pars
 from farna.db.models.snapshot_agent_pin import CAPABILITY_TOKEN_RE
 from farna.db.models.snapshot_agent_pin import HARNESS_TARGETS as HARNESS_TARGETS  # noqa: PLC0414 - explicit re-export
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
+from farna.util.coded_error import CodedValueError
 
 AGENT_KINDS: tuple[str, ...] = ("inline_llm", "harness")
 AGENT_VERSION_STATUSES: tuple[str, ...] = ("draft", "published", "archived")
@@ -60,13 +61,8 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
 
 
-class AgentCompositionError(ValueError):
+class AgentCompositionError(CodedValueError):
     """Typed fail-closed failure raised by the agent composition resolver."""
-
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = code
-        self.detail = detail
-        super().__init__(f"{code}: {detail}")
 
 
 @dataclass(frozen=True)
