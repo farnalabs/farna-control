@@ -947,9 +947,15 @@ def _attach_pending_workspace_selection(
         resolve=_resolve_local_selection,
         audit=_audit_local_mount,
     )
-    return replace(
-        route,
-        pending_workspace_selection=pending_selection,
+    # ``dataclasses.replace`` already returns the concrete dataclass to mypy,
+    # but SonarCloud only sees the stdlib's ``_DataclassInstance`` return type
+    # (S5886/S5890). Cast for the analyser and tell mypy it is deliberate.
+    return cast(  # type: ignore[redundant-cast]
+        RunnerDispatchRoute,
+        replace(
+            route,
+            pending_workspace_selection=pending_selection,
+        ),
     )
 
 

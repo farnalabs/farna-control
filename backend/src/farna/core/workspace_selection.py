@@ -258,7 +258,13 @@ async def _docker_host_path_for_selected(
         # root. The canonical path is unique, so there is at most one entry.
         if host_path == selected.path:
             return selected
-        return replace(selected, docker_host_path=host_path, docker_host_mapped=True)
+        # ``dataclasses.replace`` already returns the concrete dataclass to mypy,
+        # but SonarCloud only sees the stdlib's ``_DataclassInstance`` return
+        # type (S5886/S5890). Cast for the analyser and tell mypy it is deliberate.
+        return cast(  # type: ignore[redundant-cast]
+            SelectedWorkspaceFolder,
+            replace(selected, docker_host_path=host_path, docker_host_mapped=True),
+        )
     if is_default_entry:
         raise WorkspaceSelectionRefusedError(
             "workspace_host_mapping_mismatch",
@@ -285,7 +291,10 @@ async def _docker_host_path_for_selected(
         ) from None
     if mapped == selected.path:
         return selected
-    return replace(selected, docker_host_path=mapped, docker_host_mapped=True)
+    return cast(  # type: ignore[redundant-cast]
+        SelectedWorkspaceFolder,
+        replace(selected, docker_host_path=mapped, docker_host_mapped=True),
+    )
 
 
 async def resolve_selected_workspace(
