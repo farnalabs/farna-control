@@ -31,7 +31,6 @@ from farna.core.agent_resolution import resolve_agent_version
 from farna.settings import get_settings
 from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
-from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
 
 _BASE = "https://api.test"
 _GOLDEN = Path(__file__).resolve().parent / "golden" / "farna_export_manifest.golden.json"
@@ -735,7 +734,8 @@ class TestCliCommands:
         monkeypatch.setenv("FARNA_CONTROL_URL", _BASE)
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         _write_files(tmp_path, _tree_files())
-        _base_mock([], [])
+        respx.get(f"{_BASE}/api/v1/schemas", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
+        respx.get(f"{_BASE}/api/v1/model-backends", params={"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/agents", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/snippets", params={"limit": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
         respx.get(f"{_BASE}/api/v1/mcp-servers", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(
