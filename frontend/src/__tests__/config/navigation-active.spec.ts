@@ -81,7 +81,6 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
       // Dashboard while /agents is unreleased.
       { path: '/agents/new', name: 'agent-create' },
       { path: '/agents/agent-1/edit', name: 'agent-edit' },
-      { path: '/agents/catalogue', name: 'agent-catalogue' },
     ],
   },
   {

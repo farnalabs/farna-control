@@ -304,18 +304,6 @@ routes:
         visibility: unreleased
         deprecated: false
 
-    /agents/catalogue:
-        name: agent-catalogue
-        breadcrumb: Agents Catalogue
-        parent: /pipelines
-        product_map: [feat-agents-catalogue]
-        sidebar_group:
-        sidebar_order:
-        type: list_page
-        <<: *community
-        deprecated: false
-        exact: true
-
     /agents/snippets:
         name: agent-snippets
         breadcrumb: Snippets
@@ -327,6 +315,17 @@ routes:
         <<: *admin_viewer
         required_permissions: [snippet.list]
         visibility: unreleased
+        deprecated: false
+
+    /agents/catalogue:
+        name: agent-catalogue
+        breadcrumb: Agents catalogue
+        parent: /agents
+        product_map: [feat-agents-catalogue]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
+        <<: *community
         deprecated: false
 
     /agents/new:
