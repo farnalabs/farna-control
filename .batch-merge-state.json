@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
   "batch_head_sha": "3151c4a8329d913564dc24c48d8e25c6a35dc334",
   "batch_id": "1798300647-c88e17e7",
@@ -15,9 +15,8 @@
       "pr_number": 4604
     }
   ],
-  "continuation_run_id": "2a156b84-acff-49b0-bf11-3981934a27a7",
   "created_at": "2026-12-26T15:57:27Z",
-  "dispatched_at": "2026-12-26T21:11:07Z",
+  "dispatched_at": "2026-12-26T21:39:19Z",
   "excluded": [
     {
       "head_sha": "e21744038c888ab846e9aa28a79b9fd7d6c228b0",
@@ -155,37 +154,6 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "failed_at": "2026-12-26T21:31:00Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160813763325,
-      "name": "Validation: coverage + changed lines"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160814633823,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160813763325,
-        "name": "Validation: coverage + changed lines"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160814633823,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52009228301
-  },
   "included": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
@@ -320,10 +288,11 @@
     "batch_size": 13,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     51996625829,
-    52004156485
+    52004156485,
+    52009228301
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -437,25 +406,8 @@
     }
   ],
   "repair_commit": "3151c4a8329d913564dc24c48d8e25c6a35dc334",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: coverage + changed lines"
-        ],
-        "key": "job:Validation: coverage + changed lines",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: coverage + changed lines"
-    ],
-    "run_id": 52009228301
-  },
-  "run_id": 52009228301,
-  "updated_at": "2026-12-26T21:39:16Z",
-  "validation_conclusion": "failure",
+  "run_id": 52012514886,
+  "updated_at": "2026-12-26T21:39:50Z",
   "validation_pr_number": 4785,
   "version": 1
 }
