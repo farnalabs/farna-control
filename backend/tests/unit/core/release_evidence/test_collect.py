@@ -443,3 +443,6 @@ class TestReleaseEvidenceSnapshotMasking:
         assert len(records.runs) == 2
         snapshot_queries = [statement for statement in statements if "run_binding_snapshots" in statement.lower()]
         assert len(snapshot_queries) == 1
+        pipeline_snapshot_queries = [statement for statement in statements if "FROM pipeline_snapshots" in statement]
+        assert pipeline_snapshot_queries
+        assert all("graph_json" not in statement for statement in pipeline_snapshot_queries)

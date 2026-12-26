@@ -52,6 +52,8 @@ class _FakeResult:
 
 
 class _FakeSession:
+    last_pipeline_snapshot_options: list[object] | None = None
+
     def __init__(self, run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None = None) -> None:
         self._run = run
         self._snapshot = snapshot
@@ -70,6 +72,8 @@ class _FakeSession:
         from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
         if model is PipelineSnapshot:
+            if options is not None:
+                type(self).last_pipeline_snapshot_options = list(options)
             return self._snapshot
         return self._run
 
@@ -217,8 +221,12 @@ class TestBuildRunRecordExtraFiles:
         assert exc_info.value.status_code == 404
 
     async def test_extra_file_carries_snapshot_agent_pins(self) -> None:
+        _FakeSession.last_pipeline_snapshot_options = None
         extra = await _call(_run(), _fake_snapshot())
 
+        options = _FakeSession.last_pipeline_snapshot_options
+        assert options is not None
+        assert len(options) == 1
         record = json.loads(extra[RUN_RECORD_FILE])
         provenance = record["agent_provenance"]
         assert provenance["pins"][0]["agent_name"] == "PR Reviewer"
