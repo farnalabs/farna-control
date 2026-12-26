@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
+from sqlalchemy.exc import InvalidRequestError, ProgrammingError, SQLAlchemyError
 
 from farna.api.db_error_handling import MSG_SESSION_CONTRACT
 from tests.unit.api.mock_session import configure_mock_session, make_session_scope
@@ -785,6 +785,215 @@ class TestApiKeySessionContract(AuthContext):
             result = await revoke_api_key(str(_KEY_ID))
         assert result["error"] == "database_unavailable", result
         assert result["detail"] == _MSG_DB_TEMPORARILY_UNAVAILABLE, result
+
+
+class TestCreateApiKeyLifecyclePolicy(AuthContext):
+    """KEYS-05: MCP create accepts an optional scheduled-rotation interval."""
+
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role
+
+        _ctx_role.set("admin")
+
+    async def test_create_passes_rotation_interval_and_returns_it(self) -> None:
+        from farna.api.mcp_server import create_api_key
+
+        mock_crud = AsyncMock(return_value=(_make_key(), "mk_fullkeyvalue12345678901234567890"))
+        with _patch_create_env() as mock_session:
+            mock_session.return_value = make_session_context(_make_create_session(_make_key()))
+            with patch("farna.api.mcp_server.auth_create_api_key", new=mock_crud):
+                result = await create_api_key(name="Rotating", rotation_interval_days=14)
+        assert "key_value" in result
+        assert mock_crud.await_args.kwargs["rotation_interval_days"] == 14
+        assert result["rotation_interval_days"] == 14
+
+    @pytest.mark.parametrize("bad_interval", [0, -1, True, 3651, 10**10])
+    async def test_create_rejects_invalid_rotation_interval(self, bad_interval: object) -> None:
+        from farna.api.mcp_server import create_api_key
+
+        with patch("farna.api.mcp_server.validate_current_auth", return_value=True):
+            result = await create_api_key(name="Rotating", rotation_interval_days=bad_interval)  # type: ignore[arg-type]
+        assert result["error"] == "validation_failed"
+        assert result["field"] == "rotation_interval_days"
+
+    async def test_create_maps_lifecycle_policy_error_to_422(self) -> None:
+        from farna.api.mcp_server import create_api_key
+        from farna.auth.api_key import ApiKeyLifecyclePolicyError
+
+        mock_crud = AsyncMock(side_effect=ApiKeyLifecyclePolicyError("rotation_interval_days must be a positive integer number of days"))
+        with _patch_create_env() as mock_session:
+            mock_session.return_value = make_session_context(_make_create_session(_make_key()))
+            with patch("farna.api.mcp_server.auth_create_api_key", new=mock_crud):
+                result = await create_api_key(name="Rotating", rotation_interval_days=7)
+        assert result["error"] == "validation_error"
+        assert result["status"] == 422
+
+
+class TestGetOrphanedApiKeys(AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role
+
+        _ctx_role.set("operator")
+
+    async def test_returns_report(self) -> None:
+        from farna.api.mcp_server import get_orphaned_api_keys
+
+        report = MagicMock()
+        report.to_dict.return_value = {"orphaned_keys": [], "provenance": []}
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.auth.key_lifecycle.build_orphaned_key_report", new=AsyncMock(return_value=report)) as build,
+        ):
+            mock_session.return_value = make_session_context(make_session_scope())
+            result = await get_orphaned_api_keys()
+        assert result == {"orphaned_keys": [], "provenance": []}
+        assert build.await_args.kwargs["org_id"] == ORG_ID
+
+    async def test_auth_error(self) -> None:
+        from farna.api.mcp_server import get_orphaned_api_keys
+
+        with patch("farna.api.mcp_server.validate_current_auth", return_value=False):
+            result = await get_orphaned_api_keys()
+        assert result["error"] == "auth_expired"
+
+    async def test_runner_denied_by_operator_floor(self) -> None:
+        from farna.api.mcp_server import _ctx_role, get_orphaned_api_keys
+
+        _ctx_role.set("runner")
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server.check_tool_scope"),
+        ):
+            result = await get_orphaned_api_keys()
+        assert result["error"] == "insufficient_scope"
+        assert result["detail"] == "Only admin or operator users can list API keys"
+
+    async def test_scope_error(self) -> None:
+        from farna.api.mcp_server import get_orphaned_api_keys
+        from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server.check_tool_scope", side_effect=MCPAuthorizationError("no")),
+        ):
+            result = await get_orphaned_api_keys()
+        assert result["error"] == "insufficient_scope"
+
+    async def test_programming_error(self) -> None:
+        from farna.api.mcp_server import get_orphaned_api_keys
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.auth.key_lifecycle.build_orphaned_key_report", new=AsyncMock(side_effect=ProgrammingError("sql", {}, None))),
+        ):
+            mock_session.return_value = make_session_context(make_session_scope())
+            result = await get_orphaned_api_keys()
+        assert result["error"] == "migration_required"
+
+    async def test_sqlalchemy_error_branches_and_generic_error(self) -> None:
+        from farna.api.mcp_server import get_orphaned_api_keys
+
+        for exc in (InvalidRequestError("Autobegin is disabled on this Session"), SQLAlchemyError("down"), RuntimeError("boom")):
+            with (
+                patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+                patch("farna.api.mcp_server._session") as mock_session,
+                patch("farna.auth.key_lifecycle.build_orphaned_key_report", new=AsyncMock(side_effect=exc)),
+            ):
+                mock_session.return_value = make_session_context(make_session_scope())
+                result = await get_orphaned_api_keys()
+            assert result["error"]
+
+
+class TestSetApiKeyRotationPolicy(AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role
+
+        _ctx_role.set("operator")
+
+    async def test_success(self) -> None:
+        from farna.api.mcp_server import set_api_key_rotation_policy
+
+        session = make_session_scope()
+        session.get = AsyncMock(return_value=_make_account())
+        updated = _make_key(rotation_interval_days=30, rotation_due_at=_NOW)
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.api.mcp_server.auth_update_api_key", new=AsyncMock(return_value=updated)) as update,
+        ):
+            mock_session.return_value = make_session_context(session)
+            result = await set_api_key_rotation_policy(str(_KEY_ID), 30)
+        assert result["rotation_interval_days"] == 30
+        assert result["rotation_due_at"] == _NOW.isoformat()
+        assert update.await_args.kwargs["rotation_interval_days"] == 30
+
+    async def test_auth_error_and_scope_error(self) -> None:
+        from farna.api.mcp_server import set_api_key_rotation_policy
+
+        with patch("farna.api.mcp_server.validate_current_auth", return_value=False):
+            auth_result = await set_api_key_rotation_policy(str(_KEY_ID), 30)
+        assert auth_result["error"] == "auth_expired"
+
+        from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server.check_tool_scope", side_effect=MCPAuthorizationError("no")),
+        ):
+            scope_result = await set_api_key_rotation_policy(str(_KEY_ID), 30)
+        assert scope_result["error"] == "insufficient_scope"
+
+    async def test_validation_and_not_found(self) -> None:
+        from farna.api.mcp_server import set_api_key_rotation_policy
+
+        with patch("farna.api.mcp_server.validate_current_auth", return_value=True):
+            invalid_id = await set_api_key_rotation_policy("not-a-uuid", 30)
+            invalid_interval = await set_api_key_rotation_policy(str(_KEY_ID), True)  # type: ignore[arg-type]
+            huge_interval = await set_api_key_rotation_policy(str(_KEY_ID), 10**10)
+        assert invalid_id["error"] == "invalid_id"
+        assert invalid_interval["error"] == "validation_failed"
+        assert huge_interval["error"] == "validation_failed"
+        assert huge_interval["field"] == "rotation_interval_days"
+
+        session = make_session_scope()
+        session.get = AsyncMock(return_value=_make_account())
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.api.mcp_server.auth_update_api_key", new=AsyncMock(return_value=None)),
+        ):
+            mock_session.return_value = make_session_context(session)
+            not_found = await set_api_key_rotation_policy(str(_KEY_ID), 30)
+        assert not_found["error"] == "not_found"
+
+    async def test_error_branches(self) -> None:
+        from farna.api.mcp_server import set_api_key_rotation_policy
+        from farna.auth.api_key import ApiKeyLifecyclePolicyError, ApiKeyOwnerAuthorizationError
+
+        cases = [
+            (ApiKeyLifecyclePolicyError("bad"), "validation_failed"),
+            (ApiKeyOwnerAuthorizationError("owner only"), "insufficient_scope"),
+            (ProgrammingError("sql", {}, None), "migration_required"),
+            (InvalidRequestError("Autobegin is disabled on this Session"), "session_contract_error"),
+            (SQLAlchemyError("down"), "database_unavailable"),
+            (RuntimeError("boom"), "server_error"),
+        ]
+        for exc, expected in cases:
+            session = make_session_scope()
+            session.get = AsyncMock(return_value=_make_account())
+            with (
+                patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+                patch("farna.api.mcp_server._session") as mock_session,
+                patch("farna.api.mcp_server.auth_update_api_key", new=AsyncMock(side_effect=exc)),
+            ):
+                mock_session.return_value = make_session_context(session)
+                result = await set_api_key_rotation_policy(str(_KEY_ID), 30)
+            assert result["error"] == expected, (exc, result)
 
 
 class TestCreateApiKeyCallerRoleClamp(AuthContext):

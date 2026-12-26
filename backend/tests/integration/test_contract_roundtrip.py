@@ -1539,6 +1539,9 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
     },
     {
+        # Deterministic-only: the handler returns raw bundle bytes with an inline
+        # free-form JSON response and a live call needs a seeded agent-bundle
+        # grant.
         "path": "/api/v1/agent-versions/{version_id}/bundle",
         "method": "get",
         "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",

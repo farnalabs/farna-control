@@ -1799,6 +1799,7 @@ class TestSaqWorkerSettings:
             "runner_marker_sweep",
             "runner_health_probe",
             "health_readiness_alert",
+            "key_lifecycle_automation",
             "run_kill_switch_drill",
             "legacy_agent_return_sweep",
         }

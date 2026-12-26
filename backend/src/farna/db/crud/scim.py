@@ -74,6 +74,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.account import get_account_by_email, get_account_by_id
+from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
 from farna.db.crud.team import create_team, delete_team, get_team, update_team
@@ -743,11 +744,17 @@ async def scim_deactivate_user(
     an earlier DELETE whose ``deactivated_at`` an external reactivation later
     cleared) is cleared here so ``active=false`` always leaves the membership
     readable rather than hidden as a SCIM-deleted resource.
+
+    KEYS-05: identity-provider deprovisioning revokes the account's live keys
+    in the same transaction with the ``account_decommissioned`` reason before
+    the SECURITY DEFINER tombstones access, so the revocation is tied to the
+    IdP event and cannot depend on the generic definer's reason-less update.
     """
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return None
     _refuse_if_break_glass(account, "deactivate")
+    await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -783,6 +790,9 @@ async def scim_delete_user_by_id(
     if account is None:
         return False
     _refuse_if_break_glass(account, "delete")
+    # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
+    # with the deprovisioning reason before the definer tombstones the account.
+    await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},

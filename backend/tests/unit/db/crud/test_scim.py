@@ -495,10 +495,14 @@ class TestScimDeactivateDelete:
                 caller_account_id=_ACCOUNT_ID,
             )
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
-        executed_stmt, params = mock_session.execute.call_args_list[0].args
+        # KEYS-05: the IdP deprovisioning seam revokes the account's live keys
+        # with the account_decommissioned reason before the definer tombstone.
+        key_revoke_stmt = mock_session.execute.call_args_list[0].args[0]
+        assert "org_api_keys" in str(key_revoke_stmt)
+        executed_stmt, params = mock_session.execute.call_args_list[1].args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
-        update_stmt = mock_session.execute.call_args_list[1].args[0]
+        update_stmt = mock_session.execute.call_args_list[2].args[0]
         assert "scim_deleted_at" in str(update_stmt)
         mock_session.refresh.assert_awaited_once_with(account)
         assert result is account
@@ -518,8 +522,9 @@ class TestScimDeactivateDelete:
             result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is True
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID, include_deleted=True)
-        assert mock_session.execute.await_count == 2
-        deactivate_call, delete_marker_call = mock_session.execute.await_args_list
+        assert mock_session.execute.await_count == 3
+        key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
+        assert "org_api_keys" in str(key_revoke_call.args[0])
         assert str(deactivate_call.args[0]) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
         assert "scim_deleted_at" in str(delete_marker_call.args[0])
 

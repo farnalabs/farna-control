@@ -1897,3 +1897,19 @@ async def test_collection_upgrade_reconcile_denies_agent_change_for_restricted_a
         stored = await session.get(Agent, agent_id)
         assert stored is not None
         assert stored.prompt_template == "new prompt"
+
+
+async def test_enforce_graph_secret_use_rejects_unknown_option() -> None:
+    with pytest.raises(TypeError, match="unexpected enforce_graph_secret_use options"):
+        await enforce_graph_secret_use(
+            None,  # type: ignore[arg-type]
+            actor=None,
+            org_id=_ORG_ID,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=None,
+            incoming_nodes=[],
+            stored_nodes=[],
+            operation="pipeline.graph.update",
+            resource_type="pipeline",
+            unknown_option=True,  # type: ignore[call-arg]
+        )
