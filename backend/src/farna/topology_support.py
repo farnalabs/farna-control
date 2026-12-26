@@ -260,7 +260,7 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             re.IGNORECASE,
         ),
     ),
-    ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b[^.;:\n]{0,30}\b(?:(?:are|is)\s+)?(?:supported|available|recommended)\b", re.IGNORECASE)),
+    ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:host|node|machine)s?\b[^.;:\n]{0,30}\b(?:(?:are|is)\s+)?(?:supported|available|recommended)\b", re.IGNORECASE)),
     ("load balancer", re.compile(r"\b(?:behind|with)\s+(?:a\s+|an\s+)?(?:reverse\s+proxy\s*/\s*)?load\s+balancer\b", re.IGNORECASE)),
     ("replica loss", re.compile(r"\bsurviv(?:e|es|ing)\b[^.;:\n]{0,40}\b(?:replica|node|host|machine)\s+(?:loss|failure)\b", re.IGNORECASE)),
     ("zero-downtime", re.compile(r"\bzero[- ]downtime\b", re.IGNORECASE)),
@@ -309,14 +309,24 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
 
 #: A negation governing the claim phrase from directly before it makes it a
 #: disclaimer; the window cannot cross a conjunction, comma or sentence edge.
-_PREFIX_NEGATION_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:no|not|never|without|neither|nor|none|cannot|can't|doesn't|don't|isn't|aren't|won't|rejects?|refuses?|forbids?|prohibits?)\b(?:(?!\b(?:and|but)\b)[^.;:,\n]){0,80}$",
-    re.IGNORECASE,
+_PREFIX_NEGATION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(
+        r"\b(?:no|not|never|without|neither|nor|none|cannot)\b(?:(?!\b(?:and|but)\b)[^.;:,\n]){0,80}$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:doesn|don|isn|aren|won|can)'t\b(?:(?!\b(?:and|but)\b)[^.;:,\n]){0,80}$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:reject|refuse|forbid|prohibit)s?\b(?:(?!\b(?:and|but)\b)[^.;:,\n]){0,80}$",
+        re.IGNORECASE,
+    ),
 )
 
 #: A deferral label immediately before the claim phrase (a heading or label).
 _PREFIX_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:deferred(?:\s+design\s+work)?|parked|deferral(?:\s+of)?)\s*[:(]?\s*$",
+    r"\b(?:deferred(?:\s+design\s+work)?|parked|deferral(?:\s+of)?)\s*(?:[:(]\s*)?$",
     re.IGNORECASE,
 )
 
@@ -367,7 +377,7 @@ _SUFFIX_EXPLICIT_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
 #: A failover owned by the model-routing feature is unrelated to topology availability.
 _MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backends?)?|llm(?:[- ]backends?)?|providers?|hub)\s+$", re.IGNORECASE)
 _MODEL_BACKEND_CONTEXT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:model|llm|provider)s?\b|\bmodel[- ]backends?\b", re.IGNORECASE)
-_TOPOLOGY_NOUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:nodes?|hosts?|machines?|replicas?|postgres(?:ql)?|redis|databases?|clusters?)\b", re.IGNORECASE)
+_TOPOLOGY_NOUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:(?:node|host|machine|replica|database|cluster)s?|postgres(?:ql)?|redis)\b", re.IGNORECASE)
 
 #: The Beta proven packaging shape is one host and one runner.
 BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one host, one runner"
@@ -669,7 +679,7 @@ def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     before = _plain_part(clause[: match.start()])
     after = _plain_part(clause[match.end() :])
     tail = _plain_part(clause[match.start() :])
-    if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
+    if any(pattern.search(before) for pattern in _PREFIX_NEGATION_PATTERNS) or _PREFIX_DEFERRAL_PATTERN.search(before):
         return True
     if _positive_availability_predicate_governs(clause, match):
         return False
