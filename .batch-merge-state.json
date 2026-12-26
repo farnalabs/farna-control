@@ -48,6 +48,12 @@
       "number": 4784,
       "reason": "not approved",
       "title": "feat(FAR-3272): gate Fly and Railway migrations on an explicit backup acknowledgement and close the Fly boot fallback"
+    },
+    {
+      "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
+      "number": 4677,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
     }
   ],
   "included": [
@@ -102,25 +108,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3527-agent-ui",
-      "head_sha": "b4ca85072e5ebcce1391dd26a919b49bfc078a6b",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "needs-review",
-        "cant-autofix",
-        "changelog: feature",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4677,
-      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
-    },
     {
       "head_ref": "dist/far-3528-agent-ui-b",
       "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
@@ -250,6 +237,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T16:48:23Z",
+  "updated_at": "2026-12-26T17:01:25Z",
   "version": 1
 }
