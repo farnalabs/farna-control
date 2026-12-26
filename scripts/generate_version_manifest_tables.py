@@ -185,6 +185,8 @@ def _resolve_chain(
         if getattr_chain:
             return getattr_chain
         return _resolve_chain(node.func, aliases, depth + 1)
+    if isinstance(node, ast.NamedExpr):
+        return _resolve_chain(node.value, aliases, depth + 1)
     if isinstance(node, ast.Attribute):
         base = _resolve_chain(node.value, aliases, depth + 1)
         if base:
@@ -201,6 +203,55 @@ def _resolve_chain(
             return aliases[node.id]
         return (node.id,)
     return ()
+
+
+def _resolve_getattr_call_candidates(
+    node: ast.Call,
+    aliases: Mapping[str, frozenset[tuple[str, ...]]],
+    depth: int,
+) -> frozenset[tuple[str, ...]]:
+    func_chains = _resolve_chain_candidates(node.func, aliases, depth + 1)
+    if not any(chain in {("getattr",), ("builtins", "getattr")} for chain in func_chains):
+        return frozenset()
+    if len(node.args) < 2:
+        return frozenset()
+    base = _resolve_chain_candidates(node.args[0], aliases, depth + 1)
+    attribute = node.args[1]
+    if not base or not isinstance(attribute, ast.Constant) or not isinstance(attribute.value, str):
+        return frozenset()
+    return frozenset(chain + (attribute.value,) for chain in base)
+
+
+def _resolve_chain_candidates(
+    node: ast.AST,
+    aliases: Mapping[str, frozenset[tuple[str, ...]]],
+    depth: int = 0,
+) -> frozenset[tuple[str, ...]]:
+    if depth > 20:
+        return frozenset()
+    if isinstance(node, ast.Call):
+        getattr_chains = _resolve_getattr_call_candidates(node, aliases, depth)
+        if getattr_chains:
+            return getattr_chains
+        return _resolve_chain_candidates(node.func, aliases, depth + 1)
+    if isinstance(node, ast.NamedExpr):
+        return _resolve_chain_candidates(node.value, aliases, depth + 1)
+    if isinstance(node, ast.Attribute):
+        base = _resolve_chain_candidates(node.value, aliases, depth + 1)
+        if base:
+            return frozenset(chain + (node.attr,) for chain in base)
+        chain = _attribute_chain(node)
+        if not chain:
+            return frozenset()
+        head = chain[0]
+        if head in aliases:
+            return frozenset(alias + chain[1:] for alias in aliases[head])
+        return frozenset({chain})
+    if isinstance(node, ast.Name):
+        if node.id in aliases:
+            return aliases[node.id]
+        return frozenset({(node.id,)})
+    return frozenset()
 
 
 def _import_aliases(tree: ast.Module) -> dict[str, tuple[str, ...]]:
@@ -893,6 +944,7 @@ def _module_scope_skip(
     pytestmark_names = _pytestmark_names(tree)
     mutator_aliases = _pytestmark_mutator_aliases(tree, pytestmark_names)
     skip_names = _skip_valued_names(tree, aliases)
+    module_aliases = _module_alias_candidates(tree)
     collector = _ModuleScopeCollector(pytestmark_names, mutator_aliases)
     collector.visit(tree)
     if any(_expr_skips(value, aliases, skip_names) for value in collector.pytestmark_values):
@@ -904,12 +956,12 @@ def _module_scope_skip(
     if _helper_parameter_mutates_pytestmark(tree, aliases, skip_names, pytestmark_names, mutator_aliases, collector.calls):
         return True
     for call in collector.calls:
-        if _call_skips(call, aliases):
+        if _call_skips_with_candidates(call, aliases, module_aliases):
             return True
-        chain = _resolve_chain(call.func, aliases)
-        if chain and chain[-1] in all_helpers:
+        chains = _resolve_chain_candidates(call.func, module_aliases)
+        if any(chain and chain[-1] in all_helpers for chain in chains):
             return True
-    return any(_raise_skips(raise_node, aliases) for raise_node in collector.raises)
+    return any(_raise_skips_with_candidates(raise_node, module_aliases) for raise_node in collector.raises)
 
 
 class _FunctionBodyCollector(ast.NodeVisitor):
@@ -947,43 +999,110 @@ def _body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, 
     return tuple(collector.nodes)
 
 
+def _merge_alias_candidate(
+    candidates: dict[str, frozenset[tuple[str, ...]]],
+    name: str,
+    resolved: frozenset[tuple[str, ...]],
+) -> None:
+    filtered = frozenset(chain for chain in resolved if chain and chain != (name,) and chain[0] != name)
+    if filtered:
+        candidates[name] = candidates.get(name, frozenset()) | filtered
+
+
+def _module_alias_candidates(tree: ast.Module) -> dict[str, frozenset[tuple[str, ...]]]:
+    candidates: dict[str, frozenset[tuple[str, ...]]] = {}
+    for name, chain in _import_aliases(tree).items():
+        candidates[name] = frozenset({chain})
+    for statement in _iter_module_scope_statements(tree.body):
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                chain = (alias.name,) if alias.asname else (alias.name.split(".")[0],)
+                candidates[bound] = candidates.get(bound, frozenset()) | {chain}
+            continue
+        if isinstance(statement, ast.ImportFrom):
+            module_parts = tuple((statement.module or "").split(".")) if statement.module else ()
+            for alias in statement.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                candidates[bound] = candidates.get(bound, frozenset()) | {module_parts + (alias.name,)}
+            continue
+        value, targets = _assignment_value_and_targets(statement)
+        if value is None:
+            continue
+        resolved = _resolve_chain_candidates(value, candidates)
+        for target in targets:
+            if isinstance(target, ast.Name):
+                _merge_alias_candidate(candidates, target.id, resolved)
+    return candidates
+
+
 def _function_local_aliases(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
-    aliases: Mapping[str, tuple[str, ...]],
-) -> dict[str, tuple[str, ...]]:
-    local = dict(aliases)
+    module_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> dict[str, frozenset[tuple[str, ...]]]:
+    local = {name: frozenset(chains) for name, chains in module_candidates.items()}
     for child in _body_nodes(node):
+        if isinstance(child, ast.Import):
+            for alias in child.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                chain = (alias.name,) if alias.asname else (alias.name.split(".")[0],)
+                local[bound] = local.get(bound, frozenset()) | {chain}
+            continue
+        if isinstance(child, ast.ImportFrom):
+            module_parts = tuple((child.module or "").split(".")) if child.module else ()
+            for alias in child.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                local[bound] = local.get(bound, frozenset()) | {module_parts + (alias.name,)}
+            continue
+        if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+            resolved = _resolve_chain_candidates(child.value, local)
+            _merge_alias_candidate(local, child.target.id, resolved)
+            continue
         value, targets = _assignment_value_and_targets(child)
         if value is None:
             continue
-        resolved = _resolve_chain(value, local)
-        if not resolved:
-            continue
+        resolved = _resolve_chain_candidates(value, local)
         for target in targets:
-            if isinstance(target, ast.Name) and resolved != (target.id,):
-                local[target.id] = resolved
+            if isinstance(target, ast.Name):
+                _merge_alias_candidate(local, target.id, resolved)
     return local
 
 
-def _string_constant_value(expr: ast.AST, constants: Mapping[str, str]) -> str | None:
+def _string_constant_values(
+    expr: ast.AST,
+    constants: Mapping[str, frozenset[str]],
+) -> frozenset[str]:
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return expr.value
+        return frozenset({expr.value})
     if isinstance(expr, ast.Name):
-        return constants.get(expr.id)
+        return constants.get(expr.id, frozenset())
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        left = _string_constant_value(expr.left, constants)
-        right = _string_constant_value(expr.right, constants)
-        if left is not None and right is not None:
-            return left + right
+        left = _string_constant_values(expr.left, constants)
+        right = _string_constant_values(expr.right, constants)
+        if not left or not right:
+            return frozenset()
+        return frozenset(a + b for a in left for b in right)
     if isinstance(expr, ast.JoinedStr):
-        parts: list[str] = []
+        parts: list[frozenset[str]] = [frozenset({""})]
         for value in expr.values:
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                parts.append(value.value)
+                part = frozenset({value.value})
+            elif isinstance(value, ast.FormattedValue) and value.conversion == -1 and value.format_spec is None:
+                part = _string_constant_values(value.value, constants)
             else:
-                return None
-        return "".join(parts)
-    return None
+                return frozenset()
+            if not part:
+                return frozenset()
+            parts.append(part)
+        result = parts[0]
+        for part in parts[1:]:
+            result = frozenset(a + b for a in result for b in part)
+        return result
+    return frozenset()
 
 
 def _assignment_value_and_targets(statement: ast.AST) -> tuple[ast.expr | None, list[ast.expr]]:
@@ -994,37 +1113,85 @@ def _assignment_value_and_targets(statement: ast.AST) -> tuple[ast.expr | None, 
     return None, []
 
 
-def _module_string_constants(tree: ast.Module) -> dict[str, str]:
-    constants: dict[str, str] = {}
+def _module_string_constants(tree: ast.Module) -> dict[str, frozenset[str]]:
+    constants: dict[str, frozenset[str]] = {}
     for statement in _iter_module_scope_statements(tree.body):
         value, targets = _assignment_value_and_targets(statement)
         if value is None:
             continue
-        resolved = _string_constant_value(value, constants)
-        if resolved is None:
+        resolved = _string_constant_values(value, constants)
+        if not resolved:
             continue
         for target in targets:
             if isinstance(target, ast.Name):
-                constants[target.id] = resolved
+                constants[target.id] = constants.get(target.id, frozenset()) | resolved
     return constants
 
 
 def _function_local_constants(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
-    module_constants: Mapping[str, str],
-) -> dict[str, str]:
-    constants = dict(module_constants)
+    module_constants: Mapping[str, frozenset[str]],
+) -> dict[str, frozenset[str]]:
+    constants = {name: frozenset(values) for name, values in module_constants.items()}
     for child in _body_nodes(node):
+        if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+            resolved = _string_constant_values(child.value, constants)
+            if resolved:
+                constants[child.target.id] = constants.get(child.target.id, frozenset()) | resolved
+            continue
         value, targets = _assignment_value_and_targets(child)
         if value is None:
             continue
-        resolved = _string_constant_value(value, constants)
-        if resolved is None:
+        resolved = _string_constant_values(value, constants)
+        if not resolved:
             continue
         for target in targets:
             if isinstance(target, ast.Name):
-                constants[target.id] = resolved
+                constants[target.id] = constants.get(target.id, frozenset()) | resolved
     return constants
+
+
+def _chain_call_skips(chain: tuple[str, ...]) -> bool:
+    if not chain:
+        return False
+    terminal = chain[-1]
+    allowed_api = chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+    if terminal == "importorskip" and allowed_api:
+        return True
+    return terminal in {"skip", "xfail"} and allowed_api and "mark" not in chain and chain[0] != "unittest"
+
+
+def _call_skips_with_candidates(
+    node: ast.Call,
+    aliases: Mapping[str, tuple[str, ...]],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if isinstance(node.func, ast.Lambda):
+        return _call_skips(node, aliases)
+    return any(_chain_call_skips(chain) for chain in _resolve_chain_candidates(node.func, alias_candidates))
+
+
+def _raise_chain_skips(chain: tuple[str, ...]) -> bool:
+    if not chain:
+        return False
+    terminal = chain[-1]
+    if terminal in _SKIP_EXCEPTION_NAMES:
+        return chain[0] in _PYTEST_NAMESPACES or len(chain) == 1
+    return terminal == "Exception" and "skip" in chain and chain[0] in {"pytest", "_pytest"}
+
+
+def _raise_skips_with_candidates(
+    node: ast.Raise,
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if node.exc is None:
+        return False
+    target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    return any(_raise_chain_skips(chain) for chain in _resolve_chain_candidates(target, alias_candidates))
+
+
+def _single_alias_candidates(aliases: Mapping[str, tuple[str, ...]]) -> dict[str, frozenset[tuple[str, ...]]]:
+    return {name: frozenset({chain}) for name, chain in aliases.items()}
 
 
 def _body_has_skip(
@@ -1032,23 +1199,24 @@ def _body_has_skip(
     aliases: Mapping[str, tuple[str, ...]],
     skipping_helpers: frozenset[str],
     skipping_fixtures: frozenset[str],
-    module_constants: Mapping[str, str] | None = None,
+    module_constants: Mapping[str, frozenset[str]] | None = None,
+    module_aliases: Mapping[str, frozenset[tuple[str, ...]]] | None = None,
 ) -> bool:
-    local_aliases = _function_local_aliases(node, aliases)
+    alias_candidates = module_aliases if module_aliases is not None else _single_alias_candidates(aliases)
+    local_aliases = _function_local_aliases(node, alias_candidates)
     constants = _function_local_constants(node, module_constants or {})
     for child in _body_nodes(node):
         if isinstance(child, ast.Call):
-            if _call_skips(child, local_aliases):
+            if _call_skips_with_candidates(child, aliases, local_aliases):
                 return True
-            chain = _resolve_chain(child.func, local_aliases)
-            if chain and chain[-1] in skipping_helpers:
+            chains = _resolve_chain_candidates(child.func, local_aliases)
+            if any(chain and chain[-1] in skipping_helpers for chain in chains):
                 return True
-            if chain and chain[-1] == "getfixturevalue":
+            if any(chain and chain[-1] == "getfixturevalue" for chain in chains):
                 for argument in (*child.args, *(keyword.value for keyword in child.keywords)):
-                    value = _string_constant_value(argument, constants)
-                    if value is not None and value in skipping_fixtures:
+                    if _string_constant_values(argument, constants) & skipping_fixtures:
                         return True
-        if isinstance(child, ast.Raise) and _raise_skips(child, local_aliases):
+        if isinstance(child, ast.Raise) and _raise_skips_with_candidates(child, local_aliases):
             return True
     return False
 
@@ -1060,8 +1228,18 @@ def _skipping_helper_names(
 ) -> frozenset[str]:
     fixture_names = _fixture_names(tree, aliases)
     module_constants = _module_string_constants(tree)
+    module_aliases = _module_alias_candidates(tree)
     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
     skipping: set[str] = set()
+    for statement in _iter_module_scope_statements(tree.body):
+        value, targets = _assignment_value_and_targets(statement)
+        if value is None or not isinstance(value, ast.Lambda):
+            continue
+        if not _lambda_body_skips(value, aliases):
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                skipping.add(target.id)
     changed = True
     while changed:
         changed = False
@@ -1071,7 +1249,14 @@ def _skipping_helper_names(
             if function.name in skipping:
                 continue
             parameter_depends = function.name in fixture_names and any(name in active_fixtures for name in _function_parameter_names(function))
-            body_depends = _body_has_skip(function, aliases, active_helpers | active_fixtures, active_fixtures, module_constants)
+            body_depends = _body_has_skip(
+                function,
+                aliases,
+                active_helpers | active_fixtures,
+                active_fixtures,
+                module_constants,
+                module_aliases,
+            )
             if parameter_depends or body_depends:
                 skipping.add(function.name)
                 changed = True
@@ -1081,16 +1266,18 @@ def _skipping_helper_names(
 def _function_has_meaningful_body(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: Mapping[str, tuple[str, ...]],
+    module_aliases: Mapping[str, frozenset[tuple[str, ...]]] | None = None,
 ) -> bool:
-    local_aliases = _function_local_aliases(node, aliases)
+    alias_candidates = module_aliases if module_aliases is not None else _single_alias_candidates(aliases)
+    local_aliases = _function_local_aliases(node, alias_candidates)
     for child in _body_nodes(node):
         if isinstance(child, ast.Assert):
             return True
         if isinstance(child, ast.Call):
-            if _call_skips(child, local_aliases):
+            if _call_skips_with_candidates(child, aliases, local_aliases):
                 continue
-            chain = _resolve_chain(child.func, local_aliases)
-            if chain and chain[-1] == "print" and chain[0] in {"print", "builtins"}:
+            chains = _resolve_chain_candidates(child.func, local_aliases)
+            if any(chain and chain[-1] == "print" and chain[0] in {"print", "builtins"} for chain in chains):
                 continue
             return True
     return False
@@ -1413,33 +1600,59 @@ def _global_rebound_test_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(rebound)
 
 
-def _is_falsy_test_marker(value: ast.expr) -> bool:
+def _is_falsy_test_marker(value: ast.expr, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     if isinstance(value, ast.Constant):
         return not bool(value.value)
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not) and isinstance(value.operand, ast.Constant):
         return bool(value.operand.value)
+    if isinstance(value, ast.List | ast.Tuple | ast.Set):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    if isinstance(value, ast.Call) and not value.args and not value.keywords:
+        chain = _resolve_chain(value.func, aliases)
+        return chain in {
+            ("set",),
+            ("builtins", "set"),
+            ("list",),
+            ("builtins", "list"),
+            ("dict",),
+            ("builtins", "dict"),
+            ("tuple",),
+            ("builtins", "tuple"),
+        }
     return False
 
 
-def _disabled_test_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
-    disabled: set[str] = set()
-    for statement in _iter_module_scope_statements(tree.body):
+def _apply_test_attribute_mutation(
+    bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]],
+    test_aliases: dict[str, str],
+    statement: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]],
+) -> None:
+    if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
         value, targets = _assignment_value_and_targets(statement)
-        if value is not None and _is_falsy_test_marker(value):
+        if value is not None and _is_falsy_test_marker(value, aliases):
             for target in targets:
-                if isinstance(target, ast.Attribute) and target.attr == "__test__" and isinstance(target.value, ast.Name) and target.value.id.startswith("test_"):
-                    disabled.add(target.value.id)
-        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
-            call = statement.value
-            chain = _resolve_chain(call.func, aliases)
-            if chain not in {("setattr",), ("builtins", "setattr")}:
-                continue
-            if len(call.args) < 3:
-                continue
-            target, attribute, assigned = call.args[0], call.args[1], call.args[2]
-            if isinstance(target, ast.Name) and target.id.startswith("test_") and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned):
-                disabled.add(target.id)
-    return frozenset(disabled)
+                if isinstance(target, ast.Attribute) and target.attr == "__test__" and isinstance(target.value, ast.Name):
+                    test_name = test_aliases.get(target.value.id, target.value.id)
+                    bindings.pop(test_name, None)
+        if isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Name):
+            source = statement.value.id
+            resolved_source = source if source in bindings else test_aliases.get(source)
+            if resolved_source is not None:
+                for target in statement.targets:
+                    if isinstance(target, ast.Name):
+                        test_aliases[target.id] = resolved_source
+    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+        call = statement.value
+        chain = _resolve_chain(call.func, aliases)
+        if chain not in {("setattr",), ("builtins", "setattr")} or len(call.args) < 3:
+            return
+        target, attribute, assigned = call.args[0], call.args[1], call.args[2]
+        if isinstance(target, ast.Name) and isinstance(attribute, ast.Constant) and attribute.value == "__test__" and _is_falsy_test_marker(assigned, aliases):
+            test_name = test_aliases.get(target.id, target.id)
+            bindings.pop(test_name, None)
 
 
 def _module_effective_bindings(
@@ -1447,6 +1660,7 @@ def _module_effective_bindings(
     aliases: Mapping[str, tuple[str, ...]],
 ) -> dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = {}
+    test_aliases: dict[str, str] = {}
     direct_statements = (
         ast.FunctionDef,
         ast.AsyncFunctionDef,
@@ -1468,14 +1682,15 @@ def _module_effective_bindings(
                 aliases,
                 allow_definition=isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef),
             )
+            _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases)
             continue
+        _apply_test_attribute_mutation(bindings, test_aliases, statement, aliases)
         for nested in _nested_module_statements(statement):
             _apply_walrus_mutations(bindings, nested, aliases)
             _apply_extra_binding_targets(bindings, nested)
             _apply_binding_mutation(bindings, nested, aliases, allow_definition=False)
+            _apply_test_attribute_mutation(bindings, test_aliases, nested, aliases)
     for name in _global_rebound_test_names(tree):
-        bindings.pop(name, None)
-    for name in _disabled_test_names(tree, aliases):
         bindings.pop(name, None)
     return bindings
 
@@ -1492,6 +1707,8 @@ def _literal_strings(expr: ast.AST) -> tuple[str, ...]:
         return (expr.value,)
     if isinstance(expr, ast.List | ast.Tuple | ast.Set):
         return tuple(element.value for element in expr.elts if isinstance(element, ast.Constant) and isinstance(element.value, str))
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _literal_strings(expr.left) + _literal_strings(expr.right)
     return ()
 
 
@@ -1515,7 +1732,7 @@ def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreR
             _add(statement.target.id, _literal_strings(statement.value))
         if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
             call = statement.value
-            if isinstance(call.func, ast.Attribute) and call.func.attr in {"append", "extend"} and isinstance(call.func.value, ast.Name) and call.func.value.id in {"collect_ignore", "collect_ignore_glob"}:
+            if isinstance(call.func, ast.Attribute) and call.func.attr in {"append", "extend", "insert"} and isinstance(call.func.value, ast.Name) and call.func.value.id in {"collect_ignore", "collect_ignore_glob"}:
                 for argument in call.args:
                     _add(call.func.value.id, _literal_strings(argument))
     if not paths and not globs:
@@ -1526,18 +1743,29 @@ def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreR
 def _conftest_ignores_module(path: Path, rules: Sequence[_ConftestIgnoreRule]) -> bool:
     resolved = path.resolve()
     for rule in rules:
+        directory = rule.directory.resolve()
         for entry in rule.paths:
             candidate = Path(entry)
             if not candidate.is_absolute():
-                candidate = rule.directory / candidate
-            if candidate.resolve() == resolved:
+                candidate = directory / candidate
+            candidate_resolved = candidate.resolve()
+            if resolved == candidate_resolved or candidate_resolved in resolved.parents:
                 return True
-        try:
-            relative = path.relative_to(rule.directory).as_posix()
-        except ValueError:
-            relative = path.name
+        if not resolved.is_relative_to(directory):
+            continue
+        candidate_paths: list[Path] = [resolved]
+        current = resolved.parent
+        while True:
+            candidate_paths.append(current)
+            if current in (directory, current.parent):
+                break
+            current = current.parent
         for pattern in rule.globs:
-            if fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(path.name, pattern):
+            pattern_path = Path(pattern)
+            if not pattern_path.is_absolute():
+                pattern_path = directory / pattern_path
+            pattern_string = str(pattern_path)
+            if any(fnmatch.fnmatch(str(candidate), pattern_string) for candidate in candidate_paths):
                 return True
     return False
 
@@ -1633,6 +1861,7 @@ def _module_e2e_functions(
         return ()
     bindings = _module_effective_bindings(tree, aliases)
     module_constants = _module_string_constants(tree)
+    module_aliases = _module_alias_candidates(tree)
     infos: list[_TestFunctionInfo] = []
     for name, (node, reassigned_skip) in bindings.items():
         if not _is_e2e_test_name(name):
@@ -1641,13 +1870,20 @@ def _module_e2e_functions(
         if _usefixtures_names(node.decorator_list, aliases) & skipping_fixtures:
             decorator_skip = True
         parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))
-        body_skip = _body_has_skip(node, aliases, all_skipping, skipping_fixtures, module_constants)
+        body_skip = _body_has_skip(
+            node,
+            aliases,
+            all_skipping,
+            skipping_fixtures,
+            module_constants,
+            module_aliases,
+        )
         skipped = decorator_skip or parameter_skip or body_skip or reassigned_skip
         infos.append(
             _TestFunctionInfo(
                 name=name,
                 skipped=skipped,
-                meaningful=_function_has_meaningful_body(node, aliases),
+                meaningful=_function_has_meaningful_body(node, aliases, module_aliases),
             )
         )
     return tuple(infos)

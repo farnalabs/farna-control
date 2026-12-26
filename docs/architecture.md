@@ -1612,32 +1612,38 @@ name/list/tuple-unpacking aliases, and bound-method aliases), a module-level
 `skip`/`importorskip` call or raised skip exception, or a runtime `skip`,
 `xfail`, `importorskip` or raised skip exception in the test body, a
 module-level or function-local alias to a skip call or helper (including
-`s = pytest.skip` and `f = helper`), a class or staticmethod helper call, a
+`s = pytest.skip`, `f = helper`, local import aliases and walrus aliases;
+conflicting or conditional assignments to one name are merged conservatively
+rather than taking the last value), a class or staticmethod helper call, a
 constant-name `getattr` lookup used as a decorator or alias
 (`@getattr(pytest, "mark").skip(...)` and `skip = getattr(pytest, "skip")`), a
 same-module or ancestor-conftest fixture it uses (including autouse, fixture
 dependency chains across conftest levels and `getfixturevalue` with a literal or
-constant-propagated fixture name), or a module helper it calls (including a
-helper that mutates `pytestmark` directly, transitively, or through a container
-parameter). A test module is also rejected when it is hidden from collection by
-a module-level falsy `test_name.__test__ = False` or
-`setattr(test_name, "__test__", False)` assignment, or by a literal
-`collect_ignore` or `collect_ignore_glob` entry in the module's own or an
-ancestor conftest. The effective module binding is resolved in source order, so
-a later redefinition wins and a rebinding (including class, import,
-loop-target, context-manager and exception-target shadowing, tuple and walrus
-rebinding, a global-mutating module helper) or `del` removes the test.
-Detection is static and conservative over the test module and ancestor
-conftest ASTs: a conditional module-level skip rejects the module rather than
-risking a false pass, while a skipped sibling in the same module is ignored.
-Constructs beyond the forms above (for example computed or non-constant
-`getattr` attribute names, dynamic `collect_ignore` values, a fixture name
-computed by a non-constant expression or function call, `functools.partial`,
-starred unpacking, or a skip helper defined in a non-conftest external module)
-are outside this static check. Together with manifest validation and the
-supported-stack row check, generation also rejects any entry marked supported
-that lacks a tuple version, the support window, the probe or declined outcome,
-or the proof cell, so an unproven tuple is never rendered as supported.
+constant-propagated fixture name; conflicting or conditional string-constant
+assignments are merged conservatively), or a module helper or module-level
+lambda helper it calls (including a helper that mutates `pytestmark` directly,
+transitively, or through a container parameter). A test module is also rejected
+when it is hidden from collection by a module-level falsy `test_name.__test__`
+assignment (including empty container values and `set()`), a falsy assignment
+through an alias of the test function, or `setattr(test_name, "__test__", False)`,
+or by a literal `collect_ignore` or `collect_ignore_glob` entry in the module's
+own or an ancestor conftest, covering either the module file or an ancestor
+directory (glob matching mirrors pytest's absolute-path pattern matching, not a
+bare basename). The effective module binding is resolved in source order, so a
+later redefinition wins and a rebinding (including class, import, loop-target,
+context-manager and exception-target shadowing, tuple and walrus rebinding, a
+global-mutating module helper) or `del` removes the test. Detection is static
+and conservative over the test module and ancestor conftest ASTs: a conditional
+module-level skip rejects the module rather than risking a false pass, while a
+skipped sibling in the same module is ignored. Constructs beyond the forms above
+(for example computed or non-constant `getattr` attribute names, non-literal
+`collect_ignore` values, a fixture name computed by a non-constant expression or
+function call, `functools.partial`, starred unpacking, or a skip helper defined
+in a non-conftest external module) are outside this static check. Together with
+manifest validation and the supported-stack row check, generation also rejects
+any entry marked supported that lacks a tuple version, the support window, the
+probe or declined outcome, or the proof cell, so an unproven tuple is never
+rendered as supported.
 
 ### Detection-only hooks and projected rules
 

@@ -2337,6 +2337,172 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "conditional_local_skip_alias_override",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip
+            if False:
+                s = print
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_helper_alias_override",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f = stop
+            if False:
+                f = len
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "local_import_pytest_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            import pytest as p
+
+            p.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "local_from_pytest_import_skip_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            from pytest import skip as s
+
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "walrus_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            (s := pytest.skip)("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_helper_skip",
+        """
+        import pytest
+
+        stop = lambda: pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_module_alias_skip",
+        """
+        import pytest
+
+        if True:
+            s = pytest.skip
+        else:
+            s = print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_getfixturevalue_constant",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            if True:
+                name = "skip_fixture"
+            else:
+                name = "ok"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_constant_getfixturevalue",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(SKIP_FIXTURE)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_module_constant_getfixturevalue",
+        """
+        import pytest
+
+        name = "skip_fixture"
+        if False:
+            name = "ok"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_empty_list",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = []
+        """,
+    ),
+    (
+        "module_dunder_test_empty_set_call",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = set()
+        """,
+    ),
+    (
+        "module_dunder_test_aliased_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        alias = test_fake_stack_end_to_end
+        alias.__test__ = False
+        """,
+    ),
 )
 
 
@@ -2489,8 +2655,21 @@ def test_supported_stack_e2e_gate_accepts_non_skipping_conftest_fixture(tmp_path
     [
         'collect_ignore = ["test_fake_stack.py"]\n',
         'collect_ignore_glob = ["test_fake*.py"]\n',
+        'collect_ignore = []\ncollect_ignore.append("test_fake_stack.py")\n',
+        'collect_ignore = []\ncollect_ignore.extend(["test_fake_stack.py"])\n',
+        'collect_ignore = []\ncollect_ignore.insert(0, "test_fake_stack.py")\n',
+        'collect_ignore = ["other.py"] + ["test_fake_stack.py"]\n',
+        'collect_ignore = []\ncollect_ignore += ["test_fake_stack.py"]\n',
     ],
-    ids=["collect_ignore", "collect_ignore_glob"],
+    ids=[
+        "collect_ignore",
+        "collect_ignore_glob",
+        "append",
+        "extend",
+        "insert",
+        "list_concat",
+        "augassign",
+    ],
 )
 def test_supported_stack_e2e_gate_rejects_conftest_collect_ignore(tmp_path: Path, conftest_source: str) -> None:
     manifest = _e2e_manifest()
@@ -2514,6 +2693,51 @@ def test_supported_stack_e2e_gate_accepts_conftest_collect_ignore_for_another_mo
     (tmp_path / "conftest.py").write_text('collect_ignore = ["test_other.py"]\n', encoding="utf-8")
     _write_test_module(
         tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "conftest_source",
+    [
+        'collect_ignore = ["e2e"]\n',
+        'collect_ignore_glob = ["e2e"]\n',
+        'collect_ignore_glob = ["e2e/*.py"]\n',
+    ],
+    ids=["directory_literal", "directory_glob", "nested_file_glob"],
+)
+def test_supported_stack_e2e_gate_rejects_conftest_ignored_directory(tmp_path: Path, conftest_source: str) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(conftest_source, encoding="utf-8")
+    subdir = tmp_path / "e2e"
+    subdir.mkdir()
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a conftest ignore covering the module's directory must reject the stack"
+
+
+def test_supported_stack_e2e_gate_accepts_root_glob_that_does_not_match_nested_module(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text('collect_ignore_glob = ["test_fake*.py"]\n', encoding="utf-8")
+    subdir = tmp_path / "e2e"
+    subdir.mkdir()
+    _write_test_module(
+        subdir,
         """
         def test_fake_stack_end_to_end() -> None:
             stack = "fake-stack"
@@ -2814,6 +3038,24 @@ def test_supported_stack_e2e_gate_resolves_effective_module_binding(tmp_path: Pa
     problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
     assert problems, f"binding mutation {label!r} must not keep a test accepted"
+
+
+def test_supported_stack_e2e_gate_accepts_redefinition_after_dunder_test_false(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_assignment(tmp_path: Path) -> None:
