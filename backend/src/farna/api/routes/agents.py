@@ -591,18 +591,15 @@ async def _agent_version_metadata(
         parent_nos = {row[0]: row[1] for row in parent_rows}
     metadata: dict[uuid.UUID, dict[str, Any]] = {}
     for agent in agents:
-        agent_id = getattr(agent, "id", None)
-        if agent_id is None:
-            continue
         current_version_id = getattr(agent, "current_version_id", None)
         version = versions_by_id.get(current_version_id) if current_version_id is not None else None
-        metadata[agent_id] = {
+        metadata[agent.id] = {
             "current_version_no": version.version_no if version is not None else None,
             "current_version_status": version.status if version is not None else None,
             "current_version_digest": (version.bundle_digest or version.resolved_digest) if version is not None else None,
             "current_version_parent_no": parent_nos.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None,
             "current_version_harness": version.harness if version is not None else None,
-            "used_by_count": usage.get(agent_id, 0),
+            "used_by_count": usage.get(agent.id, 0),
         }
     return metadata
 
