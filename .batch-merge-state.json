@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "9bc82439c2607b8a9b367d6682844948eb39bc46",
+  "batch_head_sha": "053b1a367093830483097c557b628d9cb9e43e9e",
   "batch_id": "1798251153-b5f9c9c2",
   "branch": "batch/1798251153-b5f9c9c2",
-  "checkpointed_at": "2026-12-26T02:12:51Z",
+  "checkpointed_at": "2026-12-26T02:12:55Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 16,
       "pr_number": 4604
+    },
+    {
+      "checkpointed_at": "2026-12-26T02:12:55Z",
+      "head_sha": "053b1a367093830483097c557b628d9cb9e43e9e",
+      "included_count": 2,
+      "pending_count": 15,
+      "pr_number": 4624
     }
   ],
   "created_at": "2026-12-26T02:12:33Z",
@@ -52,13 +59,7 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    }
-  ],
-  "options": {
-    "batch_size": 17,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3519-snapshot-pinning",
       "head_sha": "2e8f66ac1aa3b6cb9d9096e5118e40521b94b1ed",
@@ -72,7 +73,13 @@
       ],
       "number": 4624,
       "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 17,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3526-snippet-library",
       "head_sha": "ea3fb794c8d4c061dcf69f99c1ff78aefb945ee6",
@@ -280,6 +287,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-26T02:12:51Z",
+  "updated_at": "2026-12-26T02:12:55Z",
   "version": 1
 }
