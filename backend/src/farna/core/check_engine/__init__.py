@@ -826,7 +826,6 @@ class CheckEngine:
         check_def: CheckDefinition,
         run_id: UUID,
     ) -> CheckResult:
-        """Evaluate a ``custom_function`` check via the registry or a built-in operator."""
         fn_name: str | None = check_def.config.get("function")
         if not fn_name:
             _log.warning("Custom check %s missing function name", check_def.id)
