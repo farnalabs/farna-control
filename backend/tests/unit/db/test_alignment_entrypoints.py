@@ -22,11 +22,15 @@ _GUARD_CALL = "farna.db.alignment"
 _ENTRYPOINTS = {
     "backend/entrypoint.sh": ("python -m farna.db.alignment", "alembic upgrade heads"),
     "deploy/supervisor/entrypoint.sh": ("python -m farna.db.alignment", "alembic upgrade heads"),
-    "deploy/fly/entrypoint.sh": ("python3 -m farna.db.alignment", "alembic upgrade heads"),
     # The Fly [release] command is the AUTHORITATIVE migrator (it runs before
     # any machine boots), so it needs the guard too — the entrypoint above is
     # only reached on the later machine boot.
     "deploy/fly/release.sh": ("python3 -m farna.db.alignment", "alembic upgrade heads"),
+}
+
+_ALIGNMENT_ENTRYPOINTS = {
+    **_ENTRYPOINTS,
+    "deploy/fly/entrypoint.sh": ("python3 -m farna.db.alignment", None),
 }
 
 
@@ -49,7 +53,7 @@ def test_entrypoint_guards_before_running_migrations(relative_path: str, command
     assert guard_indexes[0] < migrate_indexes[0], f"{relative_path} must run the alignment guard BEFORE migrating"
 
 
-@pytest.mark.parametrize("relative_path", sorted(_ENTRYPOINTS))
+@pytest.mark.parametrize("relative_path", sorted(_ALIGNMENT_ENTRYPOINTS))
 def test_entrypoint_calls_the_shared_guard_exactly_once(relative_path: str) -> None:
     text = (_REPO_ROOT / relative_path).read_text(encoding="utf-8")
 
@@ -318,18 +322,13 @@ def test_fly_release_command_is_the_single_migrator(toml_path: Path) -> None:
 
 
 def test_fly_machine_entrypoint_skips_when_the_release_command_already_migrated() -> None:
-    """The machine boot must NOT re-run the migration the release command owns.
-
-    `deploy/fly/entrypoint.sh` fast-paths to a skip when the database is already
-    at head (the release command just migrated it), so a deploy never races two
-    migrators. This is the at-head fast path, distinct from the FAR-3132
-    ahead-of-image skip in the compose/supervisor entrypoints.
-    """
     text = _FLY_ENTRYPOINT.read_text(encoding="utf-8")
     assert "Migrations already at head" in text
     assert "release command handled" in text
     executable = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert "alembic upgrade heads" in executable, "the Fly entrypoint keeps a FALLBACK migration loop for the case the release command did not migrate"
+    assert "alembic upgrade heads" not in executable, "the Fly entrypoint must not migrate at boot: /release.sh is the single migration owner"
+    assert "for attempt in $(seq 1 10)" not in executable, "the unguarded Fly boot fallback loop must be gone"
+    assert "Fly [release] command (/release.sh) is the single migration owner" in text
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +445,7 @@ printf 'python %s\\n' "$*" >> "${STUB_LOG:?}"
 if [ "$1" = "-" ]; then
   body="$(cat)"
   case "$body" in
-    *alembic.config*) exit 1 ;;
+    *alembic.config*) exit "${STUB_PROBE_RC:-1}" ;;
     *) exit 0 ;;
   esac
 fi
@@ -464,22 +463,21 @@ exit 0
 
 @pytest.mark.posix_only
 @pytest.mark.parametrize(
-    ("align_state", "expect_alembic"),
-    [("ahead", False), ("ok", True)],
-    ids=["database-ahead-skips-fallback", "database-not-ahead-falls-through"],
+    ("align_state", "probe_rc", "expected_rc", "expect_serve"),
+    [
+        ("ahead", "1", 0, True),
+        ("ok", "0", 0, True),
+        ("ok", "1", 1, False),
+    ],
+    ids=["database-ahead-serves", "database-at-head-serves", "database-behind-fails-loudly"],
 )
-def test_fly_entrypoint_fallback_checks_the_alignment_verdict(
+def test_fly_entrypoint_serves_ahead_or_at_head_and_refuses_behind_without_migrating(
     tmp_path: Path,
     align_state: str,
-    expect_alembic: bool,
+    probe_rc: str,
+    expected_rc: int,
+    expect_serve: bool,
 ) -> None:
-    """ADR 072 Decision 3 / FAR-3349: EXECUTE deploy/fly/entrypoint.sh in app mode.
-
-    The per-machine entrypoint asks the alignment reporter in report mode and
-    must SKIP the ``alembic upgrade heads`` fallback when the database is ahead
-    (never attempt an unknown revision). With a non-ahead verdict the existing
-    at-head probe / fallback path runs.
-    """
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     log_path = tmp_path / "calls.log"
@@ -491,6 +489,7 @@ def test_fly_entrypoint_fallback_checks_the_alignment_verdict(
         "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
         "STUB_LOG": str(log_path),
         "STUB_ALIGN": align_state,
+        "STUB_PROBE_RC": probe_rc,
         "HOME": str(tmp_path / "home"),
         "FLY_PROCESS_GROUP": "app",
         "POLICY_ENV_FILE": str(policy_file),
@@ -504,13 +503,21 @@ def test_fly_entrypoint_fallback_checks_the_alignment_verdict(
         text=True,
         timeout=60,
     )
-    assert result.returncode == 0, f"deploy/fly/entrypoint.sh must boot; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
     alembic_calls = [call for call in calls if call.startswith("alembic upgrade")]
-    if expect_alembic:
-        assert alembic_calls, f"expected the fallback migration loop to run; calls={calls!r}"
+    assert not alembic_calls, f"the Fly boot entrypoint must NEVER run alembic; calls={calls!r}"
+    if expect_serve:
+        assert result.returncode == 0, f"deploy/fly/entrypoint.sh must boot; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        assert any("nginx" in call for call in calls)
+        assert any("uvicorn" in call for call in calls)
+        if align_state == "ahead":
+            assert "database is AHEAD of this image" in result.stdout
+        else:
+            assert "Migrations already at head" in result.stdout
     else:
-        assert not alembic_calls, f"the Fly entrypoint must NOT run alembic when the database is ahead; calls={calls!r}"
-        assert "database is AHEAD of this image" in result.stdout
-    assert any("nginx" in call for call in calls)
-    assert any("uvicorn" in call for call in calls)
+        assert result.returncode != 0, f"a behind database must fail the Fly boot loudly; stdout={result.stdout} stderr={result.stderr}"
+        assert "FATAL: the database is NOT at this image's migration head" in result.stderr
+        assert "/release.sh" in result.stderr
+        assert "single migration owner" in result.stderr
+        assert not any("nginx" in call for call in calls)
+        assert not any("uvicorn" in call for call in calls)

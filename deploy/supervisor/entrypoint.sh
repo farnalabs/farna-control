@@ -90,6 +90,11 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
     else
       echo "No pre-upgrade snapshot was needed (fresh database or no migration pending) — see the line above."
     fi
+  else
+    if ! python -m farna.launcher.backup_gate --owner all-in-one-boot; then
+      echo "FATAL: boot migration stopped by the migration backup acknowledgement gate (see above). No migration was applied." >&2
+      exit 1
+    fi
   fi
 
   alembic upgrade heads

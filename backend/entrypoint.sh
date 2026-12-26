@@ -60,7 +60,6 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
   # FAR-2667: optional pre-upgrade database snapshot. Enabled by pointing
   # FARNA_CONTROL_SNAPSHOT_DIR at a directory that survives the container
   # (deploy/compose/docker-compose.prod.yml does this via its snapshot volume).
-  # Unset -> skipped, so local development containers stay unchanged.
   # ORDER: after the alignment guard (a database from a NEWER release skips
   # this whole block, so nothing is dumped or migrated) and before the
   # migrations. If the snapshot cannot be taken or verified this exits non-zero
@@ -92,6 +91,11 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
       echo "  Restore a bad release with: ./compose-restore.sh --confirm $snapshot"
     else
       echo "No pre-upgrade snapshot was needed (fresh database or no migration pending) — see the line above."
+    fi
+  else
+    if ! python -m farna.launcher.backup_gate --owner railway-boot; then
+      echo "FATAL: boot migration stopped by the migration backup acknowledgement gate (see above). No migration was applied." >&2
+      exit 1
     fi
   fi
 

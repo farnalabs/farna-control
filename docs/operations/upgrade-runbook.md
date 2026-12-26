@@ -92,7 +92,8 @@ release breaking. Take one whenever you want a recovery point.
 | Compose | Yes, by the container entrypoint immediately before `alembic upgrade heads`, and only when a migration is pending | `/backups/pre-upgrade-dump-<tag>-<timestamp>/` in the `snapshot_data` volume; it needs `DATABASE_ADMIN_URL` |
 | Native bundle | Yes, by `farna-control upgrade` or the installer, before the binary swap, and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<timestamp>/`, a sibling of `pgdata/` |
 | Helm | Yes | The pre-install/pre-upgrade migration Job runs the shared snapshot helper as the database owner before Alembic and writes to the separate `migration.snapshot.*` PVC. It skips pristine/already-at-head databases and fails before migration when the disk guard cannot fit the dump. Keep an off-cluster backup as well because the PVC is cluster-local. |
-| Fly | No | The release command migrates before any machine boots and takes no snapshot. Take an out-of-band dump before a schema-changing deploy |
+| Fly | No - enforced by an acknowledgement gate instead | The release command migrates before any machine boots and takes no snapshot. A pending migration requires an out-of-band backup acknowledged through `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before the deploy proceeds |
+| Railway | No - enforced by the same acknowledgement gate | The boot entrypoint (`backend/entrypoint.sh`) migrates and takes no snapshot when `FARNA_CONTROL_SNAPSHOT_DIR` is unset. A pending migration requires an out-of-band backup acknowledged through `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before `alembic upgrade heads` |
 
 The automatic snapshots share one guarantee: a dump is proven complete at dump
 time (pg_dump's completion marker is the final non-empty line) and checksummed,
@@ -100,14 +101,35 @@ and retention keeps the two newest verified snapshots plus the newest snapshot
 that records the database's current schema. A failed or unverified dump aborts
 the upgrade, so no migration runs without a recovery point.
 
-On Fly there is no automatic snapshot. For Helm, the chart-owned snapshot is
-on a separate in-cluster PVC; still take an off-cluster backup before a
-production upgrade because deleting the cluster loses the PVC. Take one with
-`pg_dump` against the external database, or with `farna-control backup` from a
-host that can reach it, and store it off the cluster or off Fly. Verify it
-(`pg_restore --list` for a `pg_dump` archive, or `farna-control restore
-<dir> --dry-run` for a `farna-control backup` directory) before you change
-anything.
+On Fly and Railway there is no automatic snapshot: the migration runs where
+there is no durable snapshot directory to write a dump into. Both paths
+therefore gate a pending migration on an explicit acknowledgement (one shared
+helper, `farna.launcher.backup_gate`). The gate compares the database's
+recorded revision with this image's migration head before `alembic upgrade
+heads`:
+
+- a fresh database, a database already at head, and a database ahead of this
+  image (which serves the existing schema under ADR 072) need no
+  acknowledgement;
+- a migration pending against this image fails the deploy unless
+  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup reference and THIS target
+  release and head: `backup=<backup-reference>;release=<target-version>;head=<migration-head>`;
+- an old acknowledgement copied forward from an earlier schema-changing release
+  names a different head/release and is rejected as stale; set a new one for
+  each schema-changing deploy.
+
+Take the backup with `pg_dump` against the external database, or with
+`farna-control backup` from a host that can reach it, and store it off the
+cluster or off Fly (and off Railway). Verify it (`pg_restore --list` for a
+`pg_dump` archive, or `farna-control restore <dir> --dry-run` for a
+`farna-control backup` directory) before you change anything. A
+provider-managed database backup (Fly Managed Postgres or Railway Postgres) is
+also a valid recovery point; record its backup id or timestamp as the backup
+reference.
+
+For Helm, the chart-owned snapshot is on a separate in-cluster PVC; still take
+an off-cluster backup before a production upgrade because deleting the cluster
+loses the PVC.
 
 How to restore, used only when the schema is invalid or data is corrupt:
 
@@ -280,7 +302,8 @@ manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
 | Helm | The chart's pre-install/pre-upgrade migration Job (`deploy/helm/farna-control/templates/migration-job.yaml`, enabled by default via `migration.enabled`) | Once, before any workload rolls. The Job runs `bootstrap_role` and `alembic upgrade heads`, and every workload sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1` so backend pods do not migrate. When the database is ahead the Job asks the alignment reporter in report mode, skips the migration and exits 0 |
 | Compose | The all-in-one container's entrypoint | On container start: `bootstrap_role`, the alignment report (skips the migration when the database is ahead), the snapshot when one is needed, then `alembic upgrade heads` |
 | Native bundle | The new bundle's boot lifespan | After the verified snapshot and the stop-and-swap. The lifespan consults the alignment state in-process and skips the migration when the database is ahead of this image (ADR 072 Decision 3) |
-| Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. It skips the migration and exits 0 when the database is ahead of this image (ADR 072 Decision 3). The boot entrypoint skips when the database is already at head and keeps a bounded fallback for a behind database |
+| Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. It skips the migration and exits 0 when the database is ahead of this image (ADR 072 Decision 3), and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK`. The boot entrypoint never migrates: ahead or at-head serves, behind fails loudly naming the release command |
+| Railway | The boot entrypoint (`backend/entrypoint.sh`) | On container start, after the alignment report: when `FARNA_CONTROL_SNAPSHOT_DIR` is unset (Railway) a pending migration is gated on `FARNA_CONTROL_UPGRADE_BACKUP_ACK`, then `alembic upgrade heads` |
 
 The migrations are **expand-only in the deploy window**. A rolling upgrade runs
 the new release's migrations first and then drains the previous release, so the
@@ -353,8 +376,8 @@ previous-release image boots and serves the newer schema. Readiness reports
 sustained unreadable release identity degrades and only escalates to unavailable
 after the ADR 043 grace tier. The launcher preflight stays fail-closed when the
 live state is unreadable, not on readable skew. The Fly per-machine entrypoint
-also asks the reporter in report mode and skips its fallback migration on ahead,
-so Fly rollback boots too. The application lifespan (the native bundle and bare
+also asks the reporter in report mode and serves an ahead database (it no longer
+has a migration fallback at all), so Fly rollback boots too. The application lifespan (the native bundle and bare
 uvicorn) consults the same alignment report in-process and skips `alembic upgrade
 heads` when the database is ahead (FAR-3349), and honours
 `FARNA_CONTROL_SKIP_BOOT_MIGRATION` so a Helm pod never migrates itself; every
@@ -387,8 +410,8 @@ This is the state a failed migration leaves behind, and what to do from it.
   and native, which stop the old application before starting the new one). A
   previous-release image that is forced to restart against the newer schema now
   boots, skips its migration (ADR 072, FAR-3205) and serves the newer schema on
-  every shape; the native lifespan and the Fly worker-group entrypoint both skip
-  on ahead (FAR-3349).
+  every shape; the native lifespan and the Fly boot entrypoint both skip on ahead
+  (FAR-3349).
 
 **Check these, in this order.**
 
@@ -1008,13 +1031,16 @@ machine.
 machine boots, and applies the migrations there. When the database is ahead of
 this image it skips `alembic upgrade heads` and exits 0 instead of refusing or
 failing, so the image starts and serves the existing schema (ADR 072 Decision 3).
-The boot entrypoint usually finds the database already at head and skips its
-migration work. Fly takes no pre-upgrade snapshot, and there is no switch to
-enable one: a schema-changing Fly deploy needs an out-of-band backup first. The
-boot entrypoint keeps a bounded unguarded fallback migration if its at-head probe
-reports the database behind; it asks the alignment reporter in report mode and
-skips that fallback when the database is ahead (ADR 072 Decision 3, FAR-3349), so
-a Fly rollback boots and serves the existing schema.
+Fly takes no automatic pre-upgrade snapshot (the release command has no durable
+volume to write a dump to). That out-of-band backup is now ENFORCED: when a
+migration is pending, the release command calls the shared gate
+(`farna.launcher.backup_gate`), which fails the deploy before any
+migration runs unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup
+reference and this release/head. The boot entrypoint
+(`deploy/fly/entrypoint.sh`) no longer migrates at all: an ahead database
+serves, an at-head database serves, and a behind database fails loudly naming
+the `/release.sh` release command as the owner. The unguarded 10-attempt boot
+fallback migration is gone.
 
 1. **Run the preflight** from the target release against the live database.
    Proxy the database and point the target release's CLI at it:
@@ -1027,15 +1053,37 @@ a Fly rollback boots and serves the existing schema.
    Expected: the report described in [Before you start](#before-you-start-all-shapes).
    Stop the proxy afterwards.
 
-2. **Take an out-of-band backup** before a schema-changing deploy:
+2. **Take an out-of-band backup and acknowledge it** before a schema-changing
+   deploy. Use the owner-role URL (a synchronous `postgresql://` form of
+   `DATABASE_ADMIN_URL` if the value carries `+asyncpg`):
 
    ```bash
-   pg_dump "postgresql://<user>:<password>@127.0.0.1:5432/<database>" -Fc \
+   pg_dump "$DATABASE_ADMIN_URL" -Fc \
      -f "pre-upgrade-$(date +%Y%m%d-%H%M%S).dump"
    pg_restore --list "pre-upgrade-<timestamp>.dump" > /dev/null
    ```
 
-   Store it off Fly. Expected: `pg_restore --list` exits 0.
+   Or produce a directory backup with
+   `farna-control backup --db-url "$DATABASE_ADMIN_URL" --output-dir "<off-host-path>/pre-upgrade-<timestamp>"`
+   and verify it with `farna-control restore <dir> --dry-run`. Store it off Fly.
+   Expected: `pg_restore --list` (or the dry-run) exits 0. A provider-managed
+   Fly Managed Postgres backup is also a valid recovery point; record its
+   backup id or timestamp as the reference.
+
+   Then set the acknowledgement for THIS target release and migration head
+   (the release command's gate error prints the exact `head=` and `release=`
+   values to use):
+
+   ```bash
+   flyctl secrets set \
+     'FARNA_CONTROL_UPGRADE_BACKUP_ACK=backup=<backup-reference>;release=<target-version>;head=<migration-head>' \
+     -a <app>
+   ```
+
+   Expected: the secret is set on the app. An old acknowledgement from a
+   previous schema-changing release names a different head and is rejected as
+   stale; update it for each schema-changing deploy. A fresh, at-head or ahead
+   database needs no acknowledgement.
 
 3. **(Optional) enter the drain** if the deployment has
    `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` configured (see
@@ -1047,12 +1095,15 @@ a Fly rollback boots and serves the existing schema.
    flyctl deploy
    ```
 
-   Expected: the release command runs once and logs `Migrations complete` (or
-   `SKIP MIGRATION` when the database is ahead of this image), then the machines
-   roll (`strategy = 'rolling'`, with at least one machine kept running).
+   Expected: the release command runs once and logs `backup acknowledgement
+   accepted` when a migration is pending (or `acknowledgement not required`
+   when none is pending, or `SKIP MIGRATION` when the database is ahead of this
+   image), then `Migrations complete`, then the machines roll
+   (`strategy = 'rolling'`, with at least one machine kept running).
    `flyctl status` shows the new release, and `/healthz/ready` returns 200.
    Deploy with the normal command so the `[release]` command runs; an image-only
-   rollout that bypasses the release command applies no migration.
+   rollout that bypasses the release command applies no migration, and a
+   behind-database boot now fails loudly instead of migrating at boot.
 
 5. **Verify** with the shared checks in
    [Verify after the rollout](#verify-after-the-rollout-all-shapes). On Fly,
@@ -1064,19 +1115,46 @@ a Fly rollback boots and serves the existing schema.
    [the abort state](#the-exact-abort-state-for-a-failed-migration).
    A failed release command stops the deploy before machines roll, so the
    previous machines keep serving and the database is at K. Fix forward with a
-   new deploy, or restore the out-of-band dump. The boot entrypoint's fallback
-   migration is not a recovery path for a failed release; it takes no snapshot.
+   new deploy, or restore the out-of-band dump. The boot entrypoint does not
+   migrate at all, so it is not a recovery path for a failed release.
 
 ## Railway
 
-Railway runs the same release container image with managed Postgres and Redis,
-configured through the Railway dashboard with the same environment variables
-(see [Option B of the deployment journey](../deployment-journey.md#option-b-railway)).
-It has no separate release stage, so migrations run through the image's boot
-entrypoint rather than a Fly-style release command. Follow the shared steps and
-run the preflight, and take an out-of-band `pg_dump` before a schema-changing
-deploy: the [Fly](#fly) section shows the dump and verify commands, using
-Railway's database connection details in place of the proxied URL.
+A Railway deployment of the backend container image
+(`ghcr.io/farnalabs/farna-control/backend`) runs `backend/entrypoint.sh` with
+managed Postgres and Redis, configured through the Railway dashboard with the
+same environment variables (see
+[Option B of the deployment journey](../deployment-journey.md#option-b-railway)).
+It has no separate release stage, so migrations run through that boot
+entrypoint rather than a Fly-style release command. Railway's boot has
+`FARNA_CONTROL_SNAPSHOT_DIR` unset (no durable snapshot directory), so the same
+shared gate runs before `alembic upgrade heads`: a pending migration fails the
+deploy before migrating unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
+backup reference and the target release/head.
+
+The all-in-one image (`ghcr.io/farnalabs/farna-control`) runs
+`deploy/supervisor/entrypoint.sh` instead; with `FARNA_CONTROL_SNAPSHOT_DIR`
+unset it calls the same shared gate before `alembic upgrade heads`. Set the
+acknowledgement in the container environment and restart the container.
+
+Follow the shared steps and run the preflight, then before a schema-changing
+deploy:
+
+1. Take an out-of-band backup with the commands in [Fly](#fly) step 2, using
+   Railway's database connection details (or `pg_dump "$DATABASE_ADMIN_URL"`
+   directly against the Railway Postgres URL). A provider-managed Railway
+   Postgres backup is also a valid recovery point; record its backup id or
+   timestamp as the backup reference.
+2. Set the acknowledgement in the Railway service **Variables**:
+   `FARNA_CONTROL_UPGRADE_BACKUP_ACK` =
+   `backup=<backup-reference>;release=<target-version>;head=<migration-head>`.
+   The gate error on a missed or stale value prints the exact `head`/`release`
+   for the target image. An acknowledgement from an earlier schema-changing
+   release is rejected as stale; update it for each schema-changing deploy.
+3. Redeploy. Expected: the boot log shows `backup acknowledgement accepted`
+   before `alembic upgrade heads`, or `acknowledgement not required` when the
+   database is fresh or at head, or `SKIP MIGRATION` when the database is ahead
+   of this image.
 
 ## Related pages
 

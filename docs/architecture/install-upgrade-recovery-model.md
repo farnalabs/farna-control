@@ -84,9 +84,11 @@ constant equals its production value.
   (checkpoint re-insertion, credential re-encryption, posture re-run,
   data-directory adoption). The replay itself is pinned as one `psql -1`
   transaction.
-- The Fly `[release]` stage is the ONE migration path with no snapshot
-  capability; it is declared as `FLY_GAP_EXCLUSION` and pinned by reading the Fly
-  scripts, never silently exempt.
+- The Fly `[release]` stage and the Railway boot entrypoint
+  (`backend/entrypoint.sh`, when no snapshot directory is configured) migrate
+  with no snapshot capability; the Fly mode is declared as `FLY_GAP_EXCLUSION`
+  and pinned by reading the Fly scripts. Both are gated on the out-of-band
+  backup acknowledgement, and the Fly boot entrypoint never migrates.
 
 **Operator actions.** `acknowledge_failure`, `operator_restore_rollback`,
 `operator_forward_upgrade` and `rollback_helper` are real edges in the graphs,
@@ -277,10 +279,15 @@ boot files:
   Each runs the shared alignment report (`python -m farna.db.alignment --report`)
   before the pre-upgrade snapshot (`python -m farna.launcher.upgrade`) before
   `alembic upgrade heads`, inside the `SKIP_MIGRATION` guard, and never falls
-  back to `DATABASE_URL` for the dump.
+  back to `DATABASE_URL` for the dump. With no snapshot directory configured,
+  both `backend/entrypoint.sh` and `deploy/supervisor/entrypoint.sh` run the
+  backup acknowledgement gate (`farna.launcher.backup_gate`) before migrating.
 - **Fly gap — `deploy/fly/entrypoint.sh`, `deploy/fly/release.sh`.** Neither
-  calls the snapshot helper, both run the alignment report and an `alembic
-  upgrade`, and the Fly mode is the sole declared exclusion in `FLY_GAP_EXCLUSION`.
+  calls the snapshot helper. Both run the alignment report; only `release.sh`
+  runs an `alembic upgrade`, gated on the FAR-3272 out-of-band backup
+  acknowledgement (`farna.launcher.backup_gate`), and the Fly mode is the
+  sole declared exclusion in `FLY_GAP_EXCLUSION`. The boot entrypoint never
+  migrates: ahead/at-head serves and behind fails loudly naming `/release.sh`.
 - **Restore — `backend/src/farna/cli/backup.py`, `backend/src/farna/launcher/restore.py`.**
   `_run_psql` passes `-X`, `-1`, `-v ON_ERROR_STOP=1`, the schema reset (`-c`)
   before the dump (`-f`), and (for a data-dir restore) the replay commit
