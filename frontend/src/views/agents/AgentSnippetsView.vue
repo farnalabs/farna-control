@@ -173,7 +173,7 @@
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
-            <pre tabindex="0" role="textbox" aria-readonly="true" aria-multiline="true" :aria-label="$t('views.AgentSnippetsView.source')" class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
+            <textarea readonly rows="2" :value="selected.latest_version?.body ?? ''" :aria-label="$t('views.AgentSnippetsView.source')" class="field-sizing-content mt-4 block max-h-[32rem] w-full resize-none overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source" />
           </BaseCard>
         </div>
         <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
