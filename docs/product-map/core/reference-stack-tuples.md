@@ -29,7 +29,8 @@ stack tuples, the supported-stack tuple versions and the proof cells. A tuple
 is listed as supported only when its proof cell has passed; a tuple missing an
 exact version, a support window or a passing proof cell fails generation, and
 each supported tuple must ship its own dedicated end-to-end test named in its
-proof cell evidence.
+proof cell evidence (a module-level non-skipped `def test_*` function whose name
+identifies the stack and whose body asserts or calls the proof).
 `python -m farna.reference_stack` installs the reference stack and lists every
 bound port. Infra-only surface with no UI route.
 
@@ -45,7 +46,7 @@ bound port. Infra-only surface with no UI route.
       <!-- behaviour: reference-stack-tuples-04 | tests: backend/tests/unit/test_version_manifest.py::test_generated_block_reserves_supported_tables_for_passing_proof_cells, backend/tests/unit/test_version_manifest.py::test_generator_fails_generation_when_supported_tuple_lacks_required_evidence, backend/tests/unit/test_version_manifest.py::test_python_tuple_versions_match_repository_pins, backend/tests/unit/test_version_manifest.py::test_validate_manifest_data_rejects_non_exact_versions -->
 - [x] The generated reference-stack, supported-stack and tuple tables are drift-checked against the committed output and a hand edit fails the drift check
       <!-- behaviour: reference-stack-tuples-05 | tests: backend/tests/architecture/test_version_manifest_tables.py::test_generated_tables_match_the_manifest, backend/tests/architecture/test_version_manifest_tables.py::test_hand_edited_reference_stack_binding_fails_the_drift_check, backend/tests/unit/test_version_manifest.py::test_generator_main_passes_on_real_tree_and_fails_on_hand_edit -->
-- [x] Additional named supported stacks are added only with full tuple versions, support window, probe and declined outcomes and a passing proof cell, and each supported tuple ships its own dedicated end-to-end test
+- [x] Additional named supported stacks are added only with full tuple versions, support window, probe and declined outcomes and a passing proof cell, and each supported tuple ships its own dedicated, non-skipped module-level end-to-end test with a real body (assertion or call) named in its proof cell evidence
       <!-- behaviour: reference-stack-tuples-06 | tests: backend/tests/unit/test_version_manifest.py::test_supported_stack_rows_rejects_each_missing_required_evidence_field, backend/tests/unit/test_version_manifest.py::test_supported_stack_e2e_test_gate_requires_dedicated_cited_non_skipped_test, backend/tests/unit/test_version_manifest.py::test_generator_main_rejects_supported_stack_without_end_to_end_test, backend/tests/architecture/test_version_manifest_tables.py::test_supported_stack_end_to_end_test_gate_rejects_missing_and_accepts_dedicated_test -->
 
 ## Known Gaps

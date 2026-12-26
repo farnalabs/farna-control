@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -1245,11 +1246,13 @@ def _append_supported_stack(
     stack_id: str = "fake-stack",
     proof_cell_id: str = "fake-stack-base",
     evidence: str = "verified by test_fake_stack_end_to_end",
+    demote_existing: bool = True,
 ) -> None:
-    for existing in data["supported_stacks"]:
-        if existing["status"] == "supported":
-            existing["status"] = "not_yet_supported"
-            existing["pending_reason"] = "not under test"
+    if demote_existing:
+        for existing in data["supported_stacks"]:
+            if existing["status"] == "supported":
+                existing["status"] = "not_yet_supported"
+                existing["pending_reason"] = "not under test"
     data["supported_stacks"].append(
         {
             "id": stack_id,
@@ -1313,6 +1316,548 @@ def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path
     manifest_path = _write_manifest(data, tmp_path)
 
     assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(DOCS_PATH)]) == 1
+
+
+def _e2e_manifest(evidence: str = "verified by test_fake_stack_end_to_end") -> version_manifest.VersionManifest:
+    data = _manifest_data()
+    _append_supported_stack(data, evidence=evidence)
+    return validate_manifest_data(data)
+
+
+def _write_test_module(tmp_path: Path, source: str, name: str = "test_fake_stack.py") -> Path:
+    path = tmp_path / name
+    path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
+    return path
+
+
+_SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "decorator_skip",
+        """
+        import pytest
+
+        @pytest.mark.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_skipif",
+        """
+        import pytest
+
+        @pytest.mark.skipif(True, reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_bare_skip",
+        """
+        import pytest
+
+        @pytest.mark.skip
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_xfail",
+        """
+        import pytest
+
+        @pytest.mark.xfail(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "direct_import_skip_alias",
+        """
+        from pytest import skip as _skip_case
+
+        @_skip_case(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "unittest_decorator_skip",
+        """
+        import unittest
+
+        @unittest.skip("later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_skip",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip(reason="later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_list_skipif",
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.skipif(True, reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_attribute",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_augassign",
+        """
+        import pytest
+
+        pytestmark = []
+
+        pytestmark += [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_pytest_skip",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_pytest_xfail",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.xfail("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_importorskip_in_body",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.importorskip("some_missing_dependency")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_importorskip",
+        """
+        import pytest
+
+        pytest.importorskip("some_missing_dependency")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_pytest_skip_allow_module_level",
+        """
+        import pytest
+
+        pytest.skip("later", allow_module_level=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_raised_skiptest",
+        """
+        import unittest
+
+        raise unittest.SkipTest("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_raised_skip_exception",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            raise pytest.skip.Exception("later")
+        """,
+    ),
+    (
+        "helper_function_skips",
+        """
+        import pytest
+
+        def _skip_helper() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            _skip_helper()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_function_importorskip",
+        """
+        import pytest
+
+        def _require_stack() -> None:
+            pytest.importorskip("some_missing_dependency")
+
+        def test_fake_stack_end_to_end() -> None:
+            _require_stack()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_runtime_skip",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            if True:
+                pytest.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_helper_skips",
+        """
+        import pytest
+
+        def _require_dependency() -> None:
+            pytest.importorskip("some_missing_dependency")
+
+        _require_dependency()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "fixture_skips_via_parameter",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    ),
+    (
+        "fixture_skips_via_usefixtures",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures("stack_ready")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_usefixtures_skips",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures("stack_ready")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(("label", "source"), _SKIPPED_E2E_SOURCES, ids=[label for label, _ in _SKIPPED_E2E_SOURCES])
+def test_supported_stack_e2e_gate_rejects_every_skip_and_xfail_form(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"skip form {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_accepts_non_skipped_dedicated_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_call_only_proof_body(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            run_stack_proof("fake-stack")
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_ignores_skipped_siblings_and_skipped_class(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.skip(reason="not relevant")
+        def test_other_sibling() -> None:
+            assert 1 == 1
+
+
+        class TestSkipped:
+            pytestmark = pytest.mark.skip(reason="legacy")
+
+            def test_something(self) -> None:
+                assert 1 == 1
+
+
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+_UNCOLLECTABLE_MODULE_LEVEL_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "nested_in_function",
+        """
+        def _outer() -> None:
+            def test_fake_stack_end_to_end() -> None:
+                assert 1 == 1
+        """,
+    ),
+    (
+        "method_on_class",
+        """
+        class TestStack:
+            def test_fake_stack_end_to_end(self) -> None:
+                assert 1 == 1
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _UNCOLLECTABLE_MODULE_LEVEL_SOURCES,
+    ids=[label for label, _ in _UNCOLLECTABLE_MODULE_LEVEL_SOURCES],
+)
+def test_supported_stack_e2e_gate_requires_module_level_test_function(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"uncollectable test shape {label!r} must be rejected"
+
+
+_NON_DEDICATED_SOURCES: tuple[tuple[str, str, str], ...] = (
+    (
+        "comment_only",
+        """
+        # fake-stack end to end
+        def test_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        "test_end_to_end",
+    ),
+    (
+        "body_only",
+        """
+        def test_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+        "test_end_to_end",
+    ),
+    (
+        "pass_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            pass
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "docstring_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            \"\"\"fake-stack end to end\"\"\"
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "ellipsis_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            ...
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "print_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            print("fake-stack")
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "assignment_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source", "cited_name"),
+    _NON_DEDICATED_SOURCES,
+    ids=[label for label, _, _ in _NON_DEDICATED_SOURCES],
+)
+def test_supported_stack_e2e_gate_rejects_non_genuine_or_no_op_tests(tmp_path: Path, label: str, source: str, cited_name: str) -> None:
+    manifest = _e2e_manifest(evidence=f"verified by {cited_name}")
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"non-dedicated test shape {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_rejects_one_test_shared_across_two_stacks(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake", proof_cell_id="fake-base")
+    _append_supported_stack(
+        data,
+        stack_id="fake-stack",
+        proof_cell_id="fake-stack-base",
+        evidence="verified by test_fake_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert len(problems) == 2, f"both stacks must be rejected when one test matches both, got {problems!r}"
+    for problem in problems:
+        assert "shared across stacks" in problem
+
+
+def test_supported_stack_e2e_gate_rejects_cross_stack_evidence_reuse(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake-stack", evidence="verified by test_fake_stack_end_to_end")
+    _append_supported_stack(
+        data,
+        stack_id="other-stack",
+        proof_cell_id="other-stack-base",
+        evidence="verified by test_fake_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert len(problems) == 1, f"only the stack without its own test must be rejected, got {problems!r}"
+    assert "other-stack" in problems[0]
+
+
+def test_supported_stack_e2e_gate_accepts_one_dedicated_test_per_stack(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake-stack", evidence="verified by test_fake_stack_end_to_end")
+    _append_supported_stack(
+        data,
+        stack_id="other-stack",
+        proof_cell_id="other-stack-base",
+        evidence="verified by test_other_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+
+        def test_other_stack_end_to_end() -> None:
+            stack = "other-stack"
+            assert stack == "other-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_generated_block_renders_empty_proof_cells_state() -> None:

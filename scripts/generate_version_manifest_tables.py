@@ -25,6 +25,7 @@ import ast
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -113,64 +114,451 @@ def supported_stack_rows(manifest: VersionManifest) -> tuple[tuple[StackTuple, P
     return tuple(rows)
 
 
-def _test_function_names(path: Path) -> tuple[str, ...]:
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+_SKIP_MARKER_NAMES: frozenset[str] = frozenset(
+    {
+        "skip",
+        "skipif",
+        "skipIf",
+        "skipUnless",
+        "xfail",
+        "expectedFailure",
+        "importorskip",
+        "SkipTest",
+        "Skipped",
+    }
+)
+_E2E_MIN_TOKENS: tuple[str, ...] = ("end", "to", "end")
+
+
+@dataclass(frozen=True)
+class _TestFunctionInfo:
+    name: str
+    skipped: bool
+    meaningful: bool
+
+
+def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
+    parts: list[str] = []
+    current: ast.AST = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
         return ()
-    names: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if not node.name.startswith("test_"):
-            continue
-        if "end_to_end" not in node.name and "e2e" not in node.name:
-            continue
-        decorators = " ".join(ast.unparse(decorator) for decorator in node.decorator_list)
-        if "skip" in decorators or "xfail" in decorators:
-            continue
-        names.append(node.name)
+    parts.append(current.id)
+    parts.reverse()
+    return tuple(parts)
+
+
+def _resolve_chain(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
+    unwrapped = node.func if isinstance(node, ast.Call) else node
+    chain = _attribute_chain(unwrapped)
+    if not chain:
+        return ()
+    head = chain[0]
+    if head in aliases:
+        return aliases[head] + chain[1:]
+    return chain
+
+
+def _import_aliases(tree: ast.Module) -> dict[str, tuple[str, ...]]:
+    aliases: dict[str, tuple[str, ...]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = (alias.name,)
+                else:
+                    root_name = alias.name.split(".")[0]
+                    aliases[root_name] = (root_name,)
+        elif isinstance(node, ast.ImportFrom):
+            module_parts = tuple((node.module or "").split(".")) if node.module else ()
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                aliases[alias.asname or alias.name] = module_parts + (alias.name,)
+    changed = True
+    while changed:
+        changed = False
+        for node in tree.body:
+            value: ast.expr | None = None
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                value = node.value
+                targets = list(node.targets)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                value = node.value
+                targets = [node.target]
+            if value is None:
+                continue
+            resolved = _resolve_chain(value, aliases)
+            if not resolved:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in aliases:
+                    aliases[target.id] = resolved
+                    changed = True
+    return aliases
+
+
+def _is_skip_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    return any(part in _SKIP_MARKER_NAMES for part in _resolve_chain(node, aliases))
+
+
+def _expr_contains_skip(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Call) and _is_skip_reference(sub.func, aliases):
+            return True
+        if isinstance(sub, ast.Attribute | ast.Name) and _is_skip_reference(sub, aliases):
+            return True
+    return False
+
+
+def _is_skip_raise(node: ast.Raise, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    if node.exc is None:
+        return False
+    return _is_skip_reference(node.exc, aliases)
+
+
+def _is_executing_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    """True only for a call that raises/records a skip at execution time.
+
+    Marker factories (``pytest.mark.skip(...)``, ``unittest.skip(...)``) return
+    decorators and do not skip by themselves, so they are excluded here; they
+    are detected from the decorator or ``pytestmark`` they are attached to.
+    """
+    chain = _resolve_chain(node.func, aliases)
+    if not chain:
+        return False
+    if chain[-1] == "importorskip":
+        return True
+    if chain[-1] not in {"skip", "xfail"}:
+        return False
+    if "mark" in chain:
+        return False
+    return chain[0] != "unittest"
+
+
+def _usefixtures_names(nodes: Sequence[ast.AST]) -> frozenset[str]:
+    names: set[str] = set()
+    for node in nodes:
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Call):
+                continue
+            chain = _attribute_chain(sub.func)
+            if not chain or chain[-1] != "usefixtures":
+                continue
+            for argument in sub.args:
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    names.add(argument.value)
+    return frozenset(names)
+
+
+def _function_parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
+    arguments = node.args
+    names = [argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]
+    if arguments.vararg is not None:
+        names.append(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.append(arguments.kwarg.arg)
     return tuple(names)
 
 
-def _module_test_text(path: Path) -> str:
+class _ModuleScopeCollector(ast.NodeVisitor):
+    """Collect module-import-time calls, raises and ``pytestmark`` values.
+
+    Function bodies are deferred, so they are not walked; decorators and
+    default arguments are evaluated at definition time and are walked.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[ast.Call] = []
+        self.raises: list[ast.Raise] = []
+        self.pytestmark_values: list[ast.expr] = []
+        self._class_depth = 0
+
+    def _visit_function_header(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        arguments = node.args
+        for default in arguments.defaults:
+            self.visit(default)
+        for kw_default in arguments.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function_header(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function_header(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_depth += 1
+        self.generic_visit(node)
+        self._class_depth -= 1
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+        self.generic_visit(node)
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        self.raises.append(node)
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if self._class_depth == 0:
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "pytestmark":
+                    self.pytestmark_values.append(node.value)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if self._class_depth == 0 and isinstance(node.target, ast.Name) and node.target.id == "pytestmark" and node.value is not None:
+            self.pytestmark_values.append(node.value)
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if self._class_depth == 0 and isinstance(node.target, ast.Name) and node.target.id == "pytestmark":
+            self.pytestmark_values.append(node.value)
+        self.generic_visit(node)
+
+
+def _module_scope_skip(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    skipping_helpers: frozenset[str],
+) -> bool:
+    collector = _ModuleScopeCollector()
+    collector.visit(tree)
+    if any(_expr_contains_skip(value, aliases) for value in collector.pytestmark_values):
+        return True
+    if any(_usefixtures_names([value]) & skipping_helpers for value in collector.pytestmark_values):
+        return True
+    for call in collector.calls:
+        if _is_executing_skip_call(call, aliases):
+            return True
+        chain = _resolve_chain(call.func, aliases)
+        if len(chain) == 1 and chain[0] in skipping_helpers:
+            return True
+    return any(_is_skip_raise(raise_node, aliases) for raise_node in collector.raises)
+
+
+class _FunctionBodyCollector(ast.NodeVisitor):
+    """Collect the nodes a function body executes, without nested def bodies."""
+
+    def __init__(self) -> None:
+        self.nodes: list[ast.AST] = []
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.nodes.append(node)
+        super().generic_visit(node)
+
+    def _visit_nested_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.nodes.append(node)
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        arguments = node.args
+        for default in arguments.defaults:
+            self.visit(default)
+        for kw_default in arguments.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_nested_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_nested_function(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.nodes.append(node)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
+
+def _body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, ...]:
+    collector = _FunctionBodyCollector()
+    for statement in node.body:
+        collector.visit(statement)
+    return tuple(collector.nodes)
+
+
+def _body_has_skip(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: Mapping[str, tuple[str, ...]],
+    skipping_helpers: frozenset[str],
+) -> bool:
+    for child in _body_nodes(node):
+        if isinstance(child, ast.Call):
+            if _is_skip_reference(child.func, aliases):
+                return True
+            chain = _resolve_chain(child.func, aliases)
+            if len(chain) == 1 and chain[0] in skipping_helpers:
+                return True
+        if isinstance(child, ast.Raise) and _is_skip_raise(child, aliases):
+            return True
+    return False
+
+
+def _skipping_helper_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    skipping: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            if function.name in skipping:
+                continue
+            if _body_has_skip(function, aliases, frozenset(skipping)):
+                skipping.add(function.name)
+                changed = True
+    return frozenset(skipping)
+
+
+def _function_has_meaningful_body(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: Mapping[str, tuple[str, ...]],
+) -> bool:
+    for child in _body_nodes(node):
+        if isinstance(child, ast.Assert):
+            return True
+        if isinstance(child, ast.Call):
+            if _is_skip_reference(child.func, aliases):
+                continue
+            chain = _resolve_chain(child.func, aliases)
+            if chain == ("print",):
+                continue
+            return True
+    return False
+
+
+def _name_tokens(name: str) -> tuple[str, ...]:
+    return tuple(part for part in name.lower().split("_") if part)
+
+
+def _stack_token_sequence(stack_id: str) -> tuple[str, ...]:
+    return tuple(part for part in re.split(r"[^a-z0-9]+", stack_id.lower()) if part)
+
+
+def _contains_token_run(tokens: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    if not needle or len(needle) > len(tokens):
+        return False
+    return any(tokens[index : index + len(needle)] == needle for index in range(len(tokens) - len(needle) + 1))
+
+
+def _is_e2e_test_name(name: str) -> bool:
+    tokens = _name_tokens(name)
+    return "e2e" in tokens or _contains_token_run(tokens, _E2E_MIN_TOKENS)
+
+
+def _module_e2e_functions(path: Path) -> tuple[_TestFunctionInfo, ...]:
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return ""
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return ()
+    aliases = _import_aliases(tree)
+    skipping_helpers = _skipping_helper_names(tree, aliases)
+    if _module_scope_skip(tree, aliases, skipping_helpers):
+        return ()
+    infos: list[_TestFunctionInfo] = []
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if not node.name.startswith("test_") or not _is_e2e_test_name(node.name):
+            continue
+        decorator_skip = any(_expr_contains_skip(decorator, aliases) for decorator in node.decorator_list)
+        if _usefixtures_names(node.decorator_list) & skipping_helpers:
+            decorator_skip = True
+        parameter_skip = any(name in skipping_helpers for name in _function_parameter_names(node))
+        skipped = decorator_skip or parameter_skip or _body_has_skip(node, aliases, skipping_helpers)
+        infos.append(
+            _TestFunctionInfo(
+                name=node.name,
+                skipped=skipped,
+                meaningful=_function_has_meaningful_body(node, aliases),
+            )
+        )
+    return tuple(infos)
+
+
+def _e2e_modules(root: Path) -> tuple[tuple[Path, tuple[_TestFunctionInfo, ...]], ...]:
+    modules: list[tuple[Path, tuple[_TestFunctionInfo, ...]]] = []
+    for path in sorted(root.rglob("test_*.py")):
+        if not path.is_file():
+            continue
+        infos = _module_e2e_functions(path)
+        if infos:
+            modules.append((path, infos))
+    return tuple(modules)
+
+
+def _evidence_names(evidence: str, name: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", evidence) is not None
 
 
 def supported_stack_e2e_test_problems(manifest: VersionManifest, tests_root: Path | None = None) -> list[str]:
     """Return missing dedicated end-to-end-test problems for supported stacks.
 
-    Each supported tuple must ship its own end-to-end test: a test module under
-    the test root that names the stack tuple, defines a non-skipped
-    ``end_to_end``/``e2e`` test function, and has that function named in the
-    tuple's proof cell evidence. An added tuple without that test fails the gate.
+    Each supported tuple must ship its own dedicated end-to-end test, parsed
+    from the AST of a ``test_*.py`` module under the test root rather than by
+    substring search:
+
+    * the test is a collectable module-level ``def test_*`` function whose name
+      contains the stack id's normalised tokens and an ``e2e`` or
+      ``end_to_end`` token;
+    * the test function's name is cited in the tuple's proof cell evidence;
+    * the test is not skipped or xfailed, by a decorator, a module-level
+      ``pytestmark`` assignment, a module-level skip/importorskip call, a
+      runtime ``pytest.skip``/``pytest.xfail``/``pytest.importorskip`` call in
+      the body or in a module helper it calls, or a raised skip exception;
+    * the test body does real work (at least one assertion or a non-print call);
+    * the test belongs to exactly one supported stack (a function name matching
+      two stack ids is rejected as not dedicated).
     """
     root = TESTS_ROOT if tests_root is None else tests_root
     proofs = {cell.id: cell for cell in manifest.proof_cells}
-    test_modules = [(path, _module_test_text(path)) for path in sorted(root.rglob("test_*.py")) if path.is_file()]
+    supported = [stack for stack in manifest.supported_stacks if stack.status == "supported"]
+    modules = _e2e_modules(root)
+    stack_tokens = {stack.id: _stack_token_sequence(stack.id) for stack in supported}
     problems: list[str] = []
-    for stack in manifest.supported_stacks:
-        if stack.status != "supported":
-            continue
+    for stack in supported:
         proof = proofs.get(stack.proof_cell or "")
-        if proof is None:
-            problems.append(f"supported stack {stack.id!r} has no declared proof cell to bind an end-to-end test")
+        if proof is None or proof.status != "passed" or proof.stack != stack.id:
+            problems.append(f"supported stack {stack.id!r} has no declared passing proof cell to bind an end-to-end test")
             continue
         evidence = proof.evidence or ""
         matched = False
-        for path, text in test_modules:
-            if stack.id not in text:
-                continue
-            names = _test_function_names(path)
-            if any(re.search(rf"\b{re.escape(name)}\b", evidence) for name in names):
+        reasons: list[str] = []
+        for _path, infos in modules:
+            for info in infos:
+                tokens = _name_tokens(info.name)
+                matched_ids = {stack_id for stack_id, id_tokens in stack_tokens.items() if _contains_token_run(tokens, id_tokens)}
+                if stack.id not in matched_ids:
+                    continue
+                if len(matched_ids) > 1:
+                    reasons.append(f"{info.name} is shared across stacks {sorted(matched_ids)}")
+                    continue
+                if not _evidence_names(evidence, info.name):
+                    reasons.append(f"{info.name} is not named in the proof cell evidence")
+                    continue
+                if info.skipped:
+                    reasons.append(f"{info.name} is skipped or xfailed")
+                    continue
+                if not info.meaningful:
+                    reasons.append(f"{info.name} has no assertion or call")
+                    continue
                 matched = True
                 break
+            if matched:
+                break
         if not matched:
+            detail = f" ({'; '.join(sorted(set(reasons)))})" if reasons else ""
             problems.append(
-                f"supported stack {stack.id!r} proof cell {proof.id!r} has no dedicated end-to-end test naming the stack in a test module and the test function in its evidence",
+                f"supported stack {stack.id!r} proof cell {proof.id!r} has no dedicated module-level end-to-end test naming the stack in its function name and cited in its evidence{detail}",
             )
     return problems
 

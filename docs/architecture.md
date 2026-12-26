@@ -1598,9 +1598,21 @@ window, recorded repository probe and declined outcomes, a passing proof cell,
 and its own dedicated end-to-end test named in the proof cell evidence
 (`backend/tests/architecture/test_version_manifest_tables.py`). The
 supported-stack generation check in `scripts/generate_version_manifest_tables.py`
+parses every `test_*.py` module under `backend/tests/` with the AST and accepts
+a supported stack only when one collectable module-level `def test_*` function
+has the stack id's normalised tokens and an `e2e` or `end_to_end` token in its
+name, is named in that stack's proof cell evidence, has a real body (at least
+one assertion or a non-print call), and belongs to exactly one supported stack.
+The test is rejected when it is skipped or xfailed by a decorator (including
+`unittest.skip`, `skipif`, `skipIf`, `skipUnless`, `xfail` or `expectedFailure`),
+a module-level `pytestmark` assignment, a module-level `skip`/`importorskip`
+call or raised skip exception, or a runtime `skip`, `xfail`, `importorskip` or
+raised skip exception in the test body, a fixture it uses, or a module helper
+it calls. Together with manifest validation and the supported-stack row check,
+generation also
 rejects any entry marked supported that lacks a tuple version, the support
-window, the probe or declined outcome, the proof cell, or the dedicated
-end-to-end test, so an unproven tuple is never rendered as supported.
+window, the probe or declined outcome, or the proof cell, so an unproven tuple
+is never rendered as supported.
 
 ### Detection-only hooks and projected rules
 
