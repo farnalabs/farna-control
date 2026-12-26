@@ -1,7 +1,7 @@
 """FAR-3512 real-Postgres integration coverage for per-node environment-profile binding.
 
 Proves the contracts unit doubles cannot:
-- migration 0389 added the nullable JSONB pin column and snapshot mint writes it;
+- migration 0388 added the nullable JSONB pin column and snapshot mint writes it;
 - the shared team-blind guard reads a team-private profile owned by another team
   under real RLS (template validation accepts it; pipeline team mismatch refuses it);
 - pipeline clone copies the pins and rollback strips server-only node stamps;
@@ -244,12 +244,15 @@ async def test_rls_team_blind_template_validation_and_pipeline_mismatch(db_engin
         # Premise: the caller's plain RLS context cannot see team A's profile.
         plain = (await session.execute(text("SELECT id FROM environment_profiles WHERE id = :pid"), {"pid": str(profile_id)})).scalar_one_or_none()
         assert plain is None
-        # Template validation is existence/org only: team-blind lookup must see it.
-        await _validate_sub_graph_environment_profiles(
-            session,
-            org_id=org_id,
-            graph={"nodes": [{"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(profile_id)}]},
-        )
+        # Template validation is team-blind: it sees team A's private profile
+        # and refuses it with the typed mismatch for org-wide templates.
+        with pytest.raises(HTTPException) as template_exc_info:
+            await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=org_id,
+                graph={"nodes": [{"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(profile_id)}]},
+            )
+        assert "environment_profile_team_mismatch" in str(template_exc_info.value.detail)
         # Pipeline writer sees the foreign team-private profile and refuses with the typed mismatch.
         with pytest.raises(HTTPException) as exc_info:
             await _validate_node_environment_profile_bindings(

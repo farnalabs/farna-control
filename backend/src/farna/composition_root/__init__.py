@@ -36,6 +36,7 @@ from farna.composition_root.selection import (
 )
 from farna.composition_root.source_host import (
     BETA_SOURCE_HOST_BINDING_NAME,
+    build_gitlab_source_host_adapter,
     build_source_host_adapter,
     build_source_host_adapter_for_connector_type,
     register_source_host_adapter,
@@ -45,6 +46,7 @@ from farna.composition_root.source_host import (
 )
 from farna.composition_root.tracker import (
     BETA_TRACKER_BINDING_NAME,
+    build_jira_tracker_adapter,
     build_tracker_adapter,
     build_tracker_adapter_for_connector_type,
     register_tracker_adapter,
@@ -61,6 +63,8 @@ __all__ = [
     "REQUIRED_INSTALLATION_SLOTS",
     "SANDBOX_TEST_REQUIRED_CAPABILITIES",
     "build_execution_environment_adapter",
+    "build_gitlab_source_host_adapter",
+    "build_jira_tracker_adapter",
     "build_rules_projection_adapter",
     "build_source_host_adapter",
     "build_source_host_adapter_for_connector_type",

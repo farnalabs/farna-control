@@ -49,11 +49,6 @@
       "count": 1
     }
   },
-  "src/__tests__/AssistantSkillDialog.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 36
-    }
-  },
   "src/__tests__/Breadcrumb.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -212,11 +207,6 @@
   "src/__tests__/SettingsLicenseView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 28
-    }
-  },
-  "src/__tests__/SettingsMcpView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 34
     }
   },
   "src/__tests__/SettingsRuntimeConfigView.spec.ts": {

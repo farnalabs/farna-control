@@ -56,6 +56,66 @@
       "justification": "Calling graph_json.get('nodes') with the default removed returns None for a graph without nodes, and the following non-list guard normalises None to [] - identical to the original default.",
       "owner": "FAR-3512",
       "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_5": {
+      "justification": "Mutant changes the graph_json.get('nodes', []) default from [] to None. The result is assigned to nodes and immediately guarded by 'if not isinstance(nodes, list): return'. When graph_json lacks 'nodes' the original yields [] (empty loop, no errors) and the mutant yields None (early return, no errors); when 'nodes' is present every value is returned unchanged, and a non-dict graph_json uses the else branch in both. Every input produces the same ValidationResult.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_7": {
+      "justification": "Mutant omits the default argument in graph_json.get('nodes', []), so a dict without 'nodes' yields None instead of []. The result is immediately guarded by 'if not isinstance(nodes, list): return': [] yields an empty loop and no errors, None returns early with no errors. A present 'nodes' value is returned unchanged and a non-dict graph_json takes the else branch in both, so no input distinguishes the mutant.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_31": {
+      "justification": "Mutant changes the fallback in str(node.get('node_type') or '') from '' to 'XXXX'. node_type is consumed only by the membership test 'node_type not in (\"sandbox_agent\", \"agent\")' and the error message uses node_id, not node_type. A missing/empty node_type produces the same error for both '' and 'XXXX'; any truthy value is returned unchanged by get() so both expressions are identical. Every input emits the same issues.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_111": {
+      "justification": "Mutant changes the fallback in str(node.get('node_type') or '') from '' to 'XXXX' inside the expected_node_type comparison. AGENT_VERSION_KIND_NODE_TYPES values are only 'sandbox_agent' and 'agent' (or None for an unknown kind), never '' or 'XXXX'. Therefore a missing/empty node_type makes the comparison true (mismatch) under both fallbacks, a present node_type is identical, and the emitted error message uses node.get('node_type')!r rather than the fallback. No input changes the ValidationResult.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_212": {
+      "justification": "Mutant rewrites 'versions_by_id.get(version_id) if version_id is not None else None' to '... if (version_id is not None) or True else None'. Every entry appended to declared has already passed the earlier 'if version_id is None: continue' guard, so version_id is always a uuid.UUID in this loop and the condition is always true in both the original and the mutant. The else arm is unreachable, so the mutant is behaviour-equivalent.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_241": {
+      "justification": "Mutant changes the fallback in str(node.get('node_type') or '') from '' to 'XXXX' inside the live-version kind comparison. AGENT_VERSION_KIND_NODE_TYPES values are only 'sandbox_agent' and 'agent' (or None for an unknown kind), never '' or 'XXXX', so a missing/empty node_type mismatches under both fallbacks and the error message reads node.get('node_type')!r not the fallback. Every input yields the same ValidationResult.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_291": {
+      "justification": "Mutant replaces the explicit registry_path=settings.get_settings().model_class_registry_path argument with None. resolve_model_class_model_id resolves None by reading get_settings().model_class_registry_path itself, so within the same synchronous call both paths use the identical setting value; no production input distinguishes them.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_agent_version_pins__mutmut_298": {
+      "justification": "Mutant omits the registry_path keyword argument, letting validate_agent_version_definition default it to None. resolve_model_class_model_id resolves None by reading get_settings().model_class_registry_path itself, so within the same synchronous call both paths use the identical setting value; no production input distinguishes them.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_446": {
+      "justification": "Mutant rewrites the value lookup guard to '(parsed_version is not None and pin_entry is None) or True'. When the original guard is true the mutant performs the same dict.get. When parsed_version is None it calls versions_by_id.get(None), which returns None because the loader keys only non-None UUID row ids; when pin_entry is not None the pin path is active, which forces parsed_agent_pins not None, so versions_by_id was left as the empty dict and get() returns None. The original returns None in each false case, so the result is identical.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_effective_environment_profiles__mutmut_448": {
+      "justification": "Mutant changes the value lookup guard to 'parsed_version is not None or pin_entry is None'. The only cases where the original guard is false are (a) parsed_version None with pin_entry None, where the mutant calls versions_by_id.get(None) which returns None because keys are non-None UUIDs, and (b) parsed_version not None with pin_entry non-None, which implies parsed_agent_pins is not None so versions_by_id remained the empty dict and get() returns None. The original returns None in both, so no input distinguishes the mutant.",
+      "owner": "FAR-3520",
+      "reviewed": "2026-12-25"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_legacy_single_environment_profile__mutmut_62": {
+      "justification": "Mutant keeps the version lookup guard '(parsed_version is not None and pin_entry is None) or True'. When the original guard is true the same dict.get runs. When parsed_version is None the mutant calls versions_by_id.get(None), which returns None because loaded keys are non-None UUID ids; when pin_entry is non-None parsed_agent_pins is not None, so versions_by_id was never populated and remains the empty dict, whose get() also returns None. Both paths match the original's None result.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_legacy_single_environment_profile__mutmut_64": {
+      "justification": "Mutant changes the version lookup guard to 'parsed_version is not None or pin_entry is None'. The false cases are parsed_version None with pin_entry None (mutant get(None) returns None on the UUID-keyed dict) and parsed_version not None with pin_entry non-None (which requires parsed_agent_pins non-None, so versions_by_id stayed {} and get() returns None). The original yields None in both cases, so the mutant is behaviour-equivalent.",
+      "owner": "FAR-3519",
+      "reviewed": "2026-12-24"
     }
   },
   "kill_rate": {

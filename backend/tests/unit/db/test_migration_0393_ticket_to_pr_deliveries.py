@@ -9,7 +9,7 @@ from types import ModuleType
 
 from farna.db.models.ticket_to_pr import TicketToPrDelivery
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0402_ticket_to_pr_deliveries.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0393_ticket_to_pr_deliveries.py"
 
 
 def _load_migration() -> ModuleType:

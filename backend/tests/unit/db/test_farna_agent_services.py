@@ -24,15 +24,22 @@ from farna.core.agent_snippet_service import (
 )
 from farna.core.agent_version_service import (
     archive_agent_version_service,
-    create_draft_version_service,
     export_agent_version_service,
     mask_resolution_json,
     mask_version_artifacts,
     preview_agent_version_service,
-    publish_agent_version_service,
-    update_draft_version_service,
+)
+from farna.core.agent_version_service import (
+    create_draft_version_service as _create_draft_version_service,
+)
+from farna.core.agent_version_service import (
+    publish_agent_version_service as _publish_agent_version_service,
+)
+from farna.core.agent_version_service import (
+    update_draft_version_service as _update_draft_version_service,
 )
 from farna.core.model_class_registry import ModelClassResolutionError
+from farna.core.secret_use import SecretUseActor
 from farna.db.crud.agent_errors import AgentConflictError, AgentNotFoundError, AgentValidationError
 from farna.db.crud.agent_query import list_agents_by_kind
 from farna.db.crud.agent_version import (
@@ -90,6 +97,24 @@ from tests.unit.api.farna_agents_db import (
     session_factory,
 )
 
+_ADMIN_SECRET_ACTOR = SecretUseActor(organisation_id=ORG_ID, account_id=ACCOUNT_ID, org_role="admin")
+
+
+async def create_draft_version_service(*args, **kwargs):
+    kwargs.setdefault("secret_use_actor", _ADMIN_SECRET_ACTOR)
+    return await _create_draft_version_service(*args, **kwargs)
+
+
+async def update_draft_version_service(*args, **kwargs):
+    kwargs.setdefault("secret_use_actor", _ADMIN_SECRET_ACTOR)
+    return await _update_draft_version_service(*args, **kwargs)
+
+
+async def publish_agent_version_service(*args, **kwargs):
+    kwargs.setdefault("secret_use_actor", _ADMIN_SECRET_ACTOR)
+    return await _publish_agent_version_service(*args, **kwargs)
+
+
 HASH_A = "a" * 64
 TOOLS_HASH = "b" * 64
 
@@ -104,6 +129,7 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr("farna.core.agent_validation._read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
     monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
 
 

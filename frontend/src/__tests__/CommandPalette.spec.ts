@@ -220,9 +220,10 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain(NEW_AGENT_LABEL)
   })
 
-  it('offers Agents and Snippets entries to a caller with their list permissions and navigates to them', async () => {
+  it('offers Agents and Snippets entries to a caller with their list permissions and dev mode on and navigates to them', async () => {
     authState.orgRole = 'viewer'
     authState.permissions = ['agent.list', 'snippet.list']
+    usePlanStore().$patch({ devMode: true })
     await openPalette()
 
     const labels = resultLabels()
@@ -255,6 +256,19 @@ describe('CommandPalette', () => {
     const labels = resultLabels()
     expect(labels).not.toContain('Agents')
     expect(labels).not.toContain('Snippets')
+    // The ungated Agent Catalogue route must not borrow the Agents label,
+    // which would surface an "Agents" entry to a caller without agent.list.
+    expect(labels).toContain('Agents catalogue')
+  })
+
+  it('hides the placeholder Agents route while dev mode is off and offers the live Snippets library', async () => {
+    authState.orgRole = 'viewer'
+    authState.permissions = ['agent.list', 'snippet.list']
+    await openPalette()
+
+    const labels = resultLabels()
+    expect(labels).not.toContain('Agents')
+    expect(labels).toContain('Snippets')
   })
 
   it('keeps a route removed from the sidebar searchable when the guards allow it', async () => {

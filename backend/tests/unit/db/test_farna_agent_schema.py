@@ -276,15 +276,40 @@ async def test_live_snippet_slug_is_unique_per_org_and_reusable_after_soft_delet
             await _seed_snippet(conn, org_id, "python-review")
 
 
-async def test_live_agent_slug_is_unique_per_org(db: AsyncEngine) -> None:
+async def test_agent_null_slugs_allowed(db: AsyncEngine) -> None:
     async with db.begin() as conn:
         org_id, account_id = await _seed_org_and_account(conn)
-        await _seed_agent(conn, org_id, account_id, "reviewer")
         await _seed_agent(conn, org_id, account_id, None)
         await _seed_agent(conn, org_id, account_id, None)
+    async with db.connect() as conn:
+        count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agents WHERE organisation_id = :oid AND slug IS NULL"),
+                {"oid": org_id.hex},
+            )
+        ).scalar_one()
+    assert count == 2
+
+
+async def test_agent_slug_is_unique_among_live_rows(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+        first_agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
     with pytest.raises(IntegrityError):
         async with db.begin() as conn:
             await _seed_agent(conn, org_id, account_id, "reviewer")
+    async with db.begin() as conn:
+        agents_table = Base.metadata.tables["agents"]
+        await conn.execute(agents_table.update().where(agents_table.c.id == first_agent_id).values(deleted_at=datetime(2026, 1, 1, tzinfo=UTC)))
+        await _seed_agent(conn, org_id, account_id, "reviewer")
+    async with db.connect() as conn:
+        live_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agents WHERE organisation_id = :oid AND slug = 'reviewer' AND deleted_at IS NULL"),
+                {"oid": org_id.hex},
+            )
+        ).scalar_one()
+    assert live_count == 1
 
 
 async def test_snippet_kind_check_rejects_unknown_value(db: AsyncEngine) -> None:
@@ -293,6 +318,22 @@ async def test_snippet_kind_check_rejects_unknown_value(db: AsyncEngine) -> None
     with pytest.raises(IntegrityError):
         async with db.begin() as conn:
             await conn.execute(Base.metadata.tables["snippets"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="Bad", slug="bad", kind="tooling"))
+
+
+@pytest.mark.parametrize(
+    ("table_name", "row"),
+    [
+        ("snippet_folders", {"name": ""}),
+        ("snippets", {"name": "", "slug": "empty-name", "kind": "role"}),
+        ("tags", {"name": ""}),
+    ],
+)
+async def test_empty_name_is_rejected_by_check_constraint(db: AsyncEngine, table_name: str, row: dict[str, object]) -> None:
+    async with db.begin() as conn:
+        org_id, _account_id = await _seed_org_and_account(conn)
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(Base.metadata.tables[table_name].insert().values(id=uuid.uuid4(), organisation_id=org_id, **row))
 
 
 async def test_snippet_version_number_is_unique_per_snippet(db: AsyncEngine) -> None:
@@ -447,7 +488,7 @@ async def test_agent_version_file_path_shape_check_rejects_traversal(db: AsyncEn
         org_id, account_id = await _seed_org_and_account(conn)
         agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
         version_id = await _seed_agent_version(conn, org_id, agent_id, 1)
-    for bad_path in ("/absolute", "../escape", "a/../b", "a/.."):
+    for bad_path in ("/absolute", "../escape", "a/../b", "a/..", "a/./b", "dir./x", "file.", "a/.. /b", "..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file"):
         with pytest.raises(IntegrityError):
             async with db.begin() as conn:
                 await conn.execute(
@@ -666,6 +707,8 @@ def test_composite_fk_columns_are_declared_on_models() -> None:
     fk_columns = {tuple(column.name for column in constraint.columns) for constraint in agent_versions.foreign_key_constraints}
     assert ("agent_id", "organisation_id") in fk_columns
     assert ("parent_version_id", "organisation_id") in fk_columns
+    assert ("input_schema_id", "input_schema_version", "organisation_id") in fk_columns
+    assert ("output_schema_id", "output_schema_version", "organisation_id") in fk_columns
     agent_version_files = Base.metadata.tables["agent_version_files"]
     file_fk_columns = {tuple(column.name for column in constraint.columns) for constraint in agent_version_files.foreign_key_constraints}
     assert ("agent_version_id", "organisation_id") in file_fk_columns
@@ -689,6 +732,16 @@ def test_unique_indexes_exist_in_metadata() -> None:
     assert "uq_snippet_folders_live_name" in folder_indexes
     file_indexes = {index.name for index in Base.metadata.tables["agent_version_files"].indexes}
     assert "uq_agent_version_files_version_path" in file_indexes
+    version_indexes = {index.name for index in Base.metadata.tables["agent_versions"].indexes}
+    assert "ix_agent_versions_parent_version_id" in version_indexes
+    assert "ix_agent_versions_model_backend_id" in version_indexes
+    assert "ix_agent_versions_parameter_schema_id" in version_indexes
+    assert "ix_agent_versions_input_schema_pin" in version_indexes
+    assert "ix_agent_versions_output_schema_pin" in version_indexes
+    assert "ix_agent_versions_created_by" in version_indexes
+    assert "ix_agent_versions_published_by" in version_indexes
+    snippet_version_indexes = {index.name for index in Base.metadata.tables["snippet_versions"].indexes}
+    assert "ix_snippet_versions_created_by" in snippet_version_indexes
 
 
 async def test_agents_identity_columns_exist(db: AsyncEngine) -> None:
@@ -710,6 +763,25 @@ async def test_agent_kind_check_rejects_null(db: AsyncEngine) -> None:
                     "VALUES (:id, :oid, :aid, 'Null kind', 'prompt', 1, 0, '[]', '[]', '[]', '{}', NULL)"
                 ),
                 {"id": uuid.uuid4().hex, "oid": org_id.hex, "aid": account_id.hex},
+            )
+
+
+async def test_agent_kind_check_rejects_invalid_value(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agents"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    account_id=account_id,
+                    name="Bad kind",
+                    prompt_template="prompt",
+                    kind="other",
+                )
             )
 
 
@@ -746,41 +818,47 @@ async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncE
     async with db.begin() as conn:
         org_id, account_id = await _seed_org_and_account(conn)
         agent_id = await _seed_agent(conn, org_id, account_id, "pair-check")
-    with pytest.raises(IntegrityError):
-        async with db.begin() as conn:
-            await conn.execute(
-                Base.metadata.tables["agent_versions"]
-                .insert()
-                .values(
-                    id=uuid.uuid4(),
-                    organisation_id=org_id,
-                    agent_id=agent_id,
-                    version_no=1,
-                    status="draft",
-                    kind="inline_llm",
-                    source="authored",
-                    input_schema_id=uuid.uuid4(),
-                    input_schema_version=None,
-                    required_environment_capabilities=[],
-                    permissions_json={},
+    half_specs = (
+        {"input_schema_id": uuid.uuid4()},
+        {"input_schema_version": "1"},
+        {"output_schema_id": uuid.uuid4()},
+        {"output_schema_version": "1"},
+    )
+    for spec in half_specs:
+        with pytest.raises(IntegrityError):
+            async with db.begin() as conn:
+                await conn.execute(
+                    Base.metadata.tables["agent_versions"]
+                    .insert()
+                    .values(
+                        id=uuid.uuid4(),
+                        organisation_id=org_id,
+                        agent_id=agent_id,
+                        version_no=1,
+                        status="draft",
+                        kind="inline_llm",
+                        source="authored",
+                        required_environment_capabilities=[],
+                        permissions_json={},
+                        **spec,
+                    )
                 )
-            )
 
 
-_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0400_agent_version_remove_modes.py"
+_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0403_agent_version_remove_modes.py"
 
 
 def test_remove_mode_migration_metadata_and_gate() -> None:
-    spec = importlib.util.spec_from_file_location("migration_0400_agent_version_remove_modes", _REMOVE_MODE_MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0403_agent_version_remove_modes", _REMOVE_MODE_MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.revision == "0400_agent_version_remove_modes"
-    assert module.down_revision == "0399_farna_agent_schema"
+    assert module.revision == "0403_agent_version_remove_modes"
+    assert module.down_revision == "0394_agent_bundle_grants"
     assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
     assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
-    assert assert_single_linear_head(script_directory()) == "0400_agent_version_remove_modes"
+    assert assert_single_linear_head(script_directory()) == "0404_bundled_runner_capabilities"
 
 
 async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:

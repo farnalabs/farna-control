@@ -64,6 +64,7 @@ from farna.core.pipeline_engine.sandbox_agent.execution import (
     _is_script_post_claim_fault,
     _persist_full_stderr_artifact,
     _persist_full_stdout_artifact,
+    _raise_on_runner_wrapper_error,
     _sandbox_capture_output_streams,
     _sandbox_derive_command_error,
     _sandbox_read_output_json,
@@ -718,6 +719,7 @@ async def _sandbox_interpret_result(
         drained_chunks=drained_chunks,
         stdout_cap=stdout_cap,
     )
+    await _raise_on_runner_wrapper_error(_state, provider_type=_resolved_provider)
     command_error = await _sandbox_derive_command_error(
         _state,
         cmd_result=cmd_result,

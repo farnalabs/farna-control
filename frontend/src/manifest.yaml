@@ -74,6 +74,18 @@ routes:
         deprecated: false
         exact: true
 
+    /workspace-rules:
+        name: workspace-rules
+        breadcrumb: Workspace rules
+        parent: /
+        product_map: [feat-core-workspace-rules]
+        sidebar_group: controls
+        sidebar_order: 15
+        type: page
+        <<: *community
+        deprecated: false
+        exact: true
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -289,11 +301,12 @@ routes:
         type: list_page
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /agents/catalogue:
         name: agent-catalogue
-        breadcrumb: Agent catalogue
+        breadcrumb: Agents catalogue
         parent: /agents
         product_map: [feat-agents-catalogue]
         sidebar_group:
@@ -301,7 +314,6 @@ routes:
         type: list_page
         <<: *community
         deprecated: false
-        exact: true
 
     /agents/snippets:
         name: agent-snippets
@@ -318,7 +330,7 @@ routes:
     /agents/new:
         name: agent-create
         breadcrumb: New Agent
-        parent: /agents
+        parent: /pipelines
         product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
@@ -340,12 +352,13 @@ routes:
           - id
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /agents/:id/edit:
         name: agent-edit
         breadcrumb: Edit Agent
-        parent: /agents
+        parent: /pipelines
         product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
@@ -370,6 +383,7 @@ routes:
           - id
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /runs/:id:
@@ -1580,6 +1594,42 @@ elements:
       - testid: first-run-wizard-model-visibility
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-model-backend-choice
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-checking
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-not-applicable
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-health-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-list-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-submit
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-next-connector
         type: link
         dynamic_testid: false
@@ -2015,6 +2065,106 @@ elements:
         type: element
         dynamic_testid: false
       - testid: lock-icon
+        type: element
+        dynamic_testid: false
+    /workspace-rules:
+      - testid: workspace-rules
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-unavailable
+        type: alert
+        dynamic_testid: false
+      - testid: workspace-rules-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-rules-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-author
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-disclosure
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-card
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-drift-state
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-detail
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-repository-source
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-source-link
+        type: link
+        dynamic_testid: false
+      - testid: workspace-rules-source-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-source-files
+        type: list
+        dynamic_testid: false
+      - testid: workspace-rules-source-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-compiled-artefact
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-read-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-digest
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-files
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-projected-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-provenance
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-detection-only
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs-table
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-row
         type: element
         dynamic_testid: false
     /library/collections/:id:
@@ -5639,6 +5789,36 @@ elements:
       - testid: composite-editor-publish
         type: button
         dynamic_testid: false
+      - testid: composite-editor-node-panel
+        type: element
+        dynamic_testid: false
+      - testid: composite-editor-node-close
+        type: button
+        dynamic_testid: false
+      - testid: composite-editor-runner-status
+        type: element
+        dynamic_testid: false
+      - testid: composite-editor-runner-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-effective
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-source
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-error
+        type: element
+        dynamic_testid: false
       - testid: composite-save-as-name
         type: input
         dynamic_testid: false
@@ -5774,6 +5954,27 @@ elements:
         dynamic_testid: false
       - testid: pipeline-editor-environment-profile-status
         type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-effective
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-source
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-edit-composite-template
+        type: button
         dynamic_testid: false
       - testid: pipeline-editor-circuit-breaker-threshold
         type: input
@@ -8981,6 +9182,7 @@ features:
             - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); a local binding resolves the OS-sandboxed local route (FAR-3279) only when the profile declares config_json.sandbox.engine and a usable MXC executor is discovered, else it fails closed with the typed SandboxDispatchUnboundError naming the missing executor and remediation; a legacy-inert local_docker binding still raises the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
+            - "[x] The pipeline editor and composite template editor expose per-node and composite runner selection for sandbox_agent and composite nodes (FAR-3515): the node panel renders a labelled Runner selector for sandbox_agent nodes and a Runner scope selector for composite nodes, with inherit (pipeline default or enclosing composite scope, labelled from the effective inherited source) plus explicit environment profiles labelled by provider tier and an unresolvable bound-profile placeholder; choosing a profile or inheritance updates environment_profile_id on the node (null clears) and saves through the graph save path in the pipeline editor or the editor PUT for composite template sub-nodes, while unsupported node types never show the selector. A composite node in the pipeline editor opens its template with the composite scope and live pipeline default in the route context; the composite editor lets template sub-nodes override or inherit the enclosing composite scope or pipeline default and persists the binding. The inspector shows the effective runner and its source for a sandbox node (node override, composite scope, pipeline default, or the unbound default route) and for composite scope, using frozen snapshot pins on expanded historic graphs. Server validation and error responses for node/composite runner bindings are scoped to the named node (and inherited pipeline-default null-node runner issues apply only to nodes whose effective source is pipeline_default or legacy_default or whose effective profile is named), render in an assertive alert next to the node with guidance, and never show a client-computed mismatch badge or a non-runner node error; a save error a node-specific runner section cannot claim still surfaces in the composite editor aside, profile load failures render with a retry affordance, and the selector respects the environment_profiles plan feature gate and is disabled when read-only (frontend/src/views/PipelineEditorView.vue, frontend/src/views/pipeline/CompositeEditorView.vue, frontend/src/components/pipeline/NodeRunnerSection.vue, frontend/src/components/pipeline/nodeRunner.ts, frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue, frontend/src/__tests__/PipelineEditorViewNodeRunner.spec.ts, frontend/src/__tests__/PipelineEditorHistoricVersion.spec.ts, frontend/src/__tests__/pipeline/CompositeEditorView.spec.ts, frontend/src/components/pipeline/NodeRunnerSection.spec.ts)"
             - "[x] The pipeline editor assigns or clears the pipeline owner team from a labelled Owner team select in the toolbar settings group (FAR-2279, PipelineEditorViewOwnerTeam.spec.ts): options are the teams from GET /api/v1/teams after a None (org-wide) option, an untouched select sends nothing, choosing a team PATCHes owner_team_id with its id, None sends an explicit owner_team_id null, and the control never changes visibility; the server enforces membership of the current and new team and re-validates the bound environment profile, so a refused write (422/403) reverts the control and surfaces an alert region with the API error, and a connector_rebind_required response adds a re-save-the-graph notice to the status region (frontend/src/views/PipelineEditorView.vue; backend PATCH /api/v1/pipelines/{pipeline_id})"
             # Dispatch-time team-scope backstop (FAR-1598) + read / non-REST surface exposure (FAR-1599)
             - "[x] The FAR-1558 team rule has a dispatch-time backstop as its last line of defence (FAR-1598): when the snapshot-bound environment profile is loaded for dispatch, runner_dispatch re-validates it with the SAME shared predicate (core.team_visibility.environment_profile_team_mismatch) against the pipeline's EFFECTIVE owner team, read team-blind through set_rls_execution_context + include_soft_deleted so a team-private pipeline or profile is never hidden from the internal execution context - a team-private profile not owned by that team raises the typed SandboxDispatchUnboundError carrying the named environment_profile_team_mismatch code BEFORE any provider or hub is selected, so a binding forged or drifted outside the three REST writers (a direct DB write, a race) can never silently fall back to another provider or the default route; org-visible profiles and NULL bindings resolve exactly as before, and an unresolvable owner team is fail-closed (treated as 'no owner team', so a team-private profile mismatches every pipeline). Locked by backend/tests/integration/test_dispatch_team_scope_backstop.py, which exercises the PRODUCTION consumption chain (executor ctx seeding -> node_runner _resolve_sandbox_dispatch_route_for_run -> shared predicate) under real Postgres RLS: it asserts the premise first (an org-only session cannot see the team-private profile), then the typed refusal with no provider selected, then the same-team mirror resolving the e2b route - the test fails if the dispatch enforcement is removed"
@@ -9169,6 +9371,7 @@ features:
         behaviours:
             # Model Backends table actions (FAR-3497)
             - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
+            - "[x] POST /api/v1/model-backends/{backend_id}/health-check returns a stable reason_code on an unhealthy result (invalid_credentials, rate_limited, model_not_found, unreachable, timeout or unknown) classified from the sanitized provider result (status code, transport error kind or detail) via farna.model_backends.health.classify_health_failure, keeping the existing bounded health-check timeout, credential redaction and model_backend.update (operator) permission; healthy and not_applicable results carry no reason_code (backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/model_backends/test_health_classification.py, backend/tests/unit/api/test_model_backend_health_check_classification.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
@@ -9260,6 +9463,7 @@ features:
             - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
+            - "[x] The onboarding model step (FAR-3567) is the live model UI in FirstRunWizardActionScreen: it reuses an active model backend silently with a compact summary and Change control, shows the shared model-backend form only when no suitable backend exists, lists configured models with provider and model identity, and runs the bounded POST /api/v1/model-backends/{id}/health-check before enabling Run; unhealthy results carry a stable reason_code (invalid_credentials, rate_limited, model_not_found, unreachable, timeout, unknown) with specific recovery copy and Retry / Choose another actions, and not_applicable is shown truthfully as unverified. The selected active backend id is carried through FirstRunWizardModal/useFirstRun as model_backend_id on POST /api/v1/libraries/{id}/onboarding-pipeline, validated server-side (same-org, active, usable, typed model_backend_not_found / model_backend_inactive / model_backend_unusable refusals plus the 409 model_backend_team_mismatch rule against the eventual pipeline/install owner) and bound to the materialised agents; POST /api/v1/libraries/{id}/create-pipeline accepts the same optional selection so an org with multiple backends avoids model_backend_choice_required and enforces the same team-visibility rule before any write. Secrets never enter emitted events, URLs, logs or onboarding state (frontend/src/components/onboarding/OnboardingModelStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/src/farna/api/routes/library.py, frontend/src/__tests__/components/OnboardingModelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardModal.spec.ts, backend/tests/unit/api/test_model_backend_health_check_classification.py, backend/tests/unit/api/test_library_onboarding_pipeline.py, backend/tests/unit/api/test_library_endpoint.py)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
@@ -9289,7 +9493,7 @@ features:
         description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
         status: partial
         behaviours:
-            - "[x] Agents and Snippets are reachable at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents"
+            - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The three remaining placeholder routes (/agents, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation until FAR-3527 delivers the UIs), while /agents/snippets is live now that FAR-3526 delivers the snippet library"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[ ] Agent list, detail, create, edit, publish and version history management UI"
             - "[x] The /agents/snippets snippet library lists snippets with simple folder navigation and folder creation, debounced search and tag filter chips backed by URL query state, and reloads when the route query changes externally (back/forward or deep link) without duplicate requests for its own replace; a monotonic request token plus AbortController drops stale responses so an older filter response never overwrites a newer one (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/__tests__/AgentSnippetsView.spec.ts)"
@@ -9303,7 +9507,6 @@ features:
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
-            - "[x] Agent definitions are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
@@ -9371,6 +9574,13 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+    feat-core-workspace-rules:
+        description: Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
+        status: covered
+        behaviours:
+            - "[x] RULES-01: The Workspace rules page renders the read-only compiled rule artefact and links its repository source; the API does not accept edit attempts to the compiled artefact and answers 405 (backend/src/farna/api/routes/workspace_rules.py, backend/src/farna/composition_root/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-02: The four named drift states (in sync, source changed, compiled stale, source missing) are displayed by the interface and computed by the rules-projection port; the compiled artefact digest is recorded in the run snapshot and historical reads resolve from that snapshot (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/binding_snapshot/build.py, backend/src/farna/binding_snapshot/mint.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-03: Projected rule files and hook outputs carry reported provenance and detection-only wording in interface and API, and a prevention claim attached to projected rules or hooks fails the copy and audit checks (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/architecture/test_workspace_rules_copy.py, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
     feat-core-run-binding-snapshot:
         description: Immutable per-run binding snapshot with its identity and provenance rendered on the run record, first-run receipt and signed evidence record
         status: covered

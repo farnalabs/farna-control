@@ -261,6 +261,9 @@ async def create_snippet_version(
     created_by: uuid.UUID | None,
 ) -> SnippetVersion:
     """Append the next immutable snippet version under a snippet row lock."""
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    await set_mutation_row_lock_timeout(session)
     snippet_row = (await session.execute(select(Snippet).where(Snippet.id == snippet_id, Snippet.organisation_id == org_id).with_for_update())).scalar_one_or_none()
     if snippet_row is None:
         raise AgentNotFoundError("Snippet not found")

@@ -31,6 +31,7 @@ async def test_delete_model_backend_blocked_in_use_raises_409() -> None:
     session = AsyncMock()
     session.delete = AsyncMock()
     session.flush = AsyncMock(side_effect=IntegrityError("fk", None, Exception("blocked")))
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one=MagicMock(return_value=0)))
 
     with (
         patch(
@@ -47,3 +48,59 @@ async def test_delete_model_backend_blocked_in_use_raises_409() -> None:
 
     assert excinfo.value.status_code == 409
     assert "still in use" in excinfo.value.detail
+
+
+async def test_delete_model_backend_blocked_by_agent_count_raises_409() -> None:
+    model_backend_id = uuid.uuid4()
+    session = AsyncMock()
+    session.delete = AsyncMock()
+    session.flush = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            MagicMock(scalar_one=MagicMock(return_value=1)),
+            MagicMock(scalar_one=MagicMock(return_value=0)),
+        ]
+    )
+    with (
+        patch(
+            "farna.db.crud.model_backend.get_model_backend",
+            AsyncMock(return_value=MagicMock(organisation_id=uuid.uuid4())),
+        ),
+        patch(
+            "farna.db.crud.agent_runner_binding.count_bindings_for_backend",
+            AsyncMock(return_value=0),
+        ),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await delete_model_backend(session, model_backend_id)
+    assert excinfo.value.status_code == 409
+    assert "still in use" in excinfo.value.detail
+    session.delete.assert_not_awaited()
+
+
+async def test_delete_model_backend_blocked_by_agent_version_count_raises_409() -> None:
+    model_backend_id = uuid.uuid4()
+    session = AsyncMock()
+    session.delete = AsyncMock()
+    session.flush = AsyncMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            MagicMock(scalar_one=MagicMock(return_value=0)),
+            MagicMock(scalar_one=MagicMock(return_value=2)),
+        ]
+    )
+    with (
+        patch(
+            "farna.db.crud.model_backend.get_model_backend",
+            AsyncMock(return_value=MagicMock(organisation_id=uuid.uuid4())),
+        ),
+        patch(
+            "farna.db.crud.agent_runner_binding.count_bindings_for_backend",
+            AsyncMock(return_value=0),
+        ),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await delete_model_backend(session, model_backend_id)
+    assert excinfo.value.status_code == 409
+    assert "still in use" in excinfo.value.detail
+    session.delete.assert_not_awaited()
