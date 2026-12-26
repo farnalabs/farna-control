@@ -121,17 +121,17 @@
               <label for="agent-editor-kind" class="mb-1 block text-sm font-medium">
                 {{ $t('views.AgentEditorView.kind') }}
               </label>
-              <select
-                id="agent-editor-kind"
+              <AppSelect
                 v-model="form.kind"
+                input-id="agent-editor-kind"
                 :aria-label="$t('views.AgentEditorView.kind')"
+                :options="kindOptions"
+                option-label="label"
+                option-value="value"
                 :disabled="isEdit"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm disabled:opacity-60"
+                class="w-full"
                 data-testid="agent-editor-kind"
-              >
-                <option value="harness">{{ $t('views.AgentEditorView.kind_harness') }}</option>
-                <option value="inline_llm">{{ $t('views.AgentEditorView.kind_inline_llm') }}</option>
-              </select>
+              />
               <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AgentEditorView.kind_help') }}</p>
             </div>
           </div>
@@ -143,17 +143,16 @@
             <label for="agent-editor-start-mode" class="mb-1 block text-sm font-medium">
               {{ $t('views.AgentEditorView.start_from') }}
             </label>
-            <select
-              id="agent-editor-start-mode"
+            <AppSelect
               v-model="startMode"
+              input-id="agent-editor-start-mode"
               :aria-label="$t('views.AgentEditorView.start_from')"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              :options="startModeOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
               data-testid="agent-editor-start-mode"
-            >
-              <option value="blank">{{ $t('views.AgentEditorView.start_mode_blank') }}</option>
-              <option value="existing">{{ $t('views.AgentEditorView.start_mode_existing') }}</option>
-              <option value="seeded">{{ $t('views.AgentEditorView.start_mode_seeded') }}</option>
-            </select>
+            />
           </div>
 
           <ErrorAlert
@@ -168,35 +167,33 @@
               <label for="agent-editor-start-agent" class="mb-1 block text-sm font-medium">
                 {{ $t('views.AgentEditorView.start_agent') }}
               </label>
-              <select
-                id="agent-editor-start-agent"
+              <AppSelect
                 v-model="selectedAgentId"
+                input-id="agent-editor-start-agent"
                 :aria-label="$t('views.AgentEditorView.start_agent')"
+                :options="sourceAgentOptions"
+                option-label="label"
+                option-value="value"
                 :disabled="sourceLoading"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                class="w-full"
                 data-testid="agent-editor-start-agent"
-              >
-                <option value="">{{ $t('views.AgentEditorView.start_agent_placeholder') }}</option>
-                <option v-for="agent in sourceAgents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-              </select>
+              />
             </div>
             <div>
               <label for="agent-editor-start-version" class="mb-1 block text-sm font-medium">
                 {{ $t('views.AgentEditorView.start_version') }}
               </label>
-              <select
-                id="agent-editor-start-version"
+              <AppSelect
                 v-model="selectedAgentVersionId"
+                input-id="agent-editor-start-version"
                 :aria-label="$t('views.AgentEditorView.start_version')"
+                :options="sourceVersionOptions"
+                option-label="label"
+                option-value="value"
                 :disabled="!selectedAgentId || sourceLoading"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                class="w-full"
                 data-testid="agent-editor-start-version"
-              >
-                <option value="">{{ $t('views.AgentEditorView.start_version_placeholder') }}</option>
-                <option v-for="version in publishedSourceVersions" :key="version.id" :value="version.id">
-                  {{ $t('views.AgentEditorView.version_option', { version: version.version_no }) }}
-                </option>
-              </select>
+              />
             </div>
           </div>
 
@@ -204,19 +201,17 @@
             <label for="agent-editor-start-example" class="mb-1 block text-sm font-medium">
               {{ $t('views.AgentEditorView.start_example') }}
             </label>
-            <select
-              id="agent-editor-start-example"
+            <AppSelect
               v-model="selectedExampleId"
+              input-id="agent-editor-start-example"
               :aria-label="$t('views.AgentEditorView.start_example')"
+              :options="sourceExampleOptions"
+              option-label="label"
+              option-value="value"
               :disabled="sourceLoading"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              class="w-full"
               data-testid="agent-editor-start-example"
-            >
-              <option value="">{{ $t('views.AgentEditorView.start_example_placeholder') }}</option>
-              <option v-for="example in sourceExamples" :key="example.id" :value="example.id">
-                {{ example.name }}
-              </option>
-            </select>
+            />
           </div>
 
           <p v-if="basedOnText" class="text-sm text-muted-foreground" data-testid="agent-editor-based-on">
@@ -236,17 +231,16 @@
               <label for="agent-editor-harness" class="mb-1 block text-sm font-medium">
                 {{ $t('views.AgentEditorView.harness') }}<span class="text-destructive" aria-hidden="true"> *</span>
               </label>
-              <select
-                id="agent-editor-harness"
+              <AppSelect
                 v-model="form.harness"
+                input-id="agent-editor-harness"
                 :aria-label="$t('views.AgentEditorView.harness')"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                :options="harnessOptions"
+                option-label="label"
+                option-value="value"
+                class="w-full"
                 data-testid="agent-editor-harness"
-              >
-                <option v-for="option in harnessOptions" :key="option.value" :value="option.value">
-                  {{ option.label }}
-                </option>
-              </select>
+              />
               <p v-if="fieldErrors.harness" id="agent-editor-harness-error" role="alert" aria-live="assertive" class="mt-1 text-xs text-destructive">
                 {{ fieldErrors.harness }}
               </p>
@@ -275,18 +269,16 @@
               <label for="agent-editor-parent-version" class="mb-1 block text-sm font-medium">
                 {{ $t('views.AgentEditorView.parent_version') }}
               </label>
-              <select
-                id="agent-editor-parent-version"
+              <AppSelect
                 v-model="parentVersionId"
+                input-id="agent-editor-parent-version"
                 :aria-label="$t('views.AgentEditorView.parent_version')"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                :options="parentVersionOptions"
+                option-label="label"
+                option-value="value"
+                class="w-full"
                 data-testid="agent-editor-parent-version"
-              >
-                <option value="">{{ $t('views.AgentEditorView.parent_version_none') }}</option>
-                <option v-for="version in publishedAgentVersions" :key="version.id" :value="version.id">
-                  {{ $t('views.AgentEditorView.version_option', { version: version.version_no }) }}
-                </option>
-              </select>
+              />
               <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AgentEditorView.parent_version_help') }}</p>
             </div>
           </div>
@@ -509,6 +501,18 @@ import { useRoute, useRouter } from 'vue-router'
 import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import {
+  MAX_SLUG_LENGTH,
+  SLUG_RE,
+  initialAgentForm,
+  isValidTemplateId,
+  normalizeTemplateId,
+  normalizedSlug,
+  slugify,
+  splitCapabilities,
+  splitCommands,
+  type SelectOption,
+} from '../lib/agentEditorForm'
 import { useDataFetch } from '../composables/useDataFetch'
 import { usePlanStore } from '../stores/planStore'
 import AppSelect from '../components/shared/AppSelect.vue'
@@ -533,11 +537,6 @@ type LibraryPrimitive = components['schemas']['LibraryPrimitiveResponse']
 type ModelBackendResponse = components['schemas']['ModelBackendResponse']
 type SchemaResponse = components['schemas']['farna__api__routes__schemas__SchemaResponse']
 
-interface SelectOption {
-  value: string
-  label: string
-}
-
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
@@ -550,22 +549,7 @@ const agentId = computed(() => (typeof route.params.id === 'string' ? route.para
 const justCreated = computed(() => route.query.created === '1')
 const canPublish = computed(() => planStore.userPermissions.includes('agent.publish'))
 
-const form = reactive({
-  name: '',
-  description: '',
-  slug: '',
-  kind: 'harness',
-  harness: 'opencodev1',
-  model_class: '',
-  prompt_template: '',
-  model_backend_id: undefined as string | undefined,
-  input_schema_id: undefined as string | undefined,
-  output_schema_id: undefined as string | undefined,
-  template_id: '',
-  required_environment_capabilities: '',
-  agent_commands: '',
-  is_executable: true,
-})
+const form = reactive(initialAgentForm())
 
 /**
  * The agent's loaded schema bindings, kept so an edit only sends a schema id
@@ -629,9 +613,40 @@ const harnessOptions = computed<SelectOption[]>(() => [
   { value: 'opencode', label: t('views.AgentEditorView.harness_opencode') },
   { value: 'claudecode', label: t('views.AgentEditorView.harness_claudecode') },
 ])
+const kindOptions = computed<SelectOption[]>(() => [
+  { value: 'harness', label: t('views.AgentEditorView.kind_harness') },
+  { value: 'inline_llm', label: t('views.AgentEditorView.kind_inline_llm') },
+])
+const startModeOptions = computed<SelectOption[]>(() => [
+  { value: 'blank', label: t('views.AgentEditorView.start_mode_blank') },
+  { value: 'existing', label: t('views.AgentEditorView.start_mode_existing') },
+  { value: 'seeded', label: t('views.AgentEditorView.start_mode_seeded') },
+])
 const selectedAgent = computed(() => sourceAgents.value.find((agent) => agent.id === selectedAgentId.value) ?? null)
 const publishedSourceVersions = computed(() => sourceVersions.value.filter((version) => version.status === 'published'))
 const publishedAgentVersions = computed(() => agentVersions.value.filter((version) => version.status === 'published'))
+const sourceAgentOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('views.AgentEditorView.start_agent_placeholder') },
+  ...sourceAgents.value.map((agent) => ({ value: agent.id, label: agent.name })),
+])
+const sourceVersionOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('views.AgentEditorView.start_version_placeholder') },
+  ...publishedSourceVersions.value.map((version) => ({
+    value: version.id,
+    label: t('views.AgentEditorView.version_option', { version: version.version_no }),
+  })),
+])
+const sourceExampleOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
+  ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
+])
+const parentVersionOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('views.AgentEditorView.parent_version_none') },
+  ...publishedAgentVersions.value.map((version) => ({
+    value: version.id,
+    label: t('views.AgentEditorView.version_option', { version: version.version_no }),
+  })),
+])
 const basedOnText = computed(() => {
   if (!isEdit.value) {
     const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
@@ -642,40 +657,8 @@ const basedOnText = computed(() => {
   return t('views.AgentEditorView.based_on', { agent: form.name, version: basedOnParentNo.value })
 })
 
-/** Split a comma/whitespace separated string into a de-duplicated list. */
-function splitCapabilities(raw: string): string[] {
-  const seen = new Set<string>()
-  for (const part of raw.split(/[\s,]+/)) {
-    const value = part.trim()
-    if (value) seen.add(value)
-  }
-  return [...seen]
-}
-
-/** Split a newline separated block into the command list (null when empty). */
-function splitCommands(raw: string): string[] | null {
-  const lines = raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  return lines.length > 0 ? lines : null
-}
-
 function resetForm(): void {
-  form.name = ''
-  form.description = ''
-  form.slug = ''
-  form.kind = 'harness'
-  form.harness = 'opencodev1'
-  form.model_class = ''
-  form.prompt_template = ''
-  form.model_backend_id = undefined
-  form.input_schema_id = undefined
-  form.output_schema_id = undefined
-  form.template_id = ''
-  form.required_environment_capabilities = ''
-  form.agent_commands = ''
-  form.is_executable = true
+  Object.assign(form, initialAgentForm())
   originalSchemas.input_schema_id = null
   originalSchemas.output_schema_id = null
   createdId.value = null
@@ -688,27 +671,6 @@ function clearSourceSelection(): void {
   basedOnParentNo.value = null
   startFromLibraryId.value = null
 }
-
-const MAX_SLUG_LENGTH = 64
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_SLUG_LENGTH)
-    .replace(/-+$/, '')
-}
-
-function normalizedSlug(): string | null {
-  const typed = form.slug.trim()
-  if (typed) return typed
-  const derived = slugify(form.name)
-  return derived.length > 0 ? derived : null
-}
-
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 function applyAgent(agent: AgentResponse): void {
   form.name = agent.name
@@ -970,7 +932,7 @@ const fieldErrors = computed(() => {
       model_class: '',
     }
   }
-  const derivedSlug = normalizedSlug()
+  const derivedSlug = normalizedSlug(form.name, form.slug)
   const slugError =
     derivedSlug === null || (derivedSlug.length <= MAX_SLUG_LENGTH && SLUG_RE.test(derivedSlug))
       ? ''
@@ -994,30 +956,10 @@ const fieldErrors = computed(() => {
 
 const hasFieldErrors = computed(() => Object.values(fieldErrors.value).some((message) => message.length > 0))
 
-/** A canonical hyphenated UUID, the form the API parses as ``uuid.UUID``. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-/**
- * The template id is a UUID foreign key to ``composite_templates.id``. The API
- * types it as ``uuid.UUID``, so a name such as "opencode" is now a hard 422
- * instead of a silently-nulled null (FAR-3056). An empty value stays valid and
- * means "no template" (an inline agent).
- */
 function templateIdError(raw: string): string {
   const value = raw.trim()
   if (value.length === 0) return ''
-  return UUID_RE.test(value) ? '' : t('views.AgentEditorView.template_id_invalid')
-}
-
-/**
- * Trim the template id: empty means "no template" (inline agent) and is sent
- * unchanged as null. UUID validation is the single ``fieldErrors.template_id``
- * check, which blocks submit before either save path runs, so a non-empty value
- * reaching here has already passed; return it trimmed.
- */
-function normalizeTemplateId(raw: string): string | null {
-  const value = raw.trim()
-  return value.length > 0 ? value : null
+  return isValidTemplateId(value) ? '' : t('views.AgentEditorView.template_id_invalid')
 }
 
 function backToPipelines(): void {
@@ -1038,7 +980,7 @@ function agentCreateBody(): AgentCreate {
     template_id: normalizeTemplateId(form.template_id),
     agent_commands: splitCommands(form.agent_commands),
     kind: form.kind,
-    slug: normalizedSlug(),
+    slug: normalizedSlug(form.name, form.slug),
   }
   if (startFromLibraryId.value) body.library_id = startFromLibraryId.value
   return body
@@ -1054,7 +996,7 @@ function agentUpdateBody(): AgentUpdate {
     required_environment_capabilities: splitCapabilities(form.required_environment_capabilities),
     template_id: normalizeTemplateId(form.template_id),
     agent_commands: splitCommands(form.agent_commands),
-    slug: normalizedSlug(),
+    slug: normalizedSlug(form.name, form.slug),
   }
   // Only send a schema id that actually changed (see originalSchemas).
   if ((form.input_schema_id ?? null) !== originalSchemas.input_schema_id) {
