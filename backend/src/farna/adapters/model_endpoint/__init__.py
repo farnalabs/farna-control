@@ -12,15 +12,12 @@ import httpx
 
 from farna.core.capability_manifest import CapabilityManifest, load_capability_manifest
 from farna.core.conformance_kit import WireReplayResult
+from farna.core.model_endpoint_contract import DEFAULT_MODEL, DEFAULT_TIMEOUT_SECONDS, MAX_INPUT_CHARS, MAX_PROMPT_CHARS
 from farna.core.ssrf import default_trust_env, pinned_async_client_sync
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.reference_bindings import LOOPBACK_GATEWAY_BINDING, named_binding_payload
 
-MAX_PROMPT_CHARS: Final[int] = 4096
-MAX_INPUT_CHARS: Final[int] = 4096
-DEFAULT_MODEL: Final[str] = "farna-local-gateway"
-DEFAULT_TIMEOUT_SECONDS: Final[float] = 5.0
 _FIXTURE_PROMPT: Final[str] = "fixture prompt"
 
 
