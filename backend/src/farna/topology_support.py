@@ -183,9 +183,9 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("multi-availability-zone", re.compile(r"\bmulti[- ]az\b", re.IGNORECASE)),
     ("across hosts", re.compile(r"\b(?:across|on|between|to)\s+(?:multiple|several|separate|two\s+or\s+more)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
     ("deploy across hosts", re.compile(r"\b(?:supports?|runs?|deploys?|deploy|installs?|scales?)\b[^.;:\n]{0,40}\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b", re.IGNORECASE)),
-    ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b[^.;:\n]{0,30}\b(?:are|is)\s+(?:supported|available|recommended)\b", re.IGNORECASE)),
-    ("load balancer", re.compile(r"\b(?:behind|with)\s+(?:a\s+|an\s+)?load\s+balancer\b", re.IGNORECASE)),
-    ("replica loss", re.compile(r"\bsurviv(?:e|es|ing)\b[^.;:\n]{0,40}\b(?:lost|losing|failed|single)\s+(?:replica|node|host|machine)\b", re.IGNORECASE)),
+    ("multiple hosts supported", re.compile(r"\b(?:multiple|several|two|three|separate)\s+(?:hosts?|nodes?|machines?)\b[^.;:\n]{0,30}\b(?:(?:are|is)\s+)?(?:supported|available|recommended)\b", re.IGNORECASE)),
+    ("load balancer", re.compile(r"\b(?:behind|with)\s+(?:a\s+|an\s+)?(?:reverse\s+proxy\s*/\s*)?load\s+balancer\b", re.IGNORECASE)),
+    ("replica loss", re.compile(r"\bsurviv(?:e|es|ing)\b[^.;:\n]{0,40}\b(?:replica|node|host|machine)\s+(?:loss|failure)\b", re.IGNORECASE)),
     ("zero-downtime", re.compile(r"\bzero[- ]downtime\b", re.IGNORECASE)),
     ("active-active", re.compile(r"\bactive[- ](?:active|passive)\b", re.IGNORECASE)),
     ("hot standby", re.compile(r"\bhot[- ]standby\b", re.IGNORECASE)),
@@ -218,21 +218,26 @@ _PREFIX_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
 #: A disclaimer attached to the claim phrase's own predicate; a trailing
 #: unrelated clause ("..., and the upgrade is deferred") does not qualify.
 _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^(?:\s*(?:(?:[A-Za-z][\w-]*)(?:,\s*which\s+(?:is|are|was|were|remains?)\s+(?:deferred|parked|not\s+yet\s+supported|not\s+supported|unsupported)[^,]*,\s*|\s+)){0,3}"
-    r"(?:is|are|was|were|remains?|stays?|stay)\s+"
+    r"^(?:"
+    r"\s*(?:(?:[A-Za-z][\w-]*)(?:,\s*which\s+(?:is|are|was|were|remains?)\s+(?:deferred|parked|not\s+yet\s+supported|not\s+supported|unsupported)[^,]*,\s*|\s+)|\([^)]*\)\s*){0,4}"
+    r"(?:"
+    r"\(\s*(?:deferred|parked|out\s+of\s+scope|excluded|unsupported|not\s+(?:yet\s+|currently\s+)?supported)(?:\s+[^)]*)?\)"
+    r"|(?:is|are|was|were|remains?|stays?|stay)\s+"
     r"(?:(?:explicitly|currently|still|formally|deliberately)\s+)?"
     r"(?:(?:recorded|tracked|listed|kept|classed|categorised|treated)\s+as\s+)?"
-    r"(?:not\s+(?:yet\s+|currently\s+|now\s+)?(?:supported|claimed|available|implied|offered|provided|in\s+scope|a\s+(?:supported|claim|feature|topology|shape|requirement|surface|recommendation|option|part\s+of))"
+    r"(?:not\s+(?:yet\s+|currently\s+|now\s+)?(?:supported|claimed|available|implied|offered|provided|in\s+scope|part\s+of|a\s+(?:supported|claim|feature|topology|shape|requirement|surface|recommendation|option))"
     r"|deferred|parked|out\s+of\s+scope|excluded|unsupported)"
-    r"|\s*(?:cannot|can't)\s+be\s+(?:supported|claimed|assumed|guaranteed)\b)",
+    r")"
+    r"|\s*(?:cannot|can't)\s+be\s+(?:supported|claimed|assumed|guaranteed)\b"
+    r")",
     re.IGNORECASE,
 )
 
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
-_SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[^.;:]{0,60}\bnot\s+proven\b", re.IGNORECASE)
+_SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
 
 #: The Beta proven packaging shape is one host and one runner.
-_BETA_SINGLE_HOST_SHAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:one|single)\s+host\b[^\n]*\b(?:one|single)\s+runner\b", re.IGNORECASE)
+BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one host, one runner"
 
 #: A line beginning one of these starts a new text block; continuation lines join it.
 _BLOCK_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:#|\||[-*]\s|\d+\.\s)")
@@ -306,12 +311,12 @@ def validate_supported_topologies(entries: tuple[SupportedTopologyEntry, ...] = 
     return entries
 
 
-_MARKUP_NOISE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[*`]|\([^)]*\)")
+_MARKUP_NOISE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[*`]")
 _SPACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+")
 
 
 def _plain_part(text: str) -> str:
-    """Strip markdown emphasis, backticks and parentheticals for disclaimer matching."""
+    """Strip markdown emphasis and backticks for disclaimer matching."""
     return _SPACE_PATTERN.sub(" ", _MARKUP_NOISE_PATTERN.sub(" ", text)).strip()
 
 
@@ -379,8 +384,8 @@ def validate_declared_packaging_shape(packaging_shape: str) -> str:
     claims = find_high_availability_claims(packaging_shape)
     if claims:
         raise DeferredTopologyClaimError(claims=claims, context="declared packaging shape")
-    if _BETA_SINGLE_HOST_SHAPE_PATTERN.search(packaging_shape) is None:
-        raise InvalidDeferredTopologyError("a declared packaging shape must declare the single-host Beta shape: one host and one runner")
+    if _SPACE_PATTERN.sub(" ", packaging_shape).strip() != BETA_PACKAGING_SHAPE:
+        raise InvalidDeferredTopologyError(f"a declared packaging shape must be the single-host Beta shape: one host and one runner; got {packaging_shape!r}")
     return packaging_shape
 
 

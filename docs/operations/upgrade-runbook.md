@@ -7,8 +7,9 @@ shared section and one section per shape: [Helm](#helm-kubernetes),
 section for your shape.
 
 This runbook covers the documented install paths: Docker Compose, self-hosted
-bare metal or VM, Fly.io, Railway, and the native bundle. The Helm chart is the
-recommended enterprise shape.
+bare metal or VM, Fly.io, Railway, and the native bundle. The Helm chart is an
+operator-deployed shape; higher-availability and multi-host topologies are
+deferred design work (PKG-10) and are not a Beta or v1 supported topology.
 
 The shapes share one release discipline:
 

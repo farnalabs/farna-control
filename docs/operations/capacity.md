@@ -227,20 +227,24 @@ changes).
    and 488 ms at 19.0 req/s (c8); with two replicas p95 reaches 225 ms at 31.5
    req/s (c4) and 393 ms at 31.1 req/s (c8).
 
-## Recommended minimum replica count and alerting thresholds
+## Design-evidence replica sizing and alerting thresholds
 
-**Minimum: 2 backend replicas.** Basis: one replica's error-free ceiling is
-~19 req/s at p95 488 ms (c8) and its documented 10 req/s load has p95 125 ms
-with only ~9 req/s spare; losing the only replica or restarting it loses all
-capacity. Two replicas double the error-free ceiling to ~36 req/s and at the
-same 10 req/s load give p95 ~96 ms; losing one replica still leaves the
-documented load served at p95 ~125 ms with zero errors. The Helm chart already
-defaults `backend.replicaCount` to 2 and renders a PDB at 2+ replicas. Scale
-with `replicas >= max(2, ceil(target_rps / 10))`, and keep an extra replica if
-the target must survive one replica loss at full load; raise PostgreSQL
-`max_connections` or add a pooler before going beyond two replicas.
+**Measured sizing basis (deferred topology design evidence):** one replica's
+error-free ceiling is ~19 req/s at p95 488 ms (c8) and its documented 10 req/s
+load has p95 125 ms with only ~9 req/s spare; losing the only replica or
+restarting it loses all capacity. Two replicas double the error-free ceiling to
+~36 req/s and at the same 10 req/s load give p95 ~96 ms; losing one replica
+still leaves the documented load served at p95 ~125 ms with zero errors. The
+Helm chart defaults `backend.replicaCount` to 2 and renders a PDB at 2+
+replicas. That sizing is design evidence for the deferred higher-availability
+topology work (PKG-10), not a Beta or v1 support claim or recommendation;
+`replicas >= max(2, ceil(target_rps / 10))` is the measured relationship, and a
+deployment that keeps serving through a replica loss is deferred design work
+(PKG-10), not a Beta or v1 supported shape. Raise PostgreSQL `max_connections`
+or add a pooler before going beyond two replicas.
 
-Recommended alerts (sustained 5 minutes unless stated):
+Alerting thresholds (design-evidence signals; sustained 5 minutes unless
+stated):
 
 | Signal | Warning | Critical | Action |
 |---|---|---|---|
@@ -250,22 +254,24 @@ Recommended alerts (sustained 5 minutes unless stated):
 | Backend container CPU | > 70% sustained | > 90% sustained | Scale out; measured saturation is ~100% of one core |
 | PostgreSQL connection usage | > 80% of `max_connections` | > 90% | Raise `max_connections`/add pooler before adding replicas |
 
-Where an operator sets these:
+Where these values live in the deferred topology design:
 
 - **Helm:** in the operator's values file over `deploy/helm/farna-control/values.yaml`:
   `backend.replicaCount` (default 2), `autoscaling.enabled` (default false),
-  `autoscaling.minReplicas` (default 1; set it to **2** if enabling HPA so
-  autoscaling never drops below the two-replica floor), `autoscaling.maxReplicas`,
+  `autoscaling.minReplicas` (default 1; the measured two-replica floor is 2
+  when HPA is enabled), `autoscaling.maxReplicas`,
   `autoscaling.targetCPUUtilizationPercentage` (default 75, aligned with the
   measured saturation point; lower toward 65-70 for more headroom), and
   `autoscaling.targetMemoryUtilizationPercentage` (default 80). The chart does
   not auto-set `minReplicas` to the backend default.
-- **Docker Compose:** run two backend services (or `--scale backend=2`) behind a
-  reverse proxy/load balancer; there is no autoscaler. The bundled Gatus
-  watchdog (`deploy/watchdog/config.yaml`) only checks readiness
-  (`/healthz/ready` every 60 s, 3 failures to alert); configure latency and
-  error-rate alerts in the operator's LB/APM (for example the Prometheus/Grafana
-  stack in `configs/`) using the thresholds above.
+- **Docker Compose:** the measured two-replica comparison used two backend
+  services (`--scale backend=2`) behind a reverse proxy; there is no
+  autoscaler, and that layout is deferred design work (PKG-10), not a Beta or
+  v1 supported topology. The bundled Gatus watchdog
+  (`deploy/watchdog/config.yaml`) only checks readiness (`/healthz/ready` every
+  60 s, 3 failures to alert); configure latency and error-rate alerts in the
+  operator's LB/APM (for example the Prometheus/Grafana stack in `configs/`)
+  using the thresholds above.
 - This page is the reference for the thresholds; the cross-references live in
   [Deployment: Scaling](../deployment.md#scaling), the
   [upgrade process](../upgrade-process.md#upgrade-downtime-requirements) and the

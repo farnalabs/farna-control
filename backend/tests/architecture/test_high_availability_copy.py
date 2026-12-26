@@ -96,6 +96,10 @@ def test_injected_claim_is_caught_in_every_scanned_surface() -> None:
         "Behind a load balancer.",
         "A deployment survives a single replica loss.",
         "Multi-AZ Kubernetes deployment.",
+        "Multiple hosts supported.",
+        "A deployment survives a replica loss.",
+        "Behind a reverse proxy/load balancer.",
+        "HA deployment is supported, and TLS is not proven.",
     ],
     ids=[
         "high-availability",
@@ -126,6 +130,10 @@ def test_injected_claim_is_caught_in_every_scanned_surface() -> None:
         "behind-load-balancer",
         "survive-replica-loss",
         "multi-az",
+        "multiple-hosts-bare",
+        "survive-a-replica-loss",
+        "behind-reverse-proxy-load-balancer",
+        "proven-in-unrelated-clause",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -147,6 +155,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Higher-availability deployments, which are deferred to Later, are not supported.",
         "High availability is out of scope.",
         "**Higher-availability topology** (`higher_availability`) is deferred design work.",
+        "High availability (deferred).",
+        "Higher-availability topology (deferred design work).",
+        "Multi-host topology (out of scope).",
+        "High availability (not supported).",
+        "High availability is not part of the Beta shape.",
     ],
     ids=[
         "single-host-shape",
@@ -161,6 +174,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "deferred-relative-clause",
         "out-of-scope",
         "markup-and-parenthetical",
+        "parenthetical-deferred",
+        "parenthetical-topology-deferred",
+        "parenthetical-out-of-scope",
+        "parenthetical-not-supported",
+        "not-part-of-beta",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:

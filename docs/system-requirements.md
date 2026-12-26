@@ -299,8 +299,8 @@ grows with run history.
 | Disk | 20 GB SSD | 50 GB SSD | Database grows with run history |
 | Network | 100 Mbps | 1 Gbps | Webhook delivery, connector calls |
 
-For measured read throughput per backend replica and the recommended minimum
-replica count (two), see
+For measured read throughput per backend replica and the measured minimum
+replica count (two) used for comparison, see
 [Capacity with one replica down](./operations/capacity.md); those figures are
 design evidence only, since higher-availability topologies are deferred design
 work (PKG-10) and not a Beta or v1 supported shape.

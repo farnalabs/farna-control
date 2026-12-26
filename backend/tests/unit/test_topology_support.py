@@ -191,6 +191,11 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "A deployment survives a single replica loss.",
         "Multi-AZ Kubernetes deployment.",
         "High availability is deferred and high availability is offered.",
+        "Multiple hosts supported.",
+        "A deployment survives a replica loss.",
+        "The stack survives one replica loss at full load.",
+        "Behind a reverse proxy/load balancer.",
+        "HA deployment is supported, and TLS is not proven.",
     ],
     ids=[
         "high-availability",
@@ -222,6 +227,11 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "survive-replica-loss",
         "multi-az",
         "repeated-claim-after-disclaimed",
+        "multiple-hosts-bare",
+        "survive-a-replica-loss",
+        "survive-one-replica-loss",
+        "behind-reverse-proxy-load-balancer",
+        "proven-in-unrelated-clause",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -248,6 +258,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "High availability is out of scope.",
         "Hub failover is per-process healthy-state.",
         "**Higher-availability topology** (`higher_availability`) is deferred design work.",
+        "High availability (deferred).",
+        "Higher-availability topology (deferred design work).",
+        "Multi-host topology (out of scope).",
+        "High availability (not supported).",
+        "High availability is not part of the Beta shape.",
     ],
     ids=[
         "empty",
@@ -267,6 +282,11 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "out-of-scope",
         "model-hub-failover",
         "markup-and-parenthetical",
+        "parenthetical-deferred",
+        "parenthetical-topology-deferred",
+        "parenthetical-out-of-scope",
+        "parenthetical-not-supported",
+        "not-part-of-beta",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:
@@ -335,6 +355,9 @@ def test_validate_declared_packaging_shape_rejects_a_blank_shape() -> None:
         "Kubernetes cluster with three backend replicas",
         "Docker Compose on two hosts",
         "Postgres with a standby replica",
+        "one host, one runner, three backend replicas",
+        "one host, one runner, Kubernetes multi-replica Helm chart",
+        "one host, one runner, Docker Compose on two hosts",
     ],
 )
 def test_validate_declared_packaging_shape_rejects_a_non_single_host_shape(shape: str) -> None:
