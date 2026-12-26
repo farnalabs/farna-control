@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -641,9 +642,17 @@ def test_generated_block_renders_empty_states_and_all_supported_state() -> None:
     assert "No supported stack tuples are claimed yet." not in rendered_all
 
 
+def _rename_typescript_stack(data: dict[str, Any], new_id: str) -> None:
+    stack = data["supported_stacks"][1]
+    stack["id"] = new_id
+    for cell in data["proof_cells"]:
+        if cell["id"] == stack["proof_cell"]:
+            cell["stack"] = new_id
+
+
 def test_generated_tables_escape_pipes_in_stack_ids() -> None:
     data = _manifest_data()
-    data["supported_stacks"][1]["id"] = "typescript|pnpm"
+    _rename_typescript_stack(data, "typescript|pnpm")
     manifest = validate_manifest_data(data)
 
     rendered = render_generated_block(manifest)
@@ -653,7 +662,7 @@ def test_generated_tables_escape_pipes_in_stack_ids() -> None:
 
 def test_generated_tables_escape_backslashes_before_pipes() -> None:
     data = _manifest_data()
-    data["supported_stacks"][1]["id"] = "typescript\\|pnpm"
+    _rename_typescript_stack(data, "typescript\\|pnpm")
     manifest = validate_manifest_data(data)
 
     rendered = render_generated_block(manifest)
@@ -1002,6 +1011,10 @@ def test_generated_block_renders_reference_stack_bindings_for_every_closed_port(
 
 def test_generated_block_reserves_supported_tables_for_passing_proof_cells() -> None:
     data = _manifest_data()
+    data["supported_stacks"][0]["status"] = "not_yet_supported"
+    data["supported_stacks"][0]["pending_reason"] = "proof not recorded yet"
+    data["supported_stacks"][1]["status"] = "planned"
+    data["supported_stacks"][1]["pending_reason"] = "not promoted in this case"
     unproven = render_generated_block(validate_manifest_data(data))
     unproven_supported, _, unproven_remainder = unproven.partition("### Supported-stack tuple versions")
     unproven_tuple = unproven_remainder.split("### Declared stack tuples not yet supported", maxsplit=1)[0]
@@ -1081,19 +1094,39 @@ def test_python_tuple_versions_match_repository_pins() -> None:
     assert "3.14" in stack.support_window
 
 
+def test_typescript_tuple_versions_match_repository_pins() -> None:
+    manifest = load_manifest()
+    stack = next(candidate for candidate in manifest.supported_stacks if candidate.id == "typescript-pnpm-vitest")
+    package_json = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    package_manager = package_json["packageManager"]
+    lock_documents = list(yaml.safe_load_all((REPO_ROOT / "frontend" / "pnpm-lock.yaml").read_text(encoding="utf-8")))
+    lock = next(document for document in lock_documents if isinstance(document, dict) and "settings" in document)
+    dev_dependencies = lock["importers"]["."]["devDependencies"]
+
+    assert package_manager == "pnpm@12.30.1"
+    assert stack.versions["toolchain"] == package_manager.split("@", maxsplit=1)[1]
+    assert stack.versions["package_manager"] == package_manager.split("@", maxsplit=1)[1]
+    assert stack.versions["language"] == str(dev_dependencies["typescript"]["version"]).rsplit("@", maxsplit=1)[-1]
+    assert stack.versions["test"] == str(dev_dependencies["vitest"]["version"]).split("(", maxsplit=1)[0]
+    assert stack.versions["lint"] == str(dev_dependencies["eslint"]["version"]).split("(", maxsplit=1)[0]
+    assert stack.support_window is not None
+    assert "Node 26" in stack.support_window
+    assert stack.proof_cell == "typescript-pnpm-vitest-base"
+
+
 def test_supported_stack_rows_requires_a_passing_proof_cell() -> None:
     manifest = load_manifest()
-
-    assert not GENERATOR.supported_stack_rows(manifest)
+    rows = GENERATOR.supported_stack_rows(manifest)
+    assert [stack.id for stack, _ in rows] == ["typescript-pnpm-vitest"]
+    assert rows[0][1].status == "passed"
 
     data = _manifest_data()
     _promote_stack(data)
     supported = validate_manifest_data(data)
-    rows = GENERATOR.supported_stack_rows(supported)
+    rows_after = GENERATOR.supported_stack_rows(supported)
 
-    assert len(rows) == 1
-    assert rows[0][0].id == "python-uv-pytest"
-    assert rows[0][1].status == "passed"
+    assert [stack.id for stack, _ in rows_after] == ["python-uv-pytest", "typescript-pnpm-vitest"]
+    assert all(proof.status == "passed" for _, proof in rows_after)
 
 
 @pytest.mark.parametrize(
@@ -1206,7 +1239,10 @@ def test_supported_stack_rows_rejects_a_constructed_unproven_supported_stack() -
 def test_generated_block_renders_empty_proof_cells_state() -> None:
     data = _manifest_data()
     data["proof_cells"] = []
-    data["supported_stacks"][0]["proof_cell"] = None
+    for stack in data["supported_stacks"]:
+        stack["status"] = "planned"
+        stack["proof_cell"] = None
+        stack["pending_reason"] = "no proof cell declared"
     data["ci_matrix"]["base_cell"]["id"] = "beta-reference-stack-base"
 
     rendered = render_generated_block(validate_manifest_data(data))

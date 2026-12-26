@@ -1,0 +1,457 @@
+{
+  "schema": "farna.supported-stack-proof-receipt/1.0",
+  "proof_cell": "typescript-pnpm-vitest-base",
+  "kind": "base_end_to_end",
+  "stack": {
+    "id": "typescript-pnpm-vitest",
+    "name": "TypeScript with pnpm and vitest",
+    "milestone": "v1",
+    "versions": {
+      "language": "6.0.2",
+      "toolchain": "12.30.1",
+      "package_manager": "12.30.1",
+      "test": "5.1.2",
+      "lint": "10.17.0"
+    },
+    "support_window": "Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.30.1 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0)"
+  },
+  "fixture": {
+    "path": "backend/tests/fixtures/typescript_supported_stack/fixture",
+    "tree_sha256": "sha256:fb6e94a5a8e29be6d0e8ff9286d8a86930455d3301088b6b62057463b19f5af2"
+  },
+  "repository_probe": {
+    "outcome": "pass",
+    "stack_id": "typescript-pnpm-vitest",
+    "stack_name": "TypeScript with pnpm and vitest",
+    "commands": [
+      {
+        "role": "toolchain",
+        "command": "pnpm install --frozen-lockfile",
+        "provenance": {
+          "field": "toolchain_command",
+          "provenance_class": "derived",
+          "value": "pnpm install --frozen-lockfile",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        },
+        "evidence": [
+          {
+            "field": "toolchain.pnpm.package_manager",
+            "provenance_class": "observed",
+            "value": "package.json declares packageManager pnpm@12.30.1"
+          },
+          {
+            "field": "toolchain.pnpm.lockfile",
+            "provenance_class": "observed",
+            "value": "pnpm-lock.yaml present"
+          }
+        ]
+      },
+      {
+        "role": "test",
+        "command": "pnpm exec vitest run",
+        "provenance": {
+          "field": "test_command",
+          "provenance_class": "derived",
+          "value": "pnpm exec vitest run",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        },
+        "evidence": [
+          {
+            "field": "test.vitest.dependency",
+            "provenance_class": "observed",
+            "value": "package.json declares the vitest dependency"
+          },
+          {
+            "field": "test.vitest.config",
+            "provenance_class": "observed",
+            "value": "vitest.config.ts present"
+          }
+        ]
+      },
+      {
+        "role": "lint",
+        "command": "pnpm exec eslint .",
+        "provenance": {
+          "field": "lint_command",
+          "provenance_class": "derived",
+          "value": "pnpm exec eslint .",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        },
+        "evidence": [
+          {
+            "field": "lint.eslint.dependency",
+            "provenance_class": "observed",
+            "value": "package.json declares the eslint dependency"
+          },
+          {
+            "field": "lint.eslint.config",
+            "provenance_class": "observed",
+            "value": "eslint.config.mjs present"
+          }
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "field": "language.typescript.dependency",
+        "provenance_class": "observed",
+        "value": "package.json declares the typescript dependency"
+      },
+      {
+        "field": "language.typescript.config",
+        "provenance_class": "observed",
+        "value": "tsconfig.json present"
+      },
+      {
+        "field": "toolchain.pnpm.package_manager",
+        "provenance_class": "observed",
+        "value": "package.json declares packageManager pnpm@12.30.1"
+      },
+      {
+        "field": "toolchain.pnpm.lockfile",
+        "provenance_class": "observed",
+        "value": "pnpm-lock.yaml present"
+      },
+      {
+        "field": "test.vitest.dependency",
+        "provenance_class": "observed",
+        "value": "package.json declares the vitest dependency"
+      },
+      {
+        "field": "test.vitest.config",
+        "provenance_class": "observed",
+        "value": "vitest.config.ts present"
+      },
+      {
+        "field": "lint.eslint.dependency",
+        "provenance_class": "observed",
+        "value": "package.json declares the eslint dependency"
+      },
+      {
+        "field": "lint.eslint.config",
+        "provenance_class": "observed",
+        "value": "eslint.config.mjs present"
+      }
+    ]
+  },
+  "environment": {
+    "node_version": "v26.14.0",
+    "node_major": 26,
+    "pnpm_version": "12.30.1",
+    "pnpm_resolution": "pnpm 12.30.1 resolved from PATH in the fixture directory"
+  },
+  "installed_versions": {
+    "typescript": "6.0.2",
+    "vitest": "5.1.2",
+    "eslint": "10.17.0",
+    "pnpm": "12.30.1"
+  },
+  "commands": [
+    {
+      "role": "toolchain",
+      "command": "pnpm install --frozen-lockfile",
+      "exit_code": 0,
+      "provenance": [
+        {
+          "field": "toolchain_command",
+          "provenance_class": "derived",
+          "value": "pnpm install --frozen-lockfile",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        }
+      ],
+      "observations": [
+        {
+          "field": "command.toolchain.exit_code",
+          "provenance_class": "observed",
+          "value": 0
+        },
+        {
+          "field": "command.toolchain.installed_packages",
+          "provenance_class": "observed",
+          "value": "typescript, vitest, eslint"
+        }
+      ]
+    },
+    {
+      "role": "test",
+      "command": "pnpm exec vitest run",
+      "exit_code": 0,
+      "provenance": [
+        {
+          "field": "test_command",
+          "provenance_class": "derived",
+          "value": "pnpm exec vitest run",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        }
+      ],
+      "observations": [
+        {
+          "field": "command.test.exit_code",
+          "provenance_class": "observed",
+          "value": 0
+        },
+        {
+          "field": "command.test.output",
+          "provenance_class": "observed",
+          "value": "Test Files 1 passed (1) | Tests 1 passed (1)"
+        }
+      ]
+    },
+    {
+      "role": "lint",
+      "command": "pnpm exec eslint .",
+      "exit_code": 0,
+      "provenance": [
+        {
+          "field": "lint_command",
+          "provenance_class": "derived",
+          "value": "pnpm exec eslint .",
+          "method": "repository_probe.typescript-pnpm-vitest.v1"
+        }
+      ],
+      "observations": [
+        {
+          "field": "command.lint.exit_code",
+          "provenance_class": "observed",
+          "value": 0
+        },
+        {
+          "field": "command.lint.output",
+          "provenance_class": "observed",
+          "value": "(no output)"
+        }
+      ]
+    }
+  ],
+  "conformance": {
+    "checks": [
+      {
+        "id": "tuple_versions_match_fixture_pins",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "fixture.pin.language",
+            "provenance_class": "observed",
+            "value": "6.0.2"
+          },
+          {
+            "field": "fixture.pin.toolchain",
+            "provenance_class": "observed",
+            "value": "12.30.1"
+          },
+          {
+            "field": "fixture.pin.package_manager",
+            "provenance_class": "observed",
+            "value": "12.30.1"
+          },
+          {
+            "field": "fixture.pin.test",
+            "provenance_class": "observed",
+            "value": "5.1.2"
+          },
+          {
+            "field": "fixture.pin.lint",
+            "provenance_class": "observed",
+            "value": "10.17.0"
+          }
+        ]
+      },
+      {
+        "id": "repository_probe_passes_with_derived_commands",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "probe.outcome",
+            "provenance_class": "observed",
+            "value": "pass"
+          },
+          {
+            "field": "probe.stack_id",
+            "provenance_class": "observed",
+            "value": "typescript-pnpm-vitest"
+          },
+          {
+            "field": "probe.commands",
+            "provenance_class": "observed",
+            "value": "toolchain: pnpm install --frozen-lockfile | test: pnpm exec vitest run | lint: pnpm exec eslint ."
+          }
+        ]
+      },
+      {
+        "id": "toolchain_command_exit_zero",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "command.toolchain.exit_code",
+            "provenance_class": "observed",
+            "value": 0
+          },
+          {
+            "field": "command.toolchain.installed_packages",
+            "provenance_class": "observed",
+            "value": "typescript, vitest, eslint"
+          }
+        ]
+      },
+      {
+        "id": "test_command_exit_zero",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "command.test.exit_code",
+            "provenance_class": "observed",
+            "value": 0
+          },
+          {
+            "field": "command.test.output",
+            "provenance_class": "observed",
+            "value": "Test Files 1 passed (1) | Tests 1 passed (1)"
+          }
+        ]
+      },
+      {
+        "id": "lint_command_exit_zero",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "command.lint.exit_code",
+            "provenance_class": "observed",
+            "value": 0
+          },
+          {
+            "field": "command.lint.output",
+            "provenance_class": "observed",
+            "value": "(no output)"
+          }
+        ]
+      },
+      {
+        "id": "installed_tool_versions_match_tuple_pins",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "installed.typescript",
+            "provenance_class": "observed",
+            "value": "6.0.2"
+          },
+          {
+            "field": "installed.vitest",
+            "provenance_class": "observed",
+            "value": "5.1.2"
+          },
+          {
+            "field": "installed.eslint",
+            "provenance_class": "observed",
+            "value": "10.17.0"
+          },
+          {
+            "field": "installed.pnpm",
+            "provenance_class": "observed",
+            "value": "12.30.1"
+          }
+        ]
+      },
+      {
+        "id": "node_runtime_matches_support_window",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "environment.node_major",
+            "provenance_class": "observed",
+            "value": 26
+          }
+        ]
+      },
+      {
+        "id": "typescript_compiler_typecheck_exit_zero",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "command.typecheck.command",
+            "provenance_class": "observed",
+            "value": "pnpm exec tsc6 --noEmit"
+          },
+          {
+            "field": "command.typecheck.exit_code",
+            "provenance_class": "observed",
+            "value": 0
+          },
+          {
+            "field": "command.typecheck.output",
+            "provenance_class": "observed",
+            "value": "(no output)"
+          }
+        ]
+      },
+      {
+        "id": "shared_reference_stack_conformance_kit_passed",
+        "status": "passed",
+        "observations": [
+          {
+            "field": "conformance.reference_stack.agent_runtime",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:c6ca9c52dbabc32854d49d6de1c36345fdc24f673918715af07ebc755a857472:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.model_endpoint",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:80c11a13553f62e66270ed84adfcbdac8119ee52409865472fdafcef885c69de:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.execution_environment",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:bc0fa1e1d25c1abd40de6a0c47821e8aeb0dbef25eab4a12db165578376a934f:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.rules_projection",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:cf9818920f495e21bdb7322d9274306503c988b2e4ae6c7a7473c7116531e715:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.policy_decision",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:5600fc178c02ff54f147e7c6e91b9845f778a8f2edc3076e4358418719607530:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.policy_enforcement",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:3161124cc1abe6d7381348a55c02055d4c3c30615baa32f91accfacb0f51bbe7:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.tracker",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:70b1b12e4088be09c79f9651fc1dc27d91d647c24bbac47072ace9ce7b26b260:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          },
+          {
+            "field": "conformance.reference_stack.source_host",
+            "provenance_class": "derived",
+            "value": "conformance_kit:1.0:sha256:9c2b2858ded6f94afdcb5b54a2d745e329ef064e0e55c146d1a424bb15d2ab1a:passed",
+            "method": "farna.reference_stack.install_reference_stack"
+          }
+        ]
+      }
+    ],
+    "passed": true
+  },
+  "unclaimed": [
+    {
+      "field": "governed_ticket_to_pr_run",
+      "provenance_class": "unavailable",
+      "reason": "The governed ticket-to-PR run and its first-run receipt on this tuple are a separate v1 acceptance item tracked by WIZ-05; this proof cell does not execute or claim them."
+    },
+    {
+      "field": "typescript_workspace_rules_projection",
+      "provenance_class": "unavailable",
+      "reason": "The TypeScript workspace rules projection fixture is a separate v1 acceptance item tracked by RULES-04; this proof cell does not execute or claim it."
+    }
+  ],
+  "passed": true,
+  "receipt_digest": "sha256:f553bba33ffe91d86f3d96a1b1d7b1a6571bc20facf13863dc6491a19b65825a"
+}
