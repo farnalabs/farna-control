@@ -429,3 +429,32 @@ async def test_replay_intake_rejects_observability_alert_trigger() -> None:
 
     assert exc_info.value.status_code == 400
     assert "replay" in exc_info.value.detail
+
+
+async def test_observability_intake_catches_duplicate_in_transaction() -> None:
+    from farna.api.routes import webhooks
+
+    trigger = _make_trigger()
+    session = _make_session(trigger)
+    state = webhooks._WebhookState()
+    with (
+        patch("farna.api.routes.webhooks.authenticate_observability_alert", new=AsyncMock()),
+        patch(
+            "farna.api.routes.webhooks.handle_observability_alert",
+            new=AsyncMock(side_effect=DuplicateWebhookError("dedup-hash")),
+        ),
+    ):
+        await webhooks._receive_observability_alert_intake(
+            session=session,
+            request=MagicMock(),
+            trigger=trigger,
+            trigger_id=_TRIGGER_ID,
+            org_id=_ORG_ID,
+            raw_body=b"{}",
+            raw_payload=_sentry_body(),
+            headers={},
+            state=state,
+        )
+
+    assert state.observability_duplicate is True
+    assert state.observability_refusal is None

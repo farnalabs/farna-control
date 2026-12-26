@@ -551,3 +551,32 @@ class TestObservabilityAlertInstallTrigger:
         assert triggers[0].stored_trigger_type == "webhook"
         assert triggers[0].alert_provider == "datadog"
         assert triggers[0].trigger_type == "observability_alert"
+
+    async def test_materialise_rejects_unresolvable_connector(self) -> None:
+        from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError
+
+        session = MagicMock(name="session")
+        session.add = MagicMock()
+        session.flush = AsyncMock()
+        declaration = {
+            "name": "Alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": str(uuid.uuid4())},
+        }
+        with (
+            patch(
+                "farna.core.trigger_engine.observability_alert.resolve_alert_provider_from_config",
+                new=AsyncMock(side_effect=ObservabilityAlertConfigError("connector not found")),
+            ),
+            pytest.raises(CollectionInstallError, match="connector not found"),
+        ):
+            await _materialise_bundle_triggers(
+                session,
+                org_id=_ORG_ID,
+                created_by=_USER_ID,
+                pipeline_id=uuid.uuid4(),
+                declarations=[declaration],
+                owner="Tpl",
+            )
+
+        session.add.assert_not_called()
