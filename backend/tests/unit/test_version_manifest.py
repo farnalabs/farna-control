@@ -4475,6 +4475,26 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
         """,
     ),
     (
+        "runtime_pytest_skip_exception_constructor",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            exc = pytest.skip.Exception("later")
+            assert exc is not None
+        """,
+    ),
+    (
+        "runtime_unittest_skiptest_constructor",
+        """
+        import unittest
+
+        def test_fake_stack_end_to_end() -> None:
+            exc = unittest.SkipTest("later")
+            assert exc is not None
+        """,
+    ),
+    (
         "usefixtures_starred_literal_fixture_name",
         """
         import pytest

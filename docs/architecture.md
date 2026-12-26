@@ -1647,7 +1647,9 @@ decorator, or invokes a parameter-supplied lambda whose body yields a skip or
 xfail marker). A test module is also rejected
 when it is hidden from collection by a module-level falsy `__test__` assignment
 (including empty container values, `set()` and a statically falsy module-level
-alias variable such as `flag = False; __test__ = flag` or an alias chain), a
+alias variable such as `flag = False; __test__ = flag` or an alias chain; a
+name ever assigned a statically falsy value is treated conservatively as falsy
+even if later rebound to a truthy value), a
 module-level falsy `test_name.__test__` assignment (including empty container
 values, `set()` and a statically falsy alias variable), a falsy assignment
 through an alias of the test function, a module-scope
@@ -1656,8 +1658,7 @@ value) including one used in an import-time expression such as
 `_ = setattr(...)` or a class base expression, a function in the module that
 declares `global __test__` and assigns a statically falsy value to `__test__`
 (including through a function-local falsy alias, whether or not its call is
-observed at import time; a name ever assigned a statically falsy value is
-treated conservatively as falsy even if later rebound to a truthy value),
+observed at import time),
 or by a literal `collect_ignore` or `collect_ignore_glob` entry in the module's
 own or an ancestor conftest, covering either the module file or an ancestor
 directory (glob matching mirrors pytest's absolute-path pattern matching, not a
