@@ -46,6 +46,7 @@ _RE_REVISION = re.compile(r"(?m)^revision:\s*str\s*=\s*\"([^\"]+)\"")
 _RE_DOWN_STRING = re.compile(r"(?m)^down_revision:.*=\s*\"([^\"]+)\"")
 _RE_PREFIX = re.compile(r"^(\d{4})_")
 _DIFF_RANGE_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
+_DIFF_FILTER_CHANGED = "--diff-filter=ACMR"
 
 
 def _resolve_repo_root() -> str:
@@ -86,7 +87,7 @@ def _migration_names_from_diff(args: list[str]) -> list[str]:
 
 
 def _staged_migration_names() -> list[str]:
-    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", _DIFF_FILTER_CHANGED])
 
 
 def _merge_head_present() -> bool:
@@ -109,11 +110,11 @@ def _diff_range_migration_names(diff_range: str) -> list[str]:
     if safe_range is None:
         print(f"check-migration-heads: invalid --diff-range {diff_range!r}", file=sys.stderr)
         sys.exit(1)
-    return _migration_names_from_diff(["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", safe_range])
+    return _migration_names_from_diff(["git", "diff", "--name-only", _DIFF_FILTER_CHANGED, "--end-of-options", safe_range])
 
 
 def _branch_migration_names() -> list[str]:
-    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "MERGE_HEAD", "--", _MIGRATIONS_PREFIX])
+    return _migration_names_from_diff(["git", "diff", "--cached", "--name-only", _DIFF_FILTER_CHANGED, "MERGE_HEAD", "--", _MIGRATIONS_PREFIX])
 
 
 def _changed_names(diff_range: str | None) -> list[str]:
