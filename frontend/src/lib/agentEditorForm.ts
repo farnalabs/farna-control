@@ -1,11 +1,3 @@
-/**
- * Pure form helpers for the Agent editor route.
- *
- * Extracted from AgentEditorView.vue so the view stays inside the frontend
- * complexity line budget. No Vue or API dependency: every function is a pure
- * input -> output transform the view and its unit tests can share.
- */
-
 export interface SelectOption {
   value: string
   label: string
@@ -49,13 +41,10 @@ export function initialAgentForm(): AgentEditorFormState {
 
 export const MAX_SLUG_LENGTH = 64
 
-/** A canonical hyphenated slug (`agents/02` rejects any other shape). */
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-/** A canonical hyphenated UUID, the form the API parses as ``uuid.UUID``. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Split a comma/whitespace separated string into a de-duplicated list. */
 export function splitCapabilities(raw: string): string[] {
   const seen = new Set<string>()
   for (const part of raw.split(/[\s,]+/)) {
@@ -65,7 +54,6 @@ export function splitCapabilities(raw: string): string[] {
   return [...seen]
 }
 
-/** Split a newline separated block into the command list (null when empty). */
 export function splitCommands(raw: string): string[] | null {
   const lines = raw
     .split('\n')
@@ -97,12 +85,6 @@ export function normalizedSlug(name: string, slug: string): string | null {
   return derived.length > 0 ? derived : null
 }
 
-/**
- * The template id is a UUID foreign key to ``composite_templates.id``. The API
- * types it as ``uuid.UUID``, so a name such as "opencode" is a hard 422 rather
- * than a silently-nulled null. An empty value means "no template";
- * callers treat that as valid and send null.
- */
 export function isValidTemplateId(raw: string): boolean {
   return UUID_RE.test(raw.trim())
 }

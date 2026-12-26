@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   agentFormFields,
@@ -22,6 +24,13 @@ describe('agentEditorForm', () => {
     expect(slugify('---Release   Notes---')).toBe('release-notes')
     expect(slugify(`${'-'.repeat(80)}name`)).toBe('name')
     expect(slugify(`${'a'.repeat(64)}-trailing`)).toHaveLength(64)
+    expect(slugify(`${'-'.repeat(1000)}Name${'-'.repeat(1000)}`)).toBe('name')
+  })
+
+  it('slugify avoids backtracking hyphen-trim regexes', () => {
+    const source = readFileSync(resolve('src/lib/agentEditorForm.ts'), 'utf8')
+    expect(source).not.toContain('/^-+|-+$/g')
+    expect(source).not.toContain('/-+$/')
   })
 
   it('validates the slug and template id fields', () => {

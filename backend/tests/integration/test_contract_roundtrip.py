@@ -1066,11 +1066,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
-        # FAR-3527 made ``get_agent_endpoint`` return the current-version
-        # metadata (version no/status/digest/parent/harness and used_by_count).
-        # The read needs an existing agent row, which the fixed-sample harness
-        # cannot seed without a per-route fixture, so the wire shape is pinned
-        # deterministically against ``AgentResponse``.
         "path": "/api/v1/agents/{agent_id}",
         "method": "get",
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",

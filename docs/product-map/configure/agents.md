@@ -68,7 +68,7 @@ normal-mode user to the Dashboard.
 - [x] Agent list/detail responses expose current-version metadata (number, status,
       digest, parent version number, harness) and used-by counts from
       non-archived pipelines, and version responses expose parent_version_no
-      (`backend/tests/unit/api/test_farna_agents_api.py`,
+      and parent_agent_name (`backend/tests/unit/api/test_farna_agents_api.py`,
       `backend/tests/unit/api/test_agents_endpoint.py`)
       <!-- behaviour: agents-05 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_version_no_and_agent_metadata, backend/tests/unit/api/test_agents_endpoint.py::test_agent_response_coerces_version_metadata_types -->
 - [ ] Snippet library list, search, folder navigation, editor and delete flows

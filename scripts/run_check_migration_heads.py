@@ -322,9 +322,6 @@ def _main(argv: list[str] | None = None) -> int:
             )
             return 0
         if _merge_head_present():
-            # A merge commit whose migration tree matches MERGE_HEAD inherits
-            # main's migrations unchanged (including any pre-existing numeric
-            # prefix pairs on main); nothing in this merge needs renumbering.
             print(
                 "check-migration-heads: no migration files differ from MERGE_HEAD - OK",
                 file=sys.stderr,
