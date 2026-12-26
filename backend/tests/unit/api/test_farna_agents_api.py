@@ -64,6 +64,7 @@ def _patched_rls() -> Generator[None, None, None]:
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr("farna.core.agent_validation._read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
     monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
 
 
@@ -661,8 +662,10 @@ def test_secret_use_enforced_on_agent_versions_with_grandfather_echo_delivery_an
     assert version["secret_refs"][0]["secret_key"] == "secretkey"[:0] + "\u2022" * 6
 
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted
-    masked = client.get(f"/api/v1/agents/{agent_id}/versions/{version_id}").json()
-    masked_key = masked["secret_refs"][0]["secret_key"]
+    masked = client.get(f"/api/v1/agents/{agent_id}/versions/{version_id}")
+    assert masked.status_code == 200, masked.text
+    assert "secret_refs" not in masked.json()
+    masked_key = version["secret_refs"][0]["secret_key"]
     assert masked_key == "\u2022" * 6
     allowed_echo = client.patch(
         f"/api/v1/agents/{agent_id}/versions/{version_id}",

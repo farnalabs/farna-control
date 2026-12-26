@@ -23,7 +23,10 @@ from urllib.parse import urlsplit
 
 from farna.core.secret_patterns import SECRET_VALUE_PATTERNS, SECRET_VALUE_REDACT_CHAR_CAP
 from farna.core.secrets_backend.references import CredentialReferenceError, parse_secret_ref
+from farna.db.models.snapshot_agent_pin import CAPABILITY_TOKEN_RE
+from farna.db.models.snapshot_agent_pin import HARNESS_TARGETS as HARNESS_TARGETS  # noqa: PLC0414 - explicit re-export
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
+from farna.util.coded_error import CodedValueError
 
 AGENT_KINDS: tuple[str, ...] = ("inline_llm", "harness")
 AGENT_VERSION_STATUSES: tuple[str, ...] = ("draft", "published", "archived")
@@ -33,7 +36,6 @@ FILE_MODES: tuple[str, ...] = ("include", "override", "remove")
 MCP_MODES: tuple[str, ...] = ("include", "repin", "remove")
 SECRET_REF_MODES: tuple[str, ...] = ("include", "override", "remove")
 MAX_EXTENDS_DEPTH = 8
-HARNESS_TARGETS: tuple[str, ...] = ("claudecode", "opencode", "opencodev1")
 PERMISSION_CATEGORIES: tuple[str, ...] = ("read", "write", "edit", "shell", "network", "mcp", "task")
 PERMISSION_KEYS: tuple[str, ...] = (*PERMISSION_CATEGORIES, "*")
 PERMISSION_VALUES: tuple[str, ...] = ("allow", "ask", "deny")
@@ -54,18 +56,13 @@ SECRET_REF_PREFIX = "secretref://"
 ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-CAPABILITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+CAPABILITY_RE = CAPABILITY_TOKEN_RE
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
 
 
-class AgentCompositionError(ValueError):
+class AgentCompositionError(CodedValueError):
     """Typed fail-closed failure raised by the agent composition resolver."""
-
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = code
-        self.detail = detail
-        super().__init__(f"{code}: {detail}")
 
 
 @dataclass(frozen=True)

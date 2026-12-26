@@ -22,17 +22,23 @@ from farna.core.agent_composition import (
     SnippetVersionInput,
     resolve_composition,
 )
+from farna.core.agent_validation import (
+    AgentVersionValidationError,
+    validate_agent_version_definition,
+    validate_agent_version_for_publish,
+)
 from farna.core.environment_profile_pinning import AgentVersionBindingError
+from farna.db.crud.agent_version import load_agent_versions
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_AGENT_MISMATCH,
-    AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
-    AGENT_VERSION_MODEL_CLASS_MISSING,
+    AGENT_VERSION_MODEL_CLASS_MISMATCH,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
     NODE_AGENT_VERSION_INVALID,
+    effective_model_class_for_version,
 )
 
 __all__ = [
@@ -58,6 +64,42 @@ class AgentResolution:
     provenance: Mapping[str, Any]
 
 
+def _effective_definition_fields(version: AgentVersionInput, ancestors: Mapping[str, AgentVersionInput]) -> tuple[str | None, str | None, list[str]]:
+    chain = [version]
+    seen = {str(version.id)}
+    cursor = version.parent_version_id
+    while cursor is not None and str(cursor) not in seen:
+        seen.add(str(cursor))
+        parent = ancestors.get(str(cursor))
+        if parent is None:
+            break
+        chain.append(parent)
+        cursor = parent.parent_version_id
+    harness: str | None = None
+    model_class: str | None = None
+    capabilities: list[str] = []
+    for item in reversed(chain):
+        if item.harness is not None:
+            harness = item.harness
+        if item.model_class is not None:
+            model_class = item.model_class
+        for capability in item.required_environment_capabilities:
+            if capability not in capabilities:
+                capabilities.append(capability)
+    return harness, model_class, capabilities
+
+
+def _validate_resolution_entry(version: AgentVersionInput, ancestors: Mapping[str, AgentVersionInput]) -> None:
+    effective_harness, effective_model_class, capabilities = _effective_definition_fields(version, ancestors)
+    validate_agent_version_definition(
+        kind=version.kind,
+        harness=effective_harness,
+        model_class=effective_model_class,
+        required_environment_capabilities=capabilities,
+        subject=f"agent version '{version.id}'",
+    )
+
+
 def resolve_agent_version(
     version: AgentVersionInput,
     ancestors: Mapping[str, AgentVersionInput],
@@ -67,6 +109,7 @@ def resolve_agent_version(
     resolved_model_id: str,
 ) -> AgentResolution:
     """Resolve a version and its ancestors into resolved_json, bundle bytes and both digests."""
+    _validate_resolution_entry(version, ancestors)
     composition = resolve_composition(version, ancestors, snippets=snippets)
     resolved_model, resolved_digest = build_resolved_model_with_digest(composition, identity, resolved_model_id)
     bundle = build_runner_bundle(composition, identity, resolved_model_id)
@@ -107,21 +150,6 @@ def _parse_uuid_text(value: Any) -> uuid.UUID | None:
         return None
 
 
-async def load_agent_versions(
-    session: Any,
-    org_id: uuid.UUID | None,
-    version_ids: set[uuid.UUID],
-) -> dict[uuid.UUID, AgentVersion]:
-    """Load exact agent versions keyed by id (never a latest lookup)."""
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if org_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == org_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
-
-
 def _binding_error(node_id: str, error_code: str, detail: str) -> AgentVersionBindingError:
     return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
 
@@ -157,10 +185,14 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
         if parsed_agent_id is None or parsed_agent_id != getattr(version, "agent_id", None):
             raise _binding_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match the agent of pinned version '{version_id}'")
     if getattr(version, "kind", None) == "harness":
-        if getattr(version, "harness", None) is None:
-            raise _binding_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"harness version '{version_id}' has no harness target")
-        if getattr(version, "model_class", None) is None:
-            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"harness version '{version_id}' has no model class")
+        effective_model_class = effective_model_class_for_version(version)
+        declared_model_class = _node_field(node, "model_class")
+        if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
+            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'")
+        try:
+            validate_agent_version_for_publish(version, subject=f"harness version '{version_id}'")
+        except AgentVersionValidationError as exc:
+            raise _binding_error(node_id, exc.code, exc.detail) from None
 
 
 async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph binding validation sweep over node kinds
