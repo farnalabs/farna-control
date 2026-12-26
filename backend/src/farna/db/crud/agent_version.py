@@ -714,3 +714,18 @@ async def latest_published_version_id(
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def load_agent_versions(
+    session: AsyncSession,
+    org_id: uuid.UUID | None,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, AgentVersion]:
+    """Load exact agent versions keyed by id (never a latest lookup)."""
+    if not version_ids:
+        return {}
+    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
+    if org_id is not None:
+        stmt = stmt.where(AgentVersion.organisation_id == org_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
