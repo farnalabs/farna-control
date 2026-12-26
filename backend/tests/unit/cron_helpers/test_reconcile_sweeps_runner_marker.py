@@ -349,3 +349,127 @@ async def test_pipeline_decay_sweep_swallows_a_generic_failure(
 
     assert "pipeline_decay_alerts_raised" not in summary
     assert any("dispatcher_reconcile.pipeline_decay_alerts_failed" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_audit_chain_continuity_sweep_lands_counts_and_logs_when_it_alerts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAR-1465: a raised/cleared continuity alert is counted and logged."""
+    redis_client = make_redis_client()
+    summary: dict[str, Any] = {}
+
+    with ExitStack() as stack:
+        _enter_benign_sweeps(stack)
+        stack.enter_context(
+            patch(
+                "farna.core.audit_logger.continuity.evaluate_audit_chain_continuity_alerts",
+                new_callable=AsyncMock,
+                return_value={
+                    "orgs_evaluated": 4,
+                    "alerts": 1,
+                    "cleared": 1,
+                    "notify_failed": 0,
+                },
+            )
+        )
+        stack.enter_context(
+            patch(
+                "farna.core.runner_capacity.reconcile_runner_dispatch_markers",
+                new_callable=AsyncMock,
+                return_value={},
+            )
+        )
+        stack.enter_context(caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"))
+        await ch._run_reconcile_sweeps(redis_client, summary)
+
+    assert summary["audit_chain_continuity_orgs"] == 4
+    assert summary["audit_chain_continuity_alerts"] == 1
+    assert summary["audit_chain_continuity_cleared"] == 1
+    assert summary["audit_chain_continuity_failed"] == 0
+    assert summary["audit_chain_continuity_budget_exhausted"] is False
+    assert any("dispatcher_reconcile.audit_chain_continuity" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_audit_chain_continuity_sweep_surfaces_budget_exhaustion(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis_client = make_redis_client()
+    summary: dict[str, Any] = {}
+
+    with ExitStack() as stack:
+        _enter_benign_sweeps(stack)
+        stack.enter_context(
+            patch(
+                "farna.core.audit_logger.continuity.evaluate_audit_chain_continuity_alerts",
+                new_callable=AsyncMock,
+                return_value={
+                    "orgs_evaluated": 1,
+                    "alerts": 0,
+                    "cleared": 0,
+                    "notify_failed": 0,
+                    "budget_exhausted": True,
+                },
+            )
+        )
+        stack.enter_context(
+            patch(
+                "farna.core.runner_capacity.reconcile_runner_dispatch_markers",
+                new_callable=AsyncMock,
+                return_value={},
+            )
+        )
+        stack.enter_context(caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"))
+        await ch._run_reconcile_sweeps(redis_client, summary)
+
+    assert summary["audit_chain_continuity_budget_exhausted"] is True
+    assert any("dispatcher_reconcile.audit_chain_continuity" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_audit_chain_continuity_sweep_reraises_cancelled() -> None:
+    redis_client = make_redis_client()
+    summary: dict[str, Any] = {}
+
+    with ExitStack() as stack:
+        _enter_benign_sweeps(stack)
+        stack.enter_context(
+            patch(
+                "farna.core.audit_logger.continuity.evaluate_audit_chain_continuity_alerts",
+                new_callable=AsyncMock,
+                side_effect=asyncio.CancelledError(),
+            )
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await ch._run_reconcile_sweeps(redis_client, summary)
+
+
+@pytest.mark.asyncio
+async def test_audit_chain_continuity_sweep_swallows_a_generic_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis_client = make_redis_client()
+    summary: dict[str, Any] = {}
+
+    with ExitStack() as stack:
+        _enter_benign_sweeps(stack)
+        stack.enter_context(
+            patch(
+                "farna.core.audit_logger.continuity.evaluate_audit_chain_continuity_alerts",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("db down"),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "farna.core.runner_capacity.reconcile_runner_dispatch_markers",
+                new_callable=AsyncMock,
+                return_value={},
+            )
+        )
+        stack.enter_context(caplog.at_level(logging.WARNING, logger="farna.core.cron_helpers"))
+        await ch._run_reconcile_sweeps(redis_client, summary)
+
+    assert "audit_chain_continuity_alerts" not in summary
+    assert any("dispatcher_reconcile.audit_chain_continuity_failed" in message for message in caplog.messages)

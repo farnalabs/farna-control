@@ -71,6 +71,7 @@ from farna.core.secrets_backend import (
 )
 from farna.core.validation_level import model_backend_baseline_level, resolve_validation_level
 from farna.db.crud.model_backend import (
+    _collect_agent_ids_by_pipeline,
     create_model_backend,
     delete_model_backend,
     get_model_backend,
@@ -81,11 +82,14 @@ from farna.db.crud.model_backend import (
     update_model_backend,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.model_backends.base import HEALTH_CHECK_TIMEOUT
+from farna.model_backends.health import HealthReasonCode, classify_health_failure
 from farna.settings import Settings, get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -107,6 +111,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/model-backends", tags=["model-backends"])
 
 HealthCheckStatus = Literal["ok", "unhealthy", "not_applicable"]
+
+
+@dataclass(frozen=True)
+class _HealthCheckOutcome:
+    status: HealthCheckStatus
+    detail: str | None
+    reason_code: HealthReasonCode | None = None
 
 
 def _encrypt(api_key: str, fernet_key: str) -> bytes:
@@ -372,7 +383,7 @@ async def _run_health_check_on_save(
     api_key: str | None,
     default_params: dict[str, Any],
     base_url: str | None = None,
-) -> tuple[HealthCheckStatus, str | None]:
+) -> _HealthCheckOutcome:
     """Best-effort test-inference health check run on save (PRD §8.1 ``health_check``).
 
     Builds the configured backend and runs its health check — a ``GET /models``
@@ -381,8 +392,6 @@ async def _run_health_check_on_save(
     backend. The result is recorded on the entity's ``last_health_check_at`` /
     ``last_health_check_error`` columns, which the graph validator surfaces as
     ``MODEL_BACKEND_UNHEALTHY`` at save/run time.
-
-    Returns ``(status, detail)`` where *detail* is ``None`` on success:
 
     * ``"ok"`` — the provider responded; the credentials are valid.
     * ``"unhealthy"`` — the provider responded with a failure (auth, quota,
@@ -407,18 +416,27 @@ async def _run_health_check_on_save(
         # Provider cannot be constructed from API-supplied credentials — not a
         # health failure. Never persisted as last_health_check_error (the graph
         # validator would surface it as MODEL_BACKEND_UNHEALTHY on every run).
-        return "not_applicable", None
+        return _HealthCheckOutcome("not_applicable", None)
     try:
         result = await asyncio.wait_for(backend.health_check(), timeout=HEALTH_CHECK_TIMEOUT)
         if result.ok:
-            return "ok", None
-        return "unhealthy", _redact_health_error_detail(result.detail)
+            return _HealthCheckOutcome("ok", None)
+        detail = _redact_health_error_detail(result.detail)
+        reason_code = classify_health_failure(
+            detail,
+            status_code=result.status_code,
+            error_kind=result.error_kind,
+        )
+        return _HealthCheckOutcome("unhealthy", detail, reason_code)
     except asyncio.CancelledError:
         raise
     except HTTPException:
         raise
+    except TimeoutError:
+        return _HealthCheckOutcome("unhealthy", "Health check timed out", "timeout")
     except Exception as exc:
-        return "unhealthy", _redact_health_error_detail(str(exc))
+        detail = _redact_health_error_detail(str(exc))
+        return _HealthCheckOutcome("unhealthy", detail, classify_health_failure(detail))
 
 
 async def _persist_health_check_result(
@@ -468,20 +486,20 @@ async def _run_health_check_on_save_and_persist(
     user_id: uuid.UUID,
     org_role: str,
     base_url: str | None = None,
-) -> tuple[HealthCheckStatus, str | None]:
+) -> _HealthCheckOutcome:
     """Run the save-time health check outside the write transaction and persist it.
 
     Best-effort end to end: the entity write has already committed before this
     runs, so a check or persistence failure must not fail the request — the
     result is logged, not propagated.
     """
-    status_, detail = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
+    outcome = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
     try:
         await _persist_health_check_result(
             session,
             backend.id,
-            status_,
-            detail,
+            outcome.status,
+            outcome.detail,
             org_id=org_id,
             user_id=user_id,
             org_role=org_role,
@@ -490,7 +508,7 @@ async def _run_health_check_on_save_and_persist(
         raise
     except Exception:
         logger.exception("Failed to persist health check result for model backend %s", backend.id)
-    return status_, detail
+    return outcome
 
 
 def _audit_safe_backend_fields(updates: dict[str, Any]) -> dict[str, Any]:
@@ -607,11 +625,13 @@ class ModelBackendResponse(BaseModel):
     visibility: str
     owner_team_id: uuid.UUID | None = None
     tier: str
+    status: str = "active"
     fallback_backend_ids: list[uuid.UUID] | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
     created_at: datetime
     updated_at: datetime
     validation_level: str | None = None
+    pipeline_count: int | None = None
 
     model_config = {"from_attributes": True, "populate_by_name": True}
 
@@ -626,6 +646,7 @@ class ModelBackendListResponse(BaseModel):
 class ModelBackendHealthCheckResponse(BaseModel):
     status: Literal["healthy", "unhealthy", "not_applicable"]
     detail: str | None = None
+    reason_code: HealthReasonCode | None = None
     checked_at: datetime | None = None
 
 
@@ -662,11 +683,89 @@ class ModelBackendPresetListResponse(BaseModel):
     base_url_providers: list[str] = Field(default_factory=list)
 
 
+async def _lookup_agent_backends(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    agent_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Resolve each referenced agent's bound backend in one org-scoped query."""
+    if not agent_ids:
+        return {}
+    agents_stmt = select(Agent).where(
+        Agent.id.in_(agent_ids),
+        Agent.organisation_id == org_id,
+    )
+    return {agent.id: agent.model_backend_id for agent in (await session.execute(agents_stmt)).scalars() if agent.model_backend_id is not None}
+
+
+def _count_pipeline_backends(
+    pipeline: Pipeline,
+    *,
+    wanted_by_string: dict[str, uuid.UUID],
+    agent_backends: dict[uuid.UUID, uuid.UUID],
+    agent_ids: list[uuid.UUID],
+    counts: dict[uuid.UUID, int],
+) -> None:
+    """Accumulate one pipeline's direct and agent-mediated backend references."""
+    for node in pipeline.graph_nodes_json or []:
+        if not isinstance(node, Mapping):
+            continue
+        node_backend = node.get("model_backend_id")
+        if node_backend and str(node_backend) in wanted_by_string:
+            counts[wanted_by_string[str(node_backend)]] += 1
+    seen_agents: set[uuid.UUID] = set()
+    for agent_id in agent_ids:
+        if agent_id in seen_agents:
+            continue
+        seen_agents.add(agent_id)
+        agent_backend_id = agent_backends.get(agent_id)
+        if agent_backend_id is not None and agent_backend_id in counts:
+            counts[agent_backend_id] += 1
+
+
+async def _pipeline_counts_for_backends(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    backend_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, int]:
+    """Count pipeline graph references for every listed backend in two queries.
+
+    Mirrors ``list_pipeline_references_for_backend`` (a direct node reference
+    counts once per node; an agent reference counts once per pipeline+agent
+    pair) but batches every backend into ONE pipeline scan and ONE agent
+    lookup, so the list endpoint never runs a query per backend. Reuses the
+    CRUD module's graph-scan helpers so the two paths cannot drift.
+    """
+    counts: dict[uuid.UUID, int] = dict.fromkeys(backend_ids, 0)
+    if not backend_ids:
+        return counts
+    wanted_by_string = {str(backend_id): backend_id for backend_id in backend_ids}
+    pipelines_stmt = select(Pipeline).where(
+        Pipeline.deleted_at.is_(None),
+        Pipeline.organisation_id == org_id,
+    )
+    pipelines = list((await session.execute(pipelines_stmt)).scalars())
+    all_agent_ids, pipeline_agent_map = _collect_agent_ids_by_pipeline(pipelines)
+    agent_backends = await _lookup_agent_backends(session, org_id=org_id, agent_ids=all_agent_ids)
+    for pipeline in pipelines:
+        _count_pipeline_backends(
+            pipeline,
+            wanted_by_string=wanted_by_string,
+            agent_backends=agent_backends,
+            agent_ids=pipeline_agent_map.get(pipeline.id, []),
+            counts=counts,
+        )
+    return counts
+
+
 def _to_response(
     mb: Any,
     *,
     base_url: str | None = None,
     can_manage: bool = True,
+    pipeline_count: int = 0,
 ) -> ModelBackendResponse:
     raw_fallback_ids = getattr(mb, "fallback_backend_ids", None)
     fallback_ids: list[uuid.UUID] | None = None
@@ -696,6 +795,7 @@ def _to_response(
         provider=mb.provider,
         model_id=mb.model_id,
         has_credentials=bool(mb.credentials_ciphertext),
+        status=mb.status,
         base_url=response_base_url,
         default_params=default_params,
         visibility=mb.visibility,
@@ -706,6 +806,7 @@ def _to_response(
         created_at=mb.created_at,
         updated_at=mb.updated_at,
         validation_level=getattr(mb, "validation_level", None),
+        pipeline_count=pipeline_count,
     )
 
 
@@ -738,6 +839,11 @@ async def list_model_backends_endpoint(
                 team_id=getattr(principal, "team_id", None),
             )
             base_urls = await _base_urls_for_backends(session, settings, result.items)
+            pipeline_counts = await _pipeline_counts_for_backends(
+                session,
+                org_id=principal.organisation_id,
+                backend_ids=[mb.id for mb in result.items],
+            )
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_LIST_MODEL)
         raise HTTPException(
@@ -767,7 +873,15 @@ async def list_model_backends_endpoint(
         ) from None
     can_manage = _can_manage_model_backends(principal)
     return ModelBackendListResponse(
-        items=[_to_response(mb, base_url=base_urls.get(mb.id), can_manage=can_manage) for mb in result.items],
+        items=[
+            _to_response(
+                mb,
+                base_url=base_urls.get(mb.id),
+                can_manage=can_manage,
+                pipeline_count=pipeline_counts.get(mb.id, 0),
+            )
+            for mb in result.items
+        ],
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -1223,6 +1337,7 @@ async def get_model_backend_endpoint(
     principal: TenantPrincipal = require_permission(_PERM_MODEL_BACKEND_LIST),
 ) -> ModelBackendResponse:
     base_url: str | None = None
+    pipeline_count = 0
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1235,6 +1350,12 @@ async def get_model_backend_endpoint(
             if mb is None or mb.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_MODEL_BACKEND_NOT_FOUND)
             base_url = (await _base_urls_for_backends(session, settings, [mb])).get(mb.id)
+            pipeline_counts = await _pipeline_counts_for_backends(
+                session,
+                org_id=principal.organisation_id,
+                backend_ids=[mb.id],
+            )
+            pipeline_count = pipeline_counts.get(mb.id, 0)
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_GET_MODEL)
         raise HTTPException(
@@ -1262,7 +1383,12 @@ async def get_model_backend_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while fetching model backend.",
         ) from None
-    return _to_response(mb, base_url=base_url, can_manage=_can_manage_model_backends(principal))
+    return _to_response(
+        mb,
+        base_url=base_url,
+        can_manage=_can_manage_model_backends(principal),
+        pipeline_count=pipeline_count,
+    )
 
 
 @router.get("/{backend_id}/pipeline-references")
@@ -1706,7 +1832,17 @@ async def _update_backend_tx(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_MODEL_BACKEND_NOT_FOUND)
         await session.refresh(mb)
         effective_base_url = _effective_base_url(ctx.secret_payload, mb.default_params, mb.provider)
-        response = _to_response(mb, base_url=effective_base_url, can_manage=True)
+        pipeline_counts = await _pipeline_counts_for_backends(
+            session,
+            org_id=principal.organisation_id,
+            backend_ids=[mb.id],
+        )
+        response = _to_response(
+            mb,
+            base_url=effective_base_url,
+            can_manage=True,
+            pipeline_count=pipeline_counts.get(mb.id, 0),
+        )
         health_api_key = _health_credential(resolved_api_key, endpoint.changed, ctx.secret_payload)
         endpoint_audit = _build_endpoint_audit(ctx.current_base_url, effective_base_url, endpoint.changed)
         return mb, response, health_api_key, endpoint_audit
@@ -1862,6 +1998,9 @@ async def recheck_model_backend_health_endpoint(
     The stored credential is decrypted and re-pinged against the provider; the
     result is persisted in a short transaction after the read transaction
     commits, so the network call never holds a DB connection or row lock.
+    The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
+    carries a stable ``reason_code`` classified from the sanitized provider
+    result so onboarding can show specific recovery copy.
     """
     base_url: str | None = None
     try:
@@ -1883,7 +2022,7 @@ async def recheck_model_backend_health_endpoint(
             except Exception:
                 logger.warning("Failed to decrypt credentials for model backend %s; health check skipped", backend_id)
                 api_key = None
-        status_, detail = await _run_health_check_on_save_and_persist(
+        outcome = await _run_health_check_on_save_and_persist(
             session,
             mb,
             mb.provider,
@@ -1922,8 +2061,13 @@ async def recheck_model_backend_health_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while re-checking model backend health.",
         ) from None
-    label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[status_]
-    return ModelBackendHealthCheckResponse(status=label, detail=detail, checked_at=datetime.now(UTC))
+    label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[outcome.status]
+    return ModelBackendHealthCheckResponse(
+        status=label,
+        detail=outcome.detail,
+        reason_code=outcome.reason_code,
+        checked_at=datetime.now(UTC),
+    )
 
 
 @router.delete(

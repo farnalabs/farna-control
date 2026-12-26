@@ -149,6 +149,7 @@ def _signed_release(
     launcher_script: str = "#!/bin/sh\nexit 0\n",
     version_num: str = _VERSION_NUM,
     executor_bytes: bytes = b"#!/bin/sh\nexit 0\n",
+    with_mxc: bool = True,
 ) -> _Release:
     """Lay out ``--from-bundle``'s contract: bundle dir + adjacent signed tarball.
 
@@ -170,7 +171,8 @@ def _signed_release(
     launcher = bundle_dir / "launcher"
     launcher.write_text(launcher_script, encoding="utf-8")
     launcher.chmod(0o755)
-    _write_mxc_tree(bundle_dir, executor_bytes=executor_bytes)
+    if with_mxc:
+        _write_mxc_tree(bundle_dir, executor_bytes=executor_bytes)
     # The bundle's internal manifest lists every shipped file with a "./" prefix.
     shipped = sorted(path.relative_to(bundle_dir).as_posix() for path in bundle_dir.rglob("*") if path.is_file() and path != bundle_dir / "SHA256SUMS")
     sums = "".join(f"{_sha256(bundle_dir / name)}  ./{name}\n" for name in shipped)
@@ -448,6 +450,78 @@ def test_a_tampered_mxc_executor_digest_fails_the_install(tmp_path: Path) -> Non
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert "bundle integrity check FAILED for lxc-exec" in combined
+    assert not (_default_install_root(env) / "current").exists()
+
+
+def test_a_pre_mxc_bundle_without_mxc_is_accepted(tmp_path: Path) -> None:
+    """FAR-3501: a bundle cut before MXC (no mxc/ declared) still installs."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key, version_num="0.4.10", with_mxc=False)
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, f"a pre-MXC bundle was refused:\n{_diagnose(result)}"
+    assert "pre-MXC bundle" in combined
+    install_root = _default_install_root(env)
+    assert (install_root / "current").is_symlink()
+    assert (install_root / "current").resolve() == (install_root / "versions" / "0.4.10").resolve()
+    assert not (install_root / "mxc").exists()
+
+
+def test_a_pre_mxc_bundle_leaves_an_existing_mxc_tree_untouched(tmp_path: Path) -> None:
+    """FAR-3501: installing a pre-MXC bundle keeps the installed executor tree."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    install_root = _default_install_root(env)
+
+    first = _signed_release(tmp_path / "v1", trust_key=trust_key, version_num="0.4.10", executor_bytes=b"#!/bin/sh\necho mxc\n")
+    result = _run_install(script, first, env, tmp_path)
+    assert result.returncode == 0, f"first install failed:\n{_diagnose(result)}"
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho mxc\n"
+
+    second = _signed_release(tmp_path / "v2", trust_key=trust_key, version_num="0.4.9", with_mxc=False)
+    result = _run_install(script, second, env, tmp_path)
+    assert result.returncode == 0, f"pre-MXC install failed:\n{_diagnose(result)}"
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho mxc\n"
+    assert (install_root / "mxc" / "LICENSE").is_file()
+
+
+def test_a_bundle_missing_mxc_that_its_manifest_declares_is_refused(tmp_path: Path) -> None:
+    """FAR-3501: a declared mxc/ tree that is absent is still a malformed bundle."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key)
+    shutil.rmtree(release.bundle_dir / "mxc")
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "malformed bundle: the MXC executor directory mxc/ is missing although the bundle SHA256SUMS declares it" in combined
+    assert not (_default_install_root(env) / "current").exists()
+
+
+@pytest.mark.parametrize("manifest_bytes", [b"", b"\n\n"], ids=["empty", "blank-lines"])
+def test_a_pre_mxc_bundle_with_an_empty_manifest_is_refused(tmp_path: Path, manifest_bytes: bytes) -> None:
+    """FAR-3501: a pre-MXC bundle whose SHA256SUMS verifies no entries is refused."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key, version_num="0.4.10", with_mxc=False)
+    (release.bundle_dir / "SHA256SUMS").write_bytes(manifest_bytes)
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "malformed bundle: " in combined
+    assert "lists no entries to verify" in combined
     assert not (_default_install_root(env) / "current").exists()
 
 

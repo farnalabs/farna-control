@@ -378,7 +378,7 @@ async def test_unreadable_store_fails_quiet_without_sending() -> None:
 async def test_observe_readiness_reuses_the_route_evaluation() -> None:
     """The default observer calls the SAME ``evaluate_readiness`` the
     /healthz/ready route runs — the checks are never reimplemented."""
-    from farna.api.routes.health import CheckResult, ReadinessResponse
+    from farna.core.health import CheckResult, ReadinessResponse
 
     response = ReadinessResponse(
         status="degraded",
@@ -386,7 +386,7 @@ async def test_observe_readiness_reuses_the_route_evaluation() -> None:
         uptime_seconds=12.5,
         checks={"db_hygiene": CheckResult(status="degraded", detail="dead-tuple ratio 0.18")},
     )
-    with patch("farna.api.routes.health.evaluate_readiness", new=AsyncMock(return_value=response)) as evaluate:
+    with patch("farna.core.health.evaluate_readiness", new=AsyncMock(return_value=response)) as evaluate:
         observation = await ha._observe_readiness()
 
     assert evaluate.await_count == 1
@@ -469,7 +469,7 @@ def _advisory_observation(*, sweep: ha.SubCheck, benign: ha.SubCheck | None = No
 def test_real_failure_advisory_set_matches_the_readiness_taxonomy() -> None:
     """The classification is pinned: exactly the nine real-breakage sweeps
     alert, and the three benign/other-channel advisories never do (the
-    readiness ``checks`` dict in ``api.routes.health`` is the taxonomy)."""
+    readiness ``checks`` dict in ``core.health`` is the taxonomy)."""
     assert {
         "dispatcher_reconcile",
         "stale_run_recovery",
@@ -758,7 +758,7 @@ async def test_observe_readiness_carries_check_latency_into_the_observation() ->
     payload's ``CheckResult.latency_ms`` (worst lag measured by the probe)
     must ride into the alert observation's ``SubCheck`` — without it the
     severity gate can never see a magnitude and would never fire."""
-    from farna.api.routes.health import CheckResult, ReadinessResponse
+    from farna.core.health import CheckResult, ReadinessResponse
 
     lag_detail = "EVENT-LOOP STALL: loop delayed up to 1400ms during this probe"
     response = ReadinessResponse(
@@ -770,7 +770,7 @@ async def test_observe_readiness_carries_check_latency_into_the_observation() ->
             "event_loop_lag": CheckResult(status="degraded", latency_ms=1400.0, detail=lag_detail),
         },
     )
-    with patch("farna.api.routes.health.evaluate_readiness", new=AsyncMock(return_value=response)):
+    with patch("farna.core.health.evaluate_readiness", new=AsyncMock(return_value=response)):
         observation = await ha._observe_readiness()
 
     assert observation.checks["event_loop_lag"].latency_ms == 1400.0
@@ -1303,7 +1303,7 @@ async def test_recovery_says_so_when_no_alert_time_condition_was_recorded() -> N
 
 def test_advisory_classification_tracks_the_readiness_taxonomy() -> None:
     """FAR-1571 drift-guard: the classification must stay in sync with the
-    readiness route, which IS the taxonomy (``api.routes.health`` — PR #1372
+    readiness evaluation, which IS the taxonomy (``core.health`` — PR #1372
     owns that file; this test only READS its source).
 
     Parse ``evaluate_readiness``'s own ``checks`` dict literal for every
@@ -1319,7 +1319,7 @@ def test_advisory_classification_tracks_the_readiness_taxonomy() -> None:
     reported), and must never overlap the real-failure set — otherwise a
     future rename/reclassify could drift the reporting set with no test red.
     """
-    from farna.api.routes import health as health_module
+    from farna.core import health as health_module
 
     source = inspect.getsource(health_module.evaluate_readiness)
     checks_block = re.search(r"checks: dict\[str, CheckResult\] = \{(.*?)\n    \}", source, re.DOTALL)

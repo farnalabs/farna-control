@@ -605,7 +605,7 @@ class _CompositeExpander:
         self._template_cache[template_id] = template
         return template
 
-    async def expand(
+    async def expand(  # NOSONAR S3776 - composite expansion and scope propagation contract
         self,
         nodes: list[dict[str, Any]],
         edges: list[dict[str, Any]],

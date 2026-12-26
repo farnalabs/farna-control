@@ -30,6 +30,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.binding_snapshot.historical import load_run_binding_snapshots_in_session
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
@@ -256,22 +258,27 @@ async def collect_release_records(
     ticket_set = set(tickets)
     run_rows, matched = await _select_runs(session, org_id=org_id, ticket_set=ticket_set, explicit_run_ids=explicit_run_ids)
     snapshots_by_id = await _load_run_snapshots(session, org_id=org_id, run_rows=run_rows)
-    runs = tuple(
-        RunReference(
-            run_id=str(run.id),
-            run_number=run.run_number,
-            status=run.status,
-            record_sha256=sha256_hex(
-                encode_run_record(
-                    run,
-                    agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
-                )
-            ),
-            matched_refs=refs,
-        )
-        for run, refs in run_rows
-    )
     run_ids = [run.id for run, _refs in run_rows]
+    snapshots_by_run = await load_run_binding_snapshots_in_session(session, org_id=org_id, run_ids=run_ids)
+    run_references: list[RunReference] = []
+    for run, refs in run_rows:
+        # The release manifest names the SHA-256 of the exact run-record.json
+        # bytes the evidence pack signs. The pack includes the frozen binding
+        # snapshot when the run has one (SNAP-02), rendered and masked by the
+        # same helpers; mirror that here so the digest matches the signed bytes.
+        snapshots = snapshots_by_run.get(run.id)
+        binding_snapshot = render_binding_snapshot_payload(snapshots)
+        agent_provenance = serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run)
+        run_references.append(
+            RunReference(
+                run_id=str(run.id),
+                run_number=run.run_number,
+                status=run.status,
+                record_sha256=sha256_hex(encode_run_record(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot)),
+                matched_refs=refs,
+            )
+        )
+    runs = tuple(run_references)
     check_outcomes = await _load_check_outcomes(session, org_id=org_id, run_ids=run_ids)
     skipped_checks, gaps = _skipped_checks_and_gaps([run for run, _refs in run_rows])
     gaps.extend([_GAP_CHECK_COVERAGE, _GAP_CI_CHECKS])

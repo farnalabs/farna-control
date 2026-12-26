@@ -12,6 +12,10 @@ import { api } from '../lib/api/client'
 import { setDemoSession } from '../lib/api/auth'
 import { usePlanStore } from '../stores/planStore'
 import { useFeatureVisibilityStore } from '../stores/featureVisibility'
+import enUS from '../locales/en-US.js'
+
+const NEW_AGENT_LABEL = (enUS as { components: { CommandPalette: { new_agent: string } } }).components
+  .CommandPalette.new_agent
 
 // The palette gates its results with the nav visibility context, which reads
 // the decoded access token. Mock that one seam so the system-admin gate and the
@@ -150,6 +154,9 @@ describe('CommandPalette', () => {
 
   it('hides the system page from users without the system-admin claim', async () => {
     authState.isSystemAdmin = false
+    // Developer mode on so the system-admin claim is the ONLY gate that can
+    // hide the row: an unreleased route would otherwise be hidden regardless.
+    usePlanStore().$patch({ devMode: true })
     await openPalette()
 
     // FAR-2619 gave /admin/system/config a home in the SYSTEM-group sidebar
@@ -158,12 +165,24 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain('System Config')
   })
 
-  it('offers the system page to a system admin and navigates to it', async () => {
+  it('hides the system page from a system admin while developer mode is off', async () => {
     authState.isSystemAdmin = true
     await openPalette()
 
+    // FAR-3582: /admin/system/config is `visibility: unreleased`, so even a
+    // system admin does not see it in the palette (or the sidebar) until
+    // developer mode is on.
+    expect(resultLabels()).not.toContain('System Config')
+  })
+
+  it('offers the system page to a system admin in developer mode and navigates to it', async () => {
+    authState.isSystemAdmin = true
+    usePlanStore().$patch({ devMode: true })
+    await openPalette()
+
     // FAR-2619 moved the page into the SYSTEM sidebar group, so the palette
-    // surfaces it from the nav with the route's breadcrumb label.
+    // surfaces it from the nav with the route's breadcrumb label once FAR-3582's
+    // unreleased gate is satisfied by developer mode.
     const labels = resultLabels()
     const system = resultOptions()[labels.indexOf('System Config')]
     expect(system).toBeDefined()
@@ -180,8 +199,9 @@ describe('CommandPalette', () => {
     authState.permissions = ['agent.create']
     await openPalette()
 
+    expect(NEW_AGENT_LABEL).toBe('New Agent')
     const labels = resultLabels()
-    const create = resultOptions()[labels.indexOf('New Agent')]
+    const create = resultOptions()[labels.indexOf(NEW_AGENT_LABEL)]
     expect(create, 'a caller with agent.create should see the New Agent entry').toBeDefined()
 
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
@@ -197,7 +217,58 @@ describe('CommandPalette', () => {
 
     // The /agents/new route requires agent.create, so the palette must not
     // offer a link the router guard would bounce.
-    expect(resultLabels()).not.toContain('New Agent')
+    expect(resultLabels()).not.toContain(NEW_AGENT_LABEL)
+  })
+
+  it('offers Agents and Snippets entries to a caller with their list permissions and dev mode on and navigates to them', async () => {
+    authState.orgRole = 'viewer'
+    authState.permissions = ['agent.list', 'snippet.list']
+    usePlanStore().$patch({ devMode: true })
+    await openPalette()
+
+    const labels = resultLabels()
+    const agents = resultOptions()[labels.indexOf('Agents')]
+    const snippets = resultOptions()[labels.indexOf('Snippets')]
+    expect(agents, 'a caller with agent.list should see Agents').toBeDefined()
+    expect(snippets, 'a caller with snippet.list should see Snippets').toBeDefined()
+
+    const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+    agents.click()
+    await nextTick()
+    expect(push).toHaveBeenCalledWith('/agents')
+
+    push.mockClear()
+    await (mounted[mounted.length - 1].vm as unknown as { open: () => Promise<void> }).open()
+    await nextTick()
+    const reopenedLabels = resultLabels()
+    const reopenedSnippets = resultOptions()[reopenedLabels.indexOf('Snippets')]
+    expect(reopenedSnippets).toBeDefined()
+    reopenedSnippets.click()
+    await nextTick()
+    expect(push).toHaveBeenCalledWith('/agents/snippets')
+  })
+
+  it('hides Agents and Snippets without their list permissions', async () => {
+    authState.orgRole = 'viewer'
+    await openPalette()
+
+    const labels = resultLabels()
+    expect(labels).not.toContain('Agents')
+    expect(labels).not.toContain('Snippets')
+    // The ungated Agent Catalogue route must not borrow the Agents label,
+    // which would surface an "Agents" entry to a caller without agent.list.
+    expect(labels).toContain('Agents catalogue')
+  })
+
+  it('hides the placeholder Agents and Snippets routes while dev mode is off', async () => {
+    authState.orgRole = 'viewer'
+    authState.permissions = ['agent.list', 'snippet.list']
+    await openPalette()
+
+    const labels = resultLabels()
+    expect(labels).not.toContain('Agents')
+    expect(labels).not.toContain('Snippets')
   })
 
   it('keeps a route removed from the sidebar searchable when the guards allow it', async () => {
@@ -427,6 +498,127 @@ describe('CommandPalette', () => {
     await nextTick()
 
     expect(push).toHaveBeenCalledWith('/agents/agent-1/edit')
+    get.mockRestore()
+  })
+
+  it('refetches editable agents on reopen so created or updated agents appear in the same session', async () => {
+    authState.permissions = ['agent.update']
+    let items = [{ id: 'agent-1', name: 'Code Reviewer' }]
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') {
+        return Promise.resolve({ data: { items }, error: undefined })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: {}, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    const wrapper = await openPalette()
+    await flushPromises()
+    await nextTick()
+    expect(resultLabels()).toContain('Edit Code Reviewer')
+    const callsAfterFirstOpen = get.mock.calls.filter((call) => call[0] === '/api/v1/agents').length
+
+    items = [{ id: 'agent-1', name: 'Code Reviewer' }, { id: 'agent-2', name: 'New Agent' }]
+    await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
+    await flushPromises()
+    await nextTick()
+
+    expect(resultLabels()).toContain('Edit New Agent')
+    expect(get.mock.calls.filter((call) => call[0] === '/api/v1/agents').length).toBeGreaterThan(
+      callsAfterFirstOpen,
+    )
+    get.mockRestore()
+  })
+
+  it('fails closed when the agent catalog returns an API error', async () => {
+    authState.permissions = ['agent.update']
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') {
+        return Promise.resolve({ data: undefined, error: { detail: 'forbidden' } })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: {}, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    await openPalette()
+    await flushPromises()
+    await nextTick()
+
+    expect(document.querySelector('input[placeholder="Search pages..."]')).not.toBeNull()
+    expect(resultLabels().some((label) => label.startsWith('Edit '))).toBe(false)
+    get.mockRestore()
+  })
+
+  it('ignores an older agent catalog response that resolves after a newer open', async () => {
+    authState.permissions = ['agent.update']
+    const pending: Array<(value: { data: unknown; error: undefined }) => void> = []
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') {
+        return new Promise((resolve) => {
+          pending.push(resolve as (value: { data: unknown; error: undefined }) => void)
+        })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: {}, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    const wrapper = await openPalette()
+    await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
+    expect(pending.length).toBeGreaterThanOrEqual(2)
+
+    pending[pending.length - 1]({ data: { items: [{ id: 'agent-2', name: 'Newer' }] }, error: undefined })
+    await flushPromises()
+    await nextTick()
+    expect(resultLabels()).toContain('Edit Newer')
+
+    pending[0]({ data: { items: [{ id: 'agent-1', name: 'Stale' }] }, error: undefined })
+    await flushPromises()
+    await nextTick()
+    expect(resultLabels()).toContain('Edit Newer')
+    expect(resultLabels()).not.toContain('Edit Stale')
+    get.mockRestore()
+  })
+
+  it('ignores an older agent catalog rejection that arrives after a newer open', async () => {
+    authState.permissions = ['agent.update']
+    const pending: Array<{
+      resolve: (value: { data: unknown; error: undefined }) => void
+      reject: (reason: Error) => void
+    }> = []
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') {
+        return new Promise((resolve, reject) => {
+          pending.push({
+            resolve: resolve as (value: { data: unknown; error: undefined }) => void,
+            reject,
+          })
+        })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: {}, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    const wrapper = await openPalette()
+    await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
+    expect(pending.length).toBeGreaterThanOrEqual(2)
+
+    pending[pending.length - 1].resolve({ data: { items: [{ id: 'agent-2', name: 'Newer' }] }, error: undefined })
+    await flushPromises()
+    await nextTick()
+    expect(resultLabels()).toContain('Edit Newer')
+
+    pending[0].reject(new Error('stale failure'))
+    await flushPromises()
+    await nextTick()
+    expect(resultLabels()).toContain('Edit Newer')
     get.mockRestore()
   })
 

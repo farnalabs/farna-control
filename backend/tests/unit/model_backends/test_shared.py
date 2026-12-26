@@ -366,6 +366,7 @@ class TestOpenAICompatibleHealthCheck:
         mock_health.assert_awaited_once_with(
             base_url="https://api.openai.com/v1",
             api_key="sk-test",
+            model_id="gpt-4o",
         )
 
     async def test_uses_custom_base_url_when_set(self):
@@ -384,6 +385,7 @@ class TestOpenAICompatibleHealthCheck:
         mock_health.assert_awaited_once_with(
             base_url="https://api.example.com/v1",
             api_key="sk-test",
+            model_id="gpt-4o",
         )
 
 

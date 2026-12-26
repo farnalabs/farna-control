@@ -55,7 +55,11 @@ from farna.core.environment_profile_pinning import set_run_environment_profile_p
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
-from farna.core.pipeline_engine.error_codes import is_check_blocked_code
+from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_for_write,
+    exception_error_code,
+    is_check_blocked_code,
+)
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.event_store import RunEventStore
@@ -127,8 +131,8 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     (:meth:`PipelineExecutor._transient_failure_detail`): a classified provider
     refusal first, then the sandbox failure's own canonical code
     (``sandbox.no_output_json`` / ``sandbox.queue_timeout`` / ...), then the
-    class name as the last resort for an exception with no known class code. The
-    raw class name is never lost: it stays in the terminal ``error_detail``.
+    exception's canonical code (``harness.executor_failed`` for an unclassified
+    generic failure). A raw exception class name is never the stored code.
     """
     if provider_code:
         return provider_code
@@ -138,7 +142,7 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     bootstrap_code = _agent_bundle_error_code(exc)
     if bootstrap_code is not None:
         return bootstrap_code
-    return type(exc).__name__
+    return exception_error_code(exc)
 
 
 async def _flush_and_close_broker(run_id: uuid.UUID) -> None:
@@ -610,7 +614,7 @@ class RunExecuteMixin(_ExecutorHost):
             if "checkpointer" in str(exc):
                 _log.warning("pipeline.resume_no_checkpointer", extra={"run_id": str(run_id)})
                 final_status = "failed"
-                error_code = "configuration_error"
+                error_code = "config.error"
                 error_detail = "Pipeline configuration is invalid (checkpointer unavailable)."
             else:
                 bootstrap_code = _agent_bundle_error_code(exc)
@@ -646,12 +650,7 @@ class RunExecuteMixin(_ExecutorHost):
                 exc_info=exc,
             )
             final_status = "failed"
-            # FAR-3512: the dispatch-time per-node profile-pin mismatch is a
-            # typed config fault — persist its canonical code on the resume path
-            # too, never the raw exception class name.
-            from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
-
-            error_code = exc.error_code if isinstance(exc, EnvironmentProfilePinMismatchError) else type(exc).__name__
+            error_code = exception_error_code(exc)
         return final_status, error_code, error_detail, node_token_usage
 
     async def _resume_cleanup_and_finalize(
@@ -669,6 +668,7 @@ class RunExecuteMixin(_ExecutorHost):
         node_ids: set[str],
     ) -> Run:
         """Finalize the run after the stream phase (teardown has already run)."""
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         return await self._finalize_then_publish_completed(
             defer_close=final_status == "complete",
             run_id=run_id,
@@ -821,7 +821,7 @@ class RunExecuteMixin(_ExecutorHost):
             exc_info=exc,
         )
         final_status = "failed"
-        error_code = type(exc).__name__
+        error_code = exception_error_code(exc)
         # FAR-3512: the dispatch-time profile-pin refusal is a deterministic
         # config fault. Persist its canonical code and skip the retry policy
         # rather than letting a generic catch publish the class name.
@@ -841,21 +841,25 @@ class RunExecuteMixin(_ExecutorHost):
     async def _execute_retry_policy(
         self,
         *,
-        run_id: uuid.UUID,
-        org_id: uuid.UUID,
-        pipeline_retry_policy: dict[str, Any] | None,
+        scope: _RunScope,
+        stream_config: _StreamConfig,
         final_status: str,
         error_code: str | None,
         error_detail: str | None,
         is_correction_run: bool,
         graph_idempotent: bool,
-        graph_json: dict[str, Any],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
-        broker: RunEventBroker,
         retry_policy_eligible: bool,
+        failure_class_code: str | None = None,
+        transient_retry: bool = False,
     ) -> tuple[str, str, str | None, str | None]:
         """Apply retry policy; return potentially updated status tuple."""
+        run_id = scope.run_id
+        org_id = scope.org_id
+        pipeline_retry_policy = stream_config.pipeline_retry_policy
+        graph_json = stream_config.graph_json
+        broker = stream_config.broker
 
         retry_decision = "none"
         if not retry_policy_eligible:
@@ -886,6 +890,8 @@ class RunExecuteMixin(_ExecutorHost):
                     read_retry_attempt_state_fn=self._read_retry_attempt_state,
                     graph_has_script_mode_fn=_ref("_graph_has_script_mode"),
                     node_timeouts=self._node_timeouts.values(),
+                    failure_class_code=failure_class_code,
+                    transient_retry=transient_retry,
                     transport_retry_available=self._dispatcher_retry_verdict(),
                 )
             )
@@ -1259,7 +1265,15 @@ class RunExecuteMixin(_ExecutorHost):
         )
 
         # Phase 7: Stream and handle exceptions
-        final_status, error_code, error_detail, node_token_usage, retry_policy_eligible = await self._execute_stream_phase(
+        (
+            final_status,
+            error_code,
+            error_detail,
+            node_token_usage,
+            retry_policy_eligible,
+            failure_class_code,
+            transient_retry,
+        ) = await self._execute_stream_phase(
             scope=scope,
             stream_config=stream_config,
             graph_idempotent=graph_idempotent,
@@ -1272,7 +1286,6 @@ class RunExecuteMixin(_ExecutorHost):
         return await self._finish_execute_after_stream(
             scope=scope,
             stream_config=stream_config,
-            pipeline_retry_policy=pipeline_retry_policy,
             is_correction_run=is_correction_run,
             graph_idempotent=graph_idempotent,
             model_backend_hub=model_backend_hub,
@@ -1282,6 +1295,8 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail=error_detail,
             node_token_usage=node_token_usage,
             retry_policy_eligible=retry_policy_eligible,
+            failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         )
 
     async def _execute_admit_pre_stream(
@@ -1368,13 +1383,14 @@ class RunExecuteMixin(_ExecutorHost):
         graph_idempotent: bool,
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
-    ) -> tuple[str, str | None, str | None, dict[str, Any] | None, bool]:
+    ) -> tuple[str, str | None, str | None, dict[str, Any] | None, bool, str | None, bool]:
         """Stream the graph and translate every exit into a status tuple.
 
         Returns ``(final_status, error_code, error_detail, node_token_usage,
-        retry_policy_eligible)``. The ``requeue`` / ``superseded`` transient
-        decisions re-raise the original exception (via
-        ``_apply_transient_decision``) so the SAQ job retry path re-dispatches.
+        retry_policy_eligible, failure_class_code, transient_retry)``. The
+        ``requeue`` / ``superseded`` transient decisions re-raise the original
+        exception (via ``_apply_transient_decision``) so the SAQ job retry path
+        re-dispatches.
         """
         graph_json = stream_config.graph_json
         broker = stream_config.broker
@@ -1385,6 +1401,8 @@ class RunExecuteMixin(_ExecutorHost):
         node_token_usage: dict[str, Any] | None = None
         retry_policy_eligible = True
         gate_suppressed = False
+        failure_class_code: str | None = None
+        transient_retry = False
 
         try:
             final_status, error_code, error_detail, node_token_usage = await self._prepare_and_stream(
@@ -1432,6 +1450,8 @@ class RunExecuteMixin(_ExecutorHost):
                     completed_node_outputs=completed_node_outputs,
                     gate_suppressed=gate_suppressed,
                 )
+                failure_class_code = transient.get("failure_class_code")
+                transient_retry = bool(transient.get("transient_retry", False))
         except Exception as exc:
             (
                 final_status,
@@ -1445,14 +1465,13 @@ class RunExecuteMixin(_ExecutorHost):
                 node_token_usage=node_token_usage,
                 retry_policy_eligible=retry_policy_eligible,
             )
-        return final_status, error_code, error_detail, node_token_usage, retry_policy_eligible
+        return final_status, error_code, error_detail, node_token_usage, retry_policy_eligible, failure_class_code, transient_retry
 
     async def _finish_execute_after_stream(
         self,
         *,
         scope: _RunScope,
         stream_config: _StreamConfig,
-        pipeline_retry_policy: dict[str, Any] | None,
         is_correction_run: bool,
         graph_idempotent: bool,
         model_backend_hub: ModelBackendHub | None,
@@ -1462,6 +1481,8 @@ class RunExecuteMixin(_ExecutorHost):
         error_detail: str | None,
         node_token_usage: dict[str, Any] | None,
         retry_policy_eligible: bool,
+        failure_class_code: str | None = None,
+        transient_retry: bool = False,
     ) -> Run:
         """Apply the retry policy, run the post-stream tail, then finalize."""
         graph_json = stream_config.graph_json
@@ -1470,19 +1491,18 @@ class RunExecuteMixin(_ExecutorHost):
         node_ids = stream_config.node_ids
         # Phase 8: Apply retry policy
         _retry_decision, final_status, error_code, error_detail = await self._execute_retry_policy(
-            run_id=scope.run_id,
-            org_id=scope.org_id,
-            pipeline_retry_policy=pipeline_retry_policy,
+            scope=scope,
+            stream_config=stream_config,
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
             is_correction_run=is_correction_run,
             graph_idempotent=graph_idempotent,
-            graph_json=graph_json,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
-            broker=stream_config.broker,
             retry_policy_eligible=retry_policy_eligible,
+            failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         )
 
         # Phase 9: Post-stream tail and teardown
@@ -1500,6 +1520,7 @@ class RunExecuteMixin(_ExecutorHost):
             connector_hub=connector_hub,
         )
 
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         # Phase 10: Finalize
         return await self._finalize_then_publish_completed(
             defer_close=final_status == "complete",
@@ -1642,6 +1663,7 @@ class RunExecuteMixin(_ExecutorHost):
             failure_class_code=failure_class_code,
             transient_retry=transient_retry,
             broker=broker,
+            pipeline_retry_policy=pipeline_retry_policy,
         )
 
     def _transient_retry_budget(self, pipeline_retry_policy: dict[str, Any] | None) -> int:
@@ -1867,6 +1889,7 @@ class RunExecuteMixin(_ExecutorHost):
         failure_class_code: str | None,
         transient_retry: bool,
         broker: RunEventBroker,
+        pipeline_retry_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Terminal failure with a MEANINGFUL code and a published run_failed.
 
@@ -1886,6 +1909,8 @@ class RunExecuteMixin(_ExecutorHost):
         write cap cut the stderr + log tails entirely for large-output
         failures.
         """
+        policy_budget = _ref("_retry_after_policy")(pipeline_retry_policy, "failed", failure_class_code, None) if graph_idempotent and failure_class_code is not None else None
+        policy_budget_permits = policy_budget is not None and execution_attempt_count <= policy_budget
         error_code, error_detail = self._transient_failure_detail(
             exc=exc,
             script_lease_ok=script_lease_ok,
@@ -1895,6 +1920,7 @@ class RunExecuteMixin(_ExecutorHost):
             non_retryable_code=failure_code if _ref("_is_non_retryable_error_code")(failure_code) else None,
             failure_class_code=failure_class_code,
             attempt_cap=_ref("_failure_class_attempt_cap")(failure_class_code, transient_retry=transient_retry),
+            policy_budget_permits=policy_budget_permits,
         )
         broker.publish("run_failed", {"error": error_code, "detail": error_detail})
         return {
@@ -1902,6 +1928,8 @@ class RunExecuteMixin(_ExecutorHost):
             "final_status": "failed",
             "error_code": error_code,
             "error_detail": error_detail,
+            "failure_class_code": failure_class_code,
+            "transient_retry": transient_retry,
         }
 
     def _apply_transient_decision(
@@ -2627,6 +2655,7 @@ class RunExecuteMixin(_ExecutorHost):
         non_retryable_code: str | None = None,
         failure_class_code: str | None = None,
         attempt_cap: int | None = None,
+        policy_budget_permits: bool = False,
     ) -> tuple[str, str]:
         """Terminal failure code/detail for a retries-exhausted transient node failure.
 
@@ -2641,6 +2670,9 @@ class RunExecuteMixin(_ExecutorHost):
         run terminalises with the class code and a cap explanation — again never
         the retries-exhausted wording, because the transport budget usually
         still had room (the observed shape was attempt 2 of a permitted 5).
+        ``policy_budget_permits`` carries the run-level policy's remaining
+        budget, so the cap wording also applies when the transport allowance is
+        spent but the policy would still have retried.
         """
         if not script_lease_ok:
             # FAR-296 Phase 2: a stale script_executing lease blocked the
@@ -2660,16 +2692,20 @@ class RunExecuteMixin(_ExecutorHost):
             # retried" would be false — the retries DID run, and the last
             # failure happens to be non-retryable.
             return non_retryable_code, _ref("_non_retryable_failure_detail")(non_retryable_code, exc, execution_attempt_count, retries)
-        if failure_class_code is not None and attempt_cap is not None and execution_attempt_count < retries and _ref("_attempt_cap_reached")(attempt_cap, execution_attempt_count):
-            # FAR-2562: the class has spent its registry execution cap while the
-            # transport budget still had room. Report the class's own code (the
-            # one the run would carry anyway) and an accurate reason — the
-            # generic branch below would claim "retries exhausted", which is
-            # false here and would hide why the run stopped early. When the
-            # budget is ALSO spent the generic wording is already accurate, so
-            # that case keeps it unchanged.
-            return failure_class_code, _ref("_attempt_capped_failure_detail")(failure_class_code, exc, execution_attempt_count, attempt_cap)
-        error_code = "node_cancelled"
+        _provider_code = _ref("classify_provider_error")(str(exc))
+        if failure_class_code is not None and attempt_cap is not None and _ref("_attempt_cap_reached")(attempt_cap, execution_attempt_count) and (execution_attempt_count < retries or policy_budget_permits):
+            # The class has spent its registry execution cap while a retry
+            # budget still had room. Prefer a classified provider code and name
+            # both facts instead of asserting determinism when a provider
+            # signature matched.
+            return _provider_code or failure_class_code, _ref("_attempt_capped_failure_detail")(
+                failure_class_code,
+                exc,
+                execution_attempt_count,
+                attempt_cap,
+                provider_code=_provider_code,
+            )
+        error_code = "node.cancelled"
         if not graph_idempotent and execution_attempt_count < retries:
             # FAR-295: the run was NOT retried because a node in the
             # graph is non-idempotent (idempotent=false) — a retry
@@ -2719,7 +2755,6 @@ class RunExecuteMixin(_ExecutorHost):
             # FAR-2006: the 401/402 credential/funding refusal
             # classification runs AFTER the sandbox-code override, so a
             # provider refusal still wins over the sandbox family code.
-            _provider_code = _ref("classify_provider_error")(str(exc))
             if _provider_code is not None:
                 error_code = _provider_code
         return error_code, error_detail

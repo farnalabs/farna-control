@@ -46,6 +46,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
@@ -66,6 +67,7 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
         CheckResult.__table__,
@@ -319,7 +321,7 @@ async def test_create_run_block_action_creates_terminal_check_failed(session: As
         input_payload={"body": "leak SECRET_ABC12345"},
     )
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "no-secrets" in (run.error_detail or "")
     # Evidence rows persisted with detail never carrying the raw payload.
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
@@ -384,7 +386,7 @@ async def test_create_run_nested_detection_field_blocks(session: AsyncSession):
         input_payload={"config": {"credentials": {"api_key": "sk-live-123456"}}, "body": "clean"},
     )
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "nested-credential" in (run.error_detail or "")
 
 
@@ -398,7 +400,7 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
     # Generic recover is refused — the blocked payload must never flow into the
     # pipeline via the generic path.
@@ -411,7 +413,7 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
             input_data={"body": "clean replacement text"},
         )
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
     # The override is re-block safe: a still-violating input is refused and the
     # run stays terminal.
@@ -423,7 +425,7 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
             input_data={"body": "leak SECRET_ABC12345"},
         )
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
     # Clean input through the dedicated override is the ONLY remediation — the
     # run flips to pending with is_replay=True and the post-redaction payload
@@ -458,7 +460,7 @@ async def test_create_run_json_schema_block_detail_never_round_trips_raw_payload
     )
     run = await _create(session, input_payload={"body": {"safe": "SECRET_ABC12345"}})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "schema-guard" in (run.error_detail or "")
     assert "SECRET_ABC12345" not in (run.error_detail or "")
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
@@ -480,7 +482,7 @@ async def test_create_run_cap_violation_fails_closed(session: AsyncSession):
         await _seed_guardrail(session, name=f"g-{i}", action="observe")
     run = await _create(session, input_payload={"body": "clean"})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "cap" in (run.error_detail or "").lower()
 
 
@@ -561,7 +563,7 @@ async def test_create_run_kill_switch_off_still_blocks(session: AsyncSession):
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
 
 # ---------------------------------------------------------------------------
@@ -717,7 +719,7 @@ async def test_create_run_conformance_non_conformant_block_fails_closed(session:
     # No EnvironmentProfile declares 'docker' → unknown → fail closed.
     run = await _create(session, input_payload={"body": "clean"})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "non-conformant" in (run.error_detail or "")
 
 
@@ -744,7 +746,7 @@ async def test_create_run_active_mechanism_error_fails_closed(session: AsyncSess
     run = await _create(session, input_payload={"body": "clean"})
 
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "mechanism error" in (run.error_detail or "")
 
 
@@ -762,7 +764,7 @@ async def test_create_run_mixed_conformance_block_uses_detection_only_pass(sessi
     run = await _create(session, input_payload={"body": "clean"})
 
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].check_id == muted_id
@@ -782,7 +784,7 @@ async def test_create_run_conformance_block_preserves_normal_muted_evidence(sess
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
 
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 2
     muted_rows = [row for row in rows if row.check_id == muted_id]
@@ -835,7 +837,7 @@ async def test_create_run_conformance_block_fires_paging_alert(session: AsyncSes
     )
     run = await _create(session, input_payload={"body": "clean"})
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert any(e["event_type"] == "guardrail_enforcement_gap" and e["payload"].get("reason") == "non_conformant" for e in notified)
 
 
@@ -869,7 +871,7 @@ async def test_create_run_conformance_block_preserves_pin_skip(session: AsyncSes
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
     # The pinned non-conformant 'needs-docker' guardrail blocks (fail closed).
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "non-conformant" in (run.error_detail or "")
     # The ghost-block pin-skip SURVIVES the conformance path: audited AND
     # alerted. Before the fix, the conformance block cleared the collected
@@ -949,5 +951,5 @@ async def test_create_run_replay_pin_fingerprint_mismatch_blocks(session: AsyncS
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
 
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert any(e["event_type"] == "guardrail_enforcement_gap" and e["payload"].get("reason") == "pin_fingerprint_mismatch" for e in notified)

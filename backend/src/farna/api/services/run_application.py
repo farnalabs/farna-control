@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import mint_refusal_http
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import enforce_principal_team_scope, evaluate_team_gate
 from farna.auth.jwt import TenantPrincipal
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
@@ -207,6 +208,7 @@ async def create_manual_run(
             # enables the reject→correction guardrail dispatch for manually
             # triggered runs and closes the MCP/REST stamping asymmetry.
             account_id=principal.account_id,
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         )
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from exc
@@ -322,6 +324,7 @@ async def create_rerun_run(
             # No rate_limit_key — the rerun bypasses the pipeline trigger rate
             # limit (see docstring). No trigger_id — operator-initiated, not
             # trigger-initiated, so the org pause gate treats it as exempt.
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         )
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from exc

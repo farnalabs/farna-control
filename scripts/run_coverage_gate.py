@@ -208,6 +208,10 @@ _EXCLUDE_PATTERNS: list[str] = [
     "backend/scripts/**",
     "backend/tools/**",
     "scripts/**",
+    # Deployment tooling (Fly bootstrap helpers and kind rehearsal harnesses)
+    # lives outside the backend `pytest --cov=src/farna` scan just like
+    # scripts/**, so its changed lines can never reach coverage.xml.
+    "deploy/**",
     "frontend/scripts/**",
     # Frontend build/tooling config files (``frontend/*.config.*``: vite,
     # vitest, playwright, eslint, tailwind, stryker, ...) are Node-side build

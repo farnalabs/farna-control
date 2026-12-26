@@ -469,6 +469,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         "licence_gate",
     ] = "agent"
     agent: str | None = None
+    agent_version: int | None = Field(default=None, ge=1)
     position: ApplyGraphPosition
     connector_binding: ApplyGraphConnectorBinding | None = None
     output_schema_id: uuid.UUID | None = None
@@ -586,6 +587,12 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
 
     @model_validator(mode="after")
     def _validate_agent_version_binding(self) -> ApplyGraphNode:
+        if self.agent_version is not None and self.node_type not in ("agent", "sandbox_agent"):
+            msg = "agent_version is only allowed on agent and sandbox_agent nodes"
+            raise ValueError(msg)
+        if self.agent_version is not None and self.agent is None:
+            msg = "agent_version requires agent"
+            raise ValueError(msg)
         if self.agent_version_id is not None and self.node_type not in ("sandbox_agent", "agent"):
             msg = "agent_version_id is only allowed on sandbox_agent and agent nodes"
             raise ValueError(msg)
@@ -642,6 +649,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         """Config node -> API node dict (without agent resolution)."""
         payload = self.model_dump(mode="json")
         payload.pop("agent", None)
+        payload.pop("agent_version", None)
         return payload
 
 
@@ -1263,6 +1271,468 @@ def is_sensitive_key(key: str) -> bool:
 # the twin surface explicit the way ``is_sensitive_key`` does.
 from farna.core.secret_patterns import is_sensitive_env_key  # noqa: E402
 
+# ─── Farna Agents: snippets and agents ───
+
+
+SNIPPET_KIND_VALUES = ("role", "guidance")
+AGENT_KIND_VALUES = ("inline_llm", "harness")
+HARNESS_TARGET_VALUES = ("claudecode", "opencode", "opencodev1")
+SCHEMA_PROFILE_VALUES = ("verbatim", "provider-strict", "runtime-sdk")
+
+
+def _validate_agent_identifier(value: str, field: str) -> str:
+    from farna.core.agent_composition import AgentCompositionError, validate_identifier
+
+    try:
+        return validate_identifier(value, field)
+    except AgentCompositionError as exc:
+        raise ValueError(f"{exc.code}: {exc.detail}") from None
+
+
+def _validate_capability_list(values: list[str]) -> list[str]:
+    from farna.core.agent_composition import CAPABILITY_RE
+
+    for item in values:
+        if not CAPABILITY_RE.fullmatch(item):
+            msg = "required_environment_capabilities entries must be bounded capability tokens"
+            raise ValueError(msg)
+    return values
+
+
+class ApplySnippetVersion(BaseModel):
+    """One declared immutable snippet version (body and guidance config)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    body: str = Field(min_length=1)
+    config_json: dict[str, Any] = Field(default_factory=dict)
+
+    def managed_view(self) -> dict[str, Any]:
+        """Canonical managed-field view for one snippet version."""
+        return {
+            "version": self.version,
+            "body": self.body,
+            "config_json": self.config_json,
+        }
+
+
+class SnippetEntity(BaseModel):
+    """A declarative snippet identity with its immutable versions and metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=255)
+    kind: Literal["role", "guidance"]
+    folder: str | None = Field(default=None, min_length=1, max_length=255)
+    tags: list[str] = Field(default_factory=list)
+    versions: list[ApplySnippetVersion] = Field(min_length=1)
+
+    @field_validator("slug")
+    @classmethod
+    def _slug_is_identifier(cls, value: str) -> str:
+        return _validate_agent_identifier(value, "snippet slug")
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_trimmed(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            msg = "snippet name must not be blank"
+            raise ValueError(msg)
+        return trimmed
+
+    @field_validator("folder")
+    @classmethod
+    def _folder_is_trimmed(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            msg = "snippet folder must not be blank"
+            raise ValueError(msg)
+        return trimmed
+
+    @field_validator("tags")
+    @classmethod
+    def _tags_are_valid(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            tag = raw.strip()
+            if not tag or len(tag) > 255:
+                msg = "snippet tags must be 1..255 characters"
+                raise ValueError(msg)
+            key = tag.lower()
+            if key in seen:
+                msg = f"snippet tag {tag!r} is declared more than once"
+                raise ValueError(msg)
+            seen.add(key)
+            cleaned.append(tag)
+        return cleaned
+
+    @model_validator(mode="after")
+    def _normalise_versions(self) -> SnippetEntity:
+        from farna.core.agent_composition import AgentCompositionError, normalise_snippet_version
+
+        numbers: set[int] = set()
+        for version in self.versions:
+            if version.version in numbers:
+                msg = f"snippet version {version.version} is declared more than once"
+                raise ValueError(msg)
+            numbers.add(version.version)
+            try:
+                body, _digest, config, _name = normalise_snippet_version(
+                    kind=self.kind,
+                    slug=self.slug,
+                    body=version.body,
+                    config_json=version.config_json,
+                )
+            except AgentCompositionError as exc:
+                raise ValueError(f"{exc.code}: {exc.detail}") from None
+            version.body = body
+            version.config_json = config
+        return self
+
+    @property
+    def manages_folder(self) -> bool:
+        """True when the config declares ``folder`` (even as an explicit null)."""
+        return "folder" in self.model_fields_set
+
+    def managed_view(self, *, folder_id: str | None, include_folder: bool = True) -> dict[str, Any]:
+        """Canonical managed-field view used for hashing."""
+        view: dict[str, Any] = {
+            "name": self.name,
+            "kind": self.kind,
+            "tags": sorted(tag.lower() for tag in self.tags),
+            "versions": [version.managed_view() for version in sorted(self.versions, key=lambda item: item.version)],
+        }
+        if include_folder:
+            view["folder_id"] = folder_id
+        return view
+
+
+class ApplyAgentParentRef(BaseModel):
+    """Exact published parent version reference for ``extends``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str = Field(min_length=1, max_length=64)
+    version: int = Field(ge=1)
+
+    @field_validator("agent")
+    @classmethod
+    def _agent_is_identifier(cls, value: str) -> str:
+        return _validate_agent_identifier(value, "extends agent slug")
+
+
+class ApplyAgentSnippetRef(BaseModel):
+    """One pinned snippet version reference attached to an agent version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    snippet: str = Field(min_length=1, max_length=64)
+    version: int | None = Field(default=None, ge=1)
+    mode: Literal["include", "override", "append", "remove"] = "include"
+    target_key: str | None = Field(default=None, min_length=1, max_length=255)
+    ordinal: int | None = Field(default=None, ge=0)
+
+    @field_validator("snippet")
+    @classmethod
+    def _snippet_is_identifier(cls, value: str) -> str:
+        return _validate_agent_identifier(value, "snippet reference slug")
+
+    @model_validator(mode="after")
+    def _default_target_key_and_require_version(self) -> ApplyAgentSnippetRef:
+        if self.mode != "remove" and self.version is None:
+            msg = f"snippet reference {self.snippet!r} requires a version for mode {self.mode!r}"
+            raise ValueError(msg)
+        if self.target_key is None:
+            self.target_key = self.snippet
+        return self
+
+
+class ApplyAgentFileSpec(BaseModel):
+    """One text file resource carried by an agent version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    mode: Literal["include", "override", "remove"] = "include"
+    content: str | None = None
+
+    @model_validator(mode="after")
+    def _normalise_file(self) -> ApplyAgentFileSpec:
+        from farna.cli.apply.agent_support import normalise_agent_file_content, normalise_agent_file_path
+
+        self.path = normalise_agent_file_path(self.path)
+        if self.mode == "remove":
+            if self.content is not None:
+                msg = f"file {self.path} with mode remove must not declare content"
+                raise ValueError(msg)
+            return self
+        if self.content is None:
+            msg = f"file {self.path} requires content"
+            raise ValueError(msg)
+        self.content = normalise_agent_file_content(self.content, self.path)
+        return self
+
+
+class ApplyAgentMcpRef(BaseModel):
+    """A reference to an existing approved MCP server for an agent version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    mcp_server_id: uuid.UUID | None = None
+    mode: Literal["include", "override", "repin", "remove"] = "include"
+    tools_hash: str | None = None
+    allowed_tools: list[str] | None = None
+
+    @field_validator("tools_hash")
+    @classmethod
+    def _tools_hash_is_digest(cls, value: str | None) -> str | None:
+        if value is not None and (len(value) != 64 or any(char not in "0123456789abcdef" for char in value)):
+            msg = "tools_hash must be a 64-character lower-case hex digest"
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _exactly_one_identifier(self) -> ApplyAgentMcpRef:
+        if (self.name is None) == (self.mcp_server_id is None):
+            msg = "MCP reference requires exactly one of name or mcp_server_id"
+            raise ValueError(msg)
+        if self.name is not None:
+            self.name = self.name.strip()
+            if not self.name:
+                msg = "MCP reference name must not be blank"
+                raise ValueError(msg)
+        if self.allowed_tools is not None:
+            cleaned: list[str] = []
+            seen: set[str] = set()
+            for tool in self.allowed_tools:
+                checked = tool.strip()
+                if not checked:
+                    msg = "MCP allowed_tools entries must be non-empty"
+                    raise ValueError(msg)
+                if checked in seen:
+                    msg = f"MCP allowed_tools entry {checked!r} is declared more than once"
+                    raise ValueError(msg)
+                seen.add(checked)
+                cleaned.append(checked)
+            self.allowed_tools = cleaned
+        return self
+
+    def identity_key(self) -> str:
+        """Stable identity for duplicate detection."""
+        if self.mcp_server_id is not None:
+            return f"id:{self.mcp_server_id}"
+        return f"name:{self.name}"
+
+
+class ApplyAgentSecretRef(BaseModel):
+    """A reference-only secret binding for an agent version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    env_var: str = Field(min_length=1, max_length=128)
+    mode: Literal["include", "override", "remove"] = "include"
+    secret_key: str | None = None
+    purpose: str | None = Field(default=None, max_length=255)
+
+    @field_validator("env_var")
+    @classmethod
+    def _env_var_is_valid(cls, value: str) -> str:
+        from farna.cli.apply.agent_support import validate_secret_env_var
+
+        return validate_secret_env_var(value)
+
+    @field_validator("secret_key")
+    @classmethod
+    def _secret_key_is_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from farna.core.agent_composition import AgentCompositionError, normalise_secret_reference
+
+        try:
+            return normalise_secret_reference(value, field="agent secret_ref secret_key")
+        except AgentCompositionError as exc:
+            raise ValueError(f"{exc.code}: {exc.detail}") from None
+
+    @model_validator(mode="after")
+    def _binding_requires_reference(self) -> ApplyAgentSecretRef:
+        if self.mode != "remove" and self.secret_key is None:
+            msg = f"secret reference {self.env_var} requires a secretref:// reference"
+            raise ValueError(msg)
+        return self
+
+    def managed_view(self) -> dict[str, Any]:
+        """Canonical managed view with the server-masked reference omitted."""
+        return {
+            "env_var": self.env_var,
+            "mode": self.mode,
+            "purpose": self.purpose,
+        }
+
+
+class AgentVersionEntity(BaseModel):
+    """One declared immutable agent version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    extends: ApplyAgentParentRef | None = None
+    harness: Literal["claudecode", "opencode", "opencodev1"] | None = None
+    model_class: str | None = Field(default=None, max_length=64)
+    prompt_template: str | None = None
+    model_backend_id: uuid.UUID | None = None
+    agent_commands: list[str] | None = None
+    token_budget: int | None = Field(default=None, ge=1)
+    parameter_schema_id: uuid.UUID | None = None
+    input_schema_id: uuid.UUID | None = None
+    input_schema_version: str | None = Field(default=None, max_length=50)
+    output_schema_id: uuid.UUID | None = None
+    output_schema_version: str | None = Field(default=None, max_length=50)
+    schema_profile: Literal["verbatim", "provider-strict", "runtime-sdk"] | None = None
+    required_environment_capabilities: list[str] = Field(default_factory=list)
+    permissions: dict[str, str] = Field(default_factory=dict)
+    snippets: list[ApplyAgentSnippetRef] = Field(default_factory=list)
+    files: list[ApplyAgentFileSpec] = Field(default_factory=list)
+    mcp_servers: list[ApplyAgentMcpRef] = Field(default_factory=list)
+    secret_refs: list[ApplyAgentSecretRef] = Field(default_factory=list)
+
+    @field_validator("model_class")
+    @classmethod
+    def _model_class_is_identifier(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_agent_identifier(value, "model_class")
+
+    @field_validator("required_environment_capabilities")
+    @classmethod
+    def _capabilities_are_valid(cls, values: list[str]) -> list[str]:
+        return _validate_capability_list(values)
+
+    @field_validator("permissions")
+    @classmethod
+    def _permissions_document_is_valid(cls, value: dict[str, str]) -> dict[str, str]:
+        from farna.core.agent_composition import AgentCompositionError, _expand_permissions
+
+        try:
+            _expand_permissions(value)
+        except AgentCompositionError as exc:
+            raise ValueError(f"{exc.code}: {exc.detail}") from None
+        return value
+
+    @model_validator(mode="after")
+    def _normalise_children(self) -> AgentVersionEntity:  # NOSONAR S3776 - one child collection normalisation over documented child kinds
+        ordinals: set[int] = set()
+        snippet_targets: set[str] = set()
+        for index, ref in enumerate(self.snippets):
+            if ref.ordinal is None:
+                ref.ordinal = index
+            if ref.ordinal in ordinals:
+                msg = f"snippet ordinal {ref.ordinal} is declared more than once"
+                raise ValueError(msg)
+            ordinals.add(ref.ordinal)
+            assert ref.target_key is not None
+            if ref.mode in ("override", "remove"):
+                if ref.target_key in snippet_targets:
+                    msg = f"snippet target {ref.target_key!r} has more than one override or remove operation"
+                    raise ValueError(msg)
+                snippet_targets.add(ref.target_key)
+        seen_paths: set[str] = set()
+        for file_spec in self.files:
+            key = file_spec.path.lower()
+            if key in seen_paths:
+                msg = f"file path {file_spec.path!r} is declared more than once"
+                raise ValueError(msg)
+            seen_paths.add(key)
+        seen_mcp: set[str] = set()
+        for mcp_ref in self.mcp_servers:
+            key = mcp_ref.identity_key()
+            if key in seen_mcp:
+                msg = f"MCP reference {key} is declared more than once"
+                raise ValueError(msg)
+            seen_mcp.add(key)
+        seen_envs: set[str] = set()
+        for secret_ref in self.secret_refs:
+            if secret_ref.env_var in seen_envs:
+                msg = f"secret reference env_var {secret_ref.env_var} is declared more than once"
+                raise ValueError(msg)
+            seen_envs.add(secret_ref.env_var)
+        return self
+
+
+class AgentEntity(BaseModel):
+    """A declarative agent identity with its version declarations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=255)
+    description: str = Field(min_length=1, max_length=2000)
+    kind: Literal["inline_llm", "harness"] = "inline_llm"
+    is_executable: bool = True
+    prompt_template: str | None = None
+    model_backend_id: uuid.UUID | None = None
+    input_schema_id: uuid.UUID | None = None
+    input_schema_version: str | None = Field(default=None, max_length=50)
+    output_schema_id: uuid.UUID | None = None
+    output_schema_version: str | None = Field(default=None, max_length=50)
+    template_id: uuid.UUID | None = None
+    agent_commands: list[str] | None = None
+    token_budget: int | None = Field(default=None, ge=1)
+    max_input_length: int | None = Field(default=None, ge=1)
+    parameter_schema_id: uuid.UUID | None = None
+    schema_profile: Literal["verbatim", "provider-strict", "runtime-sdk"] | None = None
+    required_environment_capabilities: list[str] = Field(default_factory=list)
+    prompt_always_visible: bool = False
+    versions: list[AgentVersionEntity] = Field(min_length=1)
+
+    @field_validator("slug")
+    @classmethod
+    def _slug_is_identifier(cls, value: str) -> str:
+        return _validate_agent_identifier(value, "agent slug")
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_trimmed(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            msg = "agent name must not be blank"
+            raise ValueError(msg)
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def _description_is_trimmed(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            msg = "agent description must not be blank"
+            raise ValueError(msg)
+        return trimmed
+
+    @field_validator("required_environment_capabilities")
+    @classmethod
+    def _capabilities_are_valid(cls, values: list[str]) -> list[str]:
+        return _validate_capability_list(values)
+
+    @model_validator(mode="after")
+    def _versions_are_unique(self) -> AgentEntity:
+        numbers: set[int] = set()
+        for version in self.versions:
+            if version.version in numbers:
+                msg = f"agent version {version.version} is declared more than once"
+                raise ValueError(msg)
+            numbers.add(version.version)
+            if version.extends is not None and version.extends.agent == self.slug and version.extends.version == version.version:
+                msg = f"agent version {version.version} cannot extend itself"
+                raise ValueError(msg)
+        return self
+
+
 # ─── System Maps (FAR-2288) ───
 
 
@@ -1561,32 +2031,21 @@ def _mask_graph_context_files_for_hash(context_files: dict[str, Any]) -> dict[st
 
 
 def _mask_graph_deep_config_for_hash(values: dict[str, Any], key: str | None = None) -> Any:
-    """CLI-local mirror of the middleware's ``mask_config_json``.
+    """Deep-dict masking for the CLI drift-hash view via the shared core masker.
 
-    Recursing deep-dict masking identical to
-    ``api.middleware.sensitive_mask._mask_config_value`` — a string leaf whose
-    LEAF key is sensitive gets the whole-value mask (falsy values left
-    unmasked, mirroring ``mask_sensitive_value``), and every OTHER string leaf
-    is value-compiled with :func:`mask_secret_values_in_text`, so a
-    secret-shaped value under a NON-sensitive deep key (an embedded token in
-    ``base_url``, a ``headers.Authorization``) is redacted on the desired side
-    exactly as the server redacts it on read. Non-string leaves pass through.
-    Replicated locally so the CLI never imports the FastAPI/DB-heavy
-    middleware module (same rationale as the ``_SENSITIVE_KEY_PATTERNS`` twin
-    above); the pairing is pinned by tests/unit/cli/test_apply_models.py.
+    Delegates to :func:`farna.core.secret_patterns.mask_config_value` — the one
+    implementation the server's :func:`mask_config_json` and
+    ``mask_binding_snapshot_payload`` also use — instead of keeping a local
+    copy: a string leaf whose key is sensitive (:func:`is_sensitive_key`) gets
+    the whole-value mask with falsy values left unmasked, and every other
+    string leaf is value-redacted with :func:`mask_secret_values_in_text`. The
+    helper lives in the ``farna.core`` leaf module (no FastAPI/DB imports), so
+    the CLI can call it directly without pulling in the API middleware. The
+    pairing is pinned by tests/unit/cli/test_apply_models.py.
     """
-    from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
+    from farna.core.secret_patterns import mask_config_value
 
-    if isinstance(values, dict):
-        return {k: _mask_graph_deep_config_for_hash(v, str(k)) for k, v in values.items()}
-    if isinstance(values, list):
-        return [_mask_graph_deep_config_for_hash(v, key) for v in values]
-    if isinstance(values, str):
-        if key is not None and is_sensitive_key(key):
-            # mask_sensitive_value: falsy values are left as-is.
-            return SENSITIVE_VALUE_MASK if values else values
-        return mask_secret_values_in_text(values)
-    return values
+    return mask_config_value(values, key)
 
 
 def _scrubbed_graph(graph: dict[str, Any]) -> dict[str, Any]:
@@ -1788,6 +2247,8 @@ class EntitySet(BaseModel):
 
     schemas: list[SchemaEntity] = Field(default_factory=list)
     model_backends: list[ModelBackendEntity] = Field(default_factory=list)
+    snippets: list[SnippetEntity] = Field(default_factory=list)
+    agents: list[AgentEntity] = Field(default_factory=list)
     pipelines: list[PipelineEntity] = Field(default_factory=list)
     triggers: list[TriggerEntity] = Field(default_factory=list)
     system_maps: list[SystemMapEntity] = Field(default_factory=list)
@@ -1819,6 +2280,25 @@ class EntitySet(BaseModel):
                 seen[key] = location
         return self
 
+    @model_validator(mode="after")
+    def _agent_extends_cycles(self) -> EntitySet:
+        """Reject extends cycles among versions declared in one config."""
+        declared: dict[tuple[str, int], tuple[str, int] | None] = {}
+        for agent in self.agents:
+            for version in agent.versions:
+                parent = None if version.extends is None else (version.extends.agent, version.extends.version)
+                declared[(agent.slug, version.version)] = parent
+        for start in declared:
+            seen_nodes: set[tuple[str, int]] = set()
+            cursor: tuple[str, int] | None = start
+            while cursor is not None and cursor in declared:
+                if cursor in seen_nodes:
+                    msg = f"agent extends cycle detected at {cursor[0]} version {cursor[1]}"
+                    raise ApplyConfigError(msg)
+                seen_nodes.add(cursor)
+                cursor = declared[cursor]
+        return self
+
 
 class ApplyConfig(BaseModel):
     """Top-level document shape. api_version gate enforced by a validator."""
@@ -1837,6 +2317,8 @@ class ApplyConfig(BaseModel):
     def _unique_names_per_kind(self) -> ApplyConfig:
         schema_names = [s.name for s in self.entities.schemas]
         backend_names = [b.name for b in self.entities.model_backends]
+        snippet_slugs = [s.slug for s in self.entities.snippets]
+        agent_slugs = [a.slug for a in self.entities.agents]
         pipeline_names = [p.name for p in self.entities.pipelines]
         system_map_names = [m.name for m in self.entities.system_maps]
         # Trigger identity is (pipeline, name) — the pipeline name is part of
@@ -1845,6 +2327,8 @@ class ApplyConfig(BaseModel):
         for label, names in (
             ("schemas", schema_names),
             ("model_backends", backend_names),
+            ("snippets", snippet_slugs),
+            ("agents", agent_slugs),
             ("pipelines", pipeline_names),
             ("system_maps", system_map_names),
             ("triggers", trigger_keys),
@@ -1885,6 +2369,8 @@ class ApplyConfig(BaseModel):
                 *self.entities.model_backends,
                 *other.entities.model_backends,
             ],
+            snippets=[*self.entities.snippets, *other.entities.snippets],
+            agents=[*self.entities.agents, *other.entities.agents],
             pipelines=[*self.entities.pipelines, *other.entities.pipelines],
             triggers=[*self.entities.triggers, *other.entities.triggers],
             system_maps=[*self.entities.system_maps, *other.entities.system_maps],
@@ -1894,6 +2380,8 @@ class ApplyConfig(BaseModel):
         for label, names in (
             ("schemas", [s.name for s in merged_entities.schemas]),
             ("model_backends", [b.name for b in merged_entities.model_backends]),
+            ("snippets", [s.slug for s in merged_entities.snippets]),
+            ("agents", [a.slug for a in merged_entities.agents]),
             ("pipelines", [p.name for p in merged_entities.pipelines]),
             ("system_maps", [m.name for m in merged_entities.system_maps]),
             ("triggers", [f"{t.pipeline}/{t.name}" for t in merged_entities.triggers]),

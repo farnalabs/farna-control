@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.db.crud.model_backend import list_pipeline_references_for_backend
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
@@ -30,7 +31,7 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
-                tables=[ModelBackend.__table__, Pipeline.__table__, Agent.__table__],
+                tables=[ModelBackend.__table__, Pipeline.__table__, Agent.__table__, AgentVersion.__table__],
             )
         )
         await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
@@ -91,6 +92,7 @@ async def _seed_agent(
     org_id: uuid.UUID = _ORG_A,
     name: str = "test-agent",
     model_backend_id: uuid.UUID | None = None,
+    deleted_at: datetime | None = None,
 ) -> Agent:
     agent = Agent(
         organisation_id=org_id,
@@ -98,6 +100,7 @@ async def _seed_agent(
         prompt_template="Do something",
         account_id=_ACCOUNT,
         model_backend_id=model_backend_id,
+        deleted_at=deleted_at,
     )
     session.add(agent)
     await session.flush()
@@ -288,3 +291,45 @@ async def test_multiple_pipelines_sorted_by_name(session: AsyncSession) -> None:
     assert result.total == 2
     assert result.items[0]["pipeline_name"] == "alpha-pipeline"
     assert result.items[1]["pipeline_name"] == "zebra-pipeline"
+
+
+async def test_soft_deleted_agent_pipeline_reference_is_reported(session: AsyncSession) -> None:
+    backend = await _seed_backend(session)
+    agent = await _seed_agent(session, name="retired-agent", model_backend_id=backend.id, deleted_at=datetime.now(UTC))
+    await _seed_pipeline(
+        session,
+        name="retired-agent-pipeline",
+        graph_nodes=[{"id": "n1", "agent_id": str(agent.id)}],
+    )
+    result = await list_pipeline_references_for_backend(session, org_id=_ORG_A, backend_id=backend.id)
+    assert result.total == 1
+    ref = result.items[0]
+    assert ref["reference_type"] == "agent"
+    assert ref["agent_id"] == agent.id
+    assert ref["agent_name"] == "retired-agent"
+
+
+async def test_agent_version_backend_reference_is_reported_for_bound_pipeline(session: AsyncSession) -> None:
+    backend = await _seed_backend(session)
+    agent = await _seed_agent(session, name="versioned-agent", model_backend_id=None)
+    session.add(
+        AgentVersion(
+            organisation_id=_ORG_A,
+            agent_id=agent.id,
+            version_no=1,
+            kind="inline_llm",
+            model_backend_id=backend.id,
+            required_environment_capabilities=[],
+            permissions_json={},
+        )
+    )
+    await session.flush()
+    await _seed_pipeline(
+        session,
+        name="versioned-agent-pipeline",
+        graph_nodes=[{"id": "n1", "agent_id": str(agent.id)}],
+    )
+    result = await list_pipeline_references_for_backend(session, org_id=_ORG_A, backend_id=backend.id)
+    assert result.total == 1
+    assert result.items[0]["reference_type"] == "agent"
+    assert result.items[0]["agent_id"] == agent.id

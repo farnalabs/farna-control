@@ -152,7 +152,7 @@ describe('GovernanceStackView — hierarchy readout', () => {
     expect(count('models')).toBe('2 model backends')
     expect(count('tools')).toBe('0 connectors')
     expect(count('mcp')).toBe('2 MCP clients or keys')
-    expect(count('agents')).toBe('3 agents')
+    expect(count('agents')).toBe('3 agent definitions')
     expect(count('commands')).toBe('9 reusable units')
     expect(count('autonomy')).toBe('4 pipelines')
     expect(count('telemetry')).toBe('4 telemetry destinations')
@@ -171,7 +171,7 @@ describe('GovernanceStackView — hierarchy readout', () => {
     await nextTick()
 
     expect(wrapper.find('[data-testid="governance-level-count-models"]').text()).toBe('1 model backend')
-    expect(wrapper.find('[data-testid="governance-level-count-agents"]').text()).toBe('1 agent')
+    expect(wrapper.find('[data-testid="governance-level-count-agents"]').text()).toBe('1 agent definition')
   })
 
   it('renders the empty state when a level has no configured entities', async () => {

@@ -30,6 +30,7 @@ from farna.core.conformance_kit import (
     ProvenanceClass,
     WireFixture,
     WireReplayResult,
+    build_governance_envelope,
     canonical_diff,
     check_capability_probe,
     check_captured_wire_fixtures,
@@ -42,6 +43,7 @@ from farna.core.conformance_kit import (
     contract_reference_adapter,
     contract_reference_envelope,
     evaluate_component,
+    governance_envelope_diff,
     run_conformance_kit,
     validate_provenance_record,
 )
@@ -124,6 +126,52 @@ def test_every_registered_port_reference_adapter_passes_kit() -> None:
         result = run_conformance_kit(contract_reference_adapter(port))
         assert result.passed is True
         assert result.port == port
+        component = next(item for item in result.components if item.component is KitComponent.GOVERNANCE_ENVELOPE_DIFF)
+        assert component.passed is True
+        assert not component.diagnostics
+
+
+def test_build_governance_envelope_normalizes_only_event_declaration_order() -> None:
+    events = tuple(port_contract(Port.TRACKER).governance_events)
+    forward = build_governance_envelope(Port.TRACKER, events)
+    reversed_order = build_governance_envelope(Port.TRACKER, tuple(reversed(events)))
+
+    assert reversed_order == forward
+    assert forward == contract_reference_envelope(Port.TRACKER)
+    assert {event.event_type for event in forward.events} == {"governance"}
+    assert forward.events[0].identifier == "tracker:event:00"
+    assert forward.causal_order == forward.identifiers
+
+    duplicated = build_governance_envelope(Port.TRACKER, (*events, events[0]))
+    duplicated_diff = governance_envelope_diff(forward, duplicated)
+    assert duplicated_diff
+    assert any("events" in diagnostic for diagnostic in duplicated_diff)
+
+
+def test_canonical_governance_envelope_diff_compares_every_field_without_normalizing() -> None:
+    base = contract_reference_envelope(Port.TRACKER)
+    assert not governance_envelope_diff(base, base)
+    events = base.events
+    renamed = (replace(events[0], name="renamed.event"), *events[1:])
+    dropped = (events[0], replace(events[1], causal_identifier=None), *events[2:])
+    reordered = (events[1], events[0], *events[2:])
+    mutations = (
+        (replace(base, schema="farna.governance-envelope/9.9"), "schema: expected"),
+        (replace(base, events=renamed), "events[0].name"),
+        (replace(base, events=(replace(events[0], event_type="adapter.private"), *events[1:])), "events[0].event_type"),
+        (replace(base, events=dropped), "events[1].causal_identifier"),
+        (replace(base, events=reordered), "events[0].identifier"),
+        (replace(base, policy_decisions=("allow",)), "policy_decisions"),
+        (replace(base, audit_events=("audit.event.recorded",)), "audit_events"),
+        (replace(base, provenance_labels=base.provenance_labels[:-1]), "provenance_labels"),
+        (replace(base, identifiers=base.identifiers[:-1]), "identifiers"),
+        (replace(base, causal_order=(*base.causal_order[1:], base.causal_order[0])), "causal_order"),
+        (replace(base, redaction_markers=("redacted",)), "redaction_markers"),
+    )
+    for mutated, expected_fragment in mutations:
+        diagnostics = governance_envelope_diff(base, mutated)
+        assert diagnostics
+        assert any(expected_fragment in diagnostic for diagnostic in diagnostics)
 
 
 def test_contract_reference_envelope_matches_port_contract() -> None:

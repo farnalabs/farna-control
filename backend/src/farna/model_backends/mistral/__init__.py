@@ -49,6 +49,7 @@ class MistralBackend(LangChainChatForwardingMixin, ModelBackendBase):
             model_kwargs["endpoint"] = endpoint
         self._model = ChatMistralAI(model=model_id, mistral_api_key=api_key, **model_kwargs)
         self._backend_id = f"mistral/{model_id}"
+        self._model_id = model_id
         self._api_key = api_key
 
     async def aclose(self) -> None:
@@ -68,4 +69,5 @@ class MistralBackend(LangChainChatForwardingMixin, ModelBackendBase):
         return await openai_compatible_health_check(
             base_url=self._base_url,
             api_key=self._api_key,
+            model_id=self._model_id,
         )

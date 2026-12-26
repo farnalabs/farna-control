@@ -38,7 +38,7 @@ podSecurity:
 
 # FAR-3133: enable the evidence-key Secret so the lifecycle test can prove it is
 # generated once, is stable across install/upgrade/rollback, and is mounted
-# read-only into the backend pods. No PVC is needed any more.
+# read-only into the backend pods.
 evidenceSigningKey:
   mint: true
 
@@ -111,16 +111,44 @@ saqRunner:
     tag: "v1"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "9000"]
+  # The stub server answers 200 to every GET on its own port; point the
+  # FAR-3492 worker readiness probe at it so the lifecycle test keeps proving
+  # Helm mechanics rather than the real SAQ heartbeat.
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 9000
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 
 saqSystem:
+  # Base lifecycle steps run one system worker so the one-replica PDB-absent
+  # assertion holds; step 7 raises this to 2 for the two-replica roll.
+  replicaCount: 1
   image:
     repository: farna-lifecycle/stub
     tag: "v1"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "8081"]
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 8081
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 
 migration:
   enabled: true
+  snapshot:
+    enabled: true
+    # The lifecycle overlay uses a pre-created claim so the pre-upgrade hook
+    # can mount it on the install/upgrade that this hermetic test performs.
+    existingClaim: farna-lifecycle-snapshots
+    size: 1Gi
   # Keep the completed Job (drop hook-succeeded) so this script can read its
   # completionTime and prove the pre-install/pre-upgrade hook ran before the
   # workloads were created. The production default that deletes the Job on
@@ -131,13 +159,15 @@ migration:
     repository: farna-lifecycle/stub
     tag: "v1"
     pullPolicy: IfNotPresent
-  # Stub the runner: prove the hook runs and completes (and its ordering versus
-  # the workloads) without the real backend image. The real default command is
-  # `alembic upgrade heads` and is asserted by the helm template checks.
+  # Stub the runner: prove the hook runs, writes to the separately-mounted
+  # snapshot claim, and only then completes its migration marker. The real
+  # default command (snapshot helper + `alembic upgrade heads`) is asserted by
+  # the helm-template checks; this marker is the kind proof of PVC wiring and
+  # ordering without a live Postgres database.
   command:
     - /bin/sh
     - -c
-    - "echo 'lifecycle migration stub: begin'; sleep 2; echo 'lifecycle migration stub: done'"
+    - "set -eu; mkdir -p /backups/pre-upgrade-dump-kind-proof; printf 'kind snapshot proof\n' > /backups/pre-upgrade-dump-kind-proof/database.sql; test -s /backups/pre-upgrade-dump-kind-proof/database.sql; sleep 2; printf 'migration completed after snapshot\n' > /tmp/migration-complete; echo 'lifecycle migration stub: snapshot written before migration'"
 
 pdb:
   enabled: true

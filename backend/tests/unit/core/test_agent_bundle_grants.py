@@ -44,7 +44,7 @@ from farna.core.agent_bundle_grants import (
     resolve_agent_bundle_control_url,
     run_agent_bundle_bootstrap_fetch,
 )
-from farna.core.credential_issuer import ModuloCredentialIssuer
+from farna.core.credential_issuer import default_credential_issuer
 from farna.db.runner_binding_constraints import is_reserved_env_var
 
 _RUN_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -287,7 +287,7 @@ class TestGrantTtl:
 class TestIssuerAndBootstrap:
     async def test_issuer_refuses_without_session_factory(self) -> None:
         with pytest.raises(AgentBundleGrantError, match="agent_bundle_grant_context_missing"):
-            await ModuloCredentialIssuer().issue_agent_bundle_grant(
+            await default_credential_issuer().issue_agent_bundle_grant(
                 session_factory=None,
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,
@@ -303,7 +303,7 @@ class TestIssuerAndBootstrap:
 
         monkeypatch.setattr("farna.core.agent_bundle_grants.mint_agent_bundle_grant", _boom)
         with pytest.raises(AgentBundleGrantError, match="agent_bundle_grant_mint_failed"):
-            await ModuloCredentialIssuer().issue_agent_bundle_grant(
+            await default_credential_issuer().issue_agent_bundle_grant(
                 session_factory=lambda: None,
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,

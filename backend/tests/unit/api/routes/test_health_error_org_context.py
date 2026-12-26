@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.api.routes import health
+from farna.core import health
 from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
 
 
@@ -103,7 +103,7 @@ async def test_divergence_guard_failure_is_dropped_with_an_announced_no_org_cont
     """A real ERROR from the real health check: no org exists, so the drop is announced."""
     with (
         patch.object(health, "get_settings", return_value=_make_settings()),
-        patch.object(health, "get_or_create_engine", return_value=_engine_double()),
+        patch("farna.db.session.get_shared_engine", return_value=_engine_double()),
         patch.object(health, "_load_repo_heads", return_value={"0001_health_probe"}),
         patch.object(health, "check_migration_divergence", side_effect=RuntimeError("guard boom")),
     ):

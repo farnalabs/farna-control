@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 import farna.version_manifest as version_manifest
+from farna.port_contracts import registered_ports
 from farna.version_manifest import (
     REQUIRED_COMPONENT_IDS,
     REQUIRED_DELTA_FIELDS,
@@ -72,8 +73,28 @@ def _promote_stack(data: dict[str, Any], index: int = 0) -> dict[str, Any]:
     stack["support_window"] = "Python 3.12 through 2026-12-31"
     stack["repository_probe"] = "pass: uv, pytest and ruff discovered"
     stack["declined_outcome"] = "Unsupported repository: no Python toolchain discovered"
-    stack["proof_cell"] = "base end-to-end cell"
+    proof_cell_id = stack.get("proof_cell") or f"{stack['id']}-base"
+    stack["proof_cell"] = proof_cell_id
     stack["pending_reason"] = None
+    proofs = data.setdefault("proof_cells", [])
+    for cell in proofs:
+        if cell.get("id") == proof_cell_id:
+            cell["stack"] = stack["id"]
+            cell["status"] = "passed"
+            cell["evidence"] = "recorded passing base end-to-end cell"
+            cell.pop("note", None)
+            break
+    else:
+        proofs.append(
+            {
+                "id": proof_cell_id,
+                "kind": "base_end_to_end",
+                "stack": stack["id"],
+                "status": "passed",
+                "evidence": "recorded passing base end-to-end cell",
+                "note": None,
+            }
+        )
     return stack
 
 
@@ -257,7 +278,7 @@ def test_validate_manifest_data_rejects_unknown_version_key() -> None:
         validate_manifest_data(data)
 
 
-@pytest.mark.parametrize("raw", ["latest", ">=3.12", "^3.12", "3.x", "3.12*", "  "])
+@pytest.mark.parametrize("raw", ["latest", ">=3.12", "^3.12", "3.x", "3.12*", "  ", " 3.12.4 "])
 def test_validate_manifest_data_rejects_non_exact_versions(raw: str) -> None:
     data = _manifest_data()
     data["supported_stacks"][0]["versions"]["language"] = raw
@@ -564,15 +585,22 @@ def test_generated_block_renders_supported_pending_components_and_capabilities()
 
     manifest = validate_manifest_data(data)
     rendered = render_generated_block(manifest)
-    supported_section, _, remainder = rendered.partition("### Declared stack tuples not yet supported")
-    declared_section, _, remainder = remainder.partition("### Component inventory")
+    reference_section, _, remainder = rendered.partition("### Supported stack tuples")
+    supported_section, _, remainder = remainder.partition("### Supported-stack tuple versions")
+    tuple_section, _, remainder = remainder.partition("### Declared stack tuples not yet supported")
+    declared_section, _, remainder = remainder.partition("### Proof cells")
+    proof_section, _, remainder = remainder.partition("### Component inventory")
     components_section, _, remainder = remainder.partition("### Adapter capability manifests")
     capabilities_section, _, deltas_section = remainder.partition("### Capability deltas")
 
+    assert "Beta reference stack" in reference_section
+    assert "contract-reference:tracker" in reference_section
     assert "Python with uv and pytest" in supported_section
-    assert "3.12.4" in supported_section
+    assert "3.12.4" in tuple_section
+    assert "beta-reference-stack-base" in tuple_section
     assert "TypeScript with pnpm and vitest" in declared_section
     assert "planned" in declared_section
+    assert "| beta-reference-stack-base | base_end_to_end | python-uv-pytest | passed |" in proof_section
     assert "sha256:" + "b" * 64 in components_section
     assert "source: backend/pyproject.toml [project].version" in components_section
     assert "note with \\| pipe" in components_section
@@ -727,3 +755,469 @@ def test_generator_write_document_reports_write_error(tmp_path: Path, monkeypatc
 
     assert len(problems) == 1
     assert "cannot write" in problems[0]
+
+
+def test_manifest_names_beta_proof_tracker_and_source_host_bindings() -> None:
+    manifest = load_manifest()
+    bindings = {binding.port: binding for binding in manifest.bindings if binding.role == "beta_proof"}
+    assert set(bindings) == {"tracker", "source_host", "rules_projection"}
+    assert bindings["tracker"].adapter == "linear"
+    assert bindings["tracker"].role == "beta_proof"
+    assert bindings["tracker"].contract_version == "1.0"
+    assert bindings["source_host"].adapter == "github"
+    assert bindings["source_host"].role == "beta_proof"
+    assert bindings["source_host"].contract_version == "1.0"
+    assert bindings["rules_projection"].adapter == "python-workspace-rules"
+    assert bindings["rules_projection"].role == "beta_proof"
+    assert bindings["rules_projection"].contract_version == "1.0"
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    assert capabilities[("tracker", "linear")].status == "supported"
+    assert capabilities[("source_host", "github")].status == "supported"
+    assert capabilities[("rules_projection", "python-workspace-rules")].status == "supported"
+    assert capabilities[("rules_projection", "python-workspace-rules")].required == (
+        "rules.compile",
+        "rules.digest.pin",
+        "rules.drift.detect",
+        "rules.project",
+    )
+    assert not capabilities[("rules_projection", "python-workspace-rules")].optional
+
+
+def test_manifest_names_additional_tracker_and_source_host_bindings() -> None:
+    manifest = load_manifest()
+    additional = {(binding.port, binding.adapter): binding for binding in manifest.bindings if binding.role == "additional_named"}
+    assert set(additional) == {("tracker", "jira"), ("source_host", "gitlab")}
+    assert additional[("tracker", "jira")].contract_version == "1.0"
+    assert additional[("source_host", "gitlab")].contract_version == "1.0"
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    assert capabilities[("tracker", "jira")].status == "supported"
+    assert capabilities[("tracker", "jira")].proof.startswith("conformance-kit:tracker:sha256:")
+    assert capabilities[("source_host", "gitlab")].status == "supported"
+    assert capabilities[("source_host", "gitlab")].proof.startswith("conformance-kit:source_host:sha256:")
+
+
+def test_manifest_requires_beta_proof_tracker_and_source_host_bindings() -> None:
+    data = _manifest_data()
+    data["bindings"] = [binding for binding in data["bindings"] if binding["port"] != "source_host"]
+
+    with pytest.raises(VersionManifestError, match="must name the Beta proof binding"):
+        validate_manifest_data(data)
+
+
+def test_manifest_requires_beta_proof_rules_projection_binding() -> None:
+    data = _manifest_data()
+    data["bindings"] = [binding for binding in data["bindings"] if binding["port"] != "rules_projection"]
+
+    with pytest.raises(VersionManifestError, match="rules_projection"):
+        validate_manifest_data(data)
+
+
+def test_binding_validation_rejects_blank_unknown_duplicate_and_unmatched_entries() -> None:
+    data = _manifest_data()
+    data["bindings"][0]["port"] = " "
+    with pytest.raises(VersionManifestError, match="must record a port"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["adapter"] = " "
+    with pytest.raises(VersionManifestError, match="must record an adapter"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["contract_version"] = " "
+    with pytest.raises(VersionManifestError, match="must record a contract version"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["port"] = "mystery_port"
+    with pytest.raises(VersionManifestError, match="names unknown port"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"].append(dict(data["bindings"][0]))
+    with pytest.raises(VersionManifestError, match="duplicates a binding"):
+        validate_manifest_data(data)
+
+
+def test_binding_validation_rejects_duplicate_beta_proof_binding_for_one_port() -> None:
+    data = _manifest_data()
+    data["bindings"].append(
+        {
+            "port": "tracker",
+            "adapter": "other",
+            "role": "beta_proof",
+            "contract_version": "1.0",
+        },
+    )
+    with pytest.raises(VersionManifestError, match="duplicates a Beta proof binding"):
+        validate_manifest_data(data)
+
+
+def test_generated_block_renders_beta_proof_bindings_and_capability_delta() -> None:
+    manifest = load_manifest()
+    rendered = render_generated_block(manifest)
+
+    assert "### Named bindings" in rendered
+    assert "| beta_proof | tracker | linear | 1.0 |" in rendered
+    assert "| additional_named | tracker | jira | 1.0 |" in rendered
+    assert "| beta_proof | source_host | github | 1.0 |" in rendered
+    assert "| additional_named | source_host | gitlab | 1.0 |" in rendered
+    assert "| beta_proof | rules_projection | python-workspace-rules | 1.0 |" in rendered
+    assert "| tracker | linear | work_item.list | optional |" in rendered
+    assert "conformance-kit:tracker:" in rendered
+    assert "conformance-kit:source_host:" in rendered
+    assert "conformance-kit:rules_projection:" in rendered
+
+
+def _write_manifest(data: dict[str, Any], tmp_path: Path) -> Path:
+    path = tmp_path / "manifest.yaml"
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_packaged_manifest_declares_reference_stack_for_every_closed_port() -> None:
+    manifest = load_manifest()
+    reference = manifest.reference_stack
+
+    assert reference.id == "beta-reference-stack"
+    assert reference.name == "Beta reference stack"
+    assert reference.version == "1.0.0"
+    assert reference.stack_tuple == "python-uv-pytest"
+    assert [binding.port for binding in reference.bindings] == [port.value for port in registered_ports()]
+    for binding in reference.bindings:
+        assert binding.adapter == f"contract-reference:{binding.port}"
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("missing_port", "is missing binding"),
+        ("duplicate_port", "more than once"),
+        ("unknown_port", "is not a closed port"),
+        ("blank_adapter", "must record an adapter"),
+        ("undeclared_stack_tuple", "is not a declared stack tuple id"),
+        ("non_exact_version", "is not an exact numeric version"),
+    ],
+)
+def test_reference_stack_validation_rejects_incomplete_or_invalid_bindings(case: str, message: str) -> None:
+    data = _manifest_data()
+    reference = data["reference_stack"]
+    if case == "missing_port":
+        reference["bindings"] = reference["bindings"][1:]
+    elif case == "duplicate_port":
+        reference["bindings"].append(copy.deepcopy(reference["bindings"][0]))
+    elif case == "unknown_port":
+        reference["bindings"][0]["port"] = "mystery_port"
+    elif case == "blank_adapter":
+        reference["bindings"][0]["adapter"] = "  "
+    elif case == "undeclared_stack_tuple":
+        reference["stack_tuple"] = "rust-cargo"
+    elif case == "non_exact_version":
+        reference["version"] = "latest"
+    else:
+        raise AssertionError(case)
+
+    with pytest.raises(VersionManifestError, match=message):
+        validate_manifest_data(data)
+
+
+def test_supported_stack_with_not_run_proof_cell_fails_validation() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    proof = next(cell for cell in data["proof_cells"] if cell["id"] == data["supported_stacks"][0]["proof_cell"])
+    proof["status"] = "not_run"
+    proof["evidence"] = None
+    proof["note"] = "proof execution has not run"
+
+    with pytest.raises(VersionManifestError, match="not a passing proof cell"):
+        validate_manifest_data(data)
+
+
+def test_supported_stack_without_proof_cell_fails_validation() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["proof_cell"] = None
+
+    with pytest.raises(VersionManifestError, match="must record a passing proof cell"):
+        validate_manifest_data(data)
+
+
+def test_supported_stack_proof_cell_from_another_stack_fails_validation() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    proof = next(cell for cell in data["proof_cells"] if cell["id"] == data["supported_stacks"][0]["proof_cell"])
+    proof["stack"] = "typescript-pnpm-vitest"
+
+    with pytest.raises(VersionManifestError, match="belongs to stack"):
+        validate_manifest_data(data)
+
+
+def test_passed_proof_cell_requires_evidence() -> None:
+    data = _manifest_data()
+    cell = data["proof_cells"][0]
+    cell["status"] = "passed"
+    cell["evidence"] = None
+
+    with pytest.raises(VersionManifestError, match=r"passed proof cell .* must record evidence"):
+        validate_manifest_data(data)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("note", None, "must state why no passing proof is recorded"),
+        ("evidence", "stale evidence", "must not record evidence"),
+    ],
+)
+def test_not_run_proof_cell_requires_note_and_rejects_evidence(field: str, value: str | None, message: str) -> None:
+    data = _manifest_data()
+    cell = data["proof_cells"][0]
+    cell["status"] = "not_run"
+    cell[field] = value
+
+    with pytest.raises(VersionManifestError, match=message):
+        validate_manifest_data(data)
+
+
+def test_proof_cell_ids_must_be_unique() -> None:
+    data = _manifest_data()
+    data["proof_cells"].append(copy.deepcopy(data["proof_cells"][0]))
+
+    with pytest.raises(VersionManifestError, match="proof cell ids must be unique"):
+        validate_manifest_data(data)
+
+
+def test_generated_block_renders_reference_stack_bindings_for_every_closed_port() -> None:
+    rendered = render_generated_block(load_manifest())
+    reference_section = rendered.split("### Supported stack tuples", maxsplit=1)[0]
+
+    assert "### Reference stack bindings" in reference_section
+    assert "The `beta-reference-stack` reference stack (version `1.0.0`)" in reference_section
+    for port in registered_ports():
+        row = f"| Beta reference stack | 1.0.0 | python-uv-pytest | {port.value} | contract-reference:{port.value} | 1.0 | 1.0 |"
+        assert row in reference_section
+    assert "| conformance_kit:1.0:sha256:" in reference_section
+    assert ":passed |" in reference_section
+
+
+def test_generated_block_reserves_supported_tables_for_passing_proof_cells() -> None:
+    data = _manifest_data()
+    unproven = render_generated_block(validate_manifest_data(data))
+    unproven_supported, _, unproven_remainder = unproven.partition("### Supported-stack tuple versions")
+    unproven_tuple = unproven_remainder.split("### Declared stack tuples not yet supported", maxsplit=1)[0]
+
+    assert "No supported stack tuples are claimed yet." in unproven_supported
+    assert "No supported-stack tuple versions are recorded yet." in unproven_tuple
+
+    _promote_stack(data)
+    proven = render_generated_block(validate_manifest_data(data))
+    proven_supported, _, proven_remainder = proven.partition("### Supported-stack tuple versions")
+    proven_tuple = proven_remainder.split("### Declared stack tuples not yet supported", maxsplit=1)[0]
+
+    assert "| Python with uv and pytest | python-uv-pytest | Beta |" in proven_supported
+    assert "| Python with uv and pytest | python-uv-pytest | 3.12.4 | 0.11.13 | 0.11.13 | 9.1.1 | 0.17.7 |" in proven_tuple
+    assert "beta-reference-stack-base" in proven_tuple
+    assert "typescript-pnpm-vitest" not in proven_supported
+    assert "typescript-pnpm-vitest" not in proven_tuple
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("missing_version", "must record an exact language version"),
+        ("floating_version", "is not an exact numeric version"),
+        ("missing_support_window", "must record a support window"),
+        ("unproven_proof_cell", "not a passing proof cell"),
+    ],
+)
+def test_generator_fails_generation_when_supported_tuple_lacks_required_evidence(tmp_path: Path, mutation: str, message: str) -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    stack = data["supported_stacks"][0]
+    if mutation == "missing_version":
+        stack["versions"]["language"] = None
+    elif mutation == "floating_version":
+        stack["versions"]["language"] = "latest"
+    elif mutation == "missing_support_window":
+        stack["support_window"] = None
+    elif mutation == "unproven_proof_cell":
+        proof = next(cell for cell in data["proof_cells"] if cell["id"] == stack["proof_cell"])
+        proof["status"] = "not_run"
+        proof["evidence"] = None
+        proof["note"] = "proof execution has not run"
+    else:
+        raise AssertionError(mutation)
+    manifest_path = _write_manifest(data, tmp_path)
+
+    with pytest.raises(VersionManifestError, match=message):
+        validate_manifest_data(data)
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(DOCS_PATH)]) == 1
+
+
+def test_generator_fails_when_reference_stack_adapter_mismatches_its_adapter_manifest(tmp_path: Path) -> None:
+    data = _manifest_data()
+    data["reference_stack"]["bindings"][0]["adapter"] = "contract-reference:not_the_adapter"
+    manifest_path = _write_manifest(data, tmp_path)
+
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(DOCS_PATH)]) == 1
+
+
+def test_python_tuple_versions_match_repository_pins() -> None:
+    import tomllib
+
+    manifest = load_manifest()
+    stack = next(candidate for candidate in manifest.supported_stacks if candidate.id == "python-uv-pytest")
+
+    assert stack.versions["language"] == (REPO_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    dockerfile = (REPO_ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert f"uv=={stack.versions['toolchain']}" in dockerfile
+    assert stack.versions["package_manager"] == stack.versions["toolchain"]
+    lock = tomllib.loads((REPO_ROOT / "backend" / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package["version"] for package in lock["package"]}
+    assert stack.versions["test"] == locked["pytest"]
+    assert stack.versions["lint"] == locked["ruff"]
+    assert stack.support_window is not None
+    assert "3.12" in stack.support_window
+    assert "3.14" in stack.support_window
+
+
+def test_supported_stack_rows_requires_a_passing_proof_cell() -> None:
+    manifest = load_manifest()
+
+    assert not GENERATOR.supported_stack_rows(manifest)
+
+    data = _manifest_data()
+    _promote_stack(data)
+    supported = validate_manifest_data(data)
+    rows = GENERATOR.supported_stack_rows(supported)
+
+    assert len(rows) == 1
+    assert rows[0][0].id == "python-uv-pytest"
+    assert rows[0][1].status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("id", "  ", "reference stack must record an id"),
+        ("name", "  ", "reference stack must record a name"),
+        ("version", "  ", "reference stack must record a version"),
+        ("stack_tuple", "  ", "reference stack must record a stack tuple id"),
+    ],
+)
+def test_reference_stack_identity_fields_are_required(field: str, value: str, message: str) -> None:
+    data = _manifest_data()
+    data["reference_stack"][field] = value
+
+    with pytest.raises(VersionManifestError, match=message):
+        validate_manifest_data(data)
+
+
+def test_reference_stack_requires_at_least_one_binding() -> None:
+    data = _manifest_data()
+    data["reference_stack"]["bindings"] = []
+
+    with pytest.raises(VersionManifestError, match="must bind every closed port"):
+        validate_manifest_data(data)
+
+
+def test_reference_stack_binding_requires_a_port() -> None:
+    data = _manifest_data()
+    data["reference_stack"]["bindings"][0]["port"] = "  "
+
+    with pytest.raises(VersionManifestError, match="reference stack binding must record a port"):
+        validate_manifest_data(data)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("id", "  ", "proof cell #1 must record an id"),
+        ("stack", "  ", "must record a stack tuple id"),
+        ("stack", "rust-cargo", "is not a declared stack tuple id"),
+    ],
+)
+def test_proof_cell_identity_and_stack_reference_are_validated(field: str, value: str, message: str) -> None:
+    data = _manifest_data()
+    data["proof_cells"][0][field] = value
+
+    with pytest.raises(VersionManifestError, match=message):
+        validate_manifest_data(data)
+
+
+def test_not_supported_stack_rejects_an_unknown_proof_cell() -> None:
+    data = _manifest_data()
+    data["supported_stacks"][0]["proof_cell"] = "missing-proof-cell"
+
+    with pytest.raises(VersionManifestError, match="references unknown proof cell"):
+        validate_manifest_data(data)
+
+
+def test_not_supported_stack_rejects_a_proof_cell_from_another_stack() -> None:
+    data = _manifest_data()
+    data["proof_cells"][0]["stack"] = "typescript-pnpm-vitest"
+
+    with pytest.raises(VersionManifestError, match=r"proof cell .* belongs to stack 'typescript-pnpm-vitest'"):
+        validate_manifest_data(data)
+
+
+def test_generated_block_reports_an_adapter_manifest_mismatch_as_a_drift_problem() -> None:
+    data = _manifest_data()
+    data["reference_stack"]["bindings"][0]["adapter"] = "contract-reference:not_the_adapter"
+    manifest = validate_manifest_data(data)
+    docs_text = DOCS_PATH.read_text(encoding="utf-8")
+
+    problems = GENERATOR.generated_block_problems(docs_text, manifest)
+
+    assert len(problems) == 1
+    assert "declares adapter 'contract-reference:not_the_adapter'" in problems[0]
+
+
+def test_tuple_table_fails_directly_when_a_constructed_manifest_lacks_a_version_or_window() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["versions"]["language"] = None
+    manifest_without_version = version_manifest.VersionManifest.model_validate(data)
+
+    with pytest.raises(VersionManifestError, match="is missing exact version"):
+        GENERATOR._render_supported_tuple_table(manifest_without_version)
+
+    _promote_stack(data)
+    data["supported_stacks"][0]["support_window"] = None
+    manifest_without_window = version_manifest.VersionManifest.model_validate(data)
+
+    with pytest.raises(VersionManifestError, match="must record a support window"):
+        GENERATOR._render_supported_tuple_table(manifest_without_window)
+
+
+def test_supported_stack_rows_rejects_a_constructed_unproven_supported_stack() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["status"] = "supported"
+    data["proof_cells"][0]["status"] = "not_run"
+    data["proof_cells"][0]["evidence"] = None
+    data["proof_cells"][0]["note"] = "not run yet"
+    manifest = version_manifest.VersionManifest.model_validate(data)
+
+    with pytest.raises(VersionManifestError, match="has no passing proof cell"):
+        GENERATOR.supported_stack_rows(manifest)
+
+
+def test_generated_block_renders_empty_proof_cells_state() -> None:
+    data = _manifest_data()
+    data["proof_cells"] = []
+    data["supported_stacks"][0]["proof_cell"] = None
+    data["ci_matrix"]["base_cell"]["id"] = "beta-reference-stack-base"
+
+    rendered = render_generated_block(validate_manifest_data(data))
+
+    assert "No proof cells are declared yet." in rendered
+
+
+def test_supported_stack_rejects_an_unknown_proof_cell() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["proof_cell"] = "missing-proof-cell"
+
+    with pytest.raises(VersionManifestError, match="is not a declared passing proof cell"):
+        validate_manifest_data(data)

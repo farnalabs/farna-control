@@ -84,13 +84,21 @@ _TEST_PRIV = _TEST_KP["private_key"]
 _TEST_PUB = _TEST_KP["public_key"]
 
 
-def _valid_license_key(tier: str = "team", expires_at: str | None = None) -> str:
+def _valid_license_key(
+    tier: str = "team",
+    expires_at: str | None = None,
+    *,
+    org_id: str = "test-org",
+    starts_at: str | None = None,
+) -> str:
     payload: dict[str, Any] = {
         "tier": tier,
         "features": ["sso", "team_rbac", "audit_viewer"],
         "expires_at": expires_at or (datetime.now(UTC) + timedelta(days=365)).isoformat(),
-        "org_id": "test-org",
+        "org_id": org_id,
     }
+    if starts_at is not None:
+        payload["starts_at"] = starts_at
     sig_hex = sign_primitive(payload, _TEST_PRIV)
     payload_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
     sig_b64 = base64.urlsafe_b64encode(bytes.fromhex(sig_hex)).decode().rstrip("=")
@@ -2113,6 +2121,101 @@ class TestListFeatureFlagsErrorArms(AuthContext):
         # has_license_key does NOT follow the ladder: the env rung counts only
         # a verified key, so this one still does not count.
         assert mock_from_db.call_args.kwargs["has_license_key"] is False
+
+
+class TestListFeatureFlagsLicenceGuards(AuthContext):
+    """FAR-3538: the readout's licence validity applies the shared org-claim and
+    parked/future-starts_at guards, so a foreign-org or not-yet-active key
+    cannot appear valid here while the plan gate rejects it.
+
+    Field semantics preserved: ``is_valid`` is the outcome of the shared ladder
+    (``resolve_effective_license``); ``has_license_key`` answers "is a valid,
+    applicable, active key configured" (the configured key sources, verified
+    and guarded, NOT the ladder outcome — see
+    ``test_is_valid_comes_from_shared_ladder``).
+    """
+
+    async def _call(self, *, org: MagicMock, settings: MagicMock) -> tuple[dict[str, Any], AsyncMock]:
+        from farna.api.mcp_server import _ctx_is_system_admin, _ctx_role
+
+        plan_ctx = MagicMock()
+        plan_ctx.tier.return_value = "community"
+        registry = MagicMock()
+        registry.current_tier = "community"
+        registry.has_license_key = False
+        registry.list_flags.return_value = []
+        registry.tier_gap_flags.return_value = []
+        _ctx_role.set("admin")
+        _ctx_is_system_admin.set(True)
+        try:
+            with (
+                patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
+                patch("farna.api.mcp_server._session", new=MagicMock(return_value=make_session_context(make_session_scope()))),
+                patch("farna.core.license.get_license", return_value=None),
+                patch("farna.core.feature_flags.FeatureFlagRegistry.from_db", new_callable=AsyncMock) as mock_from_db,
+                patch("farna.api.mcp_server.resolve_plan_context", new=AsyncMock(return_value=plan_ctx)),
+                patch("farna.db.crud.organisation.get_organisation", new=AsyncMock(return_value=org)),
+                patch("farna.api.mcp_server.get_settings", return_value=settings),
+            ):
+                mock_from_db.return_value = registry
+                result = await list_feature_flags()
+        finally:
+            _ctx_is_system_admin.set(False)
+        return result, mock_from_db
+
+    @staticmethod
+    def _org(settings_json: dict[str, Any]) -> MagicMock:
+        org = MagicMock()
+        org.id = str(ORG_ID)
+        org.settings_json = settings_json
+        return org
+
+    @staticmethod
+    def _settings(license_key: str = "") -> MagicMock:
+        settings = MagicMock()
+        settings.license_key = license_key
+        settings.dev_mode = False
+        return settings
+
+    async def test_foreign_org_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(org_id="some-other-org")
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_future_dated_org_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(
+            org_id=str(ORG_ID),
+            starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat(),
+        )
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_future_dated_env_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(
+            org_id=str(ORG_ID),
+            starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat(),
+        )
+        org = self._org({})
+        result, mock_from_db = await self._call(org=org, settings=self._settings(license_key=key))
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_valid_current_team_org_key_is_valid(self) -> None:
+        key = _valid_license_key(org_id=str(ORG_ID))
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is True
+        assert mock_from_db.await_args.kwargs["has_license_key"] is True
+
+    async def test_no_key_reports_invalid(self) -> None:
+        org = self._org({})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
 
 
 class TestGetAuditLogErrorArms(AuthContext):

@@ -8,18 +8,25 @@ worker-local and invisible to the health check) â€” these tests lock that i
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import Response
 
 import farna.api.routes.health as health_mod
-from farna.api.routes.health import (
+import farna.core.health as health_core_mod
+from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
+from farna.core import cron_helpers as ch
+from farna.core.health import (
+    CheckResult,
+    ReadinessResponse,
     _check_decision_record_reconcile,
     _check_dispatcher_reconcile,
     _check_migrations,
@@ -29,7 +36,6 @@ from farna.api.routes.health import (
     _check_slot_reconciliation,
     _check_stale_run_recovery,
 )
-from farna.core import cron_helpers as ch
 from farna.db.migration_guard import DivergenceCheckResult
 from farna.settings import Settings
 
@@ -39,9 +45,9 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     """FAR-1439: ``_check_migrations`` memoizes the parsed alembic heads in a
     process-wide cache; reset it around every test so one test's canned heads
     can never leak into another test's assertions."""
-    health_mod._REPO_HEADS_CACHE = None
+    health_core_mod._REPO_HEADS_CACHE = None
     yield
-    health_mod._REPO_HEADS_CACHE = None
+    health_core_mod._REPO_HEADS_CACHE = None
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +63,7 @@ def _skip_sweep_warmup_grace() -> Generator[None, None, None]:
     while active), as does the hourly decision_record_reconcile
     outside-grace test, which needs > 3h.
     """
-    start_time_patch = patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
+    start_time_patch = patch.object(health_core_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
     start_time_patch.start()
     yield
     start_time_patch.stop()
@@ -115,8 +121,8 @@ class TestCheckDispatcherReconcile:
         persistence failed, so readiness must gate rather than cut over."""
         fake = _FakeStatsRedis(blob=None)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "unavailable"
@@ -127,8 +133,8 @@ class TestCheckDispatcherReconcile:
     async def test_fresh_run_ok(self) -> None:
         fake = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -146,8 +152,8 @@ class TestCheckDispatcherReconcile:
         stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=61)).isoformat())
         fake = _FakeStatsRedis(blob=stale.encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -160,8 +166,8 @@ class TestCheckDispatcherReconcile:
         stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=181)).isoformat())
         fake = _FakeStatsRedis(blob=stale.encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "degraded"
@@ -177,8 +183,8 @@ class TestCheckDispatcherReconcile:
         stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=301)).isoformat())
         fake = _FakeStatsRedis(blob=stale.encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "unavailable"
@@ -197,8 +203,8 @@ class TestCheckDispatcherReconcile:
         )
         fake = _FakeStatsRedis(blob=stale.encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "unavailable"
@@ -215,8 +221,8 @@ class TestCheckDispatcherReconcile:
     async def test_unparsable_last_run_at_degraded(self) -> None:
         fake = _FakeStatsRedis(blob=_fresh_payload(last_run_at="not-a-date").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "degraded"
@@ -227,8 +233,8 @@ class TestCheckDispatcherReconcile:
     async def test_redis_read_error_fails_open(self) -> None:
         fake = _FakeStatsRedis(fail_get=True)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -242,8 +248,8 @@ class TestCheckDispatcherReconcile:
         key and reports ok â€” not 'has never run'."""
         fake = _FakeStatsRedis(blob=None)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             await ch.write_dispatcher_reconcile_stats(fake, {"scanned": 2, "repaired": 0, "skipped": 2})  # type: ignore[arg-type]
             result = await _check_dispatcher_reconcile()
@@ -266,8 +272,8 @@ class TestCheckDispatcherReconcile:
             ).encode()
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -295,8 +301,8 @@ class TestCheckDispatcherReconcile:
             ).encode()
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -310,8 +316,8 @@ class TestCheckDispatcherReconcile:
         as 0 rather than raising (pre-FAR-1649 worker)."""
         fake = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -335,8 +341,8 @@ class TestCheckDispatcherReconcile:
             ).encode()
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -354,8 +360,8 @@ class TestCheckDispatcherReconcile:
         pre-FAR-1803 payload."""
         fake = _FakeStatsRedis(blob=_fresh_payload(node_started_executor_lost=4).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -365,8 +371,8 @@ class TestCheckDispatcherReconcile:
         # Absent key (pre-FAR-1803 worker payload) renders 0, never raises.
         fake_absent = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake_absent),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake_absent),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -392,8 +398,8 @@ class TestCheckDispatcherReconcile:
             ).encode()
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -411,8 +417,8 @@ class TestCheckDispatcherReconcile:
         every counter defaults to 0 rather than raising."""
         fake = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -439,8 +445,8 @@ class TestCheckDispatcherReconcile:
             ).encode()
         )
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -456,8 +462,8 @@ class TestCheckDispatcherReconcile:
         counter in this line follows)."""
         fake = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -472,8 +478,8 @@ class TestCheckDispatcherReconcile:
         background sweep degrades the health report, not prod routing."""
         fake = _FakeStatsRedis(blob=_fresh_payload(status="timeout", last_error="TimeoutError: ...").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "degraded"
@@ -486,8 +492,8 @@ class TestCheckDispatcherReconcile:
         exception) must return 'degraded' (non-gating)."""
         fake = _FakeStatsRedis(blob=_fresh_payload(status="failed", last_error="RuntimeError: boom").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "degraded"
@@ -505,8 +511,8 @@ class TestCheckDispatcherReconcile:
         )
         fake = _FakeStatsRedis(blob=stale.encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "unavailable"
@@ -519,8 +525,8 @@ class TestCheckDispatcherReconcile:
         returns 'ok' â€” the normal path."""
         fake = _FakeStatsRedis(blob=_fresh_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -541,8 +547,8 @@ class TestCheckDispatcherReconcile:
         }
         fake = _FakeStatsRedis(blob=json.dumps(payload).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
@@ -559,9 +565,9 @@ class TestDispatcherReconcileBootGrace:
     async def _run_check(self, *, blob: bytes | None, started: datetime) -> Any:
         fake = _FakeStatsRedis(blob=blob)
         with (
-            patch.object(health_mod, "_START_TIME", started),
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch.object(health_core_mod, "_START_TIME", started),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             return await _check_dispatcher_reconcile()
 
@@ -640,6 +646,51 @@ class TestDispatcherReconcileBootGrace:
         assert "boot grace" not in result.detail
 
 
+class TestDispatcherReconcileRedisRestartGrace:
+    """FAR-3491: a Redis restart wipes the reconcile stats key; absent inside
+    the store-restart grace is degraded (non-gating), a present-but-stale
+    reading still gates, and past the grace a missing key gates again."""
+
+    async def _run_check(self, *, blob: bytes | None, within_grace: bool) -> Any:
+        fake = _FakeStatsRedis(blob=blob)
+        with (
+            patch.object(health_core_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1)),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health._redis_within_restart_grace", AsyncMock(return_value=within_grace)),
+        ):
+            return await _check_dispatcher_reconcile()
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_inside_redis_restart_grace_degrades_without_gating(self) -> None:
+        result = await self._run_check(blob=None, within_grace=True)
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "Redis restarted" in result.detail
+        assert "not gating API readiness" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_past_redis_restart_grace_still_gates(self) -> None:
+        result = await self._run_check(blob=None, within_grace=False)
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "has never run" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_present_but_stale_stats_are_never_graced(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), within_grace=True)
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "Redis restarted" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_stats_ok_inside_redis_restart_grace(self) -> None:
+        result = await self._run_check(blob=_fresh_payload().encode(), within_grace=True)
+        assert result.status == "ok"
+
+
 def _srr_payload(**overrides: Any) -> str:
     payload: dict[str, Any] = {
         "last_run_at": datetime.now(UTC).isoformat(),
@@ -672,8 +723,8 @@ class TestSweepStatsAdvisoryError:
         exact regime the FAR-808 incident hit (fresh last_run_at, error set)."""
         fake = _FakeStatsRedis(blob=_rhp_payload(error="probe_failed", orgs_probed=0).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_runner_health_probe()
         assert result.status != "ok"
@@ -687,8 +738,8 @@ class TestSweepStatsAdvisoryError:
         cron reported on this path (here via the stale_run_recovery wrapper)."""
         fake = _FakeStatsRedis(blob=_srr_payload(error="sweep_exploded").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "degraded"
@@ -699,8 +750,8 @@ class TestSweepStatsAdvisoryError:
     async def test_clean_fresh_payload_still_ok(self) -> None:
         fake = _FakeStatsRedis(blob=_rhp_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_runner_health_probe()
         assert result.status == "ok"
@@ -712,8 +763,8 @@ class TestSweepStatsAdvisoryError:
         stale_at = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
         fake = _FakeStatsRedis(blob=_rhp_payload(last_run_at=stale_at).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_runner_health_probe()
         assert result.status == "degraded"
@@ -727,8 +778,8 @@ class TestSweepStatsAdvisoryError:
         stale_at = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
         fake = _FakeStatsRedis(blob=_rhp_payload(last_run_at=stale_at, error="probe_failed", orgs_probed=0).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_runner_health_probe()
         assert result.status == "degraded"
@@ -745,8 +796,8 @@ class TestCheckStaleRunRecovery:
     async def test_never_run_degraded(self) -> None:
         fake = _FakeStatsRedis(blob=None)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "degraded"
@@ -757,8 +808,8 @@ class TestCheckStaleRunRecovery:
     async def test_fresh_run_ok(self) -> None:
         fake = _FakeStatsRedis(blob=_srr_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "ok"
@@ -770,8 +821,8 @@ class TestCheckStaleRunRecovery:
         stale_at = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
         fake = _FakeStatsRedis(blob=_srr_payload(last_run_at=stale_at).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "degraded"
@@ -782,8 +833,8 @@ class TestCheckStaleRunRecovery:
     async def test_unparsable_degraded(self) -> None:
         fake = _FakeStatsRedis(blob=b"not-json")
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "degraded"
@@ -794,8 +845,8 @@ class TestCheckStaleRunRecovery:
     async def test_redis_read_error_fails_open(self) -> None:
         fake = _FakeStatsRedis(fail_get=True)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "ok"
@@ -811,8 +862,8 @@ class TestCheckStaleRunRecovery:
         is the gating ``checkpointer`` check's signal to report."""
         fake = _FakeStatsRedis(blob=_srr_payload(deferred="saq zero-progress arm not run yet (checkpointer_schema_missing)").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "ok"
@@ -827,8 +878,8 @@ class TestCheckStaleRunRecovery:
         that runs but fails must not read like a healthy one)."""
         fake = _FakeStatsRedis(blob=_srr_payload(error="sweep_failed (ProgrammingError: boom)", deferred="whatever").encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_stale_run_recovery()
         assert result.status == "degraded"
@@ -857,8 +908,8 @@ class TestCheckSlotReconciliation:
     async def test_never_run_degraded(self) -> None:
         fake = _FakeStatsRedis(blob=None)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_slot_reconciliation()
         assert result.status == "degraded"
@@ -869,8 +920,8 @@ class TestCheckSlotReconciliation:
     async def test_fresh_run_ok(self) -> None:
         fake = _FakeStatsRedis(blob=_sr_payload().encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_slot_reconciliation()
         assert result.status == "ok"
@@ -882,8 +933,8 @@ class TestCheckSlotReconciliation:
         stale_at = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
         fake = _FakeStatsRedis(blob=_sr_payload(last_run_at=stale_at).encode())
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_slot_reconciliation()
         assert result.status == "degraded"
@@ -894,8 +945,8 @@ class TestCheckSlotReconciliation:
     async def test_unparsable_degraded(self) -> None:
         fake = _FakeStatsRedis(blob=b"not-json")
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_slot_reconciliation()
         assert result.status == "degraded"
@@ -906,8 +957,8 @@ class TestCheckSlotReconciliation:
     async def test_redis_read_error_fails_open(self) -> None:
         fake = _FakeStatsRedis(fail_get=True)
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_slot_reconciliation()
         assert result.status == "ok"
@@ -949,11 +1000,11 @@ class TestCheckMigrationsDivergence:
             yield FakeConn()
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
-            patch("farna.api.routes.health.ScriptDirectory") as mock_sd,
-            patch("farna.api.routes.health.get_or_create_engine") as mock_eng,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=fake_divergence),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
+            patch("farna.core.health.ScriptDirectory") as mock_sd,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
+            patch("farna.core.health.check_migration_divergence", return_value=fake_divergence),
             patch.object(Path, "exists", return_value=True),
         ):
             mock_cfg = mock_sd.from_config.return_value
@@ -993,11 +1044,11 @@ class TestCheckMigrationsDivergence:
             yield FakeConn()
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
-            patch("farna.api.routes.health.ScriptDirectory") as mock_sd,
-            patch("farna.api.routes.health.get_or_create_engine") as mock_eng,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=fake_divergence),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
+            patch("farna.core.health.ScriptDirectory") as mock_sd,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
+            patch("farna.core.health.check_migration_divergence", return_value=fake_divergence),
             patch.object(Path, "exists", return_value=True),
         ):
             mock_cfg = mock_sd.from_config.return_value
@@ -1031,12 +1082,12 @@ class TestCheckMigrationsDivergence:
             yield FakeConn()
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
-            patch("farna.api.routes.health.ScriptDirectory") as mock_sd,
-            patch("farna.api.routes.health.get_or_create_engine") as mock_eng,
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
+            patch("farna.core.health.ScriptDirectory") as mock_sd,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
             patch(
-                "farna.api.routes.health.check_migration_divergence",
+                "farna.core.health.check_migration_divergence",
                 side_effect=RuntimeError("guard crashed"),
             ),
             patch.object(Path, "exists", return_value=True),
@@ -1090,11 +1141,11 @@ class TestCheckMigrationsAtHeadOrPending:
         )
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
-            patch("farna.api.routes.health.ScriptDirectory") as mock_sd,
-            patch("farna.api.routes.health.get_or_create_engine") as mock_eng,
-            patch("farna.api.routes.health.check_migration_divergence", return_value=clean_divergence),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health._resolve_alembic_ini", return_value=Path("/fake/alembic.ini")),
+            patch("farna.core.health.ScriptDirectory") as mock_sd,
+            patch("farna.db.session.get_shared_engine") as mock_eng,
+            patch("farna.core.health.check_migration_divergence", return_value=clean_divergence),
             patch.object(Path, "exists", return_value=True),
         ):
             mock_sd.from_config.return_value.get_heads.return_value = image_heads
@@ -1162,9 +1213,9 @@ class TestRunnerWorkspaceReconcileNotApplicable:
 
     async def _read(self, reason: str | None, fake: _FakeStatsRedis) -> Any:
         with (
-            patch("farna.api.routes.health.docker_endpoint_skip_reason", return_value=reason),
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.core.health.docker_endpoint_skip_reason", return_value=reason),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             return await _check_runner_workspace_reconcile()
 
@@ -1265,9 +1316,9 @@ class TestSweepStatsWarmupGrace:
     async def _read_missing_key(self, check: Any, *, started: datetime) -> Any:
         """Run a sweep check with NO stats key and a given process start time."""
         with (
-            patch.object(health_mod, "_START_TIME", started),
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_FakeStatsRedis(blob=None)),
+            patch.object(health_core_mod, "_START_TIME", started),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=_FakeStatsRedis(blob=None)),
         ):
             return await check()
 
@@ -1314,9 +1365,9 @@ class TestSweepStatsWarmupGrace:
         only covers key absence, it never masks a content reading."""
         fake = _FakeStatsRedis(blob=_rhp_payload().encode())
         with (
-            patch.object(health_mod, "_START_TIME", datetime.now(UTC)),
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch.object(health_core_mod, "_START_TIME", datetime.now(UTC)),
+            patch("farna.core.health.get_settings", return_value=_make_settings()),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake),
         ):
             result = await _check_runner_health_probe()
         assert result.status == "ok"
@@ -1332,3 +1383,229 @@ class TestSweepStatsWarmupGrace:
         assert result.status == "ok"
         assert result.detail is not None
         assert "warm-up grace" in result.detail
+
+
+class TestReadinessCoalescing:
+    """FAR-3483: /healthz/ready coalesces concurrent evaluations."""
+
+    @staticmethod
+    def _readiness(status: str = "ok") -> ReadinessResponse:
+        return ReadinessResponse(status=status, version="test", uptime_seconds=1.0, checks={})
+
+    @staticmethod
+    def _inflight_for_current_loop() -> asyncio.Task[ReadinessResponse] | None:
+        return health_mod._readiness_inflight.get(asyncio.get_running_loop())
+
+    @pytest.mark.asyncio
+    async def test_concurrent_callers_share_one_evaluation(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = asyncio.create_task(health_mod._coalesced_readiness())
+            await started.wait()
+            second = asyncio.create_task(health_mod._coalesced_readiness())
+            await asyncio.sleep(0)
+            release.set()
+            first_result, second_result = await asyncio.gather(first, second)
+            await asyncio.sleep(0)
+
+        assert calls == 1
+        assert first_result is expected
+        assert second_result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_sequential_call_after_completion_runs_a_fresh_evaluation(self) -> None:
+        calls = 0
+        results = [self._readiness(), self._readiness()]
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            return results[calls - 1]
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = await health_mod._coalesced_readiness()
+            second = await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert first is results[0]
+        assert second is results[1]
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_cancelling_one_waiter_does_not_cancel_the_shared_evaluation(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = asyncio.create_task(health_mod._coalesced_readiness())
+            await started.wait()
+            second = asyncio.create_task(health_mod._coalesced_readiness())
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            release.set()
+            result = await second
+            await asyncio.sleep(0)
+
+        assert calls == 1
+        assert result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_exception_clears_inflight_state_so_next_call_retries(self) -> None:
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("evaluation failed")
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            with pytest.raises(RuntimeError, match="evaluation failed"):
+                await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+            assert self._inflight_for_current_loop() is None
+            result = await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_stale_done_callback_does_not_clear_a_newer_inflight_task(self) -> None:
+        loop = asyncio.get_running_loop()
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            return expected
+
+        stale = asyncio.create_task(fake_evaluate())
+        current = asyncio.create_task(fake_evaluate())
+        health_mod._readiness_inflight[loop] = current
+        try:
+            health_mod._clear_readiness_inflight(loop, stale)
+            assert health_mod._readiness_inflight.get(loop) is current
+        finally:
+            health_mod._readiness_inflight.pop(loop, None)
+            await asyncio.gather(stale, current)
+
+    @pytest.mark.asyncio
+    async def test_budget_timeout_clears_inflight_state(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(TimeoutError):
+                await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_budget_timeout_to_504(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(ProblemException) as excinfo:
+                await health_mod.readiness(Response(), None)
+            await asyncio.sleep(0)
+
+        assert excinfo.value.status_code == 504
+        assert excinfo.value.problem.type == ProblemDetail.from_type(ProblemType.GATEWAY_TIMEOUT, "detail").type
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_unavailable_to_503(self) -> None:
+        calls = 0
+        unavailable = self._readiness(status="unavailable")
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            return unavailable
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first_response = Response()
+            first_result = await health_mod.readiness(first_response, None)
+            await asyncio.sleep(0)
+            second_response = Response()
+            second_result = await health_mod.readiness(second_response, None)
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert first_response.status_code == 503
+        assert second_response.status_code == 503
+        assert first_result.status == "unavailable"
+        assert second_result.status == "unavailable"
+
+
+class TestReadinessRouteDelegatesToCore:
+    """FAR-1491: the HTTP route is a thin wrapper over core.health."""
+
+    @pytest.mark.asyncio
+    async def test_readiness_route_delegates_to_core_evaluator_and_maps_status(self) -> None:
+        from farna.api.routes import health as route_mod
+        from farna.core import health as core_mod
+
+        assert route_mod.evaluate_readiness is core_mod.evaluate_readiness
+
+        ok_result = ReadinessResponse(status="ok", version="test", uptime_seconds=1.0, checks={})
+        with patch.object(route_mod, "evaluate_readiness", AsyncMock(return_value=ok_result)):
+            response = Response()
+            result = await route_mod.readiness(response, None)
+            await asyncio.sleep(0)
+        assert response.status_code == 200
+        assert result.status == "ok"
+
+        unavailable = ReadinessResponse(
+            status="unavailable",
+            version="test",
+            uptime_seconds=1.0,
+            checks={"database": CheckResult(status="unavailable", detail="down")},
+        )
+        with patch.object(route_mod, "evaluate_readiness", AsyncMock(return_value=unavailable)):
+            response = Response()
+            result = await route_mod.readiness(response, None)
+            await asyncio.sleep(0)
+        assert response.status_code == 503
+        assert result.status == "unavailable"

@@ -55,6 +55,7 @@ from farna.auth.permissions import (
     set_authz_enforce,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
+from farna.core.audit_denials import append_permission_denied_with_session, permission_denied_payload
 from farna.core.feature_flags import (
     HARD_DISABLED_FLAGS,
     TIER_RANK,
@@ -100,11 +101,59 @@ def _enforce_key_grant(principal: TenantPrincipal, permission: str) -> None:
         ) from exc
 
 
+def _request_denial_resource_id(request: Request | None) -> uuid.UUID | None:
+    if request is None:
+        return None
+    for key in ("agent_id", "version_id", "snippet_id", "folder_id", "tag_id"):
+        raw = request.path_params.get(key)
+        if raw is None:
+            continue
+        try:
+            return uuid.UUID(str(raw))
+        except ValueError:
+            continue
+    return None
+
+
+async def _record_rest_permission_denial(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    *,
+    permission: str,
+    required: str,
+    detail: str,
+    request: Request | None,
+) -> None:
+    if principal.organisation_id is None:
+        return
+    resource_id = _request_denial_resource_id(request)
+    payload = permission_denied_payload(
+        permission=permission,
+        required_role=required,
+        actual_role=principal.org_role,
+        surface="rest",
+        detail=detail,
+        method=request.method if request is not None else None,
+        path=request.url.path if request is not None else None,
+        resource_id=resource_id,
+    )
+    await append_permission_denied_with_session(
+        session,
+        org_id=principal.organisation_id,
+        actor_user_id=principal.account_id,
+        org_role=principal.org_role,
+        payload=payload,
+        resource_id=resource_id,
+    )
+
+
 async def _assert_tenant_permission(
     session: AsyncSession,
     principal: TenantPrincipal,
     permission: str,
     required: str,
+    *,
+    request: Request | None = None,
 ) -> None:
     """Resolve authz enforce and assert the principal's org role.
 
@@ -135,14 +184,34 @@ async def _assert_tenant_permission(
                     "actual": principal.org_role,
                 },
             )
+            detail = f"Permission '{permission}' requires '{required}' role"
+            await _record_rest_permission_denial(
+                session,
+                principal,
+                permission=permission,
+                required=required,
+                detail=detail,
+                request=request,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission '{permission}' requires '{required}' role",
+                detail=detail,
             ) from exc
         # FAR-1477 / ADR 058: grant-set leg — effective = grant_set INTERSECT
         # bundle(live_role). Deny-only and kill-switch-INELIGIBLE (a grant-set
         # only ever narrows). ``key_grants is None`` (JWTs, legacy keys) is a no-op.
-        _enforce_key_grant(principal, permission)
+        try:
+            _enforce_key_grant(principal, permission)
+        except HTTPException as exc:
+            await _record_rest_permission_denial(
+                session,
+                principal,
+                permission=permission,
+                required=required,
+                detail=str(exc.detail),
+                request=request,
+            )
+            raise
     finally:
         if token is not None:
             reset_authz_enforce(token)
@@ -189,8 +258,9 @@ def require_permission(permission: str) -> Any:
     async def _check(
         principal: TenantPrincipal = Depends(get_current_tenant_user),
         session: AsyncSession = Depends(get_db_session),
+        request: Request = None,  # type: ignore[assignment]
     ) -> TenantPrincipal:
-        await _assert_tenant_permission(session, principal, permission, required)
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
         return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant")
@@ -373,8 +443,9 @@ def require_permission_any_credential(permission: str) -> Any:
     async def _check(
         principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
         session: AsyncSession = Depends(get_db_session),
+        request: Request = None,  # type: ignore[assignment]
     ) -> TenantPrincipal:
-        await _assert_tenant_permission(session, principal, permission, required)
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
         return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")

@@ -38,6 +38,7 @@ _DETAIL_INVALID_GRANT = "Invalid or expired agent bundle grant"
 _DETAIL_GRANT_REQUIRED = "agent_bundle_grant_required: dedicated agent bundle-fetch grant required; generic API keys, runner-role keys and user tokens are refused"
 _DETAIL_FETCH_DENIED = "agent_bundle_fetch_denied: {reason}"
 _BEARER_HEADERS = {"WWW-Authenticate": "Bearer"}
+_FETCH_DENIED_EVENT = "agent_bundle.fetch_denied"
 
 
 async def require_agent_bundle_grant(
@@ -57,10 +58,10 @@ async def require_agent_bundle_grant(
                 key_org = None
             if key_org is not None:
                 await audit_agent_bundle_refusal(factory, org_id=key_org, version_id=version_id, reason="generic_api_key_refused")
-        _log.warning("agent_bundle.fetch_denied", extra={"reason": "credential_type_refused"})
+        _log.warning(_FETCH_DENIED_EVENT, extra={"reason": "credential_type_refused"})
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_DETAIL_GRANT_REQUIRED)
     if bundle_token_prefix(token) is None:
-        _log.info("agent_bundle.fetch_denied", extra={"reason": "grant_invalid"})
+        _log.info(_FETCH_DENIED_EVENT, extra={"reason": "grant_invalid"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_DETAIL_INVALID_GRANT, headers=_BEARER_HEADERS)
     org_id: uuid.UUID | None = None
     try:
@@ -72,7 +73,7 @@ async def require_agent_bundle_grant(
             detail="Agent bundle grant lookup temporarily unavailable.",
         ) from None
     if org_id is None:
-        _log.info("agent_bundle.fetch_denied", extra={"reason": "grant_invalid"})
+        _log.info(_FETCH_DENIED_EVENT, extra={"reason": "grant_invalid"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_DETAIL_INVALID_GRANT, headers=_BEARER_HEADERS)
     return org_id
 
@@ -90,7 +91,7 @@ async def get_agent_version_bundle(
     try:
         result = await fetch_agent_bundle_with_grant(factory, org_id=org_id, token=token, version_id=version_id)
     except AgentBundleGrantDeniedError as exc:
-        _log.info("agent_bundle.fetch_denied", extra={"reason": exc.reason, "agent_version_id": str(version_id)})
+        _log.info(_FETCH_DENIED_EVENT, extra={"reason": exc.reason, "agent_version_id": str(version_id)})
         http_status = status.HTTP_401_UNAUTHORIZED if exc.http_status == 401 else status.HTTP_403_FORBIDDEN
         headers: dict[str, str] | None = _BEARER_HEADERS if http_status == status.HTTP_401_UNAUTHORIZED else None
         raise HTTPException(

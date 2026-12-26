@@ -35,6 +35,7 @@ from farna.ci_cell_matrix import (
     pairwise_covering_array,
     validate_definition_data,
 )
+from farna.ci_cell_matrix.cell_execution import execute_matrix_cells
 from farna.core.capability_manifest import Port
 from farna.version_manifest import VersionManifest, load_manifest
 
@@ -584,6 +585,29 @@ def test_render_generated_block_contains_sections_and_escapes_cells() -> None:
     ):
         assert heading in rendered
     assert "| - | shape \\| pipe | line one line two \\\\ end |" in rendered
+
+
+def test_render_generated_block_records_canonical_governance_envelope_diff_per_cell() -> None:
+    _definition, _manifest, matrix = _generated_matrix()
+    executions = execute_matrix_cells(matrix)
+    base = next(record for record in executions if record.cell_class == "base")
+    swap = next(record for record in executions if record.cell_id == "swap-tracker")
+    tracker_index = tuple(port.value for port in Port).index(Port.TRACKER.value)
+    mutated_envelope = replace(
+        swap.governance_envelope,
+        ports=tuple(replace(entry, envelope=replace(entry.envelope, schema="farna.governance-envelope/9.9")) if index == tracker_index else entry for index, entry in enumerate(swap.governance_envelope.ports)),
+    )
+    mutated_executions = [replace(swap, governance_envelope=mutated_envelope) if record.cell_id == "swap-tracker" else record for record in executions]
+
+    rendered = GENERATOR.render_generated_block(matrix, executions=mutated_executions)
+
+    assert "Canonical governance-envelope diff" in rendered
+    assert f"empty (identical to {base.cell_id})" in rendered
+    assert f"not empty: ports[{tracker_index}].envelope.schema: expected" in rendered
+
+    swap_only = [record for record in mutated_executions if record.cell_class != "base"]
+    no_base_rendered = GENERATOR.render_generated_block(matrix, executions=swap_only)
+    assert "no base cell" in no_base_rendered
 
 
 def test_extract_generated_block_reports_marker_errors() -> None:

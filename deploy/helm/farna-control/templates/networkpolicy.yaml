@@ -1,4 +1,4 @@
-{{- if .Values.workspaceNetworkPolicy.enabled }}
+{{- if and .Values.workspaceNetworkPolicy.enabled (not .Values.saqRunnerOnly) }}
 {{/*
   Workspace egress NetworkPolicy (FAR-1690, substrate-authoring posture).
 

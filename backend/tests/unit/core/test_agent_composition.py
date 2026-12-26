@@ -139,25 +139,46 @@ def test_validation_helpers_reject_bad_identifiers_and_digests() -> None:
 
 
 def test_literal_secret_scanner_matches_prefix_jwt_long_tokens_and_private_keys() -> None:
-    assert looks_secret_shaped("sk-live-token")
+    ghp_token = "ghp_" + "a" * 36
+    assert looks_secret_shaped("sk_live_abcdefghijklmnop")
+    assert looks_secret_shaped("rk_live_abcdefghijklmnop")
+    assert looks_secret_shaped("ASIAABCDEFGHIJKLMNOP")
+    assert looks_secret_shaped("postgres://user:hunter2@db:5432/app")
+    assert looks_secret_shaped("glpat-abcdefghijklmnopqrst")
     assert looks_secret_shaped("eyJhbGciOiJIUzI1NiJ9.payload.signature")
     assert looks_secret_shaped("abcdefghijklmnopqrstuvwxyz0123456789")
     assert not looks_secret_shaped("abcdefghijklmnopqrstuvwxyz")
     assert not looks_secret_shaped("short")
+    assert not looks_secret_shaped("")
+    assert not looks_secret_shaped("task-12345678901234567890")
     with pytest.raises(AgentCompositionError) as exc_info:
-        assert_no_literal_secret("use `ghp_abcdefghijklmnopqrstuvwxyz` here", subject="body")
+        assert_no_literal_secret(f"use `{ghp_token}` here", subject="body")
     assert exc_info.value.code == "agent_literal_secret"
     assert "ghp_" not in str(exc_info.value)
     assert unresolved_code(lambda: assert_no_literal_secret("-----BEGIN PRIVATE KEY-----\nabc", subject="body")) == "agent_literal_secret"
     assert_no_literal_secret("ordinary prose", subject="body")
-    assert contains_literal_secret('{"token":"ghp_abcdefghijklmnopqrstuvwxyz"}')
-    assert contains_literal_secret("--token=ghp_abcdefghijklmnopqrstuvwxyz")
+    assert contains_literal_secret(f'{{"token":"{ghp_token}"}}')
+    assert contains_literal_secret(f"--token={ghp_token}")
+    assert contains_literal_secret(f"https://x.test/#{ghp_token}")
     assert contains_literal_secret("Authorization: Bearer abcdef0123456789abcdef")
-    assert contains_literal_secret("https://x.test/#ghp_abcdefghijklmnopqrstuvwxyz")
+    assert contains_literal_secret("postgres://user:hunter2@db:5432/app")
+    assert contains_literal_secret("ASIAABCDEFGHIJKLMNOP")
+    assert contains_literal_secret("rk_live_abcdefghijklmnop")
+    assert contains_literal_secret("glpat-abcdefghijklmnopqrst")
+    assert contains_literal_secret("sk-proj-abcdefghijklmnopqrstuvwxyz")
+    assert contains_literal_secret("npm_abcdefghijklmnop")
+    assert contains_literal_secret("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature")
     assert contains_literal_secret("abcdefghijklmnopqrstuvwxyz0123456789")
     assert contains_literal_secret("jwt eyJhbGciOiJIUzI1NiJ9.payload.signature")
     assert not contains_literal_secret("ordinary prose without credentials")
+    assert not contains_literal_secret("Use Bearer authentication")
+    assert not contains_literal_secret("Authorization: Bearer token")
+    assert not contains_literal_secret("task-12345678901234567890")
     assert not contains_literal_secret("a" * 40)
+    assert not contains_literal_secret("")
+    long_benign = "ordinary prose " * 400
+    assert not contains_literal_secret(long_benign)
+    assert contains_literal_secret(f"{long_benign} rk_live_abcdefghijklmnop")
 
 
 def test_secret_reference_normalisation_accepts_reference_forms_only() -> None:
@@ -177,7 +198,7 @@ def test_snippet_body_normalisation_and_validation() -> None:
     assert unresolved_code(lambda: normalise_snippet_body("\ufefftext", "role", subject="s")) == "agent_snippet_invalid"
     assert unresolved_code(lambda: normalise_snippet_body("bad\x00", "role", subject="s")) == "agent_snippet_invalid"
     assert unresolved_code(lambda: normalise_snippet_body("\ud800", "role", subject="s")) == "agent_snippet_invalid"
-    assert unresolved_code(lambda: normalise_snippet_body("sk-live-secret", "role", subject="s")) == "agent_literal_secret"
+    assert unresolved_code(lambda: normalise_snippet_body("sk_live_abcdefghijklmnop", "role", subject="s")) == "agent_literal_secret"
 
 
 def test_agent_file_path_validation() -> None:
@@ -222,14 +243,16 @@ def test_guidance_config_validation_covers_all_modes() -> None:
         {"safety": "yes"},
         {"load": "scoped", "scope": ["src/**"], "safety": True},
         {"load": "scoped", "scope": ["src/**"], "emit": "native", "directory": "docs", "safety": True},
+        {"load": "scoped", "scope": ["src/**"], "emit": "native", "directory": "docs\nx"},
     ]
     for config in invalid_configs:
         assert unresolved_code(lambda config=config: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(config_json=config)})) == "agent_guidance_config_invalid"
-    scope_errors: list[Any] = [["/abs"], ["C:/x"], ["\\\\unc\\x"], ["a\\b"], ["src/../x"], ["src//x"], [" padded"], [""], ["src/**", "src/**"]]
+    scope_errors: list[Any] = [["/abs"], ["C:/x"], ["\\\\unc\\x"], ["a\\b"], ["src/../x"], ["src//x"], [" padded"], [""], ["src/**", "src/**"], ["src/\n**"], ["src/\x7f**"]]
     for scope in scope_errors:
         assert unresolved_code(lambda scope=scope: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(config_json={"load": "scoped", "scope": scope})})) == "agent_guidance_config_invalid"
     assert unresolved_code(lambda: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(name="", config_json={"load": "always"})})) == "agent_guidance_config_invalid"
     assert unresolved_code(lambda: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(name="x" * 81, config_json={"load": "always"})})) == "agent_guidance_config_invalid"
+    assert unresolved_code(lambda: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(name="Guide\nA", config_json={"load": "always"})})) == "agent_guidance_config_invalid"
 
 
 def test_snippet_input_validation_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,6 +267,7 @@ def test_snippet_input_validation_failures(monkeypatch: pytest.MonkeyPatch) -> N
         (role_snippet(body_sha256=HASH_A), "agent_snippet_hash_mismatch"),
         (role_snippet(config_json={"load": "always"}), "agent_snippet_invalid"),
         (role_snippet(name=""), "agent_snippet_invalid"),
+        (role_snippet(name="Role\nA"), "agent_snippet_invalid"),
     ]
     for snippet, code in bad_inputs:
         assert unresolved_code(lambda snippet=snippet: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": snippet})) == code
@@ -433,10 +457,10 @@ def test_file_merge_rules_hashes_override_remove_and_errors(monkeypatch: pytest.
     assert resolved.provenance["removed"]
     duplicate = root_version(files=(FileOperation(path="skill/review/SKILL.md", content="a\n"), FileOperation(path="skill/review/skill.md", content="b\n")))
     assert unresolved_code(lambda: resolve_composition(duplicate, {}, snippets={})) == "agent_file_duplicate_path"
-    for bad_content in ("", "bad\x00", "\ufeffx", "\ud800", "sk-live-secret"):
+    for bad_content in ("", "bad\x00", "\ufeffx", "\ud800", "sk_live_abcdefghijklmnop"):
         op = FileOperation(path="command/c.md", content=bad_content)
         child_bad = root_version(files=(op,))
-        expected = "agent_literal_secret" if bad_content == "sk-live-secret" else "agent_file_invalid"
+        expected = "agent_literal_secret" if bad_content == "sk_live_abcdefghijklmnop" else "agent_file_invalid"
         assert unresolved_code(lambda child_bad=child_bad: resolve_composition(child_bad, {}, snippets={})) == expected
     assert unresolved_code(lambda: resolve_composition(root_version(files=(FileOperation(path="command/c.md", content=None),)), {}, snippets={})) == "agent_file_missing_content"
     assert unresolved_code(lambda: resolve_composition(root_version(files=(FileOperation(path="command/c.md", content=5),)), {}, snippets={})) == "agent_file_invalid"
@@ -517,10 +541,10 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
         (mcp_server(command="x" * 2049), "agent_mcp_invalid"),
         (mcp_server(command="bad\x01command"), "agent_mcp_invalid"),
         (mcp_server(endpoint="https://x.test"), "agent_mcp_invalid"),
-        (mcp_server(command="sk-live-secret"), "agent_literal_secret"),
+        (mcp_server(command="sk_live_abcdefghijklmnop"), "agent_literal_secret"),
         (mcp_server(args=("",)), "agent_mcp_invalid"),
         (mcp_server(args=("bad\x00",)), "agent_mcp_invalid"),
-        (mcp_server(args=("sk-live-secret",)), "agent_literal_secret"),
+        (mcp_server(args=("sk_live_abcdefghijklmnop",)), "agent_literal_secret"),
         (mcp_server(args=("x" * 2049,)), "agent_mcp_invalid"),
         (mcp_server(args=("bad\x01arg",)), "agent_mcp_invalid"),
         (mcp_server(args=tuple("x" for _ in range(65))), "agent_mcp_invalid"),
@@ -532,9 +556,9 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
         (mcp_server(transport="http", command=None, args=("x",), env_refs=None, endpoint="https://x.test"), "agent_mcp_invalid"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="ftp://x.test"), "agent_mcp_invalid"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://user:pass@x.test"), "agent_mcp_invalid"),
-        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/sk-live-secret"), "agent_literal_secret"),
-        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/?token=ghp_abcdefghijklmnopqrstuvwxyz"), "agent_literal_secret"),
-        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/#ghp_abcdefghijklmnopqrstuvwxyz"), "agent_literal_secret"),
+        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/sk_live_abcdefghijklmnop"), "agent_literal_secret"),
+        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/?token=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"), "agent_literal_secret"),
+        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/#ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"), "agent_literal_secret"),
         (mcp_server(transport="http", command=None, args=(), env_refs={"KEY": "TOKEN"}, endpoint="https://x.test"), "agent_mcp_invalid"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, header_refs={"Authorization": "lower"}, endpoint="https://x.test"), "agent_mcp_invalid"),
     ]
