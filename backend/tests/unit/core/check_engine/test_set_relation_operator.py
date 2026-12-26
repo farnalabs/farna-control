@@ -185,6 +185,17 @@ class TestSetRelationFailClosed:
             ({"left_field": "a", "right_field": "b", "relation": 1}, "relation"),
             ({"left_field": "a", "right_field": "b", "relation": "subset", "extra": True}, "unknown key"),
         ],
+        ids=[
+            "none-config",
+            "missing-right-field",
+            "blank-left-field",
+            "malformed-left-path",
+            "leading-dot-right-path",
+            "trailing-dot-right-path",
+            "bad-relation",
+            "non-string-relation",
+            "unknown-key",
+        ],
     )
     def test_malformed_config_fails_closed(self, function_config: Any, expected_fragment: str) -> None:
         result = CheckEngine().evaluate(
