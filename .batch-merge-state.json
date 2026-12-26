@@ -15,6 +15,23 @@
       "pr_number": 4604
     }
   ],
+  "conflict_retries": {
+    "1798300647-c88e17e7::4717": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "batch_id": "1798300647-c88e17e7",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "omponents/FeatureGate.vue\\\",\\n        \\\"frontend/src/components/LockIcon.vue\\\",\\n    ),\\n    \\\"/schemas/infer\\\": (\\n        \\\"frontend/src/views/SchemaInferenceView.vue\\\",\\n        \\\"frontend/src/components/shared/JsonViewer.vue\\\",\\n    ),\\n    \\\"/setup/model-backend/:id\\\": \\\"frontend/src/views/setup/ModelBackendSetupView.vue\\\",\\n    \\\"/variants/compare\\\": (\\n        \\\"frontend/src/views/VariantCompareView.vue\\\",\\n        \\\"frontend/src/components/shared/JsonViewer.vue\\\",\\n    ),\\n    \\\"/variants/compare/:batchId\\\": (\\n        \\\"frontend/src/views/VariantBatchCompareView.vue\\\",\\n        \\\"frontend/src/components/shared/JsonViewer.vue\\\",\\n    ),\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-03jmo4tr/repo && echo \\\"=== test_product_map_consistency 800-880 ===\\\" && sed -n '800,880p' backend/tests/architecture/test_product_map_consistency.py && echo \\\"=== HEAD version around 800-880 ===\\\" && git show HEAD:backend/tests/architecture/test_product_map_consistency.py | sed -n '820,875p'\",\"time\":{\"start\":1798305305677,\"end\":1798305305728}},\"id\":\"prt_2b3595224001LKdbrJVvioj9uB\",\"sessionID\":\"ses_d4caf98f2ffeqPx8zucXXiyzPX\",\"messageID\":\"msg_2b35931d9001ElNUfB39cst8g7\"}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-26T17:16:57Z",
+      "last_reason": "conflict_agent_timeout",
+      "pr_number": 4717,
+      "timed_out": true,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "4f13ed25-92bc-4407-9489-cf62ab8e87d8",
   "created_at": "2026-12-26T15:57:27Z",
   "dispatched_at": null,
@@ -237,6 +254,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T17:01:25Z",
+  "updated_at": "2026-12-26T17:16:57Z",
   "version": 1
 }
