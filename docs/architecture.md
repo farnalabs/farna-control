@@ -1608,9 +1608,10 @@ The test is rejected when it is skipped or xfailed by a decorator (including
 a module-level `pytestmark` assignment or mutation (append/extend/insert,
 subscript assignment, `+=`, tuple/list-unpacking assignment into `pytestmark`,
 named-expression values, named-expression receivers and container aliases
-mutated with a skip or xfail marker (`(pm := pytestmark).append(...)` and
-`(alias := marks).append(...)` before `pytestmark = marks`), loop targets over
-skip or xfail marker iterables, immediately invoked lambda chains (including
+mutated with a skip or xfail marker (`(pm := pytestmark).append(...)`,
+`(pm := pytestmark)[0:0] = [...]` and `(alias := marks).append(...)` or an
+alias variable mutated on a later line before `pytestmark = marks`), loop
+targets over skip or xfail marker iterables, immediately invoked lambda chains (including
 passed or returned lambdas) whose result is or contains a skip or xfail marker,
 comprehension/`list(...)` marker containers, class-attribute marker containers,
 module-level and helper-local name/list/tuple-unpacking aliases (including
@@ -1625,7 +1626,8 @@ constant-name `getattr` lookup used as a decorator or alias
 (`@getattr(pytest, "mark").skip(...)` and `skip = getattr(pytest, "skip")`), a
 same-module or ancestor-conftest fixture it uses (including autouse, fixture
 dependency chains across conftest levels, `usefixtures` with literal,
-constant-propagated or concatenated string fixture names and `getfixturevalue`
+constant-propagated or concatenated string fixture names including through an
+intermediate marker variable, and `getfixturevalue`
 with a literal or constant-propagated fixture name; conflicting or conditional
 string-constant assignments are merged conservatively), or a module helper or
 module-level lambda helper it calls (including a helper that mutates
@@ -1638,8 +1640,8 @@ when it is hidden from collection by a module-level falsy `__test__` assignment
 (including empty container values and `set()`), a module-level falsy
 `test_name.__test__` assignment (including empty container values and `set()`),
 a falsy assignment through an alias of the test function, or a module-scope
-`setattr(test_name, "__test__", False)` including one used as an expression
-value such as `_ = setattr(...)`,
+`setattr(test_name, "__test__", False)` including one used in an import-time
+expression such as `_ = setattr(...)` or a class base expression,
 or by a literal `collect_ignore` or `collect_ignore_glob` entry in the module's
 own or an ancestor conftest, covering either the module file or an ancestor
 directory (glob matching mirrors pytest's absolute-path pattern matching, not a

@@ -160,6 +160,12 @@ def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def _unwrapped_name(node: ast.AST) -> str | None:
+    while isinstance(node, ast.NamedExpr):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
 def _resolve_getattr_call(
     node: ast.Call,
     aliases: Mapping[str, tuple[str, ...]],
@@ -778,11 +784,16 @@ def _usefixtures_names(
     nodes: Sequence[ast.AST],
     aliases: Mapping[str, tuple[str, ...]],
     constants: Mapping[str, frozenset[str]] | None = None,
+    bindings: Mapping[str, frozenset[str]] | None = None,
 ) -> frozenset[str]:
     names: set[str] = set()
     resolved_constants = constants or {}
+    resolved_bindings = bindings or {}
     for node in nodes:
         for sub in ast.walk(node):
+            if isinstance(sub, ast.Name):
+                names.update(resolved_bindings.get(sub.id, frozenset()))
+                continue
             if not isinstance(sub, ast.Call):
                 continue
             chain = _resolve_chain(sub.func, aliases)
@@ -791,6 +802,33 @@ def _usefixtures_names(
             for argument in sub.args:
                 names.update(_string_constant_values(argument, resolved_constants))
     return frozenset(names)
+
+
+def _usefixtures_bindings(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    constants: Mapping[str, frozenset[str]],
+) -> dict[str, frozenset[str]]:
+    bindings: dict[str, frozenset[str]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for statement in _iter_module_scope_statements(tree.body):
+            if not isinstance(statement, ast.Assign | ast.AnnAssign):
+                continue
+            for target, value in _assignment_pairs(statement):
+                if not isinstance(target, ast.Name):
+                    continue
+                resolved = _usefixtures_names([value], aliases, constants, bindings)
+                if resolved and not resolved <= bindings.get(target.id, frozenset()):
+                    bindings[target.id] = bindings.get(target.id, frozenset()) | resolved
+                    changed = True
+        for name, value in _module_scope_named_exprs(tree):
+            resolved = _usefixtures_names([value], aliases, constants, bindings)
+            if resolved and not resolved <= bindings.get(name, frozenset()):
+                bindings[name] = bindings.get(name, frozenset()) | resolved
+                changed = True
+    return bindings
 
 
 def _function_parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
@@ -807,7 +845,8 @@ def _is_pytestmark_target(target: ast.AST, pytestmark_names: frozenset[str]) -> 
     if isinstance(target, ast.Name):
         return target.id in pytestmark_names
     if isinstance(target, ast.Subscript):
-        return isinstance(target.value, ast.Name) and target.value.id in pytestmark_names
+        base = _unwrapped_name(target.value)
+        return base is not None and base in pytestmark_names
     return False
 
 
@@ -823,7 +862,7 @@ def _pytestmark_mutation_arguments(
         return None
     if chain[0] in pytestmark_names:
         return list(node.args)
-    if chain[0] in {"list", "set"} and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in pytestmark_names:
+    if chain[0] in {"list", "set"} and node.args and _unwrapped_name(node.args[0]) in pytestmark_names:
         return list(node.args[1:])
     return None
 
@@ -1079,10 +1118,24 @@ def _skip_valued_names(
                     changed = True
         for name, named_value in _module_scope_named_exprs(tree):
             if name in names:
+                source_name = _unwrapped_name(named_value)
+                if source_name is not None and source_name not in names:
+                    names.add(source_name)
+                    changed = True
                 continue
             if _expr_skips(named_value, aliases, known) or _expr_calls_helpers(named_value, skip_return_helpers, candidates):
                 names.add(name)
                 changed = True
+        for statement in _iter_module_scope_statements(tree.body):
+            if not isinstance(statement, ast.Assign | ast.AnnAssign):
+                continue
+            for target_el, assigned_el in _assignment_pairs(statement):
+                if not isinstance(target_el, ast.Name) or target_el.id not in names:
+                    continue
+                source_name = _unwrapped_name(assigned_el)
+                if source_name is not None and source_name not in names:
+                    names.add(source_name)
+                    changed = True
         for class_def in (node for node in tree.body if isinstance(node, ast.ClassDef)):
             for dotted in _class_skip_valued_names(class_def, aliases, known):
                 if dotted not in names:
@@ -1092,9 +1145,9 @@ def _skip_valued_names(
             chain = _attribute_chain(call.func)
             if not chain or chain[-1] not in _MARKER_MUTATION_METHODS or not isinstance(call.func, ast.Attribute):
                 continue
-            if len(chain) == 2 and chain[0] in {"list", "set"} and call.args and isinstance(call.args[0], ast.Name):
-                target_name = call.args[0].id
-                if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args[1:]):
+            if len(chain) == 2 and chain[0] in {"list", "set"} and call.args:
+                target_name = _unwrapped_name(call.args[0])
+                if target_name is not None and target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args[1:]):
                     names.add(target_name)
                     changed = True
             elif len(chain) == 2:
@@ -1144,6 +1197,11 @@ def _function_local_skip_names(
                 if child.target.id not in names and _expr_skips(child.value, aliases, known):
                     names.add(child.target.id)
                     changed = True
+                elif child.target.id in names:
+                    source_name = _unwrapped_name(child.value)
+                    if source_name is not None and source_name not in names:
+                        names.add(source_name)
+                        changed = True
             elif isinstance(child, ast.Call):
                 chain = _attribute_chain(child.func)
                 if len(chain) == 2 and chain[1] in _MARKER_MUTATION_METHODS and isinstance(child.func, ast.Attribute):
@@ -1152,8 +1210,8 @@ def _function_local_skip_names(
                     if chain[0] not in {"list", "set"}:
                         target_name = chain[0]
                         skip_arguments = child.args
-                    elif chain[0] in {"list", "set"} and child.args and isinstance(child.args[0], ast.Name):
-                        target_name = child.args[0].id
+                    elif chain[0] in {"list", "set"} and child.args and _unwrapped_name(child.args[0]) is not None:
+                        target_name = _unwrapped_name(child.args[0])
                         skip_arguments = child.args[1:]
                     if target_name is not None and target_name not in names and any(_expr_skips(arg, aliases, known) for arg in skip_arguments):
                         names.add(target_name)
@@ -1247,7 +1305,8 @@ def _is_effective_pytestmark_target(
     if isinstance(target, ast.Name):
         return target.id in pytestmark_names and (global_names is None or target.id in global_names)
     if isinstance(target, ast.Subscript):
-        return isinstance(target.value, ast.Name) and target.value.id in pytestmark_names
+        base = _unwrapped_name(target.value)
+        return base is not None and base in pytestmark_names
     return False
 
 
@@ -1834,9 +1893,7 @@ def _helper_parameter_returns_skip(
                     value = bound.get(param)
                     if value is None:
                         continue
-                    if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases):
-                        return True
-                    if isinstance(value, ast.Lambda) and _lambda_returns_skip(value, aliases, module_aliases, skip_return_helpers):
+                    if _value_yields_skip(value, aliases, skip_names, skip_return_helpers, module_aliases):
                         return True
     return False
 
@@ -1918,7 +1975,7 @@ def _pytestmark_mutating_helpers(
                     if source_spec is not None:
                         callee_params, callee_sources, callee_defaults, callee_kwarg = source_spec
                         bound = _bound_call_arguments(child, callee_params, callee_defaults, callee_kwarg)
-                        if any(param in bound and _expr_skips(bound[param], aliases, local_skips) for param in callee_sources):
+                        if any(param in bound and _value_yields_skip(bound[param], aliases, local_skips, frozenset(), local_aliases) for param in callee_sources):
                             helpers.add(function.name)
                             changed = True
                             break
@@ -1989,7 +2046,7 @@ def _helper_parameter_mutates_pytestmark(
                     source_value = bound.get(source_param)
                     if source_value is None:
                         continue
-                    if _expr_skips(source_value, aliases, skip_names) or _expr_calls_helpers(source_value, skip_return_helpers, module_aliases):
+                    if _value_yields_skip(source_value, aliases, skip_names, skip_return_helpers, module_aliases):
                         return True
     return False
 
@@ -2020,7 +2077,7 @@ def _helper_parameter_sets_pytestmark(
             value = bound.get(param)
             if value is None:
                 continue
-            if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases):
+            if _value_yields_skip(value, aliases, skip_names, skip_return_helpers, module_aliases):
                 return True
     return False
 
@@ -2048,7 +2105,8 @@ def _module_scope_skip(
     if _helper_parameter_returns_skip(tree, aliases, skip_names, skip_return_helpers, module_aliases, collector.pytestmark_values):
         return True
     module_constants = _module_string_constants(tree)
-    if any(_usefixtures_names([value], aliases, module_constants) & skipping_helpers for value in collector.pytestmark_values):
+    usefixtures_bindings = _usefixtures_bindings(tree, aliases, module_constants)
+    if any(_usefixtures_names([value], aliases, module_constants, usefixtures_bindings) & skipping_helpers for value in collector.pytestmark_values):
         return True
     mutation_helpers = _pytestmark_mutating_helpers(tree, aliases, pytestmark_names, mutator_aliases, skip_names)
     all_helpers = skipping_helpers | mutation_helpers
@@ -2333,6 +2391,18 @@ def _body_has_skip(
         if isinstance(child, ast.Raise) and _raise_skips_with_candidates(child, local_aliases):
             return True
     return False
+
+
+def _value_yields_skip(
+    value: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+    skip_return_helpers: frozenset[str],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if _expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, alias_candidates):
+        return True
+    return isinstance(value, ast.Lambda) and _lambda_returns_skip(value, aliases, alias_candidates, skip_return_helpers)
 
 
 def _lambda_returns_skip(
@@ -2858,7 +2928,15 @@ def _walk_module_expression(node: ast.AST) -> Iterator[ast.AST]:
             if default is not None:
                 yield from _walk_module_expression(default)
         return
-    if isinstance(node, ast.ClassDef | ast.Lambda):
+    if isinstance(node, ast.ClassDef):
+        for decorator in node.decorator_list:
+            yield from _walk_module_expression(decorator)
+        for base in node.bases:
+            yield from _walk_module_expression(base)
+        for keyword in node.keywords:
+            yield from _walk_module_expression(keyword.value)
+        return
+    if isinstance(node, ast.Lambda):
         return
     yield node
     for child in ast.iter_child_nodes(node):
@@ -3135,6 +3213,7 @@ def _module_e2e_functions(
     all_skipping = skipping_helpers | skip_return_helpers | extra_skipping_fixtures
     skipping_fixtures = frozenset(name for name in all_skipping if name in fixture_names) | extra_skipping_fixtures
     module_constants = _module_string_constants(tree)
+    usefixtures_bindings = _usefixtures_bindings(tree, aliases, module_constants)
     if extra_module_skip or _module_hides_collection(tree, aliases) or _module_scope_skip(tree, aliases, all_skipping):
         return ()
     if _autouse_skipping_fixture(tree, aliases, all_skipping):
@@ -3145,7 +3224,7 @@ def _module_e2e_functions(
         if not _is_e2e_test_name(name):
             continue
         decorator_skip = any(_decorator_or_mark_skips_candidates(decorator, aliases, module_aliases) or _decorator_uses_helper(decorator, skip_return_helpers, module_aliases) for decorator in node.decorator_list)
-        if _usefixtures_names(node.decorator_list, aliases, module_constants) & skipping_fixtures:
+        if _usefixtures_names(node.decorator_list, aliases, module_constants, usefixtures_bindings) & skipping_fixtures:
             decorator_skip = True
         parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))
         body_skip = _body_has_skip(

@@ -4310,6 +4310,96 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_walrus_alias_mutated_on_following_line",
+        """
+        import pytest
+
+        marks = []
+        (alias := marks)
+        alias.append(pytest.mark.skip(reason="later"))
+        pytestmark = marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_named_expr_subscript_assignment",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark)[0:0] = [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_mutates_pytestmark_with_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            pytestmark.append(fn())
+
+        pytestmark = []
+        apply(lambda: pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_extends_pytestmark_with_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            pytestmark.extend(fn())
+
+        pytestmark = []
+        apply(lambda: [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_marker_alias_constant",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        marker = pytest.mark.usefixtures(SKIP_FIXTURE)
+        pytestmark = [marker]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_marker_alias_concatenated",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        marker = pytest.mark.usefixtures("skip_" + "fixture")
+        pytestmark = [marker]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -5353,6 +5443,16 @@ _MODULE_COLLECTION_HIDING_SOURCES: tuple[tuple[str, str], ...] = (
         _ = setattr(test_fake_stack_end_to_end, "__test__", False)
         """,
     ),
+    (
+        "classdef_base_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        class Helper(setattr(test_fake_stack_end_to_end, "__test__", False) or object):
+            pass
+        """,
+    ),
 )
 
 
@@ -5385,10 +5485,21 @@ def test_supported_stack_e2e_gate_accepts_non_skip_loop_lambda_helper_and_module
         def apply(fn):
             return fn()
 
-        pytestmark.extend(apply(lambda: [pytest.mark.slow]))
+        def mutate_with(fn):
+            pytestmark.append(fn())
 
-        def test_fake_stack_end_to_end() -> None:
-            assert 1 == 1
+        pytestmark.extend(apply(lambda: [pytest.mark.slow]))
+        mutate_with(lambda: pytest.mark.slow)
+
+        @pytest.fixture
+        def slow_fixture():
+            return 1
+
+        marker = pytest.mark.usefixtures("slow_fixture")
+        pytestmark.append(marker)
+
+        def test_fake_stack_end_to_end(slow_fixture) -> None:
+            assert slow_fixture == 1
         """,
     )
 
