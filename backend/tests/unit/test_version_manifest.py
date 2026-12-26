@@ -5492,6 +5492,35 @@ _BINDING_MUTATION_SOURCES: tuple[tuple[str, str], ...] = (
         """,
     ),
     (
+        "rebound_by_starred_assignment_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        *test_fake_stack_end_to_end, = [None]
+        """,
+    ),
+    (
+        "rebound_by_starred_for_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        for *test_fake_stack_end_to_end, in [[None]]:
+            pass
+        """,
+    ),
+    (
+        "rebound_by_starred_with_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        with _ctx() as (a, *test_fake_stack_end_to_end):
+            pass
+        """,
+    ),
+    (
         "rebound_by_except_target",
         """
         def test_fake_stack_end_to_end() -> None:
@@ -5664,6 +5693,92 @@ _MODULE_COLLECTION_HIDING_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "module_dunder_test_unpacked_tuple_assignment",
+        """
+        __test__, x = False, True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_list_assignment",
+        """
+        [__test__, x] = [False, True]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_falsy_alias",
+        """
+        flag = False
+        __test__, x = flag, True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_starred_rhs_prefix",
+        """
+        __test__, x = *[False], True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_starred_rhs_suffix",
+        """
+        *_, __test__ = True, *[False]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_unpacked_starred_rhs",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        a, test_fake_stack_end_to_end.__test__, b = *[1, False], 2
+        """,
+    ),
+    (
+        "module_dunder_test_conditional_expression",
+        """
+        __test__ = False if True else True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_unpacked_assignment",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        a, test_fake_stack_end_to_end.__test__, b = 1, False, 2
+        """,
+    ),
+    (
+        "module_global_helper_unpacked_assignment",
+        """
+        def hide() -> None:
+            global __test__
+            __test__, x = False, True
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -5699,6 +5814,29 @@ def test_supported_stack_e2e_gate_accepts_non_skipping_loop_target_aliases(tmp_p
                 assert transform(2) == 4
             for convert in [CHECK]:
                 assert convert(2) == "2"
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_non_skip_starred_targets(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        *other_assignment, = [None]
+
+        for *other_loop, in [[None]]:
+            pass
+
+        with _ctx() as (first, *other_with):
+            pass
+
+        def test_fake_stack_end_to_end() -> None:
+            for *items, in [[1]]:
+                assert items == [1]
             assert 1 == 1
         """,
     )

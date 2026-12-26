@@ -1278,22 +1278,42 @@ def _function_pytestmark_aliases(
     return frozenset(containers), frozenset(mutators)
 
 
+def _expanded_sequence_elements(value: ast.Tuple | ast.List) -> list[ast.expr] | None:
+    elements: list[ast.expr] = []
+    for element in value.elts:
+        if isinstance(element, ast.Starred):
+            inner = element.value
+            if not isinstance(inner, ast.List | ast.Tuple):
+                return None
+            nested = _expanded_sequence_elements(inner)
+            if nested is None:
+                return None
+            elements.extend(nested)
+        else:
+            elements.append(element)
+    return elements
+
+
 def _iter_unpacked_pairs(target: ast.AST, value: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
     if isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List):
+        value_elements = _expanded_sequence_elements(value)
+        if value_elements is None:
+            yield target, value
+            return
         star_indices = [index for index, element in enumerate(target.elts) if isinstance(element, ast.Starred)]
-        if not star_indices and len(target.elts) == len(value.elts):
-            for element, assigned in zip(target.elts, value.elts, strict=True):
+        if not star_indices and len(target.elts) == len(value_elements):
+            for element, assigned in zip(target.elts, value_elements, strict=True):
                 yield from _iter_unpacked_pairs(element, assigned)
             return
-        if len(star_indices) == 1 and len(value.elts) >= len(target.elts) - 1:
+        if len(star_indices) == 1 and len(value_elements) >= len(target.elts) - 1:
             star_index = star_indices[0]
             after_count = len(target.elts) - star_index - 1
-            for element, assigned in zip(target.elts[:star_index], value.elts[:star_index], strict=True):
+            for element, assigned in zip(target.elts[:star_index], value_elements[:star_index], strict=True):
                 yield from _iter_unpacked_pairs(element, assigned)
-            end = len(value.elts) - after_count
-            middle = ast.List(elts=list(value.elts[star_index:end]), ctx=ast.Load())
+            end = len(value_elements) - after_count
+            middle = ast.List(elts=list(value_elements[star_index:end]), ctx=ast.Load())
             yield from _iter_unpacked_pairs(target.elts[star_index].value, middle)
-            for element, assigned in zip(target.elts[star_index + 1 :], value.elts[end:], strict=True):
+            for element, assigned in zip(target.elts[star_index + 1 :], value_elements[end:], strict=True):
                 yield from _iter_unpacked_pairs(element, assigned)
             return
     yield target, value
@@ -2718,6 +2738,8 @@ def _nested_module_statements(statement: ast.stmt) -> Iterator[ast.stmt]:
 def _target_names(target: ast.AST) -> Iterator[str]:
     if isinstance(target, ast.Name):
         yield target.id
+    elif isinstance(target, ast.Starred):
+        yield from _target_names(target.value)
     elif isinstance(target, ast.Tuple | ast.List):
         for element in target.elts:
             yield from _target_names(element)
@@ -2726,6 +2748,8 @@ def _target_names(target: ast.AST) -> Iterator[str]:
 def _value_names(target: ast.AST) -> Iterator[str]:
     if isinstance(target, ast.Name):
         yield target.id
+    elif isinstance(target, ast.Starred):
+        yield from _value_names(target.value)
     elif isinstance(target, ast.Attribute):
         chain = _attribute_chain(target)
         if chain:
@@ -2963,6 +2987,11 @@ def _is_falsy_test_marker(
         return True
     if isinstance(value, ast.NamedExpr):
         return _is_falsy_test_marker(value.value, aliases, falsy_names)
+    if isinstance(value, ast.IfExp):
+        if isinstance(value.test, ast.Constant):
+            branch = value.body if value.test.value else value.orelse
+            return _is_falsy_test_marker(branch, aliases, falsy_names)
+        return _is_falsy_test_marker(value.body, aliases, falsy_names) or _is_falsy_test_marker(value.orelse, aliases, falsy_names)
     if isinstance(value, ast.Constant):
         return not bool(value.value)
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not) and isinstance(value.operand, ast.Constant):
@@ -3039,11 +3068,11 @@ def _global_helper_hides_collection(
         falsy_names = _function_falsy_names(function, aliases, module_falsy)
         for node in body_nodes:
             if isinstance(node, ast.Assign | ast.AnnAssign):
-                value, targets = _assignment_value_and_targets(node)
-                if value is None or not _is_falsy_test_marker(value, aliases, falsy_names):
-                    continue
-                if any(name == "__test__" for target in targets for name in _target_names(target)):
-                    return True
+                for target_el, assigned_el in _assignment_pairs(node):
+                    if not _is_falsy_test_marker(assigned_el, aliases, falsy_names):
+                        continue
+                    if any(name == "__test__" for name in _target_names(target_el)):
+                        return True
             elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == "__test__" and _is_falsy_test_marker(node.value, aliases, falsy_names):
                 return True
     return False
@@ -3084,13 +3113,13 @@ def _walk_module_expression(node: ast.AST) -> Iterator[ast.AST]:
 def _module_hides_collection(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> bool:
     falsy_names = _module_falsy_names(tree, aliases)
     for statement in _iter_module_scope_statements(tree.body):
-        if not isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
+        if not isinstance(statement, ast.Assign | ast.AnnAssign):
             continue
-        value, targets = _assignment_value_and_targets(statement)
-        if value is None or not _is_falsy_test_marker(value, aliases, falsy_names):
-            continue
-        if any(name == "__test__" for target in targets for name in _value_names(target)):
-            return True
+        for target_el, assigned_el in _assignment_pairs(statement):
+            if not _is_falsy_test_marker(assigned_el, aliases, falsy_names):
+                continue
+            if any(name == "__test__" for name in _value_names(target_el)):
+                return True
     if any(name == "__test__" and _is_falsy_test_marker(value, aliases, falsy_names) for name, value in _module_scope_named_exprs(tree)):
         return True
     return _global_helper_hides_collection(tree, aliases, falsy_names)
@@ -3103,20 +3132,16 @@ def _apply_test_attribute_mutation(
     aliases: Mapping[str, tuple[str, ...]],
     falsy_names: frozenset[str] = frozenset(),
 ) -> None:
-    if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
-        value, targets = _assignment_value_and_targets(statement)
-        if value is not None and _is_falsy_test_marker(value, aliases, falsy_names):
-            for target in targets:
-                if isinstance(target, ast.Attribute) and target.attr == "__test__" and isinstance(target.value, ast.Name):
-                    test_name = test_aliases.get(target.value.id, target.value.id)
-                    bindings.pop(test_name, None)
-        if isinstance(statement, ast.Assign | ast.AnnAssign):
-            for target_el, assigned_el in _assignment_pairs(statement):
-                if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Name):
-                    source = assigned_el.id
-                    resolved_source = source if source in bindings else test_aliases.get(source)
-                    if resolved_source is not None:
-                        test_aliases[target_el.id] = resolved_source
+    if isinstance(statement, ast.Assign | ast.AnnAssign):
+        for target_el, assigned_el in _assignment_pairs(statement):
+            if _is_falsy_test_marker(assigned_el, aliases, falsy_names) and isinstance(target_el, ast.Attribute) and target_el.attr == "__test__" and isinstance(target_el.value, ast.Name):
+                test_name = test_aliases.get(target_el.value.id, target_el.value.id)
+                bindings.pop(test_name, None)
+            if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Name):
+                source = assigned_el.id
+                resolved_source = source if source in bindings else test_aliases.get(source)
+                if resolved_source is not None:
+                    test_aliases[target_el.id] = resolved_source
     for name, value in _walrus_aliases_in_statement(statement):
         if isinstance(value, ast.Name):
             source = value.id
