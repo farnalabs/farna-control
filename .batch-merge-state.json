@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "b23d6146ded1ed291c04e1005a10f7a2454f561e",
+  "batch_head_sha": "3051f80c9b878943fdea12c3d1fbb2104795b9e7",
   "batch_id": "1798238736-e2253b91",
   "branch": "batch/1798238736-e2253b91",
   "checkpointed_at": "2026-12-25T22:45:52Z",
@@ -100,6 +100,12 @@
       "number": 4725,
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_sha": "8c7c1c1b51ce5e92f1482961c62c90f1d6c859c8",
+      "number": 4739,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
     }
   ],
   "included": [
@@ -117,26 +123,6 @@
       ],
       "number": 4604,
       "title": "feat(FAR-3515): per-node and composite runner selector"
-    }
-  ],
-  "options": {
-    "batch_size": 15,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
-    {
-      "head_ref": "deliver/far-3578-system-orgs",
-      "head_sha": "8c7c1c1b51ce5e92f1482961c62c90f1d6c859c8",
-      "labels": [
-        "agent-generated",
-        "changelog: feature",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4739,
-      "title": "feat(FAR-3578): functional System > Organisations management screen"
     },
     {
       "head_ref": "dist/far-3421-redaction-tombstone-recovery",
@@ -176,7 +162,13 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 15,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3380-catalogue-lifecycle",
       "head_sha": "d4b97c45daa8a91d8cd4bbdd34a42d3352d01de2",
@@ -245,6 +237,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T00:09:18Z",
+  "updated_at": "2026-12-26T00:10:23Z",
   "version": 1
 }
