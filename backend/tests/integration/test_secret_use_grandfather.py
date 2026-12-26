@@ -30,7 +30,6 @@ from farna.core.secret_use import (
 )
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
-from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -104,6 +103,23 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                 text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :e, :n, 'h', 'local', true)"),
                 {"id": str(_ACCOUNT_ID), "e": "grandfather@example.test", "n": "Grandfather Tester"},
             )
+            for key_id, name, lookup_prefix, hashed_secret, grants in (
+                (_OPERATOR_KEY_ID, "existing-operator-key", "opkey001", "a" * 64, None),
+                (_RESTRICTED_KEY_ID, "existing-restricted-key", "restr001", "b" * 64, "pipeline.list"),
+            ):
+                await conn.execute(
+                    text("INSERT INTO org_api_keys (id, organisation_id, name, lookup_prefix, hashed_secret, role, account_id, grants, expires_at) VALUES (:id, :org, :name, :prefix, :hashed_secret, 'operator', :account, :grants, :expires_at)"),
+                    {
+                        "id": str(key_id),
+                        "org": str(_ORG_ID),
+                        "name": name,
+                        "prefix": lookup_prefix,
+                        "hashed_secret": hashed_secret,
+                        "account": str(_ACCOUNT_ID),
+                        "grants": grants,
+                        "expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+                    },
+                )
         async with factory() as session:
             session.add(
                 Agent(
@@ -228,31 +244,6 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     content_json={"graph_nodes_json": [{"id": "lib-node", "env_vars": {"K": "{{ secrets.LIBRARY_KEY }}"}}]},
                     visibility="org",
                     account_id=_ACCOUNT_ID,
-                )
-            )
-            session.add(
-                OrgApiKey(
-                    id=_OPERATOR_KEY_ID,
-                    organisation_id=_ORG_ID,
-                    name="existing-operator-key",
-                    lookup_prefix="opkey001",
-                    hashed_secret="a" * 64,
-                    role="operator",
-                    account_id=_ACCOUNT_ID,
-                    expires_at=__import__("datetime").datetime(2030, 1, 1, tzinfo=__import__("datetime").UTC),
-                )
-            )
-            session.add(
-                OrgApiKey(
-                    id=_RESTRICTED_KEY_ID,
-                    organisation_id=_ORG_ID,
-                    name="existing-restricted-key",
-                    lookup_prefix="restr001",
-                    hashed_secret="b" * 64,
-                    role="operator",
-                    account_id=_ACCOUNT_ID,
-                    grants="pipeline.list",
-                    expires_at=__import__("datetime").datetime(2030, 1, 1, tzinfo=__import__("datetime").UTC),
                 )
             )
             await session.commit()
