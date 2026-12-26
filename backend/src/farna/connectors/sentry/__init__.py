@@ -1,7 +1,9 @@
 """SentryConnector — async Sentry API connector (v0)."""
 
 import asyncio
-from collections.abc import Sequence
+import hashlib
+import hmac
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -22,14 +24,44 @@ from farna.core.ssrf import pinned_async_client_sync
 
 
 class SentryConnector(ConnectorBase):
-    def __init__(self, token: str, organization: str, base_url: str = "https://sentry.io") -> None:
+    #: Sentry signs webhook deliveries with the integration Client Secret and
+    #: puts the bare hex HMAC-SHA256 digest of the raw body in this header.
+    _WEBHOOK_SIGNATURE_HEADER = "sentry-hook-signature"
+
+    def __init__(
+        self,
+        token: str,
+        organization: str,
+        base_url: str = "https://sentry.io",
+        webhook_secret: str | None = None,
+    ) -> None:
         self._token = token
         self._organization = organization
         self._base = f"{base_url.rstrip('/')}/api/0"
-        self._redactor = CredentialRedactor([token])
+        self._webhook_secret = webhook_secret
+        secrets = [token, webhook_secret] if webhook_secret else [token]
+        self._redactor = CredentialRedactor(secrets)
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
+
+    def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
+        """Verify a Sentry webhook's ``Sentry-Hook-Signature`` over the raw body.
+
+        The expected digest is ``HMAC-SHA256(webhook_secret, raw_body)`` as a
+        lowercase hex string (Sentry's integration Client Secret scheme). Fails
+        closed (returns ``False``) when no webhook secret is configured, the
+        header is absent, or the digest does not match. Bytes comparison keeps
+        a non-ASCII attacker-controlled header a clean rejection rather than a
+        ``TypeError`` escape.
+        """
+        if not self._webhook_secret:
+            return False
+        signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
+        if signature is None:
+            return False
+        expected = hmac.new(self._webhook_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8"))
 
     @property
     def connector_type(self) -> ConnectorType:

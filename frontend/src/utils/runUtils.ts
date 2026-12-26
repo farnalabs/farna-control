@@ -146,6 +146,7 @@ const triggerTypeLabelKeys: Record<string, string> = {
   ongoing: 'common.trigger_types.ongoing',
   correction: 'common.trigger_types.correction',
   slack_app_mention: 'common.trigger_types.slack_app_mention',
+  observability_alert: 'common.trigger_types.observability_alert',
   rerun: 'common.trigger_types.rerun',
 }
 

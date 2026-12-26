@@ -11,6 +11,9 @@ code:
   - backend/src/farna/core/trigger_engine/polling.py
   - backend/src/farna/core/trigger_engine/agent_signal.py
   - backend/src/farna/core/trigger_engine/slack_app_mention.py
+  - backend/src/farna/core/trigger_engine/observability_alert.py
+  - backend/src/farna/connectors/sentry/__init__.py
+  - backend/src/farna/connectors/datadog/__init__.py
   - backend/src/farna/core/trigger_streak.py
   - backend/src/farna/core/cron_helpers.py
   - backend/src/farna/api/team_scope.py
@@ -28,6 +31,11 @@ unit-tests:
   - backend/tests/unit/trigger_engine/test_polling_shared_redis.py
   - backend/tests/unit/trigger_engine/test_agent_signal.py
   - backend/tests/unit/trigger_engine/test_slack_app_mention.py
+  - backend/tests/unit/trigger_engine/test_observability_alert.py
+  - backend/tests/unit/connectors/test_observability_webhook_signatures.py
+  - backend/tests/unit/api/test_observability_alert_route.py
+  - backend/tests/unit/api/test_observability_trigger_config.py
+  - backend/tests/unit/db/test_migration_0405_observability_alert_trigger.py
   - backend/tests/unit/core/test_trigger_streak_engine.py
   - backend/tests/unit/cron_scheduler/test_cron_validation.py
   - backend/tests/unit/api/test_triggers_endpoint.py
@@ -325,6 +333,17 @@ rate-limited by the `TriggerEngine`.
       `unit-tests: test_polling_acl.py, test_triggers_routes_coverage.py,
       test_trigger_crud_tools.py, test_trigger_mgmt_tools.py`)
       <!-- behaviour: trigger-engine-25 | tests: backend/tests/unit/trigger_engine/test_polling_acl.py, backend/tests/unit/api/test_triggers_routes_coverage.py, backend/tests/unit/mcp/test_trigger_crud_tools.py, backend/tests/unit/mcp/test_trigger_mgmt_tools.py -->
+
+- [x] Observability alert triggers (FAR-59): the first-class
+      `observability_alert` trigger type (stored as `webhook` + `alert_provider`
+      inside the frozen CHECK vocabulary, migration 0405) receives Sentry and
+      Datadog alert webhooks on the trigger's webhook URL, authenticates the raw
+      body against the connector's stored `webhook_secret` through the real
+      SentryConnector / DatadogConnector `verify_webhook_signature` helpers (no
+      second credential path), rejects invalid signatures with 401 and no run,
+      and maps alert fields (`error_group`, `severity`, `stack_trace_ref`, plus
+      alert_id/title/url/action) into the run input
+      <!-- behaviour: trigger-engine-26 | tests: backend/tests/unit/trigger_engine/test_observability_alert.py::test_handle_sentry_alert_starts_run_with_mapped_fields, backend/tests/unit/api/test_observability_alert_route.py::test_observability_invalid_signature_returns_401_and_no_run -->
 
 ## Known Gaps
 

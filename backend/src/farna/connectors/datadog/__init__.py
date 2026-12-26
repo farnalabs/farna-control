@@ -1,7 +1,9 @@
 """DatadogConnector — async Datadog REST API connector (v1 + v2)."""
 
 import asyncio
-from collections.abc import Sequence
+import hashlib
+import hmac
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import httpx
@@ -30,17 +32,50 @@ _SITES: dict[str, str] = {
 
 
 class DatadogConnector(ConnectorBase):
-    def __init__(self, api_key: str, app_key: str, site: str = "us") -> None:
+    #: Datadog webhook deliveries carry an HMAC-SHA256 signature of the raw
+    #: body in the custom header ``X-Datadog-Webhook-Signature`` (configured on
+    #: the Datadog Webhooks integration). Both ``sha256=<hex>`` and a bare hex
+    #: digest are accepted; the secret is the connector's ``webhook_secret``.
+    _WEBHOOK_SIGNATURE_HEADER = "x-datadog-webhook-signature"
+    _SIGNATURE_PREFIX = "sha256="
+
+    def __init__(
+        self,
+        api_key: str,
+        app_key: str,
+        site: str = "us",
+        webhook_secret: str | None = None,
+    ) -> None:
         self._api_key = api_key
         self._app_key = app_key
         base = _SITES.get(site)
         if base is None:
             raise ValueError(f"Unknown Datadog site: {site!r}. Choose from: {', '.join(_SITES)}")
         self._base = base
-        self._redactor = CredentialRedactor([api_key, app_key])
+        self._webhook_secret = webhook_secret
+        secrets = [api_key, app_key, webhook_secret] if webhook_secret else [api_key, app_key]
+        self._redactor = CredentialRedactor(secrets)
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
+
+    def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
+        """Verify a Datadog webhook's ``X-Datadog-Webhook-Signature`` over the raw body.
+
+        The expected digest is ``HMAC-SHA256(webhook_secret, raw_body)`` as
+        lowercase hex, accepted either bare or prefixed with ``sha256=``. Fails
+        closed (returns ``False``) when no webhook secret is configured, the
+        header is absent, or the digest does not match. Bytes comparison keeps
+        a non-ASCII attacker-controlled header a clean rejection.
+        """
+        if not self._webhook_secret:
+            return False
+        signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
+        if signature is None:
+            return False
+        digest = hmac.new(self._webhook_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        expected = self._SIGNATURE_PREFIX + digest if signature.startswith(self._SIGNATURE_PREFIX) else digest
+        return hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8"))
 
     @property
     def connector_type(self) -> ConnectorType:

@@ -80,6 +80,10 @@ from farna.core.exceptions import (
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
 from farna.core.team_visibility import find_connector_team_mismatches
 from farna.core.trigger_engine import TriggerEngine
+from farna.core.trigger_engine.observability_alert import (
+    ObservabilityAlertConfigError,
+    resolve_alert_provider_from_config,
+)
 from farna.core.trigger_streak import (
     _streak_config,
     anchor_trigger_streak_epoch,
@@ -95,7 +99,11 @@ from farna.db.crud.team_scope import account_team_scope_clause, team_scope_claus
 from farna.db.crud.trigger import apply_trigger_event_cursor
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
+    Trigger,
+)
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
@@ -657,6 +665,27 @@ def _bump_ongoing_next_fire(trigger: Trigger, changed: bool) -> None:
 def _serialize_trigger_detail(trigger: Trigger, *, in_flight: int, streak_status: dict[str, Any]) -> dict[str, Any]:
     """The full single-trigger API shape shared by the create/update/restore responses."""
     return _trigger_to_dict(trigger, in_flight=in_flight, streak_status=streak_status)
+
+
+async def _resolve_observability_provider(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    config: dict[str, Any] | None,
+) -> str:
+    """Resolve an observability-alert trigger's provider from its connector.
+
+    The referenced connector must exist in the organisation and be a ``sentry``
+    or ``datadog`` connector; its type is the trigger's provider discriminator.
+    A missing/invalid reference is a 422 validation error.
+    """
+    try:
+        return await resolve_alert_provider_from_config(session, config=config, org_id=org_id)
+    except ObservabilityAlertConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.reason,
+        ) from None
 
 
 def _resolve_cron_next_fire(
@@ -1297,7 +1326,7 @@ async def _require_unique_trigger_name(session: AsyncSession, pipeline_id: uuid.
 class TriggerCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    trigger_type: str = Field(..., pattern=r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention)$")
+    trigger_type: str = Field(..., pattern=r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention|observability_alert)$")
     # FAR-2227: REQUIRED. Identity within (pipeline, name) for humans, MCP and
     # declarative apply alike. Whitespace is stripped before the 1..255 check.
     name: str = Field(..., min_length=1, max_length=255)
@@ -1356,6 +1385,18 @@ async def create_trigger(
                 pipeline_owner_team_id=pipeline_row.owner_team_id,
                 config=req.config_json,
             )
+            # FAR-59: an observability-alert trigger is stored as
+            # trigger_type='webhook' + alert_provider resolved from the
+            # referenced sentry/datadog connector (frozen CHECK vocabulary).
+            stored_trigger_type = req.trigger_type
+            alert_provider: str | None = None
+            if req.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+                alert_provider = await _resolve_observability_provider(
+                    session,
+                    org_id=principal.organisation_id,
+                    config=req.config_json,
+                )
+                stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE
             next_fire_at = _resolve_cron_next_fire(req.trigger_type, req.cron_expression, req.cron_timezone)
             if req.trigger_type == "ongoing":
                 # FAR-158 ongoing guard: validated BEFORE creating (the shared
@@ -1383,7 +1424,8 @@ async def create_trigger(
                 # cannot tell an explicit NULL from unset.
                 owner_team_id=pipeline_row.owner_team_id,
                 name=req.name,
-                trigger_type=req.trigger_type,
+                trigger_type=stored_trigger_type,
+                alert_provider=alert_provider,
                 active=req.active,
                 max_concurrent_runs=req.max_concurrent_runs,
                 daily_spend_limit=req.daily_spend_limit,
@@ -1484,6 +1526,15 @@ async def _apply_trigger_update(
     if req.config_json is not None:
         merged = _merge_trigger_config(trigger.config_json, req.config_json)
         _validate_trigger_config_keys(merged, context="merged config_json")
+        if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            # Re-resolve the provider from the merged connector reference so a
+            # provider swap stays in step with the connector; a removal of the
+            # reference is a 422, never a silently broken trigger.
+            trigger.alert_provider = await _resolve_observability_provider(
+                session,
+                org_id=trigger.organisation_id,
+                config=merged,
+            )
         trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
     if req.cron_expression is not None:
         trigger.cron_expression = req.cron_expression

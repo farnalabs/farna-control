@@ -301,7 +301,7 @@
   data-testid="settings-triggers-form-type"
   id="settingstriggersview-trigger-type"
   class="input-base"
-  :options="[{ value: 'webhook', label: $t('views.SettingsTriggersView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggersView.cron') }, { value: 'polling', label: $t('views.SettingsTriggersView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggersView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggersView.ongoing') }]"
+  :options="[{ value: 'webhook', label: $t('views.SettingsTriggersView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggersView.cron') }, { value: 'polling', label: $t('views.SettingsTriggersView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggersView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggersView.ongoing') }, { value: 'observability_alert', label: $t('views.SettingsTriggersView.observability_alert') }]"
   option-label="label"
   option-value="value"
 >
@@ -426,6 +426,19 @@
               class="input-base font-mono"
               :placeholder="$t('views.SettingsTriggersView.condition_expression_placeholder')"
               data-testid="settings-triggers-form-polling-condition"
+            />
+          </Field>
+        </template>
+
+        <!-- Observability alert config (Sentry / Datadog alert webhooks) -->
+        <template v-if="form.trigger_type === 'observability_alert'">
+          <Field id="settingstriggersview-observability-connector" :label="$t('views.SettingsTriggersView.connector_instance_id')">
+            <Input
+              v-model="form.connector_instance_id"
+              type="text"
+              class="input-base font-mono"
+              :placeholder="$t('views.SettingsTriggersView.connector_instance_id_placeholder')"
+              data-testid="settings-triggers-form-observability-connector"
             />
           </Field>
         </template>
@@ -782,6 +795,7 @@ function typeLabel(type: string): string {
     polling: t('views.SettingsTriggersView.polling'),
     agent_signal: t('views.SettingsTriggersView.agent_signal'),
     ongoing: t('views.SettingsTriggersView.ongoing'),
+    observability_alert: t('views.SettingsTriggersView.observability_alert'),
   }
   return labels[type] || type
 }

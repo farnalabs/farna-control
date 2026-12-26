@@ -97,12 +97,18 @@ from farna.core.trigger_engine import (  # noqa: F401
     verify_hmac,
     verify_timestamp,
 )
+from farna.core.trigger_engine.observability_alert import (
+    ObservabilityAlertError,
+    authenticate_observability_alert,
+    handle_observability_alert,
+    record_observability_refusal,
+)
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
 from farna.core.trigger_engine.tracker_intake import TrackerIntakeError, TrackerPayloadError
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.trigger import load_trigger_and_org_global
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE, Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
 from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
@@ -800,6 +806,7 @@ class _WebhookState:
     ci_failure_coalesced: bool = False
     event_not_accepted: bool = False
     guardrail_block_detail: str | None = None
+    observability_refusal: ObservabilityAlertError | None = None
 
 
 async def _parse_webhook_body(request: Request) -> dict[str, Any]:
@@ -892,6 +899,25 @@ async def _receive_webhook_intake(
     _bind_webhook_org_context(request, org_id)
     await set_rls_org(session, org_id)
     await set_rls_execution_context(session)
+
+    # FAR-59: an observability-alert trigger (stored as trigger_type='webhook'
+    # + alert_provider) authenticates through its provider connector and maps
+    # alert fields; the generic HMAC/timestamp scheme does not apply. Branch
+    # before the generic auth so an observability trigger can never be accepted
+    # unauthenticated by the HMAC-less webhook path.
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        await _receive_observability_alert_intake(
+            session=session,
+            request=request,
+            trigger=trigger,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            headers=dict(request.headers.items()),
+            state=state,
+        )
+        return
 
     # Route-level timestamp + HMAC validation (see _verify_webhook_auth; raises
     # the same typed errors). Ordered after the bootstrap and BEFORE the
@@ -1002,6 +1028,93 @@ async def _receive_webhook_intake(
         # this transaction. Catch here so the transaction COMMITS and the audit
         # event survives — an invisible rejection is worse than a typed 400.
         state.event_not_accepted = True
+
+
+async def _create_observability_snapshot(session: AsyncSession, pipeline_id: uuid.UUID) -> Any:
+    """Create the pipeline snapshot for an authenticated observability alert run."""
+    try:
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning(
+            "webhooks.receive_webhook environment_profile_binding_invalid pipeline=%s: %s",
+            pipeline_id,
+            exc.error_code,
+        )
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create pipeline snapshot for observability alert trigger",
+        )
+    return snapshot
+
+
+async def _receive_observability_alert_intake(
+    *,
+    session: AsyncSession,
+    request: Request,
+    trigger: Trigger,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    headers: dict[str, str],
+    state: _WebhookState,
+) -> None:
+    """Authenticate and admit one Sentry / Datadog alert delivery.
+
+    Authentication reuses the configured connector's credentials and signature
+    verification. Refusals are recorded on the TriggerEvent log inside this
+    transaction and caught here so the record commits; the route answers with
+    the refusal's status afterwards.
+    """
+    provider = str(trigger.alert_provider or "")
+    try:
+        await authenticate_observability_alert(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            provider=provider,
+            raw_body=raw_body,
+            headers=headers,
+            settings=get_settings(),
+        )
+    except ObservabilityAlertError as exc:
+        await record_observability_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            raw_body=raw_body,
+            error=exc,
+        )
+        state.observability_refusal = exc
+        return
+    # FAR-1516 provenance promotion: the signature verified against the
+    # connector's stored webhook secret, so this delivery authenticated.
+    bind_audit_actor_source(request, "signature_verified")
+    try:
+        state.run, _event, _payload = await handle_observability_alert(
+            session,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            provider=provider,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            headers=headers,
+            create_snapshot=lambda: _create_observability_snapshot(session, trigger.pipeline_id),
+            pre_authenticated=True,
+        )
+    except TriggersPausedError:
+        await _write_receive_paused_event(
+            session,
+            trigger=trigger,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+        )
+        state.paused_ack = {"run_id": None, "status": "paused"}
+    except ObservabilityAlertError as exc:
+        state.observability_refusal = exc
 
 
 async def _replay_webhook_intake(
@@ -1631,6 +1744,14 @@ async def receive_webhook(
             raw_payload=raw_payload,
         )
 
+    if state.observability_refusal is not None:
+        # An observability-alert refusal (signature, configuration or payload)
+        # was recorded on the TriggerEvent log inside the committed transaction;
+        # answer with its documented status now.
+        raise HTTPException(
+            status_code=state.observability_refusal.status_code,
+            detail=state.observability_refusal.reason,
+        ) from None
     if state.paused_ack is not None:
         return state.paused_ack
     # Post-transaction outcome: the three commit-then-reject/handle paths

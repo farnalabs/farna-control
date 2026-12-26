@@ -497,4 +497,10 @@ __all__ = [
     #     focused unit test (vulture scans src/ only, so the test call site is
     #     invisible). ---
     "_rename_object_name",
+    # --- Trigger.trigger_type hybrid property hooks (FAR-59). SQLAlchemy's
+    #     @trigger_type.inplace.setter and @trigger_type.inplace.expression
+    #     decorators register these methods as the hybrid property's setter and
+    #     expression; they have no Python call site for vulture to follow. ---
+    "_trigger_type_setter",
+    "_trigger_type_expression",
 ]
