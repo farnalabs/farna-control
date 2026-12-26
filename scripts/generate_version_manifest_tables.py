@@ -290,32 +290,19 @@ def _import_aliases(tree: ast.Module) -> dict[str, tuple[str, ...]]:
     while changed:
         changed = False
         for node in tree.body:
-            value: ast.expr | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            if value is None:
+            if not isinstance(node, ast.Assign | ast.AnnAssign):
                 continue
-            resolved = _resolve_chain(value, aliases)
-            if not resolved:
-                continue
-            for target in targets:
-                if isinstance(target, ast.Name) and target.id not in aliases:
-                    aliases[target.id] = resolved
+            for target_el, assigned_el in _assignment_pairs(node):
+                if not isinstance(target_el, ast.Name) or target_el.id in aliases:
+                    continue
+                resolved = _resolve_chain(assigned_el, aliases)
+                if resolved:
+                    aliases[target_el.id] = resolved
                     changed = True
     return aliases
 
 
-def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
-    """True for a skip/xfail marker or marker factory in a pytest/unittest context.
-
-    A plain method called ``obj.skip()`` is not a pytest skip and returns False.
-    """
-    chain = _resolve_chain(node, aliases)
+def _skip_marker_reference_chain(chain: tuple[str, ...]) -> bool:
     if not chain:
         return False
     terminal = chain[-1]
@@ -325,6 +312,14 @@ def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ..
     if terminal in {"skipif", "skipIf", "skipUnless", "expectedFailure", "importorskip"}:
         return True
     return terminal in {"skip", "xfail"}
+
+
+def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    """True for a skip/xfail marker or marker factory in a pytest/unittest context.
+
+    A plain method called ``obj.skip()`` is not a pytest skip and returns False.
+    """
+    return _skip_marker_reference_chain(_resolve_chain(node, aliases))
 
 
 def _expr_skips(
@@ -383,6 +378,16 @@ def _decorator_or_mark_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...
     if _marks_expression_skips(expr, aliases):
         return True
     return _param_marks_contain_skip(expr, aliases)
+
+
+def _decorator_or_mark_skips_candidates(
+    expr: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if _decorator_or_mark_skips(expr, aliases):
+        return True
+    return any(isinstance(sub, ast.Call | ast.Attribute | ast.Name) and any(_skip_marker_reference_chain(chain) for chain in _resolve_chain_candidates(sub, alias_candidates)) for sub in ast.walk(expr))
 
 
 def _getattr_skip_call(node: ast.Call, aliases: Mapping[str, tuple[str, ...]]) -> bool:
@@ -624,6 +629,10 @@ def _pytestmark_names(tree: ast.Module) -> frozenset[str]:
                     if name not in names:
                         names.add(name)
                         changed = True
+        for name, value in _module_scope_named_exprs(tree):
+            if isinstance(value, ast.Name) and value.id in names and name not in names:
+                names.add(name)
+                changed = True
     return frozenset(names)
 
 
@@ -655,6 +664,15 @@ def _pytestmark_mutator_aliases(tree: ast.Module, pytestmark_names: frozenset[st
                 if isinstance(target, ast.Name) and target.id not in aliases:
                     aliases.add(target.id)
                     changed = True
+        for name, value in _module_scope_named_exprs(tree):
+            if isinstance(value, ast.Attribute):
+                chain = _attribute_chain(value)
+                if len(chain) == 2 and chain[0] in pytestmark_names and chain[1] in {"append", "extend", "insert"} and name not in aliases:
+                    aliases.add(name)
+                    changed = True
+            elif isinstance(value, ast.Name) and value.id in aliases and name not in aliases:
+                aliases.add(name)
+                changed = True
     return frozenset(aliases)
 
 
@@ -710,11 +728,27 @@ def _class_skip_valued_names(
     return frozenset(f"{class_def.name}.{name}" for name in local_names)
 
 
-def _skip_valued_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+def _expr_calls_helpers(
+    expr: ast.AST,
+    helpers: frozenset[str],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if not helpers:
+        return False
+    return any(isinstance(sub, ast.Call) and any(chain and chain[-1] in helpers for chain in _resolve_chain_candidates(sub.func, alias_candidates)) for sub in ast.walk(expr))
+
+
+def _skip_valued_names(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]] | None = None,
+    skip_return_helpers: frozenset[str] = frozenset(),
+) -> frozenset[str]:
     names: set[str] = set()
     pytestmark_names = _pytestmark_names(tree)
     collector = _ModuleScopeCollector(pytestmark_names, _pytestmark_mutator_aliases(tree, pytestmark_names))
     collector.visit(tree)
+    candidates = alias_candidates or {}
     changed = True
     while changed:
         changed = False
@@ -728,7 +762,9 @@ def _skip_valued_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]])
             elif isinstance(statement, ast.AnnAssign | ast.AugAssign) and statement.value is not None:
                 value = statement.value
                 targets = [statement.target]
-            if value is None or not _expr_skips(value, aliases, known):
+            if value is None:
+                continue
+            if not _expr_skips(value, aliases, known) and not _expr_calls_helpers(value, skip_return_helpers, candidates):
                 continue
             for target in targets:
                 for name in _value_names(target):
@@ -746,12 +782,12 @@ def _skip_valued_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]])
                 continue
             if isinstance(call.func.value, ast.Name):
                 target_name = call.func.value.id
-                if target_name not in names and any(_expr_skips(argument, aliases, known) for argument in call.args):
+                if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args):
                     names.add(target_name)
                     changed = True
             elif chain[0] in {"list", "set"} and call.args and isinstance(call.args[0], ast.Name):
                 target_name = call.args[0].id
-                if target_name not in names and any(_expr_skips(argument, aliases, known) for argument in call.args[1:]):
+                if target_name not in names and any(_expr_skips(argument, aliases, known) or _expr_calls_helpers(argument, skip_return_helpers, candidates) for argument in call.args[1:]):
                     names.add(target_name)
                     changed = True
     return frozenset(names)
@@ -812,12 +848,13 @@ def _function_pytestmark_aliases(
             if isinstance(child, ast.Assign):
                 value = child.value
                 target_names = [name for target in child.targets for name in _value_names(target)]
-            elif isinstance(child, ast.AnnAssign) and child.value is not None and isinstance(child.target, ast.Name):
+            elif (isinstance(child, ast.AnnAssign) and child.value is not None and isinstance(child.target, ast.Name)) or (isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name)):
                 value = child.value
                 target_names = [child.target.id]
             else:
                 continue
-            for target_el, assigned_el in _assignment_pairs(child):
+            pairs = _assignment_pairs(child) if isinstance(child, ast.Assign | ast.AnnAssign) else ()
+            for target_el, assigned_el in pairs:
                 if isinstance(target_el, ast.Name) and isinstance(assigned_el, ast.Name):
                     if assigned_el.id in containers and target_el.id not in containers:
                         containers.add(target_el.id)
@@ -971,11 +1008,12 @@ def _module_scope_skip(
 ) -> bool:
     pytestmark_names = _pytestmark_names(tree)
     mutator_aliases = _pytestmark_mutator_aliases(tree, pytestmark_names)
-    skip_names = _skip_valued_names(tree, aliases)
     module_aliases = _module_alias_candidates(tree)
+    skip_return_helpers = _skip_returning_helper_names(tree, aliases, module_aliases)
+    skip_names = _skip_valued_names(tree, aliases, module_aliases, skip_return_helpers)
     collector = _ModuleScopeCollector(pytestmark_names, mutator_aliases)
     collector.visit(tree)
-    if any(_expr_skips(value, aliases, skip_names) for value in collector.pytestmark_values):
+    if any(_expr_skips(value, aliases, skip_names) or _expr_calls_helpers(value, skip_return_helpers, module_aliases) for value in collector.pytestmark_values):
         return True
     if any(_usefixtures_names([value], aliases) & skipping_helpers for value in collector.pytestmark_values):
         return True
@@ -1056,13 +1094,10 @@ def _module_alias_candidates(tree: ast.Module) -> dict[str, frozenset[tuple[str,
                 bound = alias.asname or alias.name
                 candidates[bound] = candidates.get(bound, frozenset()) | {module_parts + (alias.name,)}
             continue
-        value, targets = _assignment_value_and_targets(statement)
-        if value is None:
-            continue
-        resolved = _resolve_chain_candidates(value, candidates)
-        for target in targets:
-            if isinstance(target, ast.Name):
-                _merge_alias_candidate(candidates, target.id, resolved)
+        if isinstance(statement, ast.Assign | ast.AnnAssign):
+            for target_el, assigned_el in _assignment_pairs(statement):
+                if isinstance(target_el, ast.Name):
+                    _merge_alias_candidate(candidates, target_el.id, _resolve_chain_candidates(assigned_el, candidates))
     for name, value in _module_scope_named_exprs(tree):
         _merge_alias_candidate(candidates, name, _resolve_chain_candidates(value, candidates))
     return candidates
@@ -1092,13 +1127,10 @@ def _function_local_aliases(
             resolved = _resolve_chain_candidates(child.value, local)
             _merge_alias_candidate(local, child.target.id, resolved)
             continue
-        value, targets = _assignment_value_and_targets(child)
-        if value is None:
-            continue
-        resolved = _resolve_chain_candidates(value, local)
-        for target in targets:
-            if isinstance(target, ast.Name):
-                _merge_alias_candidate(local, target.id, resolved)
+        if isinstance(child, ast.Assign | ast.AnnAssign):
+            for target_el, assigned_el in _assignment_pairs(child):
+                if isinstance(target_el, ast.Name):
+                    _merge_alias_candidate(local, target_el.id, _resolve_chain_candidates(assigned_el, local))
     return local
 
 
@@ -1162,15 +1194,14 @@ def _module_scope_named_exprs(tree: ast.Module) -> tuple[tuple[str, ast.expr], .
 def _module_string_constants(tree: ast.Module) -> dict[str, frozenset[str]]:
     constants: dict[str, frozenset[str]] = {}
     for statement in _iter_module_scope_statements(tree.body):
-        value, targets = _assignment_value_and_targets(statement)
-        if value is None:
+        if not isinstance(statement, ast.Assign | ast.AnnAssign):
             continue
-        resolved = _string_constant_values(value, constants)
-        if not resolved:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                constants[target.id] = constants.get(target.id, frozenset()) | resolved
+        for target_el, assigned_el in _assignment_pairs(statement):
+            if not isinstance(target_el, ast.Name):
+                continue
+            resolved = _string_constant_values(assigned_el, constants)
+            if resolved:
+                constants[target_el.id] = constants.get(target_el.id, frozenset()) | resolved
     for name, value in _module_scope_named_exprs(tree):
         resolved = _string_constant_values(value, constants)
         if resolved:
@@ -1189,15 +1220,13 @@ def _function_local_constants(
             if resolved:
                 constants[child.target.id] = constants.get(child.target.id, frozenset()) | resolved
             continue
-        value, targets = _assignment_value_and_targets(child)
-        if value is None:
-            continue
-        resolved = _string_constant_values(value, constants)
-        if not resolved:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                constants[target.id] = constants.get(target.id, frozenset()) | resolved
+        if isinstance(child, ast.Assign | ast.AnnAssign):
+            for target_el, assigned_el in _assignment_pairs(child):
+                if not isinstance(target_el, ast.Name):
+                    continue
+                resolved = _string_constant_values(assigned_el, constants)
+                if resolved:
+                    constants[target_el.id] = constants.get(target_el.id, frozenset()) | resolved
     return constants
 
 
@@ -1269,6 +1298,41 @@ def _body_has_skip(
         if isinstance(child, ast.Raise) and _raise_skips_with_candidates(child, local_aliases):
             return True
     return False
+
+
+def _skip_returning_helper_names(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> frozenset[str]:
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    helpers: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        active = frozenset(helpers)
+        for function in functions:
+            if function.name in helpers:
+                continue
+            for child in _body_nodes(function):
+                if not isinstance(child, ast.Return) or child.value is None:
+                    continue
+                if _expr_skips(child.value, aliases, frozenset()) or _decorator_or_mark_skips_candidates(child.value, aliases, alias_candidates) or _expr_calls_helpers(child.value, active, alias_candidates):
+                    helpers.add(function.name)
+                    changed = True
+                    break
+    return frozenset(helpers)
+
+
+def _decorator_uses_helper(
+    decorator: ast.AST,
+    helpers: frozenset[str],
+    alias_candidates: Mapping[str, frozenset[tuple[str, ...]]],
+) -> bool:
+    if not helpers:
+        return False
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return any(chain and chain[-1] in helpers for chain in _resolve_chain_candidates(target, alias_candidates))
 
 
 def _skipping_helper_names(
@@ -1947,11 +2011,12 @@ def _module_e2e_functions(
     bindings = _module_effective_bindings(tree, aliases)
     module_constants = _module_string_constants(tree)
     module_aliases = _module_alias_candidates(tree)
+    skip_return_helpers = _skip_returning_helper_names(tree, aliases, module_aliases)
     infos: list[_TestFunctionInfo] = []
     for name, (node, reassigned_skip) in bindings.items():
         if not _is_e2e_test_name(name):
             continue
-        decorator_skip = any(_decorator_or_mark_skips(decorator, aliases) for decorator in node.decorator_list)
+        decorator_skip = any(_decorator_or_mark_skips_candidates(decorator, aliases, module_aliases) or _decorator_uses_helper(decorator, skip_return_helpers, module_aliases) for decorator in node.decorator_list)
         if _usefixtures_names(node.decorator_list, aliases) & skipping_fixtures:
             decorator_skip = True
         parameter_skip = any(param in skipping_fixtures for param in _function_parameter_names(node))

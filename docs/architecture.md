@@ -1622,7 +1622,8 @@ dependency chains across conftest levels and `getfixturevalue` with a literal or
 constant-propagated fixture name; conflicting or conditional string-constant
 assignments are merged conservatively), or a module helper or module-level
 lambda helper it calls (including a helper that mutates `pytestmark` directly,
-transitively, or through a container parameter). A test module is also rejected
+transitively, or through a container parameter, or returns a skip marker list or skip
+decorator). A test module is also rejected
 when it is hidden from collection by a module-level falsy `test_name.__test__`
 assignment (including empty container values and `set()`), a falsy assignment
 through an alias of the test function, or `setattr(test_name, "__test__", False)`,

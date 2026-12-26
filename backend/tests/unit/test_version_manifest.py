@@ -2661,6 +2661,153 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "decorator_tuple_unpack_alias",
+        """
+        import pytest
+
+        m, _ = pytest.mark, None
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_walrus_alias",
+        """
+        import pytest
+
+        (m := pytest.mark)
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_conditional_alias",
+        """
+        import pytest
+
+        if True:
+            m = pytest.mark
+        else:
+            m = None
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        s, _ = pytest.mark.skip, None
+
+        @s(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark)
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_alias_conditional",
+        """
+        import pytest
+
+        pytestmark = []
+        if True:
+            (pm := pytestmark)
+            pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        s, _ = pytest.skip, None
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "tuple_unpack_helper_alias",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f, _ = stop, None
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_pytestmark_skip",
+        """
+        import pytest
+
+        def marks():
+            return [pytest.mark.skip(reason="later")]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_pytestmark_skip_extended",
+        """
+        import pytest
+
+        def marks():
+            return [pytest.mark.skip(reason="later")]
+
+        markers = marks()
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_helper_returns_skip",
+        """
+        import pytest
+
+        def deco(f):
+            return pytest.mark.skip(reason="later")(f)
+
+        @deco
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
