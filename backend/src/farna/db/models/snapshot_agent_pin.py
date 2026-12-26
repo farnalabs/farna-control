@@ -27,6 +27,7 @@ CAPABILITY_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 MODEL_CLASS_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HARNESS_CAPABILITY_PREFIX = "harness:"
 PROFILE_CAPABILITY_INVALID = "environment_profile_capability_invalid"
+DEFAULT_AGENT_VERSION_SUBJECT = "agent version"
 
 AGENT_PIN_SCHEMA_VERSION = 1
 
@@ -104,7 +105,7 @@ def supported_harness_targets() -> tuple[str, ...]:
     return tuple(sorted(HARNESS_TARGETS))
 
 
-def validate_harness_target_definition(harness: Any, *, subject: str = "agent version") -> str:
+def validate_harness_target_definition(harness: Any, *, subject: str = DEFAULT_AGENT_VERSION_SUBJECT) -> str:
     """Validate a harness-kind version's harness target; fail closed when absent/unsupported."""
     supported = ", ".join(supported_harness_targets())
     if not isinstance(harness, str) or not harness.strip():
@@ -124,7 +125,7 @@ def validate_harness_target_definition(harness: Any, *, subject: str = "agent ve
 def validate_capability_tokens_definition(
     capabilities: Iterable[Any],
     *,
-    subject: str = "agent version",
+    subject: str = DEFAULT_AGENT_VERSION_SUBJECT,
     code: str = AGENT_VERSION_CAPABILITY_INVALID,
 ) -> tuple[str, ...]:
     """Validate required-capability tokens are bounded strings, preserving raw order."""
@@ -242,7 +243,7 @@ def capability_mismatch_error_code(missing: Iterable[str]) -> str:
     return AGENT_VERSION_CAPABILITY_MISMATCH
 
 
-def validate_model_class_shape_definition(model_class: Any, *, subject: str = "agent version") -> str:
+def validate_model_class_shape_definition(model_class: Any, *, subject: str = DEFAULT_AGENT_VERSION_SUBJECT) -> str:
     """Validate a harness version's model_class is a present, well-formed registry class name."""
     if not isinstance(model_class, str) or not model_class.strip():
         raise AgentVersionDefinitionError(
@@ -265,7 +266,7 @@ def validate_agent_version_shape_definition(
     model_class: str | None,
     required_environment_capabilities: Iterable[Any] | None = None,
     resolved_json: Mapping[str, Any] | None = None,
-    subject: str = "agent version",
+    subject: str = DEFAULT_AGENT_VERSION_SUBJECT,
 ) -> tuple[str | None, str | None, tuple[str, ...]]:
     """Validate the pure definition fields (kind, harness target, model-class shape, capabilities)."""
     if kind not in AGENT_KINDS:

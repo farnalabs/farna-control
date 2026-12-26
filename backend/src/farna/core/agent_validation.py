@@ -51,6 +51,8 @@ from farna.db.models.snapshot_agent_pin import (
 )
 from farna.settings import get_settings
 
+DEFAULT_AGENT_VERSION_SUBJECT = "agent version"
+
 __all__ = [
     "HARNESS_CAPABILITY_PREFIX",
     "PROFILE_CAPABILITY_INVALID",
@@ -96,7 +98,7 @@ def _raise_validation_error(exc: AgentVersionDefinitionError) -> AgentVersionVal
     return AgentVersionValidationError(exc.code, exc.detail)
 
 
-def validate_harness_target(harness: Any, *, subject: str = "agent version") -> str:
+def validate_harness_target(harness: Any, *, subject: str = DEFAULT_AGENT_VERSION_SUBJECT) -> str:
     """Validate a harness-kind version's harness target; fail closed when absent/unsupported."""
     try:
         return validate_harness_target_definition(harness, subject=subject)
@@ -107,7 +109,7 @@ def validate_harness_target(harness: Any, *, subject: str = "agent version") -> 
 def validate_capability_tokens(
     capabilities: Iterable[Any],
     *,
-    subject: str = "agent version",
+    subject: str = DEFAULT_AGENT_VERSION_SUBJECT,
     code: str = "agent_version_capability_invalid",
 ) -> tuple[str, ...]:
     """Validate required-capability tokens are bounded strings, preserving raw order."""
@@ -133,7 +135,7 @@ def resolve_model_class_model_id(
     model_class: Any,
     *,
     registry_path: str | None = None,
-    subject: str = "agent version",
+    subject: str = DEFAULT_AGENT_VERSION_SUBJECT,
 ) -> str:
     """Resolve *model_class* through the ADR 037 registry path; fail closed."""
     try:
@@ -162,7 +164,7 @@ def validate_agent_version_definition(
     required_environment_capabilities: Iterable[Any] | None = None,
     resolved_json: Mapping[str, Any] | None = None,
     registry_path: str | None = None,
-    subject: str = "agent version",
+    subject: str = DEFAULT_AGENT_VERSION_SUBJECT,
     resolve_model_class: bool = True,
 ) -> AgentVersionPublishValidation:
     """Validate kind/harness/model-class/capabilities for an agent version definition."""
@@ -195,6 +197,47 @@ def validate_agent_version_definition(
     )
 
 
+def _resolve_effective_harness(harness: Any, resolved_mapping: Mapping[str, Any] | None, label: str) -> Any:
+    if resolved_mapping is None:
+        return harness
+    resolved_harness = resolved_mapping.get("harness")
+    if not isinstance(resolved_harness, str) or not resolved_harness:
+        return harness
+    if isinstance(harness, str) and harness and harness != resolved_harness:
+        raise AgentVersionValidationError(
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"{label} harness target {harness!r} conflicts with resolved harness {resolved_harness!r}",
+        )
+    return harness or resolved_harness
+
+
+def _resolve_effective_model_class(model_class: Any, resolved_mapping: Mapping[str, Any] | None, label: str) -> Any:
+    if resolved_mapping is None:
+        return model_class
+    resolved_model = resolved_mapping.get("model")
+    resolved_model_class = resolved_model.get("modelClass") if isinstance(resolved_model, Mapping) else None
+    if not isinstance(resolved_model_class, str) or not resolved_model_class:
+        return model_class
+    if isinstance(model_class, str) and model_class and model_class != resolved_model_class:
+        raise AgentVersionValidationError(
+            AGENT_VERSION_MODEL_CLASS_MISMATCH,
+            f"{label} model_class {model_class!r} conflicts with resolved model class {resolved_model_class!r}",
+        )
+    return model_class or resolved_model_class
+
+
+def _resolve_effective_version_fields(
+    version: Any,
+    resolved_json: Mapping[str, Any] | None,
+    label: str,
+) -> tuple[Any, Any, Mapping[str, Any] | None]:
+    effective_resolved = resolved_json if resolved_json is not None else getattr(version, "resolved_json", None)
+    resolved_mapping = effective_resolved if isinstance(effective_resolved, Mapping) else None
+    harness = _resolve_effective_harness(getattr(version, "harness", None), resolved_mapping, label)
+    model_class = _resolve_effective_model_class(getattr(version, "model_class", None), resolved_mapping, label)
+    return harness, model_class, resolved_mapping
+
+
 def validate_agent_version_for_publish(
     version: Any,
     *,
@@ -211,28 +254,7 @@ def validate_agent_version_for_publish(
     shared agent route error mapping answers 422.
     """
     label = subject or f"agent version '{getattr(version, 'id', 'unknown')}'"
-    effective_resolved = resolved_json if resolved_json is not None else getattr(version, "resolved_json", None)
-    resolved_mapping = effective_resolved if isinstance(effective_resolved, Mapping) else None
-    harness = getattr(version, "harness", None)
-    model_class = getattr(version, "model_class", None)
-    if resolved_mapping is not None:
-        resolved_harness = resolved_mapping.get("harness")
-        if isinstance(resolved_harness, str) and resolved_harness:
-            if isinstance(harness, str) and harness and harness != resolved_harness:
-                raise AgentVersionValidationError(
-                    AGENT_VERSION_HARNESS_UNSUPPORTED,
-                    f"{label} harness target {harness!r} conflicts with resolved harness {resolved_harness!r}",
-                )
-            harness = harness or resolved_harness
-        resolved_model = resolved_mapping.get("model")
-        resolved_model_class = resolved_model.get("modelClass") if isinstance(resolved_model, Mapping) else None
-        if isinstance(resolved_model_class, str) and resolved_model_class:
-            if isinstance(model_class, str) and model_class and model_class != resolved_model_class:
-                raise AgentVersionValidationError(
-                    AGENT_VERSION_MODEL_CLASS_MISMATCH,
-                    f"{label} model_class {model_class!r} conflicts with resolved model class {resolved_model_class!r}",
-                )
-            model_class = model_class or resolved_model_class
+    harness, model_class, resolved_mapping = _resolve_effective_version_fields(version, resolved_json, label)
     return validate_agent_version_definition(
         kind=str(getattr(version, "kind", "")),
         harness=harness,
