@@ -18,14 +18,14 @@
   "conflict_retries": {
     "1798238736-e2253b91::4774": {
       "agent_returncode": 124,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1798238736-e2253b91",
       "diagnostics": {
         "agent_stderr": "agent timed out after 900s",
         "agent_stdout": ""
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-26T01:19:48Z",
+      "last_failure_at": "2026-12-26T01:35:52Z",
       "last_reason": "conflict_agent_timeout",
       "pr_number": 4774,
       "timed_out": true,
@@ -249,6 +249,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T01:20:26Z",
+  "updated_at": "2026-12-26T01:35:52Z",
   "version": 1
 }
