@@ -29,7 +29,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from farna.port_contracts import Port, registered_ports
-from farna.topology_support import DeferredTopologyError, validate_declared_packaging_shape
+from farna.topology_support import DeferredTopologyError, validate_declared_packaging_shape, validate_supported_topologies
 
 SCHEMA_VERSION: Final[int] = 1
 MANIFEST_FILE: Final[str] = "manifest.yaml"
@@ -496,3 +496,9 @@ def load_manifest_file(path: Path) -> VersionManifest:
 def load_manifest() -> VersionManifest:
     """Load and validate the packaged manifest."""
     return load_manifest_file(Path(__file__).with_name(MANIFEST_FILE))
+
+
+# Validate any specified supported topology entries once this module's ProofCell
+# passing-status contract and helpers are defined; topology_support defers this
+# call so importing version_manifest first cannot hit a circular import.
+validate_supported_topologies()

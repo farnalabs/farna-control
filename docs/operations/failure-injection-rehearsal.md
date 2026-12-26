@@ -110,7 +110,7 @@ deployment Postgres and Redis are customer-operated external services.
   runs queue during the replacement.
 - In this deferred topology rehearsal (design evidence only, PKG-10, not a Beta
   or v1 supported topology), a graceful backend pod replacement or node drain
-  with two replicas, the chart's PodDisruptionBudget (`minAvailable: 1`),
+  with two backend pods, the chart's PodDisruptionBudget (`minAvailable: 1`),
   `maxSurge: 1` / `maxUnavailable: 0`, preStop and termination grace is
   expected to leave at least one backend pod Ready with zero server 5xx, zero
   readiness 503/timeouts and zero client-visible transport errors. A newly Ready backend pod serves its first
@@ -249,7 +249,7 @@ is rendered from it.
 ### backend-pod-kill - INSIDE-CONTRACT
 
 Force-deleted backend pod `fi-farna-control-backend-f7769c7b-dlwx6` (one of two
-replicas, on the control-plane node; the other was on the worker node) while
+backend pods, on the control-plane node; the other was on the worker node) while
 the client loop ran 223 requests. PDB `fi-farna-control-backend` was present
 with `minAvailable: 1` and `disruptionsAllowed: 1`. Result: 223/223 requests
 returned HTTP 200 on both primary and readiness; zero 5xx and zero transport

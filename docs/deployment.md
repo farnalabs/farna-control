@@ -492,7 +492,7 @@ below 1.
     `saq:runs:stats` and both stamped on job payloads).
 
   It runs in the reusable Runner CI harness workflow as the `two-worker-capacity`
-  job: on the weekly backstop schedule, and whenever a change touches the proof's
+  job: on the weekly backstop schedule, and whenever a change touches the test's
   own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
@@ -507,7 +507,7 @@ below 1.
   Settings default 2; children `saq-runs` and `saq-runs-2`), and each worker
   gets the deployment-wide local concurrency total (default 2) split by
   `effective_local_concurrency` into an effective per-worker semaphore of 1,
-  host total 2. The proof asserts that topology and split from runtime product
+  host total 2. The test asserts that topology and split from runtime product
   records (`farna-control status --json` reports both workers alive with
   distinct pids; each worker's `/proc/<pid>/environ` carries
   `SAQ_RUNS_WORKER_COUNT=2` and its own `SAQ_RUNS_WORKER_INDEX` 0/1 with no
@@ -602,7 +602,7 @@ below 1.
   Redis, and a test-only privileged Docker-in-Docker engine paired with the
   digest-pinned filtered `docker-socket-proxy` in the same pod. The engine
   listens only on a Unix socket; the proxy runs the compose allowlist
-  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the proof's
+  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the rehearsal's
   container-create observer with no other widening, under the supported
   `docker-socket-proxy:2375` name, with no insecure-endpoint allowance on the
   chart workloads. Four runs are queued behind an org cap of 2. Observed on
@@ -673,7 +673,7 @@ below 1.
   foreign-machine-id container survived, and zero proof containers remained
   after cleanup. In the same run the injected-orphan proof also passed
   (destroyed 198.5s after injection, foreign container survived, zero left).
-- **Two Helm runner replicas reaching distinct Docker engines**
+- **Two Helm runner pods reaching distinct Docker engines**
   (`python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines`,
   the `runner-distinct-engines` job in
   `.github/workflows/helm-runner-replicas.yml`; `.sh` wrapper takes the same

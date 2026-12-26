@@ -18,7 +18,7 @@ scaling behaviour are stable, absolute throughput is host-dependent.
 ## Measured sizing (deferred topology design evidence)
 
 - **Measured comparison: two backend replicas versus one** for this read-only
-  mix. The Helm chart defaults to two replicas (`backend.replicaCount: 2`, PDB
+  mix. The Helm chart defaults to two pods (`backend.replicaCount: 2`, PDB
   enabled at 2+) — deferred topology design evidence (PKG-10), not a Beta or v1
   supported topology. The sizing below is design evidence only too.
 - **Documented working load: 10 requests/second at concurrency 10** (80% runs

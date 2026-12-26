@@ -177,7 +177,17 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
         (
             {
                 "trigger_to_specify": DeferredTopologyTrigger(
-                    observable_condition="A named customer requirement with supporting proof exists.",
+                    observable_condition="A named customer requirement is raised once the failure model is written.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "must name a tracker ticket",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket with supporting proof.",
                     required_inputs=("failover test matrix", "capacity and SLO"),
                     owner_condition="a named owner is assigned",
                 )
@@ -187,7 +197,7 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
         (
             {
                 "trigger_to_specify": DeferredTopologyTrigger(
-                    observable_condition="A named customer requirement passes once the proof cell exists.",
+                    observable_condition="A named customer requirement is recorded as a tracker ticket and passes once the proof cell exists.",
                     required_inputs=("failover test matrix", "capacity and SLO"),
                     owner_condition="a named owner is assigned",
                 )
@@ -198,6 +208,46 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
             {
                 "trigger_to_specify": DeferredTopologyTrigger(
                     observable_condition="A named customer requirement is recorded as a tracker ticket; the proof cell is passed.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket once the topology is supported.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket once support is recorded.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket once the failover test matrix passes.",
+                    required_inputs=("failover test matrix", "capacity and SLO"),
+                    owner_condition="a named owner is assigned",
+                )
+            },
+            "is circular",
+        ),
+        (
+            {
+                "trigger_to_specify": DeferredTopologyTrigger(
+                    observable_condition="A named customer requirement is recorded as a tracker ticket with a support entry is recorded.",
                     required_inputs=("failover test matrix", "capacity and SLO"),
                     owner_condition="a named owner is assigned",
                 )
@@ -223,9 +273,14 @@ def test_deferred_topology_lookup_rejects_an_unknown_id() -> None:
         "trigger-without-capacity-slo",
         "trigger-without-owner",
         "trigger-without-actor-proof",
+        "trigger-without-tracker",
         "trigger-circular",
         "trigger-circular-proof-exists",
         "trigger-circular-proof-passed",
+        "trigger-circular-supported",
+        "trigger-circular-support-recorded",
+        "trigger-circular-matrix-passes",
+        "trigger-circular-support-entry",
         "blank-support-entry-requirement",
         "blank-proof-requirement",
     ],
@@ -437,6 +492,13 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "Changing saqSystem.replicaCount: two is safe.",
         "The chart is multi-replica by default.",
         "The stack proves two real saq-runner replicas on the chart.",
+        "High availability is supported and this document is not a support claim.",
+        "The frontend defaults to two replicas.",
+        "Two saq-runner replicas across nodes.",
+        "The live kind proof exercises this path.",
+        "All observed live proofs run on one host.",
+        "The proof asserts from observed state.",
+        "The proof's observer is widened.",
     ],
     ids=[
         "high-availability",
@@ -500,6 +562,13 @@ def test_validate_supported_topologies_rejects_duplicate_topology_entry() -> Non
         "two-is-safe",
         "multi-replica",
         "proves-two-real-replicas",
+        "contradictory-deferral-marker",
+        "defaults-to-two-replicas",
+        "two-saq-runner-replicas-across-nodes",
+        "live-kind-proof",
+        "observed-live-proofs",
+        "proof-asserts",
+        "proofs-observer",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -540,6 +609,10 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "The two-replica Helm topology is deferred design work (PKG-10), not a Beta or v1 supported topology.",
         "Two replicas are the Helm chart default, deferred design work (PKG-10), not a Beta or v1 supported topology.",
         "This page records design evidence for deferred replica work, not a support claim.",
+        "Automatic failover between model backends is supported on the server.",
+        "Providers are tried in order; failover occurs on a rate limit.",
+        "Provider failover is built in.",
+        "The LLM backend failover is automatic.",
     ],
     ids=[
         "empty",
@@ -573,6 +646,10 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "two-replica-deferred-design-work",
         "two-replicas-default-explicit-deferral",
         "not-a-support-claim",
+        "model-backend-failover-on-server",
+        "provider-failover-after-semicolon",
+        "provider-failover-built-in",
+        "llm-backend-failover-automatic",
     ],
 )
 def test_claim_detector_allows_deferred_and_disclaimed_wording(text: str) -> None:
@@ -693,3 +770,22 @@ def test_manifest_rejects_a_multi_replica_packaging_shape() -> None:
         validate_manifest_data(data)
 
     assert "cannot state high availability" in str(exc_info.value)
+
+
+def test_supported_topologies_validate_without_import_cycle_when_version_manifest_loads_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    import sys
+
+    import farna.topology_support as topology_support
+    import farna.version_manifest as version_manifest
+
+    monkeypatch.setattr(topology_support, "SUPPORTED_TOPOLOGIES", (_valid_supported_entry(),))
+    monkeypatch.setattr(topology_support, "_declared_proof_cells", lambda: _PASSING_PROOF_CELLS)
+    original = sys.modules.pop("farna.version_manifest")
+    try:
+        reloaded = importlib.import_module("farna.version_manifest")
+        assert callable(reloaded.validate_passing_proof_cell)
+    finally:
+        sys.modules["farna.version_manifest"] = original
+    assert version_manifest is original
+    assert sys.modules["farna.version_manifest"] is original

@@ -119,7 +119,7 @@ docker:
 The chart mounts that Secret read-only at `/etc/docker/certs` into `backend`,
 `saq-runner` and `saq-system`, and sets `DOCKER_TLS_VERIFY=1` and
 `DOCKER_CERT_PATH=/etc/docker/certs` in all three workloads. The default is
-`docker.tls.enabled: false`. The live kind proof exercises this path in TLS mode
+`docker.tls.enabled: false`. The live kind rehearsal exercises this path in TLS mode
 (`--mode tls`) against a TLS-only Docker engine on port 2376 with a real proof
 CA, server certificate and client certificate: all three workloads receive the
 chart Secret mount and TLS environment, a verified TLS client reaches
@@ -163,7 +163,7 @@ Requirements and tradeoffs:
   private-bridge model, and the kind rehearsal runs two runner pods behind a
   filtered `docker-socket-proxy` endpoint configured with the
   compose allowlist (containers, exec, images, ping/version/info) plus
-  `EVENTS=1` for the proof's container-create observer, with no other widening.
+  `EVENTS=1` for the rehearsal's container-create observer, with no other widening.
   The raw engine listens only on a Unix socket shared with that proxy.
   Alternatively the TLS mode of the same proof uses chart `docker.tls` with a
   mutually-authenticated TLS-only engine on port 2376 and no cleartext or
@@ -1198,7 +1198,7 @@ an old orphan workspace container from a runner pod and a foreign-machine-id
 container, wait for the deployed `saq-system` reconciler to run, and clean up
 any injected container that remains.
 
-The proof asserts from observed state:
+The rehearsal asserts from observed state:
 
 - the cluster has three nodes and the two `saq-runner` pods are Running and
   Ready on two distinct `nodeName` values;
@@ -1305,7 +1305,7 @@ The engine is never exposed over cleartext TCP in either mode (TLS mode uses
 port 2376 only; socket-proxy mode's engine listens only on a Unix socket behind
 the filtered proxy). In socket-proxy mode the filtered `docker-socket-proxy`
 container runs the compose allowlist (containers, exec, images,
-ping/version/info) plus `EVENTS=1` for the proof's container-create observer,
+ping/version/info) plus `EVENTS=1` for the rehearsal's container-create observer,
 with no other widening; archive/change/export/logs/top are denied (`ALLOW_*` =
 0) and a denied `GET /networks` probe through the proof proxy returns HTTP 403.
 The test fixture is a throwaway kind cluster and this is a test topology, never
@@ -1408,7 +1408,7 @@ What this rehearsal does and does not establish:
   expose a single Docker daemon (the dedicated workflow also needs two
   provisioned Linux hosts and the `SEPARATE_HOSTS_SSH_KEY` and
   `SEPARATE_HOSTS_KNOWN_HOSTS` secrets).
-  All observed live proofs above run on one host, where every kind node and
+  All observed live rehearsals above run on one host, where every kind node and
   both DinD engines are containers on that host's Docker daemon;
   distinct Docker engines **inside one Helm release** (one release exposes one
   `FARNA_CONTROL_DOCKER_HOST`; the observed distinct-engine shape is two
@@ -1616,7 +1616,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   Docker-in-Docker engine behind the digest-pinned filtered
   `docker-socket-proxy` (engine on a Unix socket only; proxy runs the compose
   allowlist for containers/exec/images/ping/version/info plus `EVENTS=1` for
-  the proof's container-create observer, with no other widening, and denies
+  the rehearsal's container-create observer, with no other widening, and denies
   archive/change/export/logs/top; a denied `GET /networks` through the proxy
   returned HTTP 403; workloads use `tcp://docker-socket-proxy:2375` with no
   insecure-endpoint allowance). Both runner worker identities

@@ -633,7 +633,7 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 The Kubernetes reference topology is rehearsed by the kind failure-injection
 harness ([failure-injection-rehearsal.md](failure-injection-rehearsal.md),
 FAR-3140). Measured on 2026-12-19 on the chart default shape (two backend
-replicas spread across two nodes, PDB `minAvailable: 1`, `maxSurge: 1` /
+pods spread across two nodes, PDB `minAvailable: 1`, `maxSurge: 1` /
 `maxUnavailable: 0`, backend grace 60s, worker grace 180s, shared evidence-key
 Secret; the fixture runs single-instance Postgres 16 and Redis 8
 pods). These are observed numbers, not SLA guarantees, and the full report
@@ -667,7 +667,7 @@ numbers are in
 [failure-injection-rehearsal.md](failure-injection-rehearsal.md#far-3492-targeted-re-run-2026-12-22).
 
 Infrastructure the customer must operate for these numbers: a Kubernetes
-cluster with two or more nodes, two backend replicas spread across nodes plus
+cluster with two or more nodes, two backend pods spread across nodes plus
 the PDB and drain grace, customer-operated PostgreSQL with durable storage and
 standby promotion (for real recovery targets - this rehearsal only restarts a
 single instance), customer-operated Redis persistence (for queue durability -
@@ -678,7 +678,7 @@ against loss of the cluster-local snapshot PVC. The node-drain timeout is fixed
 rehearsal report.
 
 **Frontend rollout and asset window (FAR-3337).** The frontend defaults to
-**two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
+**two pods** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
 five-second `preStop` and a 30-second `terminationGracePeriodSeconds`. The
 strategy rolls a ready frontend pod in before removing the old one, and the
 PodDisruptionBudget above is rendered for the frontend at two or more replicas;

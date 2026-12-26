@@ -164,6 +164,11 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "Changing saqSystem.replicaCount: two is safe.",
         "The chart is multi-replica by default.",
         "The stack proves two real saq-runner replicas on the chart.",
+        "High availability is supported and this document is not a support claim.",
+        "The frontend defaults to two replicas.",
+        "Two saq-runner replicas across nodes.",
+        "The live kind proof exercises this path.",
+        "All observed live proofs run on one host.",
     ],
     ids=[
         "high-availability",
@@ -222,6 +227,11 @@ def test_top_of_document_disclaimer_does_not_mask_a_later_positive_claim() -> No
         "two-is-safe",
         "multi-replica",
         "proves-two-real-replicas",
+        "contradictory-deferral-marker",
+        "defaults-to-two-replicas",
+        "two-saq-runner-replicas-across-nodes",
+        "live-kind-proof",
+        "observed-live-proofs",
     ],
 )
 def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
@@ -253,6 +263,7 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "Hub failover is configured.",
         "Automatic failover between model backends is supported.",
         "Failover between model backends is automatic.",
+        "Automatic failover between model backends is supported on the server.",
     ],
     ids=[
         "single-host-shape",
@@ -277,6 +288,7 @@ def test_claim_detector_flags_high_availability_claims(phrase: str) -> None:
         "hub-failover-configured",
         "model-backend-failover-between-backends",
         "failover-between-model-backends-automatic",
+        "model-backend-failover-on-server",
     ],
 )
 def test_claim_detector_allows_deferred_register_wording(text: str) -> None:

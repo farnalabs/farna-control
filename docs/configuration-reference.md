@@ -475,7 +475,7 @@ deployment-wide local-agent concurrency total
 (`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`, default 2) is split across them by
 `effective_local_concurrency`: with count 2 and total 2 each worker's effective
 limit is 1, so the host total is 2 (the sum across the workers), not one
-process-wide semaphore of 2. The proof asserts the topology and the split from
+process-wide semaphore of 2. The test asserts the topology and the split from
 runtime product evidence: `farna-control status --json` reports both runs
 workers alive with distinct pids; each worker's `/proc/<pid>/environ` carries
 `SAQ_RUNS_WORKER_COUNT=2`, its own `SAQ_RUNS_WORKER_INDEX` (0/1) and no

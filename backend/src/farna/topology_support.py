@@ -255,8 +255,9 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         "replica topology",
         re.compile(
-            r"\b(?:two|three|multiple|several)[- ]replicas?\b[^.;:\n]{0,80}\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|available|supported|default|redundan\w*|capacity)\b"
-            r"|\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|supported|default)\b[^.;:\n]{0,80}\b(?:two|three|multiple|several)[- ]replicas?\b"
+            r"\b(?:two|three|multiple|several)[- ]replicas?\b[^.;:\n]{0,80}\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|available|supported|defaults?|redundan\w*|capacity)\b"
+            r"|\b(?:shape|topology|proof|proven|proved|safe|serving|survives?|rollout|crash|supported|defaults?)\b[^.;:\n]{0,80}\b(?:two|three|multiple|several)[- ]replicas?\b"
+            r"|\b(?:two|three|multiple|several)\b(?:\s+[A-Za-z][\w-]*){0,3}\s+replicas?\b[^.;:|\n]{0,60}\b(?:nodes?|hosts?|machines?|across|against|distinct|docker|engine|tls|kind|safe|serving|survive|rollout|crash|defaults?|proven|proved|proof)\b"
             r"|\b(?:two|three|multiple|several)[- ]replicas?\s+(?:shape|topology|proof|default|deployment|configuration)\b"
             r"|\bconcurrent\s+replicas\b"
             r"|\b(?:proof|proves?|proved|proven|proving)\b[^.;\n]{0,60}\b(?:two|three|multiple|several)\b(?:\s+[A-Za-z][\w-]*){0,3}\s+replicas?\b"
@@ -264,7 +265,10 @@ _CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             r"|\b(?:topology|replicas?|multi[- ]node|two releases)\b[^.;:|\n]{0,60}\b(?:proved|proven|proves?)\b"
             r"|\breplica\s+proof\b"
             r"|\bproof\s*(?:\(\s*kind\s*\)|in\s+kind)\b"
-            r"|\blive\s+proof\b"
+            r"|\blive\s+(?:kind\s+)?proofs?\b"
+            r"|\bobserved\s+live\s+proofs?\b"
+            r"|\bproof's\b"
+            r"|\bproof\s+asserts\b"
             r"|\b(?:proven|proved)\s+(?:end[- ]to[- ]end\s+)?in\s+kind\b"
             r"|\blive[- ]proven\b"
             r"|\blive\s+multi[- ]node\b"
@@ -314,6 +318,12 @@ _SUFFIX_DISCLAIMER_PATTERN: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
+#: A positive availability predicate is a claim even if a deferral marker follows.
+_POSITIVE_AVAILABILITY_PREDICATE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:is|are|was|were|remains?|stays?)\s+(?:now\s+|still\s+|explicitly\s+)?(?:supported|available|offered|provided|recommended|included|guaranteed)\b",
+    re.IGNORECASE,
+)
+
 #: A nearby "not proven" label disclaims a claim in a limits table or note.
 _SUFFIX_NOT_PROVEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?!\band\b)[^.;:,()\n]){0,40}\bnot\s+proven\b", re.IGNORECASE)
 
@@ -327,9 +337,9 @@ _SUFFIX_EXPLICIT_DEFERRAL_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 #: A failover owned by the model-routing feature is unrelated to topology availability.
-_MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backends?)?|hub)\s+$", re.IGNORECASE)
-_MODEL_BACKEND_CONTEXT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\bmodel[- ]backends?\b", re.IGNORECASE)
-_TOPOLOGY_NOUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:nodes?|hosts?|machines?|replicas?|postgres(?:ql)?|redis|databases?|clusters?|servers?)\b", re.IGNORECASE)
+_MODEL_FAILOVER_PREFIX: Final[re.Pattern[str]] = re.compile(r"(?:model(?:[- ]backends?)?|llm(?:[- ]backends?)?|providers?|hub)\s+$", re.IGNORECASE)
+_MODEL_BACKEND_CONTEXT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:model|llm|provider)s?\b|\bmodel[- ]backends?\b", re.IGNORECASE)
+_TOPOLOGY_NOUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:nodes?|hosts?|machines?|replicas?|postgres(?:ql)?|redis|databases?|clusters?)\b", re.IGNORECASE)
 
 #: The Beta proven packaging shape is one host and one runner.
 BETA_PACKAGING_SHAPE: Final[str] = "Linux amd64, Docker Engine, Compose v2, one host, one runner"
@@ -343,7 +353,7 @@ _SUPPORT_ENTRY_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^support-entry:
 _PROOF_CELL_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _PLACEHOLDER_VALUES: Final[frozenset[str]] = frozenset({"", "tbd", "todo", "failed", "pending", "none", "n/a", "na", "proof", "pass", "passed", "placeholder"})
 _CIRCULAR_TRIGGER_PHRASES: Final[tuple[str, ...]] = ("support proof", "requirements exist", "proof exist")
-_CIRCULAR_TRIGGER_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:proof|proofs|proved|proven|passing|passed|evidence)\b", re.IGNORECASE)
+_CIRCULAR_TRIGGER_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b(?:support|supports|supported|supporting|proof|proofs|proved|proven|passing|passed|passes|evidence)\b", re.IGNORECASE)
 
 
 def _require_text(value: str, message: str) -> None:
@@ -358,6 +368,8 @@ def _validate_trigger(entry: DeferredTopology) -> None:
     lowered_condition = trigger.observable_condition.lower()
     if "named" not in lowered_condition or not any(actor in lowered_condition for actor in ("customer", "operator", "prospect")):
         raise InvalidDeferredTopologyError(f"{prefix} must name a customer or operator requirement")
+    if "tracker" not in lowered_condition and "ticket" not in lowered_condition:
+        raise InvalidDeferredTopologyError(f"{prefix} must name a tracker ticket")
     if not trigger.required_inputs:
         raise InvalidDeferredTopologyError(f"{prefix} must record the inputs that requirement must contain")
     for required_input in trigger.required_inputs:
@@ -509,14 +521,15 @@ def _clauses(text: str) -> list[str]:
     return clauses
 
 
-def _is_model_backend_failover(clause: str, match: re.Match[str]) -> bool:
+def _is_model_backend_failover(clause: str, match: re.Match[str], context: str, context_offset: int) -> bool:
     """True when the failover phrase is the unrelated model-backend failover."""
     phrase = match.group(0).lower()
     if "failover" not in phrase and "failover" not in clause[match.start() : match.end()].lower():
         return False
     if _MODEL_FAILOVER_PREFIX.search(clause[: match.start()]):
         return True
-    window = clause[max(0, match.start() - 100) : match.end() + 100]
+    position = context_offset + match.start()
+    window = context[max(0, position - 100) : position + len(match.group(0)) + 100]
     return bool(_MODEL_BACKEND_CONTEXT_PATTERN.search(window)) and not _TOPOLOGY_NOUN_PATTERN.search(window)
 
 
@@ -525,7 +538,7 @@ def _claim_is_disclaimed(clause: str, match: re.Match[str]) -> bool:
     after = _plain_part(clause[match.end() :])
     if _PREFIX_NEGATION_PATTERN.search(before) or _PREFIX_DEFERRAL_PATTERN.search(before):
         return True
-    if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(_plain_part(clause[match.start() :])) is not None:
+    if _SUFFIX_EXPLICIT_DEFERRAL_PATTERN.search(_plain_part(clause[match.start() :])) is not None and _POSITIVE_AVAILABILITY_PREDICATE.search(after) is None:
         return True
     return _SUFFIX_DISCLAIMER_PATTERN.search(after) is not None or _SUFFIX_NOT_PROVEN_PATTERN.search(after) is not None
 
@@ -537,12 +550,16 @@ def find_high_availability_claims(text: str) -> tuple[str, ...]:
     deferral/negation on its own predicate is not a claim.
     """
     claims: list[str] = []
-    for clause in _clauses(text):
+    clauses = _clauses(text)
+    for index, clause in enumerate(clauses):
+        previous = clauses[index - 1] if index else ""
+        context = f"{previous} {clause}" if previous else clause
+        context_offset = len(previous) + 1 if previous else 0
         for _name, pattern in _CLAIM_PATTERNS:
             for match in pattern.finditer(clause):
                 if _claim_is_disclaimed(clause, match):
                     continue
-                if _is_model_backend_failover(clause, match):
+                if _is_model_backend_failover(clause, match, context, context_offset):
                     continue
                 phrase = match.group(0).strip()
                 if phrase not in claims:
@@ -562,8 +579,9 @@ def validate_declared_packaging_shape(packaging_shape: str) -> str:
 
 
 # Validate the packaged register at import so an incomplete entry fails closed.
+# SUPPORTED_TOPOLOGIES is validated once the version manifest module loads (it
+# owns the ProofCell passing-status contract and calls validate_supported_topologies).
 validate_deferred_topology_register()
-validate_supported_topologies()
 
 __all__ = [
     "DEFERRED_MILESTONE",
