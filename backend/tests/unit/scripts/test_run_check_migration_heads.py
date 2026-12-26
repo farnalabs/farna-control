@@ -173,7 +173,7 @@ class TestChangedNames:
         monkeypatch.setattr(mod.subprocess, "run", _forbidden_run)
 
         with pytest.raises(SystemExit) as excinfo:
-            mod._changed_names("--output=/tmp/leak.txt")
+            mod._changed_names("--name-only")
 
         assert excinfo.value.code == 1
         assert "invalid --diff-range" in capsys.readouterr().err
