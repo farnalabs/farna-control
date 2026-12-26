@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "bfac8d71a058a09cf3a6c7ddc2e2d98615dfa8a1",
+  "batch_head_sha": "640e1941e63a36318cafed1f2d877920fd69759f",
   "batch_id": "1798238736-e2253b91",
   "branch": "batch/1798238736-e2253b91",
   "checkpointed_at": "2026-12-25T22:45:52Z",
@@ -198,13 +198,7 @@
       ],
       "number": 4770,
       "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
-    }
-  ],
-  "options": {
-    "batch_size": 15,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/deploy-1798227273",
       "head_sha": "c12d8b58b63db2c821995ef98fcf0726d3968c59",
@@ -215,7 +209,13 @@
       ],
       "number": 4773,
       "title": "fix(deploy): resolve main pre-deploy lint, unit and import-contract failures"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 15,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3373-typescript-stack",
       "head_sha": "c6fd02d50a91106297a06aa26b5a0e4aa9a44bf1",
@@ -232,6 +232,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T01:03:41Z",
+  "updated_at": "2026-12-26T01:04:20Z",
   "version": 1
 }
