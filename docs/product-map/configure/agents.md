@@ -13,7 +13,7 @@ unit-tests:
   - frontend/src/__tests__/AgentSnippetsView.spec.ts
   - frontend/src/__tests__/AgentEditorView.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
-status: partial
+status: gap
 ---
 
 # Farna Agents
