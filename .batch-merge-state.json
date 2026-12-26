@@ -1,5 +1,163 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-26T23:13:48Z",
+  "attempt": 0,
+  "base_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
+  "batch_head_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
+  "batch_id": "1798326872-1ae8f0d0",
+  "branch": "batch/1798326872-1ae8f0d0",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-26T23:14:32Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ca02f99ef0bd7f7e697fb0758ca410985fad6f4a",
+      "number": 4677,
+      "reason": "not green",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_sha": "7545d5d10c8a8cae3101f9e519826665e733ea8a",
+      "number": 4690,
+      "reason": "not approved",
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_sha": "82e7092ec45acf3c23f61113fbfa9140b39e1735",
+      "number": 4717,
+      "reason": "merge conflict",
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3526-snippet-library",
+      "head_sha": "9cdfb856903e0df46d34fda134064e5cb5b336f4",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4676,
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_ref": "deliver/far-3546-runner-workspace-allowlist",
+      "head_sha": "3acaf0bfb56598a2775d69814d5b78b2eefd50bf",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4656,
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_ref": "dist/far-3530-run-provenance",
+      "head_sha": "a4c230fdb77dfc869df116d0dc33dfa777ff7802",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4725,
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_ref": "deliver/far-3578-system-orgs",
+      "head_sha": "1a383384f6d8fa4d1c02f02687c00a1007bdccb7",
+      "labels": [
+        "agent-generated",
+        "needs-review",
+        "cant-autofix",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4739,
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
+    },
+    {
+      "head_ref": "dist/far-3373-typescript-stack",
+      "head_sha": "89eff65936e4508fa3c7e4d5e1b20753b27f5a42",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4774,
+      "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
+    },
+    {
+      "head_ref": "fly-railway-snapshot-gate",
+      "head_sha": "c989f86fed6ce2ecf0c4e386fe48304e33651648",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4784,
+      "title": "feat(FAR-3272): gate Fly and Railway migrations on an explicit backup acknowledgement and close the Fly boot fallback"
+    },
+    {
+      "head_ref": "fix/staging-e2e-agent-catalogue-route",
+      "head_sha": "82d16cb226fd0d39612e5a3fa2d9d157530e1627",
+      "labels": [
+        "agent-generated",
+        "fast-lane:test-infra",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4786,
+      "title": "fix(e2e): open agent catalogue specs at /agents/catalogue"
+    },
+    {
+      "head_ref": "dist/far-3367-no-ha-claims",
+      "head_sha": "96fff15ad6db9cd792e86c500435c335bf6cd939",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4787,
+      "title": "feat(FAR-3367): keep high-availability claims out of Beta and v1 surfaces"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-26T23:14:32Z",
   "version": 1
 }
