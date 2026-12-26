@@ -43,6 +43,11 @@ from farna.core.registry.crypto import (
 from farna.core.registry.crypto import (
     verify_signature as crypto_verify_signature,
 )
+from farna.core.secret_use import (
+    actor_from_principal,
+    enforce_library_primitive_secret_use,
+    record_library_primitive_stamps,
+)
 from farna.db.crud.library_primitive import create_library_primitive
 from farna.db.crud.publisher import get_publisher_by_key as db_get_publisher_by_key
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -311,13 +316,21 @@ async def download_registry_primitive_endpoint(
     verified = verify_primitive_signature(entry)
     integrity_ok = verify_bundle_integrity(bundle, entry.checksum_sha256)
 
-    entry.download_count += 1
-
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            await create_library_primitive(
+            await enforce_library_primitive_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                resource_id=None,
+                incoming_content=entry.content_json,
+                stored_content=None,
+                operation="registry.download_primitive",
+                copy_or_import=True,
+            )
+            prim = await create_library_primitive(
                 session,
                 org_id=principal.organisation_id,
                 source="registry",
@@ -340,6 +353,12 @@ async def download_registry_primitive_endpoint(
                 owner_team_id=None,
                 visibility="org",
                 account_id=principal.account_id,
+            )
+            await record_library_primitive_stamps(
+                session,
+                org_id=principal.organisation_id,
+                resource_id=prim.id,
+                content=entry.content_json,
             )
     except ProgrammingError:
         _log.exception("registry.download_registry_primitive_endpoint")
@@ -367,6 +386,7 @@ async def download_registry_primitive_endpoint(
             detail=MSG_UNEXPECTED_ERROR_NO_PERIOD,
         ) from e
 
+    entry.download_count += 1
     return PullResponse(
         entry=RegistryEntryResponse.model_validate(entry),
         verified=verified,

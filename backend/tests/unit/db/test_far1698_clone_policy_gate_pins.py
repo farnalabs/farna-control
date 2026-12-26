@@ -160,6 +160,7 @@ def _read_session(snapshot_row: _Row) -> AsyncMock:
             _scalars_result([]),
             _scalars_result([snapshot_row]),
             _scalars_result([]),
+            _scalars_result([]),
         ]
     )
     session.begin = MagicMock(return_value=_BeginCM())

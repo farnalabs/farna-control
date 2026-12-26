@@ -81,6 +81,9 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_version_files",
         "agent_version_mcp_servers",
         "agent_version_secret_refs",
+        "snapshot_agent_pins",
+        "agent_bundle_grants",
+        "secret_ref_grandfathers",
     }
 )
 

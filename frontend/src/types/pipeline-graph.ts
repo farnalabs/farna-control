@@ -8,7 +8,7 @@ export interface CanonicalPipelineGraphEdge { id: string; source_node_id: string
 export interface CanonicalPipelineGraphUpdate { nodes: CanonicalPipelineGraphNode[]; edges: CanonicalPipelineGraphEdge[] }
 
 const NODE_FIELDS = new Set([
-  'id', 'node_type', 'agent_id', 'position', 'connector_binding', 'output_schema_id', 'input_schema_pin',
+  'id', 'node_type', 'agent_id', 'agent_version_id', 'environment_profile_id', 'position', 'connector_binding', 'output_schema_id', 'input_schema_pin',
   'output_schema_pin', 'capability_scope', 'label', 'role', 'autonomy_recommendation', 'idempotent',
   'composite_ref', 'composite_parameter_values', 'composite_input_mapping', 'composite_output_mapping',
   'environment_profile_id',

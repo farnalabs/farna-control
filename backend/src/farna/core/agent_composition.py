@@ -401,6 +401,32 @@ def normalise_snippet_body(body: Any, kind: str, *, subject: str) -> str:
     return normalised
 
 
+def normalise_snippet_version(
+    *,
+    kind: str,
+    slug: str,
+    body: Any,
+    config_json: Mapping[str, Any] | None = None,
+    name: str | None = None,
+    body_sha256: str | None = None,
+) -> tuple[str, str, dict[str, Any], str | None]:
+    """Validate and normalise one snippet version's body, config and digest."""
+    normalised = _normalise_snippet(
+        SnippetVersionInput(
+            id="snippet-version",
+            snippet_id="snippet",
+            slug=slug,
+            kind=kind,
+            version_no=1,
+            body=body,
+            body_sha256=body_sha256,
+            name=name,
+            config_json=config_json,
+        )
+    )
+    return normalised.body, normalised.body_sha256, dict(normalised.config_json), normalised.name
+
+
 def normalise_secret_reference(value: Any, *, field: str) -> str:
     """Normalise a reference-only secret binding to ``secretref://<key>``."""
     if not isinstance(value, str):
@@ -474,7 +500,7 @@ def _validate_guidance_display_name(name: str | None, slug: str) -> str:
 
 def _validate_guidance_scope(load: str, scope_raw: Any) -> list[str]:
     if load == "always":
-        if scope_raw is not None:
+        if scope_raw not in (None, []):
             raise _error("agent_guidance_config_invalid", "always-on guidance must not declare a scope")
         return []
     if not isinstance(scope_raw, list) or not scope_raw or len(scope_raw) > 64:

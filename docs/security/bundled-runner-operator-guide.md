@@ -80,6 +80,18 @@ while still installing the native Linux binary required by the image. The
 package version is pinned by `OPENCODE_VERSION`; do not replace the explicit
 postinstall with a wildcard or a general lifecycle-script enablement.
 
+The same build pins Node `22.22.0` by official-tarball SHA-256 (x64 and arm64),
+installs the remote-source-capable `farna-bootstrapper` from a SHA-256-pinned
+source archive (built during the image build, then pruned to production
+dependencies — no npm runs at container runtime), and installs the runner
+bootstrap wrapper at `/usr/local/bin/farna-runner-wrapper`. The wrapper is the
+only process that reads the isolated fetch environment; it verifies the staged
+bundle digest, generates the harness profile into a run-scoped directory, and
+starts the harness with the fetch-only variables removed. A BYO image without
+the wrapper, bootstrapper or Node fails dispatch closed with
+`bootstrap.runtime_missing`; run `/usr/local/bin/farna-runner-wrapper --preflight`
+inside the image to inspect wrapper/bootstrapper version and supported targets.
+
 At release time the digest is advanced automatically: `release-unified.yml`
 builds and pushes `ghcr.io/farnalabs/farna-control/runner-opencode:<rc-tag>`
 first, resolves its manifest digest, rewrites `BUNDLED_RUNNER_IMAGE_REF` in

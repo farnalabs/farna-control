@@ -163,7 +163,7 @@ def render_table(report: dict[str, Any]) -> str:
 
 
 def register_apply(group: click.Group) -> None:
-    """Attach the ``apply`` subcommand to a click group."""
+    """Attach the ``apply`` and ``agents`` subcommands to a click group."""
 
     @group.command("apply")
     @click.option(
@@ -171,8 +171,16 @@ def register_apply(group: click.Group) -> None:
         "-f",
         "config_path",
         type=click.Path(exists=True, dir_okay=False, path_type=Path),
-        required=True,
+        required=False,
+        default=None,
         help="YAML apply config (multi-document accepted)",
+    )
+    @click.option(
+        "--from-farna",
+        "from_farna",
+        type=click.Path(exists=True, file_okay=False, path_type=Path),
+        default=None,
+        help="Import a .farna source directory as an apply config",
     )
     @click.option(
         "--dry-run",
@@ -218,15 +226,23 @@ def register_apply(group: click.Group) -> None:
         help="Alias for --output json",
     )
     def apply_cmd(
-        config_path: Path,
+        config_path: Path | None,
+        from_farna: Path | None,
         dry_run: bool,
         refresh_secrets: bool,
         diff_mode: bool,
         output_format: str,
         json_flag: bool,
     ) -> None:
-        """Apply a declarative config file (schemas, model backends, pipelines, triggers)."""
-        config = _load_config_or_fail(config_path)
+        """Apply a declarative config file or a .farna import directory."""
+        if (config_path is None) == (from_farna is None):
+            msg = "exactly one of --file or --from-farna is required"
+            raise click.ClickException(msg)
+        if from_farna is not None:
+            config = _load_farna_config_or_fail(from_farna)
+        else:
+            assert config_path is not None
+            config = _load_config_or_fail(config_path)
         base_url, api_key = _require_env_credentials()
         report = _apply_or_fail(
             config,
@@ -239,12 +255,46 @@ def register_apply(group: click.Group) -> None:
         _emit_apply_report(report, output_format=output_format, json_flag=json_flag)
         _exit_for_apply(report, diff_mode=diff_mode, dry_run=dry_run)
 
+    @group.group("agents")
+    def agents_group() -> None:
+        """Farna Agents export and import commands."""
+
+    @agents_group.command("export")
+    @click.argument("slug", type=str)
+    @click.option("--version", "version", default=None, help="Version number or UUID; defaults to the current published version")
+    @click.option("--format", "export_format", type=click.Choice(["farna"]), default="farna")
+    @click.option("--output", "-o", type=click.Path(file_okay=False, path_type=Path), default=Path(".farna"))
+    def agents_export_cmd(slug: str, version: str | None, export_format: str, output: Path) -> None:
+        """Export one agent version as a deterministic .farna tree."""
+        from farna.cli.apply.executor import ApplyExecutor
+        from farna.cli.apply.farna_io import FarnaIOError, export_agent_tree
+
+        base_url, api_key = _require_env_credentials()
+        executor = ApplyExecutor(base_url, api_key)
+        try:
+            written = export_agent_tree(executor, slug=slug, version=version, output_dir=output)
+        except (ApplyHttpError, httpx.HTTPError, FarnaIOError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from None
+        finally:
+            executor.close()
+        click.echo(f"exported {slug} ({export_format}) to {output}: {len(written)} files")
+
 
 def _load_config_or_fail(config_path: Path) -> ApplyConfig:
     """Load the apply config, surfacing load errors as ClickExceptions."""
     try:
         return load_apply_file(config_path)
     except ApplyLoadError as exc:
+        raise click.ClickException(str(exc)) from None
+
+
+def _load_farna_config_or_fail(from_farna: Path) -> ApplyConfig:
+    """Load a .farna tree as an ApplyConfig, surfacing errors as ClickExceptions."""
+    from farna.cli.apply.farna_io import FarnaIOError, build_apply_config_from_farna
+
+    try:
+        return build_apply_config_from_farna(from_farna)
+    except FarnaIOError as exc:
         raise click.ClickException(str(exc)) from None
 
 
