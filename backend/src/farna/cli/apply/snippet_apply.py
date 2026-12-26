@@ -98,7 +98,7 @@ def snippet_version_record(response: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _apply_one_snippet(
+def _apply_one_snippet(  # NOSONAR S3776 - one snippet apply step over create, update and version arms
     executor: ApplyExecutor,
     entity: SnippetEntity,
     status: str,

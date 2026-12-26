@@ -212,6 +212,11 @@ async def test_get_info_reports_file_size_and_dir_flag() -> None:
 
     assert file_info == WorkspaceFileInfo(path="/ws/a.bin", size=5, is_dir=False)
     assert dir_info == WorkspaceFileInfo(path="/ws", size=4096, is_dir=True)
+    stat_commands = [shlex.split(cmd[2]) for cmd in provider.commands if cmd[:2] == ["sh", "-c"] and cmd[2].startswith("stat -c ")]
+    assert stat_commands == [
+        ["stat", "-c", "%F\t%s", "/ws/a.bin"],
+        ["stat", "-c", "%F\t%s", "/ws"],
+    ]
 
 
 async def test_read_file_missing_file_raises_typed_error() -> None:

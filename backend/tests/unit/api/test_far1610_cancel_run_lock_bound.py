@@ -76,7 +76,8 @@ async def test_cancel_run_helper_bounds_before_request_cancellation() -> None:
         patch("farna.api.routes.runs.set_mutation_row_lock_timeout", new=_bound),
         patch("farna.api.routes.runs.get_run", new=_get_run),
         patch("farna.api.routes.runs.request_cancellation", new=_request),
-        patch("farna.core.cost_controller.finalize.finalize_cancelled_run", new=AsyncMock()),
+        patch("farna.api.routes.runs.finalize_cancelled_run", new=AsyncMock()),
+        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new=AsyncMock()),
     ):
         await _cancel_run(session, _principal(), uuid.uuid4())
 

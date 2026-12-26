@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.agent_composition import AgentCompositionError, normalise_snippet_version, validate_identifier
 from farna.core.audit_logger import append_audit_event
+from farna.core.secret_use import SecretUseActor, enforce_snippet_secret_use
 from farna.db.crud.agent_errors import AgentNotFoundError, AgentValidationError
 from farna.db.crud.snippet import (
     create_snippet,
@@ -26,6 +27,8 @@ from farna.db.crud.snippet_folder import (
 )
 from farna.db.crud.tag import create_tag, delete_tag, set_snippet_tags
 from farna.db.models.snippet import Snippet, SnippetFolder, SnippetVersion, Tag
+
+_SNIPPET_NOT_FOUND = "Snippet not found"
 
 
 def _validated_slug(slug: str) -> str:
@@ -95,10 +98,19 @@ async def create_snippet_service(
     body: Any | None,
     config_json: Mapping[str, Any] | None,
     tags: list[str] | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[Snippet, SnippetVersion | None, list[Tag]]:
     """Create a snippet identity and optionally its first immutable version."""
     validated_slug = _validated_slug(slug)
     await _validate_folder(session, folder_id, org_id=org_id)
+    if body is not None:
+        await enforce_snippet_secret_use(
+            session,
+            actor=secret_use_actor,
+            body=body,
+            operation="snippet.create",
+            resource_type="snippet",
+        )
     snippet = await create_snippet(
         session,
         org_id=org_id,
@@ -125,6 +137,7 @@ async def create_snippet_service(
             snippet=snippet,
             body=body,
             config_json=config_json,
+            secret_use_actor=secret_use_actor,
         )
     tags_result: list[Tag] = []
     if tags is not None:
@@ -146,6 +159,7 @@ async def create_snippet_version_service(
     snippet: Snippet,
     body: Any,
     config_json: Mapping[str, Any] | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> SnippetVersion:
     """Validate, normalise and persist the next immutable version of a snippet."""
     normalised_body, digest, normalised_config = _normalise_version_inputs(
@@ -153,6 +167,13 @@ async def create_snippet_version_service(
         slug=snippet.slug,
         body=body,
         config_json=config_json,
+    )
+    await enforce_snippet_secret_use(
+        session,
+        actor=secret_use_actor,
+        body=normalised_body,
+        operation="snippet.version.create",
+        resource_type="snippet_version",
     )
     version = await create_snippet_version(
         session,
@@ -184,7 +205,7 @@ async def get_snippet_or_404(session: AsyncSession, snippet_id: uuid.UUID, *, or
     """Load a live snippet or raise the domain not-found error."""
     snippet = await get_snippet(session, snippet_id, org_id=org_id)
     if snippet is None:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     return snippet
 
 
@@ -201,7 +222,7 @@ async def update_snippet_service(
         await _validate_folder(session, updates["folder_id"], org_id=org_id)
     updated = await update_snippet(session, snippet.id, updates, org_id=org_id)
     if updated is None:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     await _audit(
         session,
         org_id=org_id,
@@ -224,7 +245,7 @@ async def delete_snippet_service(
     """Delete a snippet when unreferenced and audit the deletion."""
     deleted = await delete_snippet(session, snippet.id, org_id=org_id)
     if not deleted:
-        raise AgentNotFoundError("Snippet not found")
+        raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
     await _audit(
         session,
         org_id=org_id,

@@ -852,3 +852,40 @@ class TestUpdatePipelineGraphEnvironmentProfileBinding:
         assert result["error"] == "validation_failed"
         assert result["error_code"] == "node_environment_profile_invalid"
         assert "node profile missing" in result["detail"]
+
+
+class TestUpdatePipelineGraphSecretUseDenied:
+    def setup_method(self) -> None:
+        _set_ctx(role="operator")
+
+    def teardown_method(self) -> None:
+        _clear_ctx()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_tools.pipelines._replace_pipeline_graph_txn", new_callable=AsyncMock)
+    async def test_secret_use_denied_maps_to_secret_use_required(
+        self,
+        mock_txn: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.core.secret_use import SecretBinding, SecretUseDenied
+
+        mock_txn.side_effect = SecretUseDenied(
+            "secret_use_required: pipeline graph needs secret.use",
+            surface="pipeline_node_env_var",
+            operation="mcp.update_pipeline_graph",
+            resource_type="pipeline",
+            resource_id=uuid.uuid4(),
+            reason="new_secret_binding",
+            bindings=[SecretBinding(surface="pipeline_node_env_var", target="n:K", secret_key="K", node_id="n", delivery_digest="d")],
+        )
+        node = {
+            "id": str(uuid.uuid4()),
+            "node_type": "agent",
+            "agent_id": str(uuid.uuid4()),
+            "position": {"x": 0, "y": 0},
+            "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+        }
+        result = await update_pipeline_graph(pipeline_id=str(uuid.uuid4()), nodes=[node], edges=[])
+        assert result["error"] == "secret_use_required"
+        assert "secret_use_required" in result["detail"]

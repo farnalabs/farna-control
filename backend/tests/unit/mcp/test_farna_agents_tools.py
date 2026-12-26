@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -59,7 +60,7 @@ def mcp_env(engine: AsyncEngine) -> Any:
         patch("farna.api.mcp_server._session", new=fake_session),
         patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
         patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
-        patch("farna.api.mcp_server._ctx_role_val", return_value="operator"),
+        patch("farna.api.mcp_server._ctx_role_val", return_value="admin"),
         patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
         patch("farna.api.mcp_server._check_agent_tool_scope", new=lambda *_a, **_k: None),
     ]
@@ -301,8 +302,10 @@ async def test_agent_version_tools_errors_and_auth_branches(mcp_env: Any) -> Non
 async def test_mcp_source_rejection_cursor_errors_and_kind_pagination(mcp_env: Any, registry: None) -> None:
     factory = mcp_env
     async with factory() as session, session.begin():
-        await seed_agent(session, name="Filter One", slug="filter-one")
-        await seed_agent(session, name="Filter Two", slug="filter-two")
+        first = await seed_agent(session, name="Filter One", slug="filter-one")
+        first.created_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+        second = await seed_agent(session, name="Filter Two", slug="filter-two")
+        second.created_at = datetime(2026, 1, 1, 12, 0, 1, tzinfo=UTC)
     first_page = await list_agents(kind="harness", limit=1)
     assert len(first_page["data"]) == 1
     assert first_page["has_more"] is True
@@ -510,3 +513,34 @@ async def test_mcp_agent_version_empty_secret_refs_allowed_without_secret_use_gr
         assert updated.get("error") is None, updated
     finally:
         _ctx_key_grants.reset(token)
+
+
+async def test_mcp_agent_version_and_snippet_secret_use_denied(mcp_env: Any, registry: None) -> None:
+    from farna.api import mcp_server
+    from farna.api.mcp_tools import farna_agent_versions, farna_snippets
+
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Restricted Agent", slug="restricted-agent")
+    token = mcp_server._ctx_key_grants.set(frozenset({"agent.update", "agent.list", "snippet.manage", "snippet.list"}))
+    try:
+        denied_version = await farna_agent_versions.create_agent_version(
+            str(agent.id),
+            {
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "permissions_json": {"read": "allow"},
+                "required_environment_capabilities": ["harness:opencodev1"],
+                "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            },
+        )
+        assert denied_version["error"] == "secret_use_required"
+        denied_snippet = await farna_snippets.create_snippet(
+            name="Secret Snippet",
+            slug="secret-snippet",
+            kind="guidance",
+            snippet_body="Use {{ secrets.SNIP }}",
+        )
+        assert denied_snippet["error"] == "secret_use_required"
+    finally:
+        mcp_server._ctx_key_grants.reset(token)

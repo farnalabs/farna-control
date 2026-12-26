@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -19,7 +20,15 @@ from farna.composition_root.execution_environment import (
     register_execution_environment_adapter,
     require_execution_environment_binding,
 )
-from farna.core.capability_manifest import Port, port_contract
+from farna.core.capability_manifest import (
+    IncompatibleContractVersionError,
+    Port,
+    UnknownCapabilityError,
+    UnknownContractVersionError,
+    dump_capability_manifest,
+    load_capability_manifest,
+    port_contract,
+)
 from farna.core.conformance_kit import (
     KIT_COMPONENTS,
     AdapterRegistrationBlockedError,
@@ -29,6 +38,7 @@ from farna.core.conformance_kit import (
     run_conformance_kit,
 )
 from farna.core.runtime_provider import RuntimeProvider
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 from farna.ports import (
     DELTA_REASON_NOT_DECLARED,
     REFUSAL_CONTRACT_VERSION_MISMATCH,
@@ -62,6 +72,18 @@ class _BareProvider:
 
     async def destroy_workspace(self, provider_ref: str) -> None:
         return None
+
+    async def read_file(self, provider_ref: str, path: str) -> bytes:
+        return b""
+
+    async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
+        return None
+
+    async def list_files(self, provider_ref: str, path: str) -> list[str]:
+        return []
+
+    async def get_info(self, provider_ref: str, path: str) -> Any:
+        return SimpleNamespace(path=path, size=0, is_dir=False)
 
 
 class _IsolatingProvider(_BareProvider):
@@ -162,6 +184,8 @@ def test_absent_methods_are_not_observed_by_the_probe() -> None:
         {
             CAPABILITY_WORKSPACE_CREATE,
             CAPABILITY_WORKSPACE_EXEC,
+            CAPABILITY_WORKSPACE_FILE_READ,
+            CAPABILITY_WORKSPACE_FILE_WRITE,
             CAPABILITY_WORKSPACE_TEARDOWN,
         },
     )
@@ -287,6 +311,208 @@ def test_capability_manifest_builds_closed_manifest_for_bound_provider() -> None
     assert not manifest.adapter_private_events
     assert not manifest.proof_references
     assert manifest.claimable_as_supported() is False
+
+
+_CAPABILITY_METHOD_NAMES: dict[str, tuple[str, ...]] = {
+    CAPABILITY_WORKSPACE_CREATE: ("create_workspace",),
+    CAPABILITY_WORKSPACE_EXEC: ("exec_command", "exec_command_stream"),
+    CAPABILITY_WORKSPACE_FILE_READ: ("read_file", "list_files", "get_info"),
+    CAPABILITY_WORKSPACE_FILE_WRITE: ("write_file",),
+    CAPABILITY_WORKSPACE_TEARDOWN: ("destroy_workspace", "destroy_workspace_by_ref"),
+    CAPABILITY_LOG_TAIL: ("read_log_tail",),
+    CAPABILITY_ISOLATION_ENFORCE: ("apply_isolation",),
+}
+
+
+def _probe_provider(
+    *,
+    omitted_capabilities: frozenset[str] = frozenset(),
+    with_log_tail: bool = True,
+    with_isolation: bool = True,
+) -> Any:
+    async def _noop(*_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    attrs: dict[str, Any] = {"provider_id": "probe-provider"}
+    for capability, methods in _CAPABILITY_METHOD_NAMES.items():
+        if capability in omitted_capabilities:
+            continue
+        if capability == CAPABILITY_LOG_TAIL and not with_log_tail:
+            continue
+        if capability == CAPABILITY_ISOLATION_ENFORCE and not with_isolation:
+            continue
+        for method_name in methods:
+            attrs[method_name] = _noop
+    return type("_ProbeProvider", (), attrs)()
+
+
+def test_runtime_adapter_exposes_closed_capability_manifest() -> None:
+    provider = cast("RuntimeProvider", _probe_provider())
+    default_adapter = build_execution_environment_adapter(provider, adapter_version="2")
+    default_manifest = default_adapter.capability_manifest()
+    assert default_manifest.port == Port.EXECUTION_ENVIRONMENT
+    assert default_manifest.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert default_manifest.adapter.identifier == "probe-provider"
+    assert default_manifest.adapter.version == "2"
+    assert default_manifest.adapter.digest.startswith("sha256:")
+    assert set(default_manifest.required_capabilities) == EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+    assert CAPABILITY_LOG_TAIL in default_manifest.optional_capabilities
+    assert CAPABILITY_LOG_TAIL in default_manifest.supported_capabilities
+    assert default_adapter.capability_manifest() == default_manifest
+
+    explicit_adapter = RuntimeProviderAdapter(
+        provider,
+        adapter_identity="probe-provider",
+        adapter_version="2",
+        adapter_digest=_DIGEST,
+    )
+    explicit_manifest = explicit_adapter.capability_manifest()
+    assert explicit_manifest.adapter.digest == _DIGEST
+    assert explicit_manifest == execution_environment_capability_manifest(
+        provider,
+        adapter_version="2",
+        adapter_digest=_DIGEST,
+    )
+
+
+def test_execution_environment_manifest_rejects_unknown_capability_with_named_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.runtime_provider import execution_environment_capabilities
+
+    monkeypatch.setattr(
+        execution_environment_capabilities,
+        "declared_optional_capabilities_for_provider_class",
+        lambda _provider_cls: ("workspace.teleport",),
+    )
+    provider = cast("RuntimeProvider", _IsolatingProvider())
+    adapter = RuntimeProviderAdapter(
+        provider,
+        adapter_identity="isolating-provider",
+        adapter_version="1",
+        adapter_digest=_DIGEST,
+    )
+    with pytest.raises(UnknownCapabilityError) as adapter_info:
+        adapter.capability_manifest()
+    adapter_error = adapter_info.value
+    assert adapter_error.error_code == "capability_manifest.unknown_capability"
+    assert adapter_error.capability == "workspace.teleport"
+    assert adapter_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert adapter_error.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert adapter_error.adapter == "isolating-provider"
+    assert "workspace.teleport" in str(adapter_error)
+    with pytest.raises(UnknownCapabilityError) as helper_info:
+        execution_environment_capability_manifest(
+            provider,
+            adapter_version="1",
+            adapter_digest=_DIGEST,
+        )
+    helper_error = helper_info.value
+    assert helper_error.capability == "workspace.teleport"
+    assert helper_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert helper_error.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert helper_error.adapter == "isolating-provider"
+
+
+def test_execution_environment_manifest_rejects_unknown_and_incompatible_contract_versions() -> None:
+    manifest = execution_environment_capability_manifest(
+        cast("RuntimeProvider", _IsolatingProvider()),
+        adapter_version="1",
+        adapter_digest=_DIGEST,
+    )
+    payload = dump_capability_manifest(manifest)
+    malformed = dict(payload, contract_version="v-next")
+    with pytest.raises(UnknownContractVersionError) as malformed_info:
+        load_capability_manifest(malformed)
+    malformed_error = malformed_info.value
+    assert malformed_error.error_code == "capability_manifest.unknown_contract_version"
+    assert malformed_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert malformed_error.contract_version == "v-next"
+    assert malformed_error.adapter == "isolating-provider"
+    newer_major = dict(payload, contract_version="2.0")
+    with pytest.raises(IncompatibleContractVersionError) as incompatible_info:
+        load_capability_manifest(newer_major)
+    incompatible_error = incompatible_info.value
+    assert incompatible_error.error_code == "capability_manifest.incompatible_contract_version"
+    assert incompatible_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert incompatible_error.contract_version == "2.0"
+    assert incompatible_error.adapter == "isolating-provider"
+
+
+def test_runtime_provider_adapter_manifest_rejects_incompatible_contract_version() -> None:
+    adapter = RuntimeProviderAdapter(
+        cast("RuntimeProvider", _IsolatingProvider()),
+        adapter_identity="isolating-provider",
+        contract_version="2.0",
+        adapter_digest=_DIGEST,
+    )
+    with pytest.raises(IncompatibleContractVersionError) as exc_info:
+        adapter.manifest()
+    error = exc_info.value
+    assert error.port == EXECUTION_ENVIRONMENT_PORT
+    assert error.contract_version == "2.0"
+    assert error.adapter == "isolating-provider"
+    malformed = RuntimeProviderAdapter(
+        cast("RuntimeProvider", _IsolatingProvider()),
+        adapter_identity="isolating-provider",
+        contract_version="v-next",
+        adapter_digest=_DIGEST,
+    )
+    with pytest.raises(UnknownContractVersionError) as malformed_info:
+        malformed.capability_manifest()
+    malformed_error = malformed_info.value
+    assert malformed_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert malformed_error.contract_version == "v-next"
+    assert malformed_error.adapter == "isolating-provider"
+
+
+@pytest.mark.parametrize("capability", sorted(EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))
+def test_capability_probe_covers_each_required_capability_and_refuses_its_absence(capability: str) -> None:
+    provider = _probe_provider()
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", provider), adapter_identity="probe-provider")
+    manifest = adapter.manifest()
+    assert capability in manifest.required_capabilities
+    assert capability in manifest.supported_capabilities
+    assert capability in adapter.probe().observed_capabilities
+
+    missing_provider = _probe_provider(omitted_capabilities=frozenset({capability}))
+    missing_adapter = RuntimeProviderAdapter(cast("RuntimeProvider", missing_provider), adapter_identity="probe-provider")
+    assert capability not in missing_adapter.probe().observed_capabilities
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_execution_environment_binding(cast("RuntimeProvider", missing_provider))
+    error = exc_info.value
+    assert error.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert error.adapter_identity == "probe-provider"
+    assert error.decision.port == EXECUTION_ENVIRONMENT_PORT
+    assert capability in error.decision.missing_required
+    assert capability in str(error)
+
+
+def test_execution_environment_manifest_covers_log_tail_and_records_optional_delta() -> None:
+    contract = port_contract(Port.EXECUTION_ENVIRONMENT)
+    assert CAPABILITY_LOG_TAIL in contract.capabilities
+    with_log_tail = _probe_provider()
+    with_adapter = RuntimeProviderAdapter(cast("RuntimeProvider", with_log_tail), adapter_identity="probe-provider")
+    assert CAPABILITY_LOG_TAIL in with_adapter.manifest().optional_capabilities
+    assert CAPABILITY_LOG_TAIL in with_adapter.probe().observed_capabilities
+    with_decision = require_execution_environment_binding(
+        cast("RuntimeProvider", with_log_tail),
+        optional_capabilities=(CAPABILITY_LOG_TAIL,),
+    )
+    assert not with_decision.capability_deltas
+
+    without_log_tail = _probe_provider(with_log_tail=False)
+    without_adapter = RuntimeProviderAdapter(cast("RuntimeProvider", without_log_tail), adapter_identity="probe-provider")
+    assert CAPABILITY_LOG_TAIL not in without_adapter.manifest().optional_capabilities
+    assert CAPABILITY_LOG_TAIL not in without_adapter.probe().observed_capabilities
+    without_decision = require_execution_environment_binding(
+        cast("RuntimeProvider", without_log_tail),
+        optional_capabilities=(CAPABILITY_LOG_TAIL,),
+    )
+    assert without_decision.eligible is True
+    delta = next(entry for entry in without_decision.capability_deltas if entry.capability == CAPABILITY_LOG_TAIL)
+    assert delta.required is False
+    assert delta.reason == DELTA_REASON_NOT_DECLARED
 
 
 def _passing_kit_result(manifest: Any) -> Any:

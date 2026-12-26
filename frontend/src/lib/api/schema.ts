@@ -160,6 +160,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{user_id}/system-admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Admin Update System Admin
+         * @description Grant or revoke the instance-wide system-admin flag on a human account.
+         *
+         *     The in-product counterpart to ``farna-control users grant-system-admin``
+         *     (which remains the recovery path when an install has no system admin at
+         *     all). Strict ``require_system_permission``: only a live
+         *     ``is_system_admin`` principal may call it. The change takes effect for the
+         *     target on the next sign-in or token refresh (refresh re-reads the live
+         *     account flag, FAR-3094).
+         *
+         *     Refusals RAISE rather than returning a failure body so the ``audited()``
+         *     dependency records the coarse attempt with ``outcome="error"``. Success
+         *     appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
+         *     inside the mutation transaction — an audit failure rolls the mutation back
+         *     (fail-closed) — and the coarse ``api_access_put`` event records the
+         *     success/error outcome. Refuses service accounts with 409 (the
+         *     ``ck_accounts_service_privilege`` CHECK constrains non-human rows only, so
+         *     this never surfaces as an IntegrityError); break-glass and demo accounts
+         *     are human rows refused by the explicit application checks (the demo seed
+         *     forces the demo account's flag back off on every boot). A revoke runs the
+         *     last-system-admin guard, which locks the counted rows so two concurrent
+         *     revokes cannot both leave the instance with no active system admin; the
+         *     target is then re-read under its row lock so a concurrent mutation of the
+         *     same account cannot double-apply or append a duplicate audit event. A
+         *     no-op request (flag already at the requested value) records nothing.
+         */
+        put: operations["admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/{user_id}/deactivate": {
         parameters: {
             query?: never;
@@ -3610,6 +3653,66 @@ export interface paths {
         patch: operations["reorder_folder_endpoint_api_v1_pipeline_folders__folder_id__move_patch"];
         trace?: never;
     };
+    "/api/v1/agents/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Catalogue Bundles Endpoint
+         * @description List the prebuilt runtime and persona bundles (Agents catalogue).
+         */
+        get: operations["list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy Agent Catalogue Bundle Endpoint
+         * @description Create an editable Agent copy that keeps its source bundle provenance.
+         */
+        post: operations["copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Catalogue Agent To Pipeline Endpoint
+         * @description Create the existing Agent entity and add its agent node to a pipeline.
+         */
+        post: operations["add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents": {
         parameters: {
             query?: never;
@@ -4064,6 +4167,26 @@ export interface paths {
         post?: never;
         /** Delete Tag Endpoint */
         delete: operations["delete_tag_endpoint_api_v1_tags__tag_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-versions/{version_id}/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Version Bundle
+         * @description Return the exact stored canonical bundle bytes for the grant's version.
+         */
+        get: operations["get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4929,6 +5052,9 @@ export interface paths {
          *     The stored credential is decrypted and re-pinged against the provider; the
          *     result is persisted in a short transaction after the read transaction
          *     commits, so the network call never holds a DB connection or row lock.
+         *     The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
+         *     carries a stable ``reason_code`` classified from the sanitized provider
+         *     result so onboarding can show specific recovery copy.
          */
         post: operations["recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post"];
         delete?: never;
@@ -5180,6 +5306,106 @@ export interface paths {
         get: operations["connector_health_endpoint_api_v1_connectors__connector_id__health_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Descriptor Endpoint
+         * @description Return code-source provider capabilities and native terminology for one connector.
+         */
+        get: operations["connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Repositories Endpoint
+         * @description List repositories/projects for onboarding with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Branches Endpoint
+         * @description List branches for a repository/project with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Pull Requests Endpoint
+         * @description List open pull/merge requests for a repository/project with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connector Code Source Operation Endpoint
+         * @description Run one provider-neutral code-source operation against a connector.
+         */
+        post: operations["connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5932,6 +6158,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Rules
+         * @description Return the read-only compiled rule artefact, source and named drift state.
+         */
+        get: operations["get_workspace_rules_api_v1_workspace_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Workspace Rules
+         * @description Resolve a run's compiled rule digest from its frozen binding snapshot only.
+         */
+        get: operations["get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -6302,7 +6568,12 @@ export interface paths {
          *
          *     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
          *     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
-         *     state), and ``tracker_mapping`` (per-field dotted-path overrides).
+         *     state), ``tracker_mapping`` (per-field dotted-path overrides), and
+         *     ``ticket_to_pr`` (repository, base branch and the tracker and source-host
+         *     connector instance ids; after acceptance a background task schedules the
+         *     governed ticket-to-PR delivery, which selects the named adapter for each
+         *     bound connector type, records policy decisions and writes the branch, pull
+         *     request and ticket linkage).
          *
          *     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
          *     non-actionable event; 401 on an authentication failure.
@@ -6637,6 +6908,12 @@ export interface paths {
         /**
          * Verify Chain Endpoint
          * @description Verify the cryptographic integrity of the org's audit chain.
+         *
+         *     The response keeps the original verify keys (``valid``, ``total_events``,
+         *     ``checked_events``, ...) and adds an additive ``continuity`` block
+         *     — FAR-1465: chain liveness/continuity status, last verified / last event /
+         *     continuous-since timestamps, and any detected gap. The chain is recomputed
+         *     once and the continuity evaluator reuses that result.
          */
         get: operations["verify_chain_endpoint_api_v1_admin_audit_verify_get"];
         put?: never;
@@ -11293,6 +11570,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/repository-probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Repository Endpoint
+         * @description Probe a repository for a named supported stack tuple.
+         *
+         *     Returns a pass result with the discovered toolchain, lint and test commands
+         *     recorded with provenance, or a decline result with a named reason the
+         *     wizard shows before stopping. The probe never guesses and never claims
+         *     support for a repository outside the named stack tuple. Requires the
+         *     operator-level ``pipeline.create`` permission because it reads fixed
+         *     configuration file names from an operator-supplied path.
+         */
+        post: operations["probe_repository_endpoint_api_v1_onboarding_repository_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/dismiss": {
         parameters: {
             query?: never;
@@ -12575,6 +12879,73 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * AgentCatalogueAddToPipelineResponse
+         * @description Result of adding one catalogue bundle to a pipeline.
+         */
+        AgentCatalogueAddToPipelineResponse: {
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /**
+             * Node Id
+             * Format: uuid
+             */
+            node_id: string;
+            /**
+             * Node Type
+             * @default agent
+             * @constant
+             */
+            node_type: "agent";
+            agent: components["schemas"]["AgentResponse"];
+        };
+        /**
+         * AgentCatalogueBundleResponse
+         * @description One prebuilt runtime or persona bundle in the Agents catalogue.
+         */
+        AgentCatalogueBundleResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "runtime" | "persona";
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
+            /** Description */
+            description: string;
+            /** Prompt Template */
+            prompt_template: string;
+            /** Agent Commands */
+            agent_commands: string[] | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities: string[];
+            /** Connector Type Refs */
+            connector_type_refs: {
+                [key: string]: unknown;
+            }[];
+            /** Target Stack Tuple */
+            target_stack_tuple: string;
+            /** Required Capabilities */
+            required_capabilities: string[];
+        };
+        /** AgentCatalogueListResponse */
+        AgentCatalogueListResponse: {
+            /** Items */
+            items: components["schemas"]["AgentCatalogueBundleResponse"][];
+            /** Total */
+            total: number;
+        };
         /** AgentCreate */
         AgentCreate: {
             /** Name */
@@ -12785,6 +13156,12 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            catalogue_source?: components["schemas"]["CatalogueSourceResponse"] | null;
+            /**
+             * Diverged From Source
+             * @default false
+             */
+            diverged_from_source: boolean;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
             /** Schema Profile */
@@ -14153,6 +14530,99 @@ export interface components {
             /** License Key */
             license_key?: string | null;
         };
+        /**
+         * BindingSnapshotCapabilityDeltaResponse
+         * @description One named capability delta recorded on a snapshot slot.
+         */
+        BindingSnapshotCapabilityDeltaResponse: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /** Required */
+            required: boolean;
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * BindingSnapshotIdentityResponse
+         * @description The snapshot-level identity of the frozen binding snapshot (SNAP-05).
+         */
+        BindingSnapshotIdentityResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Minted At */
+            minted_at?: string | null;
+            /** Snapshot Digest */
+            snapshot_digest: string;
+        };
+        /**
+         * BindingSnapshotResponse
+         * @description The mint-time binding snapshot a historical read resolves against.
+         */
+        BindingSnapshotResponse: {
+            /** Schema Version */
+            schema_version: string;
+            snapshot_identity?: components["schemas"]["BindingSnapshotIdentityResponse"] | null;
+            /** Snapshot Identity Provenance */
+            snapshot_identity_provenance?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["BindingSnapshotSlotResponse"][];
+        };
+        /**
+         * BindingSnapshotSlotResponse
+         * @description One immutable slot row rendered for a historical read (SNAP-02).
+         */
+        BindingSnapshotSlotResponse: {
+            /** Slot */
+            slot: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Adapter Digest */
+            adapter_digest: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Resolved Capabilities */
+            resolved_capabilities: string[];
+            /** Capability Deltas */
+            capability_deltas: components["schemas"]["BindingSnapshotCapabilityDeltaResponse"][];
+            /** Model Requested Classes */
+            model_requested_classes: string[];
+            /** Model Requested Identities */
+            model_requested_identities: string[];
+            /** Model Served Identities */
+            model_served_identities: string[];
+            /** Model Identity Origins */
+            model_identity_origins: string[];
+            /** Model Identity Provenance */
+            model_identity_provenance: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Binding Config */
+            binding_config: {
+                [key: string]: unknown;
+            };
+        };
         /** BindingSpec */
         BindingSpec: {
             /**
@@ -14608,6 +15078,20 @@ export interface components {
             /** Unmatched Removed Derived Element Ids */
             unmatched_removed_derived_element_ids?: string[];
         };
+        /**
+         * CatalogueSourceResponse
+         * @description Immutable "based on" provenance of an Agent copy from the Agents catalogue.
+         */
+        CatalogueSourceResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
+        };
         /** ChangeMemberRoleRequest */
         ChangeMemberRoleRequest: {
             /** Role */
@@ -14905,6 +15389,147 @@ export interface components {
             errors: {
                 [key: string]: string;
             }[];
+        };
+        /** CodeSourceDescriptorResponse */
+        CodeSourceDescriptorResponse: {
+            /** Provider */
+            provider: string;
+            /** Capabilities */
+            capabilities: string[];
+            terminology: components["schemas"]["CodeSourceTerminology"];
+        };
+        /** CodeSourceListItem */
+        CodeSourceListItem: {
+            /** Id */
+            id?: string | number | null;
+            /** Name */
+            name?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Default Branch */
+            default_branch?: string | null;
+            /** Commit Sha */
+            commit_sha?: string | null;
+            /** Protected */
+            protected?: boolean | null;
+            /** Number */
+            number?: string | number | null;
+            /** Title */
+            title?: string | null;
+            /** State */
+            state?: string | null;
+            /** Source Branch */
+            source_branch?: string | null;
+            /** Target Branch */
+            target_branch?: string | null;
+        };
+        /** CodeSourceListResponse */
+        CodeSourceListResponse: {
+            /** Provider */
+            provider: string;
+            /** Items */
+            items: components["schemas"]["CodeSourceListItem"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Limit */
+            limit: number;
+        };
+        /** CodeSourceOperationRequest */
+        CodeSourceOperationRequest: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "get_repository" | "resolve_ref" | "read_file" | "list_files" | "get_pull_request" | "create_branch" | "push_branch" | "create_pull_request" | "post_pull_request_review" | "tracker_read";
+            /** Owner */
+            owner?: string | null;
+            /** Repository */
+            repository?: string | null;
+            /** Workspace */
+            workspace?: string | null;
+            /**
+             * Ref
+             * @default main
+             */
+            ref: string;
+            /** Subfolder */
+            subfolder?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Number */
+            number?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /**
+             * From Ref
+             * @default main
+             */
+            from_ref: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Source Branch
+             * @default
+             */
+            source_branch: string;
+            /**
+             * Target Branch
+             * @default main
+             */
+            target_branch: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+            /**
+             * Message
+             * @default Update via Farna Control
+             */
+            message: string;
+            /**
+             * Decision
+             * @default comment
+             */
+            decision: string;
+            /**
+             * Body
+             * @default
+             */
+            body: string;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /** Cursor */
+            cursor?: string | null;
+        };
+        /** CodeSourceOperationResponse */
+        CodeSourceOperationResponse: {
+            /** Operation */
+            operation: string;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            };
+        };
+        /** CodeSourceTerminology */
+        CodeSourceTerminology: {
+            /** Repository */
+            repository: string;
+            /** Pull Request */
+            pull_request: string;
+            /** Review */
+            review: string;
         };
         /** CollectionCreateRequest */
         CollectionCreateRequest: {
@@ -15315,6 +15940,12 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /**
+         * CommandRole
+         * @description The three commands a passing probe discovers.
+         * @enum {string}
+         */
+        CommandRole: "toolchain" | "lint" | "test";
         /** CompareChecksRequest */
         CompareChecksRequest: {
             /**
@@ -16232,6 +16863,11 @@ export interface components {
              * @description Overrides the template's default description
              */
             description?: string | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id for a materialised companion agent.
+             */
+            model_backend_id?: string | null;
         };
         /** CreateReportRequest */
         CreateReportRequest: {
@@ -16376,6 +17012,12 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * DeclineReason
+         * @description Stable named reasons a repository probe can decline.
+         * @enum {string}
+         */
+        DeclineReason: "unknown_stack" | "stack_not_supported" | "repository_not_found" | "repository_path_not_allowed" | "repository_unrecognised" | "pyproject_invalid" | "toolchain_not_uv" | "test_tooling_not_pytest" | "lint_tooling_not_found";
         /** DeleteOAuthClientResponse */
         DeleteOAuthClientResponse: {
             /** Deleted */
@@ -16597,6 +17239,18 @@ export interface components {
             line_number_a?: number | null;
             /** Line Number B */
             line_number_b?: number | null;
+        };
+        /**
+         * DiscoveredCommand
+         * @description One discovered command with its derived provenance and observed evidence.
+         */
+        DiscoveredCommand: {
+            role: components["schemas"]["CommandRole"];
+            /** Command */
+            command: string;
+            provenance: components["schemas"]["ProvenanceRecord"];
+            /** Evidence */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /** DismissRequest */
         DismissRequest: {
@@ -19396,6 +20050,8 @@ export interface components {
             status: "healthy" | "unhealthy" | "not_applicable";
             /** Detail */
             detail?: string | null;
+            /** Reason Code */
+            reason_code?: ("invalid_credentials" | "rate_limited" | "model_not_found" | "unreachable" | "timeout" | "unknown") | null;
             /** Checked At */
             checked_at?: string | null;
         };
@@ -19470,6 +20126,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Tier */
             tier: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
             /** Fallback Backend Ids */
             fallback_backend_ids?: string[] | null;
             /**
@@ -19489,6 +20150,8 @@ export interface components {
             updated_at: string;
             /** Validation Level */
             validation_level?: string | null;
+            /** Pipeline Count */
+            pipeline_count?: number | null;
         };
         /** ModelBackendUpdate */
         ModelBackendUpdate: {
@@ -20029,6 +20692,11 @@ export interface components {
             tier_backend_mapping?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id selected in the onboarding model step.
+             */
+            model_backend_id?: string | null;
         };
         /**
          * OnboardingPipelineResponse
@@ -20508,6 +21176,13 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Config Json
+             * @description Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration.
+             */
+            config_json?: {
+                [key: string]: unknown;
+            };
+            /**
              * Default Autonomy Level
              * @default manual_approval
              */
@@ -20715,6 +21390,11 @@ export interface components {
              * @description Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.
              */
             environment_profile_id?: string | null;
+            /**
+             * Agent Version Id
+             * @description Optional exact published agent version pin for a sandbox_agent (harness version) or agent (inline_llm version) node. There is no runtime 'latest' resolution.
+             */
+            agent_version_id?: string | null;
             /** Parameter Set Id */
             parameter_set_id?: string | null;
             /** Parameter Overrides */
@@ -20962,6 +21642,8 @@ export interface components {
             description?: string | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
+            /** Agent Version Id */
+            agent_version_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -21166,6 +21848,10 @@ export interface components {
             run_context_defaults: {
                 [key: string]: unknown;
             };
+            /** Config Json */
+            config_json?: {
+                [key: string]: unknown;
+            };
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -21311,6 +21997,13 @@ export interface components {
             run_context_defaults?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Config Json
+             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed.
+             */
+            config_json?: {
+                [key: string]: unknown;
+            };
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -21664,6 +22357,12 @@ export interface components {
             /** Tenant Label */
             tenant_label: string;
         };
+        /**
+         * ProbeOutcome
+         * @description Closed set of repository probe outcomes.
+         * @enum {string}
+         */
+        ProbeOutcome: "pass" | "decline";
         /** ProfileCreate */
         ProfileCreate: {
             /** Name */
@@ -22815,6 +23514,37 @@ export interface components {
             /** Created At */
             created_at: string;
         };
+        /** RepositoryProbeRequest */
+        RepositoryProbeRequest: {
+            /** Stack Id */
+            stack_id: string;
+            /** Repository Path */
+            repository_path: string;
+        };
+        /**
+         * RepositoryProbeResult
+         * @description The outcome of probing a repository for a named stack tuple.
+         */
+        RepositoryProbeResult: {
+            outcome: components["schemas"]["ProbeOutcome"];
+            /** Stack Id */
+            stack_id: string;
+            /** Stack Name */
+            stack_name?: string | null;
+            reason_code?: components["schemas"]["DeclineReason"] | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Commands
+             * @default []
+             */
+            commands: components["schemas"]["DiscoveredCommand"][];
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ProvenanceRecord"][];
+        };
         /**
          * RerunAttemptSummary
          * @description One attempt's identity, confidence, uncertainty and provenance.
@@ -23332,6 +24062,10 @@ export interface components {
             snapshot_id?: string | null;
             /** Snapshot Version */
             snapshot_version?: number | null;
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[] | null;
             /** Error Detail */
             error_detail?: string | null;
             /** Error Code */
@@ -23406,6 +24140,8 @@ export interface components {
             } | null;
             /** Seam Coverage */
             seam_coverage?: components["schemas"]["SeamCoverageStatement"][] | null;
+            /** Not Proven */
+            not_proven?: string[] | null;
             /** Legacy Agent Verdict */
             legacy_agent_verdict?: string | null;
             /** Trigger Type */
@@ -23416,6 +24152,7 @@ export interface components {
             provenance?: string | null;
             /** Field Provenance */
             field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */
@@ -23553,6 +24290,11 @@ export interface components {
              * @default true
              */
             engine_configured: boolean;
+            /**
+             * Execution Engine Configured
+             * @default true
+             */
+            execution_engine_configured: boolean;
             /** Probe Interval Seconds */
             probe_interval_seconds: number;
             /** Staleness Threshold Seconds */
@@ -24423,6 +25165,10 @@ export interface components {
             environment_profile_pins_json?: {
                 [key: string]: unknown;
             } | null;
+            /** Agent Pins Json */
+            agent_pins_json?: {
+                [key: string]: unknown;
+            } | null;
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -25075,6 +25821,14 @@ export interface components {
             received: boolean;
             /** Event Id */
             event_id: string;
+        };
+        /**
+         * SystemAdminUpdateRequest
+         * @description Body for the in-product system-admin grant/revoke.
+         */
+        SystemAdminUpdateRequest: {
+            /** Is System Admin */
+            is_system_admin: boolean;
         };
         /**
          * SystemAuditEventItem
@@ -26342,8 +27096,8 @@ export interface components {
         };
         /** UpdateCheckConfigPayload */
         UpdateCheckConfigPayload: {
-            /** Enabled */
-            enabled: boolean;
+            /** Auto Check Enabled */
+            auto_check_enabled: boolean;
             /**
              * Feed Url
              * @default
@@ -26385,8 +27139,10 @@ export interface components {
         UpdateCheckStatusPayload: {
             /** Running Version */
             running_version: string;
-            /** Enabled */
-            enabled: boolean;
+            /** Egress Allowed */
+            egress_allowed: boolean;
+            /** Auto Check Enabled */
+            auto_check_enabled: boolean;
             /** Feed Url */
             feed_url: string;
             /** Interval Seconds */
@@ -26548,6 +27304,8 @@ export interface components {
             org_role: string;
             /** Is Active */
             is_active: boolean;
+            /** Is System Admin */
+            is_system_admin: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */
@@ -26943,6 +27701,266 @@ export interface components {
         WorkItemEnrichmentResponse: {
             /** Items */
             items?: components["schemas"]["WorkItemEnrichmentItem"][];
+        };
+        /**
+         * WorkspaceRuleRepositorySource
+         * @description The repository source the compiled rule artefact was produced from.
+         */
+        WorkspaceRuleRepositorySource: {
+            /** Url */
+            url?: string | null;
+            /** Ref */
+            ref?: string | null;
+            /** Files */
+            files?: components["schemas"]["WorkspaceRuleSourceFile"][];
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRuleSourceFile
+         * @description One repository rule-source file shown read-only beside the artefact.
+         */
+        WorkspaceRuleSourceFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+        };
+        /**
+         * WorkspaceRulesCompiledArtefact
+         * @description The immutable compiled rule artefact, always exposed read-only.
+         */
+        WorkspaceRulesCompiledArtefact: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Source Digest */
+            source_digest: string;
+            /** Digest */
+            digest: string;
+            /** Source Digests */
+            source_digests?: {
+                [key: string]: unknown;
+            }[];
+            /** Documents */
+            documents?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Read Only
+             * @default true
+             * @constant
+             */
+            read_only: true;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesDriftState
+         * @description The named drift state between repository source and compiled artefact.
+         */
+        WorkspaceRulesDriftState: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "in_sync" | "source_changed" | "compiled_stale" | "source_missing";
+            /** Label */
+            label: string;
+            /** Source Digest */
+            source_digest?: string | null;
+            /** Compiled Digest */
+            compiled_digest?: string | null;
+            /** Detail */
+            detail: string;
+        };
+        /**
+         * WorkspaceRulesProjectedFile
+         * @description One projected rule file labelled reported detection-only data.
+         */
+        WorkspaceRulesProjectedFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+            /** Content Digest */
+            content_digest: string;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesProvenance
+         * @description Reported provenance naming the author and detection-only label.
+         */
+        WorkspaceRulesProvenance: {
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /** Author */
+            author: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesResponse
+         * @description The read-only Workspace rules state with drift, source and provenance.
+         */
+        WorkspaceRulesResponse: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            repository_source?: components["schemas"]["WorkspaceRuleRepositorySource"] | null;
+            compiled_artefact?: components["schemas"]["WorkspaceRulesCompiledArtefact"] | null;
+            /** Compiled At */
+            compiled_at?: string | null;
+            drift: components["schemas"]["WorkspaceRulesDriftState"];
+            /** Projected Files */
+            projected_files?: components["schemas"]["WorkspaceRulesProjectedFile"][];
+            /** Detection Only Outputs */
+            detection_only_outputs?: {
+                [key: string]: unknown;
+            }[];
+            provenance: components["schemas"]["WorkspaceRulesProvenance"];
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+        };
+        /**
+         * WorkspaceRulesRunSnapshotResponse
+         * @description The compiled rule artefact digest resolved from one run's frozen snapshot.
+         */
+        WorkspaceRulesRunSnapshotResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Slot
+             * @default rules_projection
+             * @constant
+             */
+            slot: "rules_projection";
+            /** Compiled Artefact Digest */
+            compiled_artefact_digest?: string | null;
+            /** Snapshot Available */
+            snapshot_available: boolean;
+            /**
+             * Resolved From
+             * @default run_snapshot
+             * @constant
+             */
+            resolved_from: "run_snapshot";
+            /**
+             * Digest Provenance
+             * @default unavailable
+             * @enum {string}
+             */
+            digest_provenance: "derived" | "unavailable";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
         };
         /** WsTokenResponse */
         WsTokenResponse: {
@@ -27356,6 +28374,7 @@ export interface operations {
                 page_size?: number;
                 search?: string | null;
                 role?: string | null;
+                include_deactivated?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
@@ -27631,6 +28650,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserListItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemAdminUpdateRequest"];
             };
         };
         responses: {
@@ -34589,11 +35645,110 @@ export interface operations {
             };
         };
     };
+    list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                pipeline_id: string;
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueAddToPipelineResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     list_agents_endpoint_api_v1_agents_get: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
+                catalogue_only?: boolean;
                 kind?: string | null;
                 _fresh?: boolean;
             };
@@ -35924,6 +37079,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -38730,6 +39918,186 @@ export interface operations {
             };
         };
     };
+    connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceDescriptorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+                owner?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get: {
+        parameters: {
+            query: {
+                repository: string;
+                owner?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get: {
+        parameters: {
+            query: {
+                repository: string;
+                owner?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CodeSourceOperationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     list_contributions_endpoint_api_v1_library_contribute_get: {
         parameters: {
             query?: {
@@ -39861,6 +41229,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_workspace_rules_api_v1_workspace_rules_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceRulesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceRulesRunSnapshotResponse"];
                 };
             };
             /** @description Validation Error */
@@ -49340,6 +50772,13 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateCheckStatusPayload"];
                 };
             };
+            /** @description Update check egress is disabled by FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -51447,6 +52886,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirstRunReadiness"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    probe_repository_endpoint_api_v1_onboarding_repository_probe_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryProbeResult"];
                 };
             };
             /** @description Validation Error */

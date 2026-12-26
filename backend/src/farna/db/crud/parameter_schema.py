@@ -13,8 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.db.soft_delete import include_soft_deleted
 
 
 async def create_schema(
@@ -173,8 +175,12 @@ async def delete_schema(
     session: AsyncSession,
     schema_id: uuid.UUID,
 ) -> bool:
-    agent_count = (await session.execute(select(func.count()).select_from(Agent).where(Agent.parameter_schema_id == schema_id))).scalar_one()
+    agent_count = (await session.execute(include_soft_deleted(select(func.count()).select_from(Agent).where(Agent.parameter_schema_id == schema_id)))).scalar_one()
     if agent_count:
+        return False
+
+    version_count = (await session.execute(select(func.count()).select_from(AgentVersion).where(AgentVersion.parameter_schema_id == schema_id))).scalar_one()
+    if version_count:
         return False
 
     set_count = (await session.execute(select(func.count()).select_from(ParameterSet).where(ParameterSet.parameter_schema_id == schema_id))).scalar_one()
@@ -196,8 +202,11 @@ async def get_schema_references(
 ) -> dict[str, list[uuid.UUID]]:
     refs: dict[str, list[uuid.UUID]] = {"agents": [], "sets": []}
 
-    agent_results = await session.execute(select(Agent.id).where(Agent.parameter_schema_id == schema_id))
-    refs["agents"] = list(agent_results.scalars().all())
+    agent_results = await session.execute(include_soft_deleted(select(Agent.id).where(Agent.parameter_schema_id == schema_id)))
+    agent_ids = set(agent_results.scalars().all())
+    version_results = await session.execute(select(AgentVersion.agent_id).where(AgentVersion.parameter_schema_id == schema_id))
+    agent_ids.update(version_results.scalars().all())
+    refs["agents"] = sorted(agent_ids, key=str)
 
     set_results = await session.execute(select(ParameterSet.id).where(ParameterSet.parameter_schema_id == schema_id))
     refs["sets"] = list(set_results.scalars().all())

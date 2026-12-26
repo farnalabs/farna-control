@@ -10,11 +10,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from farna.core import egress_broker
+from farna.core.credential_issuer import assert_run_broker_token_mintable
 from farna.core.egress_broker import (
     DENIAL_EXPIRED,
     DENIAL_INVALID_TOKEN,
@@ -32,6 +33,7 @@ from farna.core.egress_broker import (
     EgressBrokerUnavailableError,
     EgressTokenBroker,
     EgressTokenDeniedError,
+    EgressTokenMintDeniedError,
     ProviderCredentialLeakError,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
@@ -892,3 +894,45 @@ def test_broker_token_replay_is_denied_and_recorded_for_run_audience_and_expiry(
     assert metric.call_count == 3
     assert caplog.text.count("egress_broker.token_denied") == 3
     assert issued.token not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# KEYS-04: revoked key state denies a new broker token before mint
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_assert_run_broker_token_mintable_denies_revoked_key_before_mint() -> None:
+    with (
+        patch(
+            "farna.auth.api_key.async_run_token_mint_denial",
+            new=AsyncMock(return_value="key_revoked"),
+        ),
+        pytest.raises(EgressTokenMintDeniedError) as exc_info,
+    ):
+        await assert_run_broker_token_mintable(
+            session_factory=lambda: None,
+            org_id=_ORG_ID,
+            run_id=_RUN_ID,
+        )
+    assert exc_info.value.reason == "key_revoked"
+    assert exc_info.value.error_code == ERROR_CODE_TOKEN_DENIED
+
+
+@pytest.mark.asyncio
+async def test_assert_run_broker_token_mintable_allows_when_key_state_is_live() -> None:
+    with patch(
+        "farna.auth.api_key.async_run_token_mint_denial",
+        new=AsyncMock(return_value=None),
+    ) as denial:
+        await assert_run_broker_token_mintable(
+            session_factory=lambda: None,
+            org_id=_ORG_ID,
+            run_id=_RUN_ID,
+        )
+    assert denial.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_assert_run_broker_token_mintable_without_session_context_is_noop() -> None:
+    await assert_run_broker_token_mintable(session_factory=None, org_id=_ORG_ID, run_id=_RUN_ID)

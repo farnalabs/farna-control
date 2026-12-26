@@ -31,4 +31,5 @@ async def test_health_check_uses_cohere_base_url():
     mock_health.assert_awaited_once_with(
         base_url=COHERE_BASE_URL,
         api_key="test-key",
+        model_id="command-r",
     )

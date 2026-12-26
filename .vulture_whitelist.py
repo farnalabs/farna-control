@@ -232,7 +232,7 @@ __all__ = [
     "delivered_at",
     "checkpointer",
     "input_hash",
-    "deleted_by",  # eval_definitions write-only audit column (set on soft-delete, FAR-309 PR B)
+    "deleted_by",  # Check (checks) write-only audit column (set on soft-delete, FAR-309 PR B)
     "catalog_json",  # LibrarySyncState (FAR-363) write-only cache column - consumed by the future library browser
     "last_synced_at",  # LibrarySyncState (FAR-363) write-only sync-stamp column
     "last_success_at",  # LibrarySyncState (FAR-363) write-only success-stamp column

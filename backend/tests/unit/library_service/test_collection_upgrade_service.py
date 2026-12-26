@@ -77,6 +77,9 @@ class _FakeResult:
     def scalar_one_or_none(self):
         return self._values[0] if self._values else None
 
+    def all(self):
+        return list(self._values)
+
 
 class _NestedTransaction:
     def __init__(self, session: AsyncMock) -> None:
@@ -832,9 +835,13 @@ class TestReconcileAgentEntity:
             "input_schema": "in",
             "output_schema": "out",
         }
-        with patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"):
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()) as append_version,
+        ):
             ok = await _reconcile_agent_entity(session, org, eid, content, schema_map, warnings)
         assert ok is True
+        append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.prompt_template == "new-prompt"
         assert agent.connector_type_refs == ["github"]
         assert agent.input_schema_id == sid
@@ -856,9 +863,13 @@ class TestReconcileAgentEntity:
             output_schema_id="keep-out",
         )
         session = _session(get_map={(Agent, eid): agent})
-        with patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"):
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()) as append_version,
+        ):
             ok = await _reconcile_agent_entity(session, org, eid, {"input_schema": "missing", "output_schema": "missing"}, {}, [])
         assert ok is True
+        append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.input_schema_id == "keep-in"
         assert agent.output_schema_id == "keep-out"
 

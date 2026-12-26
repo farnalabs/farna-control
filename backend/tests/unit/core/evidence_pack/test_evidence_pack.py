@@ -815,6 +815,9 @@ class TestEvidencePublicKeyCli:
             raise EvidenceSigningError("No evidence signing key configured")
 
         monkeypatch.setattr("farna.core.evidence_pack.configured_public_key_pem", _raise)
+        # Isolate the launcher data dir: a developer machine may have a native
+        # install whose minted key the CLI would otherwise fall back to.
+        monkeypatch.setattr("farna.launcher.entry.default_data_dir", lambda: None)
 
         result = CliRunner().invoke(evidence_cli, ["public-key"])
 

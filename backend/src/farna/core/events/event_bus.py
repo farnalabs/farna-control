@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-type _SubscriberMap = dict[str, list[asyncio.Queue[dict[str, Any]]]]
+_SubscriberMap = dict[str, list[asyncio.Queue[dict[str, Any]]]]
 
 _background_tasks: set[asyncio.Task[Any]] = set()
 _bus_init_lock: threading.Lock = threading.Lock()

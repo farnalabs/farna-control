@@ -575,12 +575,12 @@
   --run-dispatched-text: oklch(86.5% 0.127 207.078);  /* cyan-300 (light: cyan-700) */
   --run-dispatched-surface: oklch(39.8% 0.07 227.392);/* cyan-900 (light: cyan-500) */
   /* Markers */
-  --eval-marker: oklch(62.7% 0.265 303.9);            /* purple-500 */
-  --eval-marker-text: oklch(82.7% 0.119 306.383);     /* purple-300 (light: purple-700) */
+  --check-marker: oklch(62.7% 0.265 303.9);            /* purple-500 */
+  --check-marker-text: oklch(82.7% 0.119 306.383);     /* purple-300 (light: purple-700) */
   --edge-llm: oklch(38.1% 0.176 304.987);             /* purple-900 (light: purple-100) */
   --edge-llm-text: oklch(82.7% 0.119 306.383);        /* purple-300 (light: purple-600) */
-  --eval-proposal: oklch(94.6% 0.033 307.174);        /* purple-100 (both themes) */
-  --eval-proposal-text: oklch(49.6% 0.265 301.924);   /* purple-700 (both themes) */
+  --check-proposal: oklch(94.6% 0.033 307.174);        /* purple-100 (both themes) */
+  --check-proposal-text: oklch(49.6% 0.265 301.924);   /* purple-700 (both themes) */
   --redaction-marker: oklch(62.7% 0.265 303.9);       /* purple-500 */
   --redaction-marker-text: oklch(55.8% 0.288 302.321);/* purple-600 (both themes) */
   /* Output diff */
@@ -686,12 +686,12 @@
   --run-dispatched: oklch(71.5% 0.143 215.221);       /* cyan-500 */
   --run-dispatched-text: oklch(52% 0.105 223.128);    /* cyan-700 */
   --run-dispatched-surface: oklch(71.5% 0.143 215.221);/* cyan-500 */
-  --eval-marker: oklch(62.7% 0.265 303.9);            /* purple-500 */
-  --eval-marker-text: oklch(49.6% 0.265 301.924);     /* purple-700 */
+  --check-marker: oklch(62.7% 0.265 303.9);            /* purple-500 */
+  --check-marker-text: oklch(49.6% 0.265 301.924);     /* purple-700 */
   --edge-llm: oklch(94.6% 0.033 307.174);             /* purple-100 */
   --edge-llm-text: oklch(55.8% 0.288 302.321);        /* purple-600 */
-  --eval-proposal: oklch(94.6% 0.033 307.174);        /* purple-100 (both themes) */
-  --eval-proposal-text: oklch(49.6% 0.265 301.924);   /* purple-700 (both themes) */
+  --check-proposal: oklch(94.6% 0.033 307.174);        /* purple-100 (both themes) */
+  --check-proposal-text: oklch(49.6% 0.265 301.924);   /* purple-700 (both themes) */
   --redaction-marker: oklch(62.7% 0.265 303.9);       /* purple-500 */
   --redaction-marker-text: oklch(55.8% 0.288 302.321);/* purple-600 (both themes) */
   --diff-added: oklch(72.3% 0.219 149.579);           /* green-500 */

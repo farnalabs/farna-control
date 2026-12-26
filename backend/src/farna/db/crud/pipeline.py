@@ -10,6 +10,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict, Unpack
@@ -43,10 +44,11 @@ from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.check import Check
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
+from farna.db.models.snapshot_agent_pin import SnapshotAgentPin
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.pipeline_ownership import restamp_pipeline_children
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -300,6 +302,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
     request_id: str | None
+    config_json: dict[str, Any]
 
 
 async def create_pipeline(
@@ -332,6 +335,7 @@ async def create_pipeline(
     business_owner_id = options.get("business_owner_id")
     reliability_owner_id = options.get("reliability_owner_id")
     request_id = options.get("request_id")
+    config_json = options.get("config_json") or {}
     if folder_id is not None:
         from farna.db.models.pipeline_folder import PipelineFolder
 
@@ -381,6 +385,7 @@ async def create_pipeline(
         folder_id=folder_id,
         circuit_breaker_threshold=threshold,
         idempotency_key=idempotency_key,
+        config_json=config_json,
     )
     session.add(pipeline)
     await session.flush()
@@ -1025,6 +1030,7 @@ class _CloneSourceSnapshot:
     # FAR-1182: a copy keeps the source's spend safety limit (never its
     # tripped state - the clone starts with a fresh, untripped breaker).
     circuit_breaker_threshold: Decimal | None = None
+    config_json: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
 async def clone_pipeline(
@@ -1168,6 +1174,7 @@ async def _clone_pipeline_config(
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
         queue_timeout_seconds=snapshot.queue_timeout_seconds,
         run_context_defaults=copy.deepcopy(snapshot.run_context_defaults),
+        config_json=copy.deepcopy(snapshot.config_json),
         # FAR-889: copying a stored snapshot replays its graph verbatim.  A
         # snapshot predating the guard may contain schema-less manual nodes, so
         # this duplicate path tolerates them (FAR-874) rather than running
@@ -1338,6 +1345,7 @@ async def _clone_snapshots(
             # contract; a clone carrying them verbatim stays independently
             # reproducible (deep-copied so the two rows share no mutable state).
             environment_profile_pins_json=copy.deepcopy(snap.get("environment_profile_pins_json")),
+            agent_pins_json=copy.deepcopy(snap.get("agent_pins_json")),
             graph_json=graph_json,
             connector_bindings_json=copy.deepcopy(snap["connector_bindings_json"]),
             schema_pins_json=copy.deepcopy(snap["schema_pins_json"]),
@@ -1378,6 +1386,30 @@ async def _clone_snapshots(
                     schema_version=pin["schema_version"],
                 )
             )
+        for agent_pin in snap.get("agent_pins") or []:
+            session.add(
+                SnapshotAgentPin(
+                    organisation_id=org_id,
+                    snapshot_id=cloned_snap.id,
+                    node_id=agent_pin["node_id"],
+                    agent_id=agent_pin["agent_id"],
+                    agent_version_id=agent_pin["agent_version_id"],
+                    agent_version_no=agent_pin["agent_version_no"],
+                    parent_version_id=agent_pin["parent_version_id"],
+                    kind=agent_pin["kind"],
+                    harness=agent_pin["harness"],
+                    model_class=agent_pin["model_class"],
+                    model_id=agent_pin["model_id"],
+                    resolved_digest=agent_pin["resolved_digest"],
+                    bundle_digest=agent_pin["bundle_digest"],
+                    bootstrap_version_requirement=agent_pin["bootstrap_version_requirement"],
+                    capabilities_json=copy.deepcopy(agent_pin["capabilities_json"]),
+                    snippet_pins_json=copy.deepcopy(agent_pin["snippet_pins_json"]),
+                    file_pins_json=copy.deepcopy(agent_pin["file_pins_json"]),
+                    mcp_pins_json=copy.deepcopy(agent_pin["mcp_pins_json"]),
+                    node_addendum_hash=agent_pin["node_addendum_hash"],
+                )
+            )
         snap_count += 1
     return snap_count
 
@@ -1408,7 +1440,34 @@ def _snapshot_pin_to_dict(p: SnapshotSchemaPin) -> dict[str, Any]:
     }
 
 
-def _snapshot_to_dict(snap: PipelineSnapshot, pins: list[dict[str, Any]]) -> dict[str, Any]:
+def _snapshot_agent_pin_to_dict(p: SnapshotAgentPin) -> dict[str, Any]:
+    """Flatten a ``SnapshotAgentPin`` row into plain data for clone copying."""
+    return {
+        "node_id": p.node_id,
+        "agent_id": p.agent_id,
+        "agent_version_id": p.agent_version_id,
+        "agent_version_no": p.agent_version_no,
+        "parent_version_id": p.parent_version_id,
+        "kind": p.kind,
+        "harness": p.harness,
+        "model_class": p.model_class,
+        "model_id": p.model_id,
+        "resolved_digest": p.resolved_digest,
+        "bundle_digest": p.bundle_digest,
+        "bootstrap_version_requirement": p.bootstrap_version_requirement,
+        "capabilities_json": copy.deepcopy(p.capabilities_json),
+        "snippet_pins_json": copy.deepcopy(p.snippet_pins_json),
+        "file_pins_json": copy.deepcopy(p.file_pins_json),
+        "mcp_pins_json": copy.deepcopy(p.mcp_pins_json),
+        "node_addendum_hash": p.node_addendum_hash,
+    }
+
+
+def _snapshot_to_dict(
+    snap: PipelineSnapshot,
+    pins: list[dict[str, Any]],
+    agent_pins: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Flatten a ``PipelineSnapshot`` row into plain data, deep-copying its JSON
     blobs so the clone never shares references with the source."""
     # FAR-1698: strip the policy-gate pin pair at the read flatten too, not only
@@ -1425,6 +1484,7 @@ def _snapshot_to_dict(snap: PipelineSnapshot, pins: list[dict[str, Any]]) -> dic
         "account_id": snap.account_id,
         "environment_profile_id": snap.environment_profile_id,
         "environment_profile_pins_json": copy.deepcopy(getattr(snap, "environment_profile_pins_json", None)),
+        "agent_pins_json": copy.deepcopy(getattr(snap, "agent_pins_json", None)),
         "graph_json": copy.deepcopy(snap.graph_json),
         "connector_bindings_json": copy.deepcopy(snap.connector_bindings_json),
         "schema_pins_json": copy.deepcopy(snap.schema_pins_json),
@@ -1449,6 +1509,7 @@ def _snapshot_to_dict(snap: PipelineSnapshot, pins: list[dict[str, Any]]) -> dic
         "run_context_defaults": copy.deepcopy(snap.run_context_defaults),
         "stdout_retention_config": copy.deepcopy(snap.stdout_retention_config),
         "pins": pins,
+        "agent_pins": agent_pins or [],
     }
 
 
@@ -1584,8 +1645,10 @@ async def _read_clone_source_snapshot(
             snapshots: list[dict[str, Any]] = []
             for snap in snap_rows:
                 pins = [_snapshot_pin_to_dict(p) for p in (await read_session.execute(select(SnapshotSchemaPin).where(SnapshotSchemaPin.snapshot_id == snap.id))).scalars()]
-                snapshots.append(_snapshot_to_dict(snap, pins))
+                agent_pins = [_snapshot_agent_pin_to_dict(p) for p in (await read_session.execute(select(SnapshotAgentPin).where(SnapshotAgentPin.snapshot_id == snap.id))).scalars()]
+                snapshots.append(_snapshot_to_dict(snap, pins, agent_pins))
 
+            source_config = read_pipeline_config(source)
             return _CloneSourceSnapshot(
                 name=source.name,
                 description=source.description,
@@ -1594,6 +1657,7 @@ async def _read_clone_source_snapshot(
                 max_concurrent_runs=source.max_concurrent_runs,
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
+                config_json=copy.deepcopy(source_config) if source_config is not None else {},
                 # getattr: stand-in rows built by tests (and any pre-0263
                 # materialisation) may lack the column — treat as no override.
                 hitl_review_window_seconds=getattr(source, "hitl_review_window_seconds", None),

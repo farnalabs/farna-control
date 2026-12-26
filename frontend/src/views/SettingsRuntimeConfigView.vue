@@ -4,7 +4,7 @@
 
     <FeatureGate feature-name="runtime_config" show-disabled>
 
-    <div class="flex items-center gap-3">
+    <div class="mb-4 flex items-center gap-3">
       <Notice v-if="hasDrift" variant="warning" padding="none" class="flex items-center gap-2 px-4 py-2 text-sm">
         <span>{{ $t('views.SettingsRuntimeConfigView.some_values_differ_from_environment_restart_to_sync') }}</span>
       </Notice>

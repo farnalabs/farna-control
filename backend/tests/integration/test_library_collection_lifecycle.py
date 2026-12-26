@@ -469,13 +469,18 @@ async def test_full_install_verify_uninstall_round_trip(
             )
             assert row.first() is None
 
-        # Verify agent deleted
+        # Verify agent deleted and its versions purged
         for new_aid in agent_id_map.values():
             row = await conn.execute(
                 text("SELECT id FROM agents WHERE id = :id"),
                 {"id": new_aid},
             )
             assert row.first() is None
+            version_rows = await conn.execute(
+                text("SELECT count(*) FROM agent_versions WHERE agent_id = :id"),
+                {"id": new_aid},
+            )
+            assert version_rows.scalar_one() == 0
 
         # Verify pipeline deleted
         row = await conn.execute(

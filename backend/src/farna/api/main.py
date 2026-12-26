@@ -79,6 +79,8 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_bundles import router as agent_bundles_router
+from farna.api.routes.agent_catalogue import router as agent_catalogue_router
 from farna.api.routes.agent_versions import router as agent_versions_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
@@ -160,6 +162,7 @@ from farna.api.routes.variant_batches import router as variant_batches_router
 from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
+from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
@@ -177,7 +180,7 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings, validate_scim_boot_config
+from farna.settings import Settings, get_settings, resolve_instance_identity, validate_scim_boot_config
 
 if TYPE_CHECKING:
     from farna.db.alignment import AlignmentReport
@@ -908,7 +911,13 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
 
 async def _seed_environment_profiles(settings: Settings) -> None:
-    """Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the default org.
+    """Seed the shipped runner EnvironmentProfile(s) for the tenant org's registered providers.
+
+    Provider-conditional: delegates to ``seed_bundled_runner_profile``,
+    which seeds only the shipped template for each runner provider the hub
+    actually registers (Bundled Runner (Docker) when a Docker endpoint passes
+    the FAR-1038 TLS gate, Kubernetes Runner when Kubernetes is enabled with
+    its SDK) and seeds nothing when no runner provider is registered.
 
     FAR-2803: this used to create a legacy ``modulo-dev`` ``local_docker`` row, and
     two defects meant it never landed on a fresh install:
@@ -1032,6 +1041,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the module can never raise; no-op while SCIM is disabled (the token is
     # then dormant).
     validate_scim_boot_config(settings)
+
+    # FAR-3509: prime the cached platform-hostname lookup in a worker thread
+    # before the app serves requests, so readiness and failure-reporting paths
+    # read the cached value on the event loop instead of blocking on the
+    # synchronous socket.gethostname() syscall there.
+    await asyncio.to_thread(resolve_instance_identity)
 
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
@@ -1209,8 +1224,9 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # Seed system schemas for all existing organisations (idempotent).
     await _boot_seed("system_schemas", _seed_system_schemas(settings))
 
-    # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
-    # tenant org (FAR-2803: same template the org-creation hook seeds).
+    # Seed the shipped runner EnvironmentProfile(s) for the tenant org's
+    # registered runner providers (FAR-2803: same provider-conditional seeding
+    # the org-creation hook performs).
     await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
 
     # Seed the tier catalog and feature flag definitions (idempotent).
@@ -1586,11 +1602,13 @@ app.include_router(setup_router)
 app.include_router(teams_router)
 app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
+app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
 app.include_router(agent_versions_router)
 app.include_router(snippet_folders_router)
 app.include_router(snippets_router)
 app.include_router(tags_router)
+app.include_router(agent_bundles_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
 app.include_router(schemas_router)
@@ -1602,6 +1620,7 @@ app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
 app.include_router(detection_only_router)
+app.include_router(workspace_rules_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
@@ -1846,18 +1865,13 @@ def _is_api_path(path: str) -> bool:
     return path.lstrip("/").split("/", 1)[0] == "api"
 
 
-class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+def _is_scim_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the SCIM surface."""
+    return path.lstrip("/").split("/", 1)[0] == "scim"
 
-    The fallback is scoped to the SPA's own path space. ``/api`` is the
-    application's JSON surface, so an unmatched API path must NOT be answered
-    with the SPA shell: re-raising lets the application's HTTP-exception handler
-    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
-    which is what makes a client typo visibly a 404 instead of a 200 success
-    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
-    raises it before the fallback is reached, and non-404 statuses still
-    propagate.
-    """
+
+class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
+    """StaticFiles whose 404s outside /api and /scim fall back to index.html."""
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
@@ -1865,7 +1879,7 @@ class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            if _is_api_path(path):
+            if _is_api_path(path) or _is_scim_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

@@ -16,6 +16,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SNIPPET_LIST_PERMISSION, SNIPPET_MANAGE_PERMISSION
 from farna.core.agent_snippet_service import (
     create_snippet_service,
     create_snippet_version_service,
@@ -25,6 +26,7 @@ from farna.core.agent_snippet_service import (
     update_snippet_service,
 )
 from farna.core.audit_coverage import audited
+from farna.core.secret_use import actor_from_principal
 from farna.db.crud.snippet import (
     get_snippet_version,
     get_snippet_version_by_id,
@@ -37,9 +39,6 @@ from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/snippets", tags=["snippets"])
-
-_PERMISSION_LIST = "snippet.list"
-_PERMISSION_MANAGE = "snippet.manage"
 
 
 class SnippetVersionResponse(BaseModel):
@@ -154,7 +153,7 @@ async def list_snippets_endpoint(
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetListResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -195,7 +194,7 @@ async def list_snippets_endpoint(
 async def create_snippet_endpoint(
     req: SnippetCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -211,6 +210,7 @@ async def create_snippet_endpoint(
             body=req.body,
             config_json=req.config_json,
             tags=req.tags,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(snippet)
         if version is not None:
@@ -228,7 +228,7 @@ async def create_snippet_endpoint(
 async def get_snippet_endpoint(
     snippet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -247,7 +247,7 @@ async def update_snippet_endpoint(
     snippet_id: uuid.UUID,
     req: SnippetUpdate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetResponse:
     updates = req.model_dump(exclude_unset=True)
     async with session.begin():
@@ -275,7 +275,7 @@ async def update_snippet_endpoint(
 async def delete_snippet_endpoint(
     snippet_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> None:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -297,7 +297,7 @@ async def list_snippet_versions_endpoint(
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetVersionListResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -335,7 +335,7 @@ async def create_snippet_version_endpoint(
     snippet_id: uuid.UUID,
     req: SnippetVersionCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetVersionResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -348,6 +348,7 @@ async def create_snippet_version_endpoint(
             snippet=snippet,
             body=req.body,
             config_json=req.config_json,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return SnippetVersionResponse.model_validate(version)
@@ -360,7 +361,7 @@ async def get_snippet_version_endpoint(
     snippet_id: uuid.UUID,
     version: str,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetVersionResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -401,7 +402,7 @@ async def set_snippet_tags_endpoint(
     snippet_id: uuid.UUID,
     req: SnippetTagsRequest,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetTagsResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)

@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from farna.api.dependencies import get_or_create_engine
-from farna.api.routes.health import _check_db_hygiene
+from farna.core.health import _check_db_hygiene
 from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration

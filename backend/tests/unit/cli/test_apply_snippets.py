@@ -7,12 +7,12 @@ import uuid
 
 import httpx
 import pytest
-import respx
 
 from farna.cli.apply.executor import ApplyExecutor
 from farna.cli.apply.loader import ApplyLoadError, parse_apply_documents
 from farna.cli.apply.models import SnippetEntity
 from farna.cli.apply.plan import KIND_SNIPPET
+from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
 from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
 

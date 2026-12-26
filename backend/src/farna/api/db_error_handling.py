@@ -18,6 +18,7 @@ from farna.api.constants import MSG_UNEXPECTED_ERROR
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_message
@@ -219,6 +220,20 @@ def _handle_manual_node_output_schema_error(exc: ManualNodeOutputSchemaError, _l
     ) from None
 
 
+def _handle_environment_profile_in_use(exc: EnvironmentProfileInUseError, log_prefix: str) -> NoReturn:
+    """Map a referenced environment-profile delete refusal to 409.
+
+    The detail stays generic (no binding identifiers): it matches the route's
+    own in-use refusal so a caller without membership of the bound resource's
+    team still learns nothing beyond "still referenced".
+    """
+    _log.warning("%s.environment_profile_in_use profile_id=%s", log_prefix, exc.profile_id)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"environment_profile_in_use: environment profile {exc.profile_id} is still referenced by one or more resources",
+    ) from None
+
+
 def _handle_pipeline_not_runnable(exc: PipelineNotRunnableError, log_prefix: str) -> NoReturn:
     """Map the ``create_run`` pipeline-state gate refusal to 409 (FAR-1528/FAR-1552).
 
@@ -278,7 +293,7 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
 
 def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
     """Build the fail-closed 409 response for a run-creation binding refusal."""
-    detail = binding_refusal_message(exc.decision) if isinstance(exc, BindingRefusedError) else str(exc)
+    detail = (exc.detail or binding_refusal_message(exc.decision)) if isinstance(exc, BindingRefusedError) else str(exc)
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
@@ -337,6 +352,7 @@ def _handle_unexpected_error(_exc: Exception, log_prefix: str) -> NoReturn:
 #: ``ProgrammingError`` -> 501, ``PendingRollbackError`` -> 503,
 #: ``InvalidRequestError`` -> 500, ``SQLAlchemyError`` -> 503,
 #: ``pydantic.ValidationError`` -> 422, ``ManualNodeOutputSchemaError`` -> 422,
+#: ``EnvironmentProfileInUseError`` -> 409,
 #: ``PipelineNotRunnableError`` -> 409, ``DeploymentDrainError`` -> 409,
 #: ``TriggersPausedError`` -> 409,
 #: ``OrgDeletedError`` -> 409/404. Passthrough arms re-raise for
@@ -353,6 +369,7 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (SQLAlchemyError, _handle_sqlalchemy_error),
     (pydantic.ValidationError, _handle_pydantic_error),
     (ManualNodeOutputSchemaError, _handle_manual_node_output_schema_error),
+    (EnvironmentProfileInUseError, _handle_environment_profile_in_use),
     (StorageExhaustedError, _reraise),
     (HTTPException, _reraise),
     (UnboundSlotError, _handle_unbound_slot),
@@ -397,12 +414,12 @@ def _translate_wrapped_exception(exc: Exception, log_prefix: str) -> NoReturn:
         _handle_unexpected_error(exc, log_prefix)
 
 
-async def prime_stream[T](
-    stream: AsyncIterator[T],
+async def prime_stream(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    stream: AsyncIterator[_R],
     log_prefix: str,
     *,
     map_domain_error: Callable[[Exception], HTTPException | None] | None = None,
-) -> T | None:
+) -> _R | None:
     """Pull a streaming body's FIRST item out of *stream*, mapping any failure.
 
     Streaming routes return a ``StreamingResponse`` whose generator is consumed
@@ -445,10 +462,10 @@ async def prime_stream[T](
         _translate_wrapped_exception(exc, log_prefix)
 
 
-async def reemit_primed_stream[T](
-    stream: AsyncIterator[T],
-    first: T | None,
-    render: Callable[[T], str],
+async def reemit_primed_stream(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    stream: AsyncIterator[_R],
+    first: _R | None,
+    render: Callable[[_R], str],
     *,
     header: str | None = None,
     trailer: str | None = None,

@@ -8,9 +8,13 @@ provider abstraction and port contracts (never a concrete adapter).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
+from farna.core.capability_manifest.contracts import Port, port_contract, validate_contract_version
+from farna.core.capability_manifest.manifest import CapabilityManifest, load_capability_manifest
 from farna.core.runtime_provider import RuntimeProvider
 from farna.execution_environment_capabilities import (
     EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
@@ -74,6 +78,11 @@ def build_execution_environment_manifest(
     adapter_digest: str = "",
 ) -> ExecutionEnvironmentCapabilityManifest:
     """Build the execution-environment capability manifest for *provider*."""
+    validate_contract_version(
+        contract_version,
+        port=EXECUTION_ENVIRONMENT_PORT,
+        adapter=adapter_identity,
+    )
     optional = declared_optional_capabilities_for_provider_class(type(provider))
     supported = _PORT_CONTRACT_BASELINE | frozenset(optional)
     return ExecutionEnvironmentCapabilityManifest(
@@ -88,6 +97,79 @@ def build_execution_environment_manifest(
     )
 
 
+def _adapter_content_digest(
+    *,
+    identifier: str,
+    version: str,
+    contract_version: str,
+    required_capabilities: tuple[str, ...],
+    optional_capabilities: tuple[str, ...],
+) -> str:
+    """Deterministic adapter digest for a runtime adapter with no supplied digest."""
+    payload = {
+        "identifier": identifier,
+        "version": version,
+        "contract_version": contract_version,
+        "required_capabilities": list(required_capabilities),
+        "optional_capabilities": list(optional_capabilities),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+
+
+def build_execution_environment_capability_manifest(
+    provider: object,
+    *,
+    adapter_identity: str,
+    contract_version: str = EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
+    adapter_version: str = "1",
+    adapter_digest: str = "",
+) -> CapabilityManifest:
+    """Build the closed, validated execution-environment capability manifest.
+
+    The closed manifest rejects an unknown contract version, an incompatible
+    major version or an undeclared capability with a named capability-manifest
+    error naming the port, contract version and adapter. When no adapter digest
+    was supplied, a deterministic content digest of the adapter identity and
+    declared capabilities is recorded instead of failing on an unnamed one.
+    """
+    legacy = build_execution_environment_manifest(
+        provider,
+        adapter_identity=adapter_identity,
+        contract_version=contract_version,
+        adapter_version=adapter_version,
+        adapter_digest=adapter_digest,
+    )
+    digest = legacy.adapter_digest or _adapter_content_digest(
+        identifier=legacy.adapter_identity,
+        version=legacy.adapter_version,
+        contract_version=legacy.contract_version,
+        required_capabilities=legacy.required_capabilities,
+        optional_capabilities=legacy.optional_capabilities,
+    )
+    contract = port_contract(Port(legacy.port))
+    return load_capability_manifest(
+        {
+            "port": legacy.port,
+            "contract_version": legacy.contract_version,
+            "adapter": {
+                "identifier": legacy.adapter_identity,
+                "version": legacy.adapter_version,
+                "digest": digest,
+            },
+            "required_capabilities": list(legacy.required_capabilities),
+            "optional_capabilities": list(legacy.optional_capabilities),
+            "degraded_modes": [],
+            "configuration_schema": {"type": "object", "properties": {}},
+            "credential_requirements": [],
+            "observability_events": sorted(contract.governance_events),
+            "adapter_private_events": [],
+            "licence_metadata": {"licence": "BUSL-1.1", "bundled_components": []},
+            "proof_references": [],
+        },
+    )
+
+
 def build_execution_environment_probe(
     provider: object,
     *,
@@ -96,6 +178,11 @@ def build_execution_environment_probe(
 ) -> CapabilityProbeResult:
     """Probe *provider* for the execution-environment capabilities it observes."""
     resolved_manifest = manifest if manifest is not None else build_execution_environment_manifest(provider, adapter_identity=execution_environment_provider_identity(provider), contract_version=contract_version)
+    validate_contract_version(
+        resolved_manifest.contract_version,
+        port=EXECUTION_ENVIRONMENT_PORT,
+        adapter=resolved_manifest.adapter_identity,
+    )
     try:
         observed = frozenset(capability for capability in resolved_manifest.supported_capabilities if _capability_available(provider, capability))
     except Exception as exc:

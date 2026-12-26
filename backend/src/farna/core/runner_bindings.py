@@ -41,6 +41,7 @@ from farna.db.runner_binding_constraints import (
     validate_binding_pair,
     validate_target_env_var,
 )
+from farna.util.uuid import uuid_or_none as _uuid_or_none
 
 if TYPE_CHECKING:
     from farna.binding_snapshot.schema import SlotBindingSnapshot
@@ -283,7 +284,7 @@ def _frozen_backend_rows(  # NOSONAR S3776 - one frozen backend row-selection st
     return rows
 
 
-async def _resolve_frozen_agent_bindings(
+async def _resolve_frozen_agent_bindings(  # NOSONAR S3776 - frozen binding resolution contract
     *,
     session_factory: Any,
     org_uuid: uuid.UUID,
@@ -460,14 +461,3 @@ async def resolve_agent_bindings(  # NOSONAR S3776 - one binding-resolution orch
             },
         )
     return resolved
-
-
-def _uuid_or_none(value: Any) -> uuid.UUID | None:
-    if value is None:
-        return None
-    if isinstance(value, uuid.UUID):
-        return value
-    try:
-        return uuid.UUID(str(value))
-    except (TypeError, ValueError):
-        return None

@@ -66,6 +66,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
+        "login_lockouts",
     }
 )
 
@@ -87,6 +88,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "login_lockouts",
         "observation_captures",
         "organisation_cost_state",
         "organisations",
@@ -148,6 +150,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
+        "login_lockouts",
         "mcp_servers",
         "mcp_setup_tokens",
         "metrics_staging",
@@ -178,6 +181,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "parameter_sets",
         "pipeline_snapshots",
         "pipelines",
+        "policy_decisions",
         "policy_gate_decisions",
         "policy_gates",
         "primitive_abuse_reports",
@@ -194,6 +198,8 @@ def test_initial_schema_contains_required_tables() -> None:
         "runner_probe_cache",
         "runs",
         "scheduled_reports",
+        "agent_bundle_grants",
+        "snapshot_agent_pins",
         "snapshot_schema_pins",
         "snippet_folders",
         "snippet_tags",
@@ -204,6 +210,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "schema_versions",
         "schemas",
         "secrets",
+        "secret_ref_grandfathers",
         "spend_anomalies",
         "sso_providers",
         "check_suite_runs",
@@ -220,6 +227,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "tags",
         "team_memberships",
         "teams",
+        "ticket_to_pr_deliveries",
         "tier_catalog",
         "token_families",
         "trigger_event_findings",

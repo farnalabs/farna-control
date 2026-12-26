@@ -1539,6 +1539,13 @@ def _get_session_factory(
     return get_or_create_session_factory(engine)
 
 
+def get_shared_session_factory(
+    engine: AsyncEngine = Depends(_get_engine),
+) -> async_sessionmaker[AsyncSession]:
+    """DI entry point for routes that manage their own short transactions."""
+    return get_or_create_session_factory(engine)
+
+
 async def get_db_session(
     factory: async_sessionmaker[AsyncSession] = Depends(_get_session_factory),
 ) -> AsyncGenerator[AsyncSession, None]:

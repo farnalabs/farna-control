@@ -53,8 +53,10 @@ docker compose -f docker-compose.local.yml up -d
 This starts:
 - **PostgreSQL 16** on port `5434`
 - **Redis 8** on port `6380`
-- **`saq-runner` + `saq-system`**, the two SAQ workers (they need the schema
-  step 2 creates; until then they retry and log connection errors)
+- **`saq-runner`** (two replicas by default; set `SAQ_RUNS_WORKER_COUNT=1` in
+  the repo-root `.env` to run one) + **`saq-system`**, the SAQ worker services
+  (they need the schema step 2 creates; until then they retry and log
+  connection errors)
 
 If `FERNET_KEY` is unset, `docker compose up` fails immediately with
 `required variable FERNET_KEY is missing a value` and the generation command –
@@ -72,7 +74,8 @@ resolves to from a container, then allowlist only that private CIDR in the root
 SSRF_ALLOW_PRIVATE_RANGES=192.168.65.0/24
 ```
 
-The setting is passed to the API and both SAQ workers, so model-backend
+The setting is passed to the API and all three local SAQ workers (two runs
+workers by default plus the system worker), so model-backend
 validation and pipeline execution use the same policy. It is an opt-in
 cluster-wide exception: do not use `0.0.0.0/0`, and do not disable SSRF
 validation. Keep the value unset when no host-local/private model endpoint is
@@ -156,23 +159,25 @@ SAQ_AUTH_USERNAME=admin SAQ_AUTH_PASSWORD=admin uv run python -m farna.core.saq_
 Notes:
 - `python -m saq` takes the **settings module** as its only positional arg; there is no `worker` subcommand in the pinned SAQ version (`saq==0.26.5` in `backend/pyproject.toml`).
 - A local Redis is required (`REDIS_URL`, e.g. `redis://localhost:6380/0` from the compose `redis-local` service). The compose mapping is loopback-only; do not publish Redis on `0.0.0.0` or expose port 6379 beyond the local machine.
-- `FARNA_CONTROL_SYSTEM_DATABASE_URL` (set in the step-2 `.env`) is what lets the system worker run its cross-org crons. Without it, `dispatcher_reconcile` never runs and `/healthz/ready` stays `503`.
-- The compose stack (`docker-compose.local.yml`) ships `saq-runner` + `saq-system` services that launch both workers; `saq-system` is **required** for local cron/triggers to fire.
+- `FARNA_CONTROL_SYSTEM_DATABASE_URL` (set in the step-2 `.env`) is what lets the system worker run its cross-org crons. Without it, `dispatcher_reconcile` never runs and `/healthz/ready` becomes `503` after the post-start warm-up grace.
+- The compose stack (`docker-compose.local.yml`) ships `saq-runner` + `saq-system` services: `saq-runner` defaults to two replicas (set `SAQ_RUNS_WORKER_COUNT=1` in the repo-root `.env` to keep one) and `saq-system` runs the single system worker (**required** for local cron/triggers to fire).
 
 ### Check readiness
 
-`/healthz/ready` reports `"status": "ok"` only once the system worker above has
-run `dispatcher_reconcile` at least once. Give it a few seconds after starting
-the workers, then:
+`/healthz/ready` can report `"status": "ok"` during the post-start warm-up grace
+before `dispatcher_reconcile` has run. Once that grace ends, a missing heartbeat
+returns `503`; a heartbeat older than 5 minutes also gates readiness and is never
+graced. Give it a few seconds after starting the workers, then:
 
 ```bash
 curl -s http://localhost:8000/healthz/ready | python -m json.tool
 # look for: "status": "ok"
 ```
 
-A permanent `503` with `dispatcher_reconcile has never run` means the system
-worker is not running (or is failing) - any health-gated orchestrator will
-refuse to route traffic to an API that otherwise works.
+A `503` that persists after the post-start warm-up grace with
+`dispatcher_reconcile has never run` means the system worker is not running
+(or is failing) - any health-gated orchestrator will refuse to route traffic
+to an API that otherwise works.
 
 ## 3c. Smoke-check the stack
 

@@ -249,18 +249,21 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Build
 - **feat-dashboard** - Home dashboard and metrics overview - routes: `/`
-- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`, `/agents/new`, `/agents/:id/edit`
+- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`
 - **feat-router** - Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A) - routes: `/pipelines`
 - **feat-library** - Reusable pipeline templates and library collections (collection authoring/publishing is flag-gated behind `library_collection`; see FAR-760) - routes: `/library/:id/create-pipeline`, `/library`, `/library/collections/new`, `/library/collections/:id`
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
 - **feat-runs** - Run execution, history, and detail (Output Diff deferred from the MVP nav – hidden via unreleased; see FAR-542) - routes: `/runs`, `/runs/:id`
+- **feat-core-run-binding-snapshot** - Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record - routes: `/`, `/runs/:id`
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
+- **feat-core-workspace-rules** - Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance - routes: `/workspace-rules`
+- **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline - routes: `/agents/catalogue`
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor
-- **feat-observability** - Error dashboard and observability exports (Error Forwarders and Browser Monitoring deferred from the MVP nav – hidden via unreleased; see FAR-547 / FAR-543) - routes: `/settings/observability`, `/admin/errors`, `/admin/errors/:id`
+- **feat-observability** - Error dashboard, error forwarders, and observability exports (Browser Monitoring and Error Forwarders are both re-enabled for instance administrators – see FAR-543 and FAR-547) - routes: `/settings/observability`, `/settings/monitoring`, `/settings/error-forwarders`, `/admin/errors`, `/admin/errors/:id`
 - **feat-notifications** - Notifications, email delivery, and notification logs - routes: `/notifications`, `/settings/email`, `/admin/notification-delivery`, `/settings/notifications`
 - **feat-costs** - Cost tracking, spend limits, cost controls, and cost components - routes: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`, `/admin/costs/components`
 - **feat-hitl** - Human-in-the-loop approval gates and review - routes: `/settings/hitl-review`
@@ -273,6 +276,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-variants** - Variant comparison and batch runs - routes: `/variants/compare`, `/variants/compare/:batchId`
 
 ### Configure
+- **feat-agents** - Farna Agents management, versioned agent definitions and the reusable guidance snippet library - routes: `/agents`, `/agents/snippets`, `/agents/new`, `/agents/:id`, `/agents/:id/edit`, `/agents/:id/versions`
 - **feat-schemas** - Typed JSON schemas, schema editor, inference, and parameter schemas - routes: `/schemas`, `/schemas/editor/:id`, `/schemas/infer`, `/admin/parameter-schemas`
 - **feat-model-backends** - Model backend management and setup - routes: `/admin/model-backends`, `/setup/model-backend/:id`
 - **feat-assistant** - Farna Control assistant configuration and skills - routes: `/admin/assistant`, `/settings/assistant`, `/assistant`
@@ -287,16 +291,17 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
 - **feat-org** - Organization settings and the admin and personal Features pages - routes: `/admin/org`, `/admin/features`, `/settings/features`
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
-- **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
+- **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus egress and automatic-check settings, manual check and import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
-- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, eval, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.evals`, and `modulo.schema_types` - routes: `/admin/plugins`
+- **feat-scim** - SCIM 2.0 provisioning (API-only; disabled by default, planned for Beta) - routes: `/settings/sso`
+- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, check, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.checks`, and `modulo.schema_types` - routes: `/admin/plugins`
 - **feat-audit** - Audit trail and audit log - routes: `/admin/audit`
 - **feat-feedback** - Feedback inbox - routes: `/feedback/inbox`
 - **feat-support** - Canonical support references and redacted, bounded support bundles - routes: `/runs/:id`, `/admin/errors`, `/admin/errors/:id`
 
 ### System
 - **feat-license** - Feature licensing and plan tiers - routes: `/settings/license`
-- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Runtime Config and Rate Limits deferred from the MVP nav – hidden via unreleased; see FAR-549 / FAR-550) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`
+- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Runtime Config and Rate Limits are re-enabled for instance administrators – see FAR-549 / FAR-550) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`, `/settings/runtime-config`, `/settings/rate-limits`
 - **feat-system-config** - System-level configuration administration - routes: `/admin/system/config`
 - **feat-system-orgs** - System-level organization administration - routes: `/admin/system/orgs`
 - **feat-product-analytics** - Product usage and adoption analytics for system administrators - routes: `/admin/product-analytics`
@@ -471,7 +476,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > the colocated `features/dashboard/test_dashboard_summary_steps.py` /
 > `test_daily_run_counts_steps.py`, driving the real `dashboard_summary` and
 > `daily_run_counts` route handlers (mock-session dispatch on SQL text):
-> summary widget shape, per-team metrics, eval pass-rate detail, 7-day trend,
+> summary widget shape, per-team metrics, check pass-rate detail, 7-day trend,
 > config warnings, idle folding of `pending`/`claimed` into `idle` with
 > single-counted `total_runs`, the additive `days` `period` block, and the
 > 1..90 `days` bound; day/status-keyed daily counts, cross-status
@@ -508,15 +513,15 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 >
 > **Closed this walk (2026-09-18):** closed `feat-feedback`'s "No standalone BDD
 > step file for the inbox/proposals endpoints" gap (`improve/feedback.md`).
-> Registered `eval/feedback_inbox.feature` into the executing BDD suite from the
+> Registered `check/feedback_inbox.feature` into the executing BDD suite from the
 > new `steps/test_feedback_inbox.py`, driving the real
 > `farna/api/routes/feedback.py` seams with only the FeedbackManager CRUD,
 > RLS (row-level security) and audit seams patched – inbox list with pipeline-name enrichment + the
 > type/status filter passthrough, inbox-item detail, the `/inbox/{id}/review`
 > workflow (`mark_reviewed` → resolved, `dismiss` → dismissed,
 > `create_correction_run` → spawned correction run, invalid action → 422, missing
-> record → 404), `/feedback/{id}/detect-gap` eval-gap reporting, the proposals
-> queue, and `/proposals/{id}/publish` (201 pipeline/node-scoped `EvalDefinition`
+> record → 404), `/feedback/{id}/detect-gap` check-gap reporting, the proposals
+> queue, and `/proposals/{id}/publish` (201 pipeline/node-scoped `CheckDefinition`
 > + resolved transition, 422 non-gap, 409 non-pending, 404 missing).
 > `_ORPHANED_BDD_FEATURES` stays empty.
 >
@@ -583,11 +588,11 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > **Closed this walk (2026-09-20):** closed `feat-variants`'s "BDD scenarios
 > tagged `@awaiting-implementation`" gap (`improve/variants.md`). The
 > sequential-order scenario now drives the REAL `run_variant_batch` seam (runs
-> created in variant insertion order under one `batch_id`) and the eval-coverage
+> created in variant insertion order under one `batch_id`) and the check-coverage
 > draft was re-anchored to the REAL `get_coverage_gaps` seam; the two per-node
-> eval-score / per-token breakdown comparison drafts were removed – they assert
+> check-score / per-token breakdown comparison drafts were removed – they assert
 > a wire shape the product does not ship (`get_batch_compare`'s per-run
-> `eval_pass_rate` / `eval_count` / `total_tokens` / `total_cost_usd` +
+> `check_pass_rate` / `check_count` / `total_tokens` / `total_cost_usd` +
 > frozen-snapshot override-diff contract is already locked by the batch-scope
 > comparison scenarios). No `@awaiting-implementation` scenarios remain.
 > `_ORPHANED_BDD_FEATURES` stays empty.
@@ -1005,7 +1010,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `frontend/tests/e2e/journeys/run-cancel-journey.spec.ts`,
 > `run-hitl-audit.spec.ts`, `run-manual-output-io.spec.ts`,
 > `runs-filter-journey.spec.ts`; the pipeline editor by
-> `frontend/tests/e2e/pipeline-editor.spec.ts`; eval journeys by
+> `frontend/tests/e2e/pipeline-editor.spec.ts`; check journeys by
 > `frontend/tests/e2e/checks.spec.ts`, `check-pages-empty-states.spec.ts`,
 > `journeys/check-journey.spec.ts`; real-time run events by
 > `frontend/tests/e2e/sse-crossworker-notification.spec.ts` plus the backend
@@ -1073,7 +1078,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > transaction-local RLS scope, `modulo_evidence_retention_deletions_total`
 > counter), and the advisory author-warning checks (`no_producer` /
 > `temporal_ordering` / `recent_undefined`) surfaced on policy-gate binding
-> (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`) via `PolicyGateResponse`'s
+> (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`) via `PolicyGateResponse`'s
 > `warnings` field. The author-warning wire surface is also ticked in the
 > manifest `feat-checks` registry + `improve/checks.md`. `_ORPHANED_BDD_FEATURES`
 > stays empty.
@@ -1211,12 +1216,12 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 
 > **Closed this walk (2026-10-05):** tracked `feat-checks`'s FAR-967 chunk 10
 > policy-gate operator-control + pin-integrity surface –
-> `PATCH /api/v1/evals/{eval_id}/policy-gate/toggle` (admin-only, symmetric
+> `PATCH /api/v1/checks/{check_id}/policy-gate/toggle` (admin-only, symmetric
 > `enabled_at`/`disabled_at` stamping, `policy_gate.toggled` audit, break-glass
 > deny), the run-start `policy_gate_pins_fingerprint` re-verification, and the
 > pin-governed evaluation universe (`_resolve_governed_gate`) – in the manifest
 > feature registry and `improve/checks.md`. Also normalized the
-> `EvalEditorView` policy-gate surface and three `PageHeader` titles from the
+> `CheckEditorView` policy-gate surface and three `PageHeader` titles from the
 > `data-test-id` typo to `data-testid`, registered the now-visible testids in
 > the manifest `elements:` inventory, and added a regression guard
 > (`test_no_data_test_id_typo_in_frontend`) so the typo can never hide a
@@ -1322,9 +1327,9 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > described by NEITHER product-map layer - invisible to the feature graph and
 > to Assistant's `search_documentation` indexer. Corrected the stale `feat-sso`
 > deferral that still claimed "SCIM deprovisioning [is] not implemented yet"
-> (it is: `DELETE /scim/v2/Users/{id}` and `PATCH active=false` tombstone the
-> membership); the deferral now names only the genuinely-unshipped SAML single
-> logout. `_ORPHANED_BDD_FEATURES` stays empty.
+> (it is: `DELETE /scim/v2/Users/{id}` removes the SCIM resource while `PATCH
+> active=false` keeps the deactivated membership readable); the deferral now
+> names only the genuinely-unshipped SAML single logout. `_ORPHANED_BDD_FEATURES` stays empty.
 >
 > **Closed this walk (2026-10-09):** reconciled the two product-map layers for
 > `feat-environments` after the FAR-1614 post-merge polish sweep (PR #1455)
@@ -1356,9 +1361,9 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > **Closed this walk (2026-10-11):** closed the stale "no production call
 > site" half of `feat-core-evidence-store`'s predicate-language Known Gap
 > (`core/evidence-store.md`), left behind by FAR-1293 (PR #1612) – the
-> evidence store's first production write path. The guardrail/eval persist
-> seam (`db/crud/run.py::_persist_guardrail_eval_results`) appends one
-> `eval_guardrail_<eval_id>` fact per guardrail decision through the single
+> evidence store's first production write path. The guardrail/check persist
+> seam (`db/crud/run.py::_persist_guardrail_check_results`) appends one
+> `check_guardrail_<check_id>` fact per guardrail decision through the single
 > `append_evidence()` write path (`core/check_engine/evidence_layer.py`) with
 > fail-closed key-namespace authorization, so the store is no longer
 > write-dormant. Tracked as a ticked behavior with the `db/crud/run.py` +
@@ -1485,6 +1490,18 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > status moves from `partial` to `covered`; the in-memory JWKS cache gap is
 > unchanged. `_ORPHANED_BDD_FEATURES` stays empty.
 
+> **Closed this walk (2026-12-20):** bound six previously unbound behaviours
+> and tightened two weak module bindings. Added a real
+> `test_unsigned_response_rejected` proof for `saml-integration-05` (real
+> python3-saml signature verification, no stub, refuses an unsigned SAML
+> response) so `feat-core-saml-integration` is `covered`; added the missing
+> toggle audit assertion for `sso-provider-ui-08` so `feat-sso` is `covered`;
+> added the production drain step-ordering test for `deployment-drain-11` so
+> `feat-deployment-drain` is `covered`; and bound `license-18`,
+> `product-analytics-06` / `-09`, `variants-07` / `-10` to their proving tests,
+> removing all eight baseline entries (six unbound, two weak module-only).
+> `_ORPHANED_BDD_FEATURES` stays empty.
+
 ### Admin
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A
 - [feat-plugins](admin/plugins.md) => PRD N/A
@@ -1514,6 +1531,8 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-determination](build/determination.md) => PRD N/A
 
 ### Configure
+- [feat-agents](configure/agents.md) => PRD N/A
+- [feat-agents-catalogue](configure/agents-catalogue.md) => PRD N/A
 - [feat-apply](configure/apply.md) => PRD N/A
 - [feat-connectors](configure/connectors.md) => PRD N/A
 - [feat-external-agent-registry](configure/external-agent-registry.md) => PRD N/A
@@ -1530,6 +1549,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-run-context](core/run-context.md) => PRD N/A
 - [feat-core-ssrf](core/ssrf.md) => PRD N/A
 - [feat-core-secrets-backend](core/secrets-backend.md) => PRD N/A
+- [feat-core-policy-decision-boundary](core/policy-decision-boundary.md) => PRD N/A
 - [feat-core-capability-manifest](core/capability-manifest.md) => PRD N/A
 - [feat-core-egress-broker](core/egress-broker.md) => PRD 7.7
 - [feat-core-provenance](core/provenance.md) => PRD N/A
@@ -1537,7 +1557,12 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
 - [feat-core-detection-only](core/detection-only.md) => PRD 7.6
 - [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
+- [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
+- [feat-core-tracker-source-host-bindings](core/tracker-source-host-bindings.md) => PRD N/A
+- [feat-core-repository-probe](core/repository-probe.md) => PRD 7.2
+- [feat-core-rules-projection](core/rules-projection.md) => PRD N/A
+- [feat-core-workspace-rules](core/workspace-rules.md) => PRD 7.13
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A

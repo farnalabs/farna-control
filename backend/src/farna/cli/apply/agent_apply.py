@@ -193,7 +193,7 @@ class ResolvedAgentVersion:
         return self._common_payload()
 
 
-def _resolve_parent(
+def _resolve_parent(  # NOSONAR S3776 - ordered parent reference resolution across extends, name and slug arms
     agent: AgentEntity,
     version: AgentVersionEntity,
     entity_set: EntitySet,
@@ -242,7 +242,7 @@ def _resolve_parent(
     return None, f"declared:{parent_slug}:{parent_no}"
 
 
-def _resolve_snippets(
+def _resolve_snippets(  # NOSONAR S3776 - snippet reference resolution across declared and server bundles
     version: AgentVersionEntity,
     entity_set: EntitySet,
     current_entities: dict[str, Any],
@@ -281,7 +281,7 @@ def _resolve_snippets(
     return _sorted_snippet_views(payload_specs), _sorted_snippet_views(view_specs)
 
 
-def _resolve_mcp(
+def _resolve_mcp(  # NOSONAR S3776 - MCP reference resolution across inline, declared and server arms
     version: AgentVersionEntity,
     current_entities: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -377,7 +377,7 @@ def _resolve_secret_refs(version: AgentVersionEntity) -> tuple[list[dict[str, An
     return payload_specs, view_specs
 
 
-def _effective_version_fields(
+def _effective_version_fields(  # NOSONAR S3776 - one effective-field merge pass over inherited and declared version fields
     agent: AgentEntity,
     version: AgentVersionEntity,
     entity_set: EntitySet,
@@ -604,7 +604,7 @@ def _version_reference_ids(version: AgentVersionEntity, current_entities: dict[s
     return _parameter_schema_reference(version.parameter_schema_id, current_entities)
 
 
-def _plan_one_agent(
+def _plan_one_agent(  # NOSONAR S3776 - one agent planning step over parent, version and ref arms
     agent: AgentEntity,
     entity_set: EntitySet,
     current_entities: dict[str, Any],
@@ -812,7 +812,7 @@ def _store_version(current_entities: dict[str, Any], agent_id: str, agent_kind: 
     return record
 
 
-def _apply_agent_version(
+def _apply_agent_version(  # NOSONAR S3776 - one version apply step over create, update and publish arms
     executor: ApplyExecutor,
     entity_set: EntitySet,
     agent: AgentEntity,
@@ -870,7 +870,7 @@ def _agent_metadata_patch_payload(current_agent: dict[str, Any], agent: AgentEnt
     return payload
 
 
-def _apply_one_agent(
+def _apply_one_agent(  # NOSONAR S3776 - one agent apply orchestration step over plan, diff and apply arms
     executor: ApplyExecutor,
     agent: AgentEntity,
     status: str,
@@ -969,7 +969,7 @@ def _update_agent_name_map(
         agents_map[new_name] = agent_id
 
 
-def apply_agents(
+def apply_agents(  # NOSONAR S3776 - apply command orchestration over entity plan and apply order
     executor: ApplyExecutor,
     entities: dict[str, list[tuple[str, Any]]],
     entity_set: EntitySet,

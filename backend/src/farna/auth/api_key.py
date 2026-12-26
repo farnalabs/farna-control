@@ -55,8 +55,15 @@ from farna.db.models.api_key import OrgApiKey
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org
+from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
+
+#: KEYS-04 revocation reasons recorded on ``org_api_keys.revocation_reason``.
+REVOCATION_REASON_OPERATOR = "operator"
+REVOCATION_REASON_KEY_ROTATION = "key_rotation"
+REVOCATION_REASON_RUN_TEARDOWN = "run_teardown"
+REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = "account_decommissioned"
 
 
 class ApiKeyInvalidError(PermissionError):
@@ -98,6 +105,9 @@ class ApiKeyTtlError(ValueError):
 _PREFIX_LEN = 8
 _SECRET_LEN = 32  # url-safe base64 chars
 _MK_PREFIX = "mk_"
+
+_RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
+_RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
 
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
@@ -300,6 +310,171 @@ async def create_api_key(
     return key, full_key
 
 
+async def rotate_api_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    name: str,
+    role: str,
+) -> tuple[OrgApiKey, str]:
+    """Rotate a named org key: revoke every live key with *name*, then mint its replacement.
+
+    Rotation takes effect immediately because the previous key's ``revoked_at``
+    is stamped in the SAME transaction that creates the replacement — the old
+    key is rejected on the very next validation, and the new key is usable at
+    once. The caller owns the transaction.
+    """
+    await session.execute(
+        update(OrgApiKey)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.name == name,
+            OrgApiKey.scope == KEY_SCOPE_ORG,
+            OrgApiKey.team_id.is_(None),
+            OrgApiKey.run_id.is_(None),
+            OrgApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC), revocation_reason=REVOCATION_REASON_KEY_ROTATION)
+    )
+    return await create_api_key(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        name=name,
+        role=role,
+    )
+
+
+async def _key_owner_or_grant_denial(session: AsyncSession, key: OrgApiKey) -> str | None:
+    """Return why *key*'s owner state or grant state denies minting, else None."""
+    from farna.db.crud.org_membership import resolve_live_role_and_kind
+
+    owner_state = await resolve_live_role_and_kind(session, str(key.account_id), str(key.organisation_id))
+    if owner_state is None:
+        return "owner_state_revoked"
+    try:
+        await resolve_key_grants(key)
+    except ApiKeyInvalidError:
+        return "grant_revoked"
+    except ApiKeyGrantsUnavailableError:
+        return "grant_state_unavailable"
+    return None
+
+
+async def _resolve_run_owner_account_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+) -> uuid.UUID | None:
+    result = await session.execute(select(Run.account_id).where(Run.id == run_id, Run.organisation_id == org_id))
+    row = result.scalar_one_or_none()
+    if isinstance(row, uuid.UUID):
+        return row
+    if isinstance(row, str) and row:
+        try:
+            return uuid.UUID(row)
+        except ValueError:
+            return None
+    return None
+
+
+def _revocation_blocks_mint(key: OrgApiKey) -> bool:
+    """True when *key* carries a security revocation that blocks a new mint.
+
+    The run-teardown seal's revocation (``run_teardown``) is lifecycle rotation,
+    not a security revocation: a recovered/overridden run may mint a fresh
+    credential. Every other revocation — including a legacy NULL reason — blocks.
+    """
+    if getattr(key, "revoked_at", None) is None:
+        return False
+    return bool(getattr(key, "revocation_reason", None) != REVOCATION_REASON_RUN_TEARDOWN)
+
+
+async def run_token_mint_denial(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    owner_account_id: uuid.UUID | None = None,
+) -> str | None:
+    """Return the immediate denial reason for minting a new token for *run_id*, else None.
+
+    A run-scoped key is the run's credential. Once ANY linked key is revoked
+    for a security reason (operator revocation, rotation, account decommission,
+    legacy unknown), no further broker token / run credential may be minted for
+    that run: a revoked key cannot mint a new broker token. Only the
+    run-teardown seal's revocation allows rotation to a fresh credential
+    (recovering/overriding a terminalised run). Linked keys are validated for
+    owner state and grant state (their normal TTL expiry does not block
+    rotation), and when no key exists yet the resolved owner account's live
+    membership is checked so a run cannot mint for a revoked owner.
+    """
+    result = await session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id).order_by(OrgApiKey.created_at.desc()))
+    rows = list(result.scalars().all())
+    for linked_key in rows:
+        if _revocation_blocks_mint(linked_key):
+            return "key_revoked"
+    # A previous run key's NORMAL expiry must not block rotating to a fresh
+    # run credential (short-TTL keys deliberately lapse between nodes);
+    # only its owner state / grant state denies a new mint.
+    for linked_key in rows:
+        denial = await _key_owner_or_grant_denial(session, linked_key)
+        if denial is not None:
+            return denial
+    effective_owner = owner_account_id
+    if effective_owner is None and not rows:
+        effective_owner = await _resolve_run_owner_account_id(session, org_id=org_id, run_id=run_id)
+    if effective_owner is not None:
+        from farna.db.crud.org_membership import resolve_live_role_and_kind
+
+        if await resolve_live_role_and_kind(session, str(effective_owner), str(org_id)) is None:
+            return "owner_state_revoked"
+    return None
+
+
+async def async_run_token_mint_denial(
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: str | uuid.UUID,
+    run_id: str | uuid.UUID,
+    owner_account_id: uuid.UUID | None = None,
+) -> str | None:
+    """Open a background org session and resolve the run's token-mint denial.
+
+    Returns ``None`` when minting is allowed, when no session context exists
+    (``session_factory is None`` — DB-less dispatch paths), or when the
+    identifiers are not UUIDs (no key state can exist for them). A read
+    failure fails CLOSED with ``key_state_unavailable`` and a logged error, so
+    a transient DB fault can never let a revoked key mint a new token.
+    """
+    if session_factory is None:
+        return None
+    org_uuid = coerce_uuid(org_id)
+    run_uuid = coerce_uuid(run_id)
+    if org_uuid is None or run_uuid is None:
+        return None
+    try:
+        from farna.db.background import background_session
+
+        async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+            return await run_token_mint_denial(
+                session,
+                org_id=org_uuid,
+                run_id=run_uuid,
+                owner_account_id=owner_account_id,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "api_key.token_mint_gate_failed",
+            extra={"org_id": str(org_id), "run_id": str(run_id)},
+        )
+        return "key_state_unavailable"
+
+
 async def mint_run_api_key(
     session: AsyncSession,
     *,
@@ -327,7 +502,7 @@ async def mint_run_api_key(
         key, full_key = await create_api_key(
             session,
             org_id=org_id,
-            name=f"run:{run_id}:node:{node_id}",
+            name=_RUN_API_KEY_NAME_TEMPLATE.format(run_id=run_id, node_id=node_id),
             role="runner",
             account_id=account_id,
             expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
@@ -363,7 +538,7 @@ async def revoke_run_api_key(
 
     result = cast(
         "CursorResult[Any]",
-        await session.execute(update(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id, OrgApiKey.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC))),
+        await session.execute(update(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id, OrgApiKey.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC), revocation_reason=REVOCATION_REASON_RUN_TEARDOWN)),
     )
     return result.rowcount or 0
 
@@ -661,6 +836,7 @@ async def revoke_api_key(
         actor_role=actor_role,
     )
     key.revoked_at = datetime.now(UTC)
+    key.revocation_reason = REVOCATION_REASON_OPERATOR
     await session.flush()
     _log.info("api_key.revoked", extra={"key_id": str(key.id)})
     return key
@@ -731,7 +907,15 @@ async def list_api_keys(
     """
     from farna.db.models.account import Account
 
-    stmt = select(OrgApiKey, Account.kind, Account.display_name, Account.email).join(Account, Account.id == OrgApiKey.account_id).where(OrgApiKey.organisation_id == org_id)
+    stmt = (
+        select(OrgApiKey, Account.kind, Account.display_name, Account.email)
+        .join(Account, Account.id == OrgApiKey.account_id)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.run_id.is_(None),
+            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+        )
+    )
     if not include_revoked:
         stmt = stmt.where(OrgApiKey.revoked_at.is_(None))
     stmt = stmt.order_by(OrgApiKey.created_at.desc())

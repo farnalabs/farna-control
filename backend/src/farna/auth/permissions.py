@@ -68,11 +68,9 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
-# FAR-3531 minimal key for library/bundle imports carrying agent secret
-# references. The sibling FAR-3523 branch introduces the full secret.use
-# registry/enforcement; this branch predates it, so it defines the same key and
-# operator floor and integration reconciles the duplicate as a no-op.
 SECRET_USE_PERMISSION = "secret.use"
+SNIPPET_LIST_PERMISSION = "snippet.list"
+SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -100,6 +98,9 @@ PERMISSIONS: dict[str, str] = {
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
+    # repository source and drift states; viewer-floor read, never a write.
+    "workspace_rules.read": "viewer",
     # FAR-582: the per-node artifact *listing* is a distinct read from the
     # single-artifact download — separate audit code keeps trails readable.
     "runs.list_run_artifacts": "runner",
@@ -150,8 +151,6 @@ PERMISSIONS: dict[str, str] = {
     "system_map.binding.delete": "operator",
     # secrets
     "secret.manage": "operator",
-    # FAR-3531 minimal key (sibling FAR-3523 adds full enforcement); operator
-    # floor and delegable so grant-bearing keys can be explicitly allowed/denied.
     SECRET_USE_PERMISSION: "operator",
     # triggers
     "trigger.create": "operator",

@@ -57,6 +57,7 @@ from farna.core.licence_gate.content import entry_declares_licence_gate_baseline
 from farna.core.licence_gate.policy import LicencePolicy, default_policy
 from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
+from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
@@ -153,6 +154,7 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "composite_input_mapping",
         "composite_output_mapping",
         "environment_profile_id",
+        "agent_version_id",
         "parameter_set_id",
         "parameter_overrides",
         "template_id",
@@ -539,6 +541,37 @@ def _validate_trigger_work_selector(config_json: dict[str, Any], *, owner: str, 
         raise CollectionInstallError(f"trigger '{name}' of '{owner}' has an invalid work_selector: {exc}") from exc
 
 
+def _collect_trigger_connector_ids(config_json: dict[str, Any], selector: Any) -> list[Any]:
+    """Return every connector id a trigger declaration names."""
+    raw_ids: list[Any] = []
+    top_level = (config_json or {}).get("connector_instance_id")
+    if top_level:
+        raw_ids.append(top_level)
+    if selector is not None:
+        raw_ids.append(selector.connector_instance_id)
+    ticket_to_pr = (config_json or {}).get("ticket_to_pr")
+    if isinstance(ticket_to_pr, dict):
+        for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+            nested = ticket_to_pr.get(field)
+            if nested:
+                raw_ids.append(nested)
+    return raw_ids
+
+
+def _build_connector_bindings(raw_ids: list[Any]) -> list[dict[str, Any]]:
+    """Convert raw connector ids to bindings, skipping non-UUID values."""
+    bindings: list[dict[str, Any]] = []
+    for raw in raw_ids:
+        try:
+            connector_id = uuid.UUID(str(raw))
+        except (TypeError, ValueError):
+            # A non-UUID can never resolve to a connector row, so it can never
+            # read one's credentials; the fire path's own parse fails loudly.
+            continue
+        bindings.append({"node_id": None, "connector_instance_id": str(connector_id)})
+    return bindings
+
+
 async def _validate_trigger_connector_scope(
     session: AsyncSession,
     *,
@@ -558,21 +591,7 @@ async def _validate_trigger_connector_scope(
     """
     from farna.core.team_visibility import ConnectorBindingMissingError, connector_team_mismatch_detail, find_connector_team_mismatches
 
-    raw_ids: list[Any] = []
-    top_level = (config_json or {}).get("connector_instance_id")
-    if top_level:
-        raw_ids.append(top_level)
-    if selector is not None:
-        raw_ids.append(selector.connector_instance_id)
-    bindings: list[dict[str, Any]] = []
-    for raw in raw_ids:
-        try:
-            connector_id = uuid.UUID(str(raw))
-        except (TypeError, ValueError):
-            # A non-UUID can never resolve to a connector row, so it can never
-            # read one's credentials; the fire path's own parse fails loudly.
-            continue
-        bindings.append({"node_id": None, "connector_instance_id": str(connector_id)})
+    bindings = _build_connector_bindings(_collect_trigger_connector_ids(config_json, selector))
     if not bindings:
         return
     try:
@@ -2432,6 +2451,7 @@ async def _materialise_install(
     owner_team_id: uuid.UUID | None = None,
     licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
     secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2489,6 +2509,7 @@ async def _materialise_install(
             # record declares.
             owner_team_id=owner_team_id,
             secret_use_allowed=secret_use_allowed,
+            secret_use_actor=secret_use_actor,
         )
     except Exception:
         logger.exception(
@@ -2615,6 +2636,7 @@ async def install_collection(
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
     secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
@@ -2754,6 +2776,7 @@ async def install_collection(
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
         licence_gate_baseline=frozen_baseline,
         secret_use_allowed=secret_use_allowed,
+        secret_use_actor=secret_use_actor,
     )
     return CollectionInstallResult(install=install, already_installed=False)
 
@@ -2832,6 +2855,7 @@ async def install_library_item(
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
     secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2971,6 +2995,7 @@ async def install_library_item(
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
         licence_gate_baseline=frozen_baseline,
         secret_use_allowed=secret_use_allowed,
+        secret_use_actor=secret_use_actor,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
 
@@ -2999,6 +3024,7 @@ async def install_collection_batch(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> list[CollectionInstallBatchItem]:
     """Install N library bundles and report an independent outcome per bundle.
 
@@ -3036,6 +3062,7 @@ async def install_collection_batch(
                     collection_id,
                     owner_team_id=owner_team_id,
                     secret_use_allowed=secret_use_allowed,
+                    secret_use_actor=secret_use_actor,
                 )
                 install = result.install
                 # FAR-2883: the boundary covers a FRESH install too, not only a

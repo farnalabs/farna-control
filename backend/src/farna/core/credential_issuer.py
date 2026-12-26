@@ -144,6 +144,20 @@ class CredentialIssuer(Protocol):
         """Revoke every credential linked to *run_id*; returns the count revoked."""
         ...  # pragma: no cover - Protocol stub body, never executed
 
+    async def issue_agent_bundle_grant(
+        self,
+        *,
+        session_factory: Callable[..., Any] | None,
+        org_id: str | uuid.UUID,
+        run_id: str | uuid.UUID,
+        node_id: str | uuid.UUID,
+        attempt_id: str,
+        agent_version_id: str | uuid.UUID,
+        sandbox_timeout: int,
+    ) -> Any:
+        """Mint a fail-closed per-attempt agent bundle-fetch grant."""
+        ...  # pragma: no cover - Protocol stub body, never executed
+
     def describe(self) -> Mapping[str, str]:
         """Provider metadata (name + provenance + evidence kind) for run telemetry."""
         ...  # pragma: no cover - Protocol stub body, never executed
@@ -199,6 +213,28 @@ class ModuloCredentialIssuer:
             async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
                 account_id = await self._resolve_account_id(session, run_uuid, org_uuid)
                 if account_id is None:
+                    return None
+                # KEYS-04: immediate revocation gate before any token is issued.
+                # A run whose linked key was revoked (or whose owner state /
+                # grant state is revoked) cannot mint a replacement credential.
+                from farna.auth.api_key import run_token_mint_denial
+
+                denial = await run_token_mint_denial(
+                    session,
+                    org_id=org_uuid,
+                    run_id=run_uuid,
+                    owner_account_id=account_id,
+                )
+                if denial is not None:
+                    _log.warning(
+                        "credential_issuer.mint_denied",
+                        extra={
+                            "run_id": str(run_id),
+                            "node_id": node_id,
+                            "org_id": str(org_id),
+                            "reason": denial,
+                        },
+                    )
                     return None
                 minted = await mint_run_api_key(
                     session,
@@ -269,6 +305,43 @@ class ModuloCredentialIssuer:
 
         return await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
 
+    async def issue_agent_bundle_grant(
+        self,
+        *,
+        session_factory: Callable[..., Any] | None,
+        org_id: str | uuid.UUID,
+        run_id: str | uuid.UUID,
+        node_id: str | uuid.UUID,
+        attempt_id: str,
+        agent_version_id: str | uuid.UUID,
+        sandbox_timeout: int,
+    ) -> Any:
+        """Mint a dedicated agent bundle-fetch grant, failing closed on any error."""
+        from farna.core.agent_bundle_grants import AgentBundleGrantError, mint_agent_bundle_grant
+
+        if session_factory is None:
+            raise AgentBundleGrantError("agent_bundle_grant_context_missing", "session factory is required for bundle grant minting")
+        try:
+            return await mint_agent_bundle_grant(
+                session_factory,
+                org_id=org_id,
+                run_id=run_id,
+                node_id=node_id,
+                attempt_id=attempt_id,
+                agent_version_id=agent_version_id,
+                sandbox_timeout=sandbox_timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except AgentBundleGrantError:
+            raise
+        except Exception as exc:
+            _log.exception(
+                "credential_issuer.bundle_grant_mint_failed",
+                extra={"run_id": str(run_id), "node_id": str(node_id), "org_id": str(org_id)},
+            )
+            raise AgentBundleGrantError("agent_bundle_grant_mint_failed", type(exc).__name__) from exc
+
     def describe(self) -> Mapping[str, str]:
         """Provider metadata for run telemetry (never carries a secret)."""
         return {
@@ -276,6 +349,36 @@ class ModuloCredentialIssuer:
             "provenance": self.provenance,
             "provenance_kind": PROVENANCE_KIND_ATTESTED,
         }
+
+
+async def assert_run_broker_token_mintable(
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: str | uuid.UUID,
+    run_id: str | uuid.UUID,
+) -> None:
+    """Refuse to mint a new broker token when the run's key state denies it (KEYS-04).
+
+    Invoked at every async dispatch seam BEFORE ``build_container_egress_env``
+    mints the per-run token. A security-revoked run key (or a revoked owner
+    state or grant state) denies the mint — fail closed — and no token is
+    issued. With no session context (``session_factory is None``) dispatch has
+    no DB-backed key state to consult and the gate is a no-op.
+
+    Lives here (not in ``core.egress_broker``) so the egress broker module keeps
+    its dependency-light import graph — runtime providers import the broker and
+    the connectors layer must not transitively import the auth layer.
+    """
+    from farna.auth.api_key import async_run_token_mint_denial
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    denial = await async_run_token_mint_denial(session_factory=session_factory, org_id=org_id, run_id=run_id)
+    if denial is not None:
+        _log.warning(
+            "egress_broker.token_mint_denied",
+            extra={"run_id": str(run_id), "org_id": str(org_id), "reason": denial},
+        )
+        raise EgressTokenMintDeniedError(denial)
 
 
 def default_credential_issuer() -> CredentialIssuer:

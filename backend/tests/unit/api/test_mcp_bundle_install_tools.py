@@ -200,6 +200,25 @@ def _patch_install(
 
 
 class TestInstallBundle:
+    async def test_secret_use_denied_maps_to_secret_use_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        from farna.core.secret_use import SecretBinding, SecretUseDenied
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        denied = SecretUseDenied(
+            "secret_use_required: bundle import requires secret.use",
+            surface="pipeline_node_env_var",
+            operation="install_bundle",
+            resource_type="pipeline",
+            resource_id=None,
+            reason="copy_or_import_requires_secret_use",
+            bindings=[SecretBinding(surface="pipeline_node_env_var", target="n:K", secret_key="K", node_id="n", delivery_digest="d")],
+        )
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=denied))
+        result = await library_mod.install_bundle(bundle=str(install.collection_id))
+        assert result["error"] == "secret_use_required"
+        assert "secret_use_required" in result["detail"]
+
     async def test_fresh_install_returns_installed_and_audits_bundle_installed(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
         install = _install_row(checklist=[{"connector_type_id": "github", "status": "pending"}])
         _patch_install(monkeypatch, install, already_installed=False)

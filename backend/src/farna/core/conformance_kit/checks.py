@@ -152,13 +152,27 @@ def check_capability_probe(adapter: AdapterUnderTest) -> tuple[str, ...]:
     return tuple(diagnostics)
 
 
+def governance_envelope_diff(expected: GovernanceEnvelope, actual: GovernanceEnvelope) -> tuple[str, ...]:
+    """Return the path-qualified canonical diff between two governance envelopes.
+
+    Every canonical envelope field is compared exactly and in order: schema, event
+    identifiers, names, types and causal identifiers, policy decisions, audit
+    events, provenance labels, identifiers, causal order and redaction markers.
+    Nothing is sorted, deduplicated or omitted at diff time. The only normalization
+    happens when an envelope is built from supplied event names (see
+    ``build_governance_envelope``), so a real difference between two bindings is
+    always recorded.
+    """
+    return canonical_diff(expected.to_canonical(), actual.to_canonical())
+
+
 def check_governance_envelope_diff(adapter: AdapterUnderTest) -> tuple[str, ...]:
     """Diff the adapter governance envelope against the canonical port envelope."""
     actual = adapter.governance_envelope
     if not isinstance(actual, GovernanceEnvelope):
         return (f"governance_envelope_diff: expected GovernanceEnvelope, got {type(actual).__name__}",)
-    expected = contract_reference_envelope(adapter.manifest.port).to_canonical()
-    return canonical_diff(expected, actual.to_canonical())
+    expected = contract_reference_envelope(adapter.manifest.port)
+    return governance_envelope_diff(expected, actual)
 
 
 def check_provenance_table(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -610,5 +624,6 @@ __all__ = [
     "check_negative_controls",
     "check_provenance_table",
     "check_redaction_and_credentials",
+    "governance_envelope_diff",
     "validate_provenance_record",
 ]

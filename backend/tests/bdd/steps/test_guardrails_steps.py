@@ -43,6 +43,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
@@ -233,6 +234,7 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
         CheckResult.__table__,
@@ -403,11 +405,11 @@ def bdd_create_run(payload_json: str, ctx: dict[str, Any]) -> None:
     ctx["run"] = asyncio.run(_create())
 
 
-@then("the run is terminal check_failed with error_code check_blocked")
+@then("the run is terminal check_failed with error_code check.blocked")
 def bdd_terminal_blocked(ctx: dict[str, Any]) -> None:
     run: Run = ctx["run"]
     assert run.status == "check_failed", f"expected check_failed, got {run.status}"
-    assert run.error_code == "check_blocked", f"expected check_blocked, got {run.error_code}"
+    assert run.error_code == "check.blocked", f"expected check.blocked, got {run.error_code}"
 
 
 @then("no node executed (no output, no telemetry, no claim)")

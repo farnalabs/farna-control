@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 from farna.api.mcp_audit import mcp_audited
@@ -11,7 +10,7 @@ from farna.api.mcp_server import (
     _ctx_key_grants,
     mcp,
 )
-from farna.api.mcp_tools._farna_agents import agent_mcp_tool
+from farna.api.mcp_tools._farna_agents import agent_mcp_tool, secret_use_actor_from_mcp
 from farna.api.mcp_tools._patch_surface import (
     _ctx_org_id_val,
     _ctx_role_val,
@@ -30,18 +29,19 @@ from farna.core.agent_version_service import (
     publish_agent_version_service,
     update_draft_version_service,
 )
-from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
     children_for_version,
     children_for_versions,
-    get_agent,
 )
 from farna.db.crud.agent_version import (
     get_agent_version as db_get_agent_version,
 )
 from farna.db.crud.agent_version import (
     list_agent_versions as db_list_agent_versions,
+)
+from farna.db.crud.agent_version import (
+    require_agent as _require_agent,
 )
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 
@@ -116,13 +116,6 @@ def _agent_version_dict(version: AgentVersion, children: AgentVersionChildren) -
     }
 
 
-async def _require_agent(session: Any, agent_id: uuid.UUID, org_id: uuid.UUID) -> Any:
-    agent = await get_agent(session, agent_id, org_id=org_id)
-    if agent is None:
-        raise AgentNotFoundError("Agent not found")
-    return agent
-
-
 @mcp.tool(description="List versions of an agent with optional status filter and cursor pagination.")
 @_RETRY_DB
 @agent_mcp_tool("list_agent_versions", "Failed to list agent versions")
@@ -195,6 +188,7 @@ async def create_agent_version(agent_id: str, definition: dict[str, Any]) -> dic
             payload=definition,
             secret_use_allowed=secret_use_denial is None,
             secret_use_denial=secret_use_denial,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)
@@ -226,6 +220,7 @@ async def update_agent_version(agent_id: str, version_id: str, updates: dict[str
             payload=updates,
             secret_use_allowed=secret_use_denial is None,
             secret_use_denial=secret_use_denial,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)
@@ -251,6 +246,7 @@ async def publish_agent_version(agent_id: str, version_id: str) -> dict[str, Any
             account_id=account_id,
             agent_id=aid,
             version_id=vid,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
         children = await children_for_version(s, org_id=org_id, version_id=version.id)
         await s.refresh(version)

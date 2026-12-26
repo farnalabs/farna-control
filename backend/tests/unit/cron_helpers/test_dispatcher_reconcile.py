@@ -110,6 +110,8 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
     bindparams = getattr(stmt, "_bindparams", {})
     if not keys and {"rid", "code"} <= set(bindparams) and bindparams["code"].value == ERROR_CODE_PIPELINE_CAPACITY:
         return "capacity_mark"
+    if not keys and set(bindparams) == {"rid"} and "SELECT status FROM runs" in raw:
+        return "capacity_status"
     raise AssertionError(f"Unrouted raw-SQL statement: {raw[:160]!r} params={params!r}")
 
 
@@ -175,14 +177,15 @@ class _MockSession:
             return self._results.pop(0)
         if kind in {"set_config", "orm_write"}:
             return MagicMock()
-        # Statement rows. Keyed on the operation identity; a test wanting a
-        # terminalizer to collect N rows configures terminalizer_rows under
-        # its key. The marker/capacity-mark/backstop kinds historically fell
-        # in the old "UPDATE runs SET" branch with dispatch_failed's
-        # (empty-by-default) rows — the mapping preserves that.
+        if kind == "capacity_status":
+            r.scalar_one_or_none.return_value = "pending"
+            return r
+        if kind == "capacity_mark":
+            r.all.return_value = []
+            r.rowcount = 1
+            return r
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
-            "capacity_mark": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
             "claim_cap": "claim_cap_exhausted",
             "mid_graph_wedge": "no_progress",
@@ -1674,7 +1677,6 @@ class TestNoSaqEvictionRedispatch:
         redis_client.delete.assert_not_called()
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
-        # The original deterministic key was re-checked before enqueue.
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[0] == "runs"
@@ -2170,7 +2172,7 @@ class TestTerminalizerSyntheticErrorDetail:
         session = _MockSession([])
         await ch._terminalize_mid_graph_wedges(session, ORG, max_age_minutes=135)
         _stmt, params = session.executed[-1]
-        assert params["code"] == "no_progress"
+        assert params["code"] == "run.no_progress"
         assert params["code"] != "executor_superseded"
 
     @pytest.mark.asyncio
@@ -2866,7 +2868,7 @@ class TestTerminalizeExpiredHitlReviews:
         assert "status='cancelled'" in sql
         assert "error_code=:code" in sql
         assert params["code"] == ch._HITL_REVIEW_EXPIRED_ERROR_CODE
-        assert ch._HITL_REVIEW_EXPIRED_ERROR_CODE == "hitl_review_expired"
+        assert ch._HITL_REVIEW_EXPIRED_ERROR_CODE == "hitl.review_expired"
         assert params["detail"] == ch._HITL_REVIEW_EXPIRED_ERROR_DETAIL
 
     @pytest.mark.asyncio
@@ -2928,7 +2930,7 @@ class TestTerminalizeExpiredHitlReviews:
         a deadline, not a new status or vocabulary."""
         _returned, session = await self._run()
         _stmt, params = session.executed[-1]
-        assert params["code"] == "hitl_review_expired"
+        assert params["code"] == "hitl.review_expired"
         assert params["reason"] == "hitl_review_expired"
         assert params["actor"] == "system"
         # FAR-746 batch cap still bound (never None/uncapped).
@@ -3102,7 +3104,7 @@ class TestTerminalizeHitlReviewMissing:
         sql = str(stmt)
         assert "status='cancelled'" in sql
         assert params["code"] == ch._HITL_REVIEW_MISSING_ERROR_CODE
-        assert ch._HITL_REVIEW_MISSING_ERROR_CODE == "hitl_review_missing"
+        assert ch._HITL_REVIEW_MISSING_ERROR_CODE == "hitl.review_missing"
         assert ch._HITL_REVIEW_MISSING_ERROR_CODE != ch._HITL_REVIEW_EXPIRED_ERROR_CODE
         assert params["detail"] == ch._HITL_REVIEW_MISSING_ERROR_DETAIL
 
@@ -3903,7 +3905,7 @@ class TestAgeGateTerminalTriage:
         assert kwargs["run_id"] == run_id
         assert kwargs["organisation_id"] == ORG
         # The truthful age-gate code rides the marker — never the supersede code.
-        assert kwargs["error_code"] == "no_progress"
+        assert kwargs["error_code"] == "run.no_progress"
         # The reason is the gate's OWN observation, not an "executor lost"
         # cause inferred from the attempt counter.
         assert kwargs["reason"] == ch._TERMINAL_TRIAGE_REASON_AGE_BOUND

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -33,6 +33,7 @@ async def test_delete_organisation_deletes_binding_rows_first() -> None:
     # ``session.delete`` / ``session.flush`` are no-ops on a mock.
     session.delete.return_value = None
     session.flush.return_value = None
+    session.execute = AsyncMock(return_value=MagicMock(rowcount=0))
     with (
         patch(
             "farna.db.crud.organisation.get_organisation",

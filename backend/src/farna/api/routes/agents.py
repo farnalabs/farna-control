@@ -3,13 +3,13 @@
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeVar, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from langchain_core.messages import BaseMessage
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,8 +28,10 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_catalogue import agent_content_diverged
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
+from farna.core.feature_flags import resolve_farna_agents
 from farna.core.line_diff import iter_line_diffs
 from farna.core.prompt_optimizer import (
     LLMCallable,
@@ -38,6 +40,7 @@ from farna.core.prompt_optimizer import (
     PromptOptimizer,
 )
 from farna.core.schema_registry.rendering import SchemaProfile
+from farna.core.secret_use import actor_from_principal, enforce_agent_row_secret_use
 from farna.core.secrets_backend import create_secrets_backend
 from farna.db.crud.agent import (
     add_prompt_version,
@@ -56,8 +59,10 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
+from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -83,6 +88,7 @@ _CODE_AGENTS_REPLACE_BINDINGS_ENDPOINT = "agents.replace_bindings_endpoint"
 
 
 _log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -170,6 +176,15 @@ class AgentUpdate(BaseModel):
     slug: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
+class CatalogueSourceResponse(BaseModel):
+    """Immutable "based on" provenance of an Agent copy from the Agents catalogue."""
+
+    identifier: str
+    version: str
+    digest: str
+    provenance_class: str
+
+
 class AgentResponse(BaseModel):
     id: uuid.UUID
     organisation_id: uuid.UUID
@@ -193,6 +208,8 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
+    catalogue_source: CatalogueSourceResponse | None = None
+    diverged_from_source: bool = False
     # The parameter schema whose sets/overrides the pipeline editor offers for
     # this agent (the Agent model already carries it). Optional on the wire so
     # older pinned payloads that omit it still validate.
@@ -207,6 +224,58 @@ class AgentResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("catalogue_source", mode="before")
+    @classmethod
+    def _normalise_catalogue_source(cls, value: Any) -> Any:
+        if value is None or isinstance(value, (dict, CatalogueSourceResponse)):
+            return value
+        return None
+
+    @field_validator("diverged_from_source", mode="before")
+    @classmethod
+    def _normalise_diverged_flag(cls, value: Any) -> bool:
+        return value if isinstance(value, bool) else False
+
+    @field_validator("current_version_id", mode="before")
+    @classmethod
+    def _normalise_current_version_id(cls, value: Any) -> Any:
+        if isinstance(value, uuid.UUID):
+            return value
+        try:
+            return uuid.UUID(value) if isinstance(value, str) else None
+        except ValueError:
+            return None
+
+    @model_validator(mode="after")
+    def _derive_diverged_from_source(self) -> "AgentResponse":
+        source = self.catalogue_source
+        if source is None:
+            return self.model_copy(update={"diverged_from_source": False})
+        diverged = agent_content_diverged(
+            name=self.name,
+            description=self.description,
+            is_executable=self.is_executable,
+            prompt_template=self.prompt_template,
+            model_backend_id=self.model_backend_id,
+            input_schema_id=self.input_schema_id,
+            input_schema_version=self.input_schema_version,
+            output_schema_id=self.output_schema_id,
+            output_schema_version=self.output_schema_version,
+            template_id=self.template_id,
+            parameter_schema_id=self.parameter_schema_id,
+            schema_profile=self.schema_profile,
+            agent_commands=self.agent_commands,
+            required_environment_capabilities=self.required_environment_capabilities,
+            connector_type_refs=self.connector_type_refs,
+            checks=self.checks,
+            retry_policy=self.retry_policy,
+            token_budget=self.token_budget,
+            max_input_length=self.max_input_length,
+            prompt_always_visible=self.prompt_always_visible,
+            source_digest=source.digest,
+        )
+        return self.model_copy(update={"diverged_from_source": diverged})
 
     @field_validator("connector_type_refs", mode="before")
     @classmethod
@@ -229,6 +298,26 @@ class AgentListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uuid.UUID) -> AgentResponse:
+    """Build the response, reading the frozen current version when farna_agents is on."""
+    response = AgentResponse.model_validate(agent)
+    if not hasattr(agent, "current_version_id"):
+        return response
+    version_id = agent.current_version_id
+    if not isinstance(version_id, uuid.UUID):
+        return response
+    if not await resolve_farna_agents(org_id=org_id, session=session):
+        return response
+    version = await session.get(AgentVersion, version_id)
+    if version is None:
+        return response
+    if version.status != "published":
+        return response
+    if version.prompt_template is None:
+        return response
+    return response.model_copy(update={field: getattr(version, field) for field in FROZEN_CONTENT_FIELDS})
 
 
 class PromptOptimizeRequest(BaseModel):
@@ -397,13 +486,13 @@ def _validate_generic_agent(
     if is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Generic agent '{name}' has no description. User-defined executable agents must include a description so that pipeline authors can understand the agent's purpose."),
+            detail=(f"Generic agent '{name}' has no description. User-defined executable Agent definitions must include a description so that pipeline authors can understand the Agent definition's purpose."),
         )
 
     if not is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint agents must include a description that documents the intended use of the agent."),
+            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint Agent definitions must include a description that documents the intended use of the Agent definition."),
         )
 
     if is_executable and not checks:
@@ -441,6 +530,7 @@ def _validate_agent_git_content(
 async def list_agents_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    catalogue_only: bool = Query(default=False),
     kind: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     # FAR-681 QA: any-credential so declarative apply can resolve agent
@@ -458,7 +548,13 @@ async def list_agents_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             if kind is None:
-                result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+                result = await list_agents(
+                    session,
+                    org_id=principal.organisation_id,
+                    page=page,
+                    page_size=page_size,
+                    catalogue_only=catalogue_only,
+                )
             else:
                 result = await list_agents_by_kind(
                     session,
@@ -466,6 +562,7 @@ async def list_agents_endpoint(
                     kind=kind,
                     page=page,
                     page_size=page_size,
+                    catalogue_only=catalogue_only,
                 )
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
@@ -527,6 +624,7 @@ async def create_agent_endpoint(
     # gate the pipeline graph gets (an Agent's prompt/commands never pass
     # through the graph validator, only through here / the linked pipeline).
     _validate_agent_git_content(prompt_template=req.prompt_template, agent_commands=req.agent_commands)
+    response: AgentResponse
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -565,11 +663,14 @@ async def create_agent_endpoint(
                 required_environment_capabilities=req.required_environment_capabilities,
                 schema_profile=req.schema_profile,
                 parameter_schema_id=parameter_schema_id,
+                kind=req.kind or "inline_llm",
             )
             agent.kind = req.kind or "inline_llm"
-            agent.slug = req.slug
+            if req.slug is not None:
+                agent.slug = req.slug
             await session.flush()
             await session.refresh(agent)
+            response = await _build_agent_response(session, agent, org_id=principal.organisation_id)
     except IntegrityError as exc:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
         if _is_duplicate_agent_slug_error(exc):
@@ -602,7 +703,7 @@ async def create_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    return AgentResponse.model_validate(agent)
+    return response
 
 
 @router.get("/{agent_id}")
@@ -642,14 +743,14 @@ async def get_agent_endpoint(
     return AgentResponse.model_validate(agent)
 
 
-async def _run_org_scoped_query[T](
+async def _run_org_scoped_query(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     principal: TenantPrincipal,
-    op: Callable[[], Awaitable[T]],
+    op: Callable[[], Awaitable[_T]],
     *,
     code: str,
     with_user_context: bool = False,
-) -> T:
+) -> _T:
     """Run ``op`` inside an org-scoped transaction, mapping DB failures."""
     try:
         async with session.begin():
@@ -758,11 +859,18 @@ async def _write_agent_patch(
                     schema_id=updates["parameter_schema_id"],
                     org_id=principal.organisation_id,
                 )
-            updated = await update_agent(session, agent_id, updates)
+            await enforce_agent_row_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                agent_id=agent_id,
+                updates=updates,
+            )
+            updated = await update_agent(session, agent_id, updates, actor_account_id=principal.account_id)
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
             await session.refresh(updated)
-            return AgentResponse.model_validate(updated)
+            return await _build_agent_response(session, updated, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         raise HTTPException(
@@ -777,6 +885,7 @@ async def _write_agent_patch(
         ) from None
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
+        raise_lock_timeout_conflict_if(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         _log.exception(_MSG_DATABASE_OPERATION_FAILED)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -987,6 +1096,11 @@ async def apply_optimized_prompt(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AGENT_UPDATE),
 ) -> AgentResponse:
+    if version == "current":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Version label 'current' is reserved",
+        )
     # The optimized prompt becomes the agent's prompt_template AND a stored
     # prompt version, so the same save-time git-content pin gate applies.
     _validate_agent_git_content(prompt_template=req.suggested_prompt)
@@ -996,6 +1110,13 @@ async def apply_optimized_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
+            await enforce_agent_row_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                agent_id=agent_id,
+                updates={"prompt_template": req.suggested_prompt},
+            )
             agent = await add_prompt_version(
                 session,
                 agent_id,
@@ -1004,6 +1125,7 @@ async def apply_optimized_prompt(
                 version_label=version,
                 optimized_from=req.optimize_version,
                 check_result_ids=req.check_result_ids,
+                actor_account_id=principal.account_id,
             )
     except IntegrityError:
         _log.exception(_CODE_AGENTS_APPLY_OPTIMIZED_PROMPT)
@@ -1155,7 +1277,24 @@ async def rollback_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
-            agent = await rollback_prompt_version(session, agent_id, version)
+            target_template = next(
+                (entry.get("template") for entry in (existing_agent.prompt_version_history or []) if isinstance(entry, Mapping) and entry.get("version") == version),
+                None,
+            )
+            if target_template:
+                await enforce_agent_row_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    agent_id=agent_id,
+                    updates={"prompt_template": target_template},
+                )
+            if version == "current":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Version label 'current' is reserved",
+                )
+            agent = await rollback_prompt_version(session, agent_id, version, actor_account_id=principal.account_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_ROLLBACK_PROMPT)
         raise HTTPException(

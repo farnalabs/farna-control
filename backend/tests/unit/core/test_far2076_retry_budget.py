@@ -1404,7 +1404,7 @@ def test_retry_budget_exhausted_bare_spelling_canonicalizes() -> None:
 
 
 def test_readiness_detail_renders_the_retry_budget_counter() -> None:
-    from farna.api.routes.health import _format_reconcile_detail
+    from farna.core.health import _format_reconcile_detail
 
     detail = _format_reconcile_detail({"retry_budget_exhausted": 4})
     assert "retry_budget_exhausted=4" in detail

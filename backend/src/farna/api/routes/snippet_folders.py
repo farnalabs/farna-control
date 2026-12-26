@@ -14,6 +14,7 @@ from farna.api.dependencies import get_db_session, require_permission_any_creden
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SNIPPET_LIST_PERMISSION, SNIPPET_MANAGE_PERMISSION
 from farna.core.agent_snippet_service import create_folder_service, delete_folder_service, update_folder_service
 from farna.core.audit_coverage import audited
 from farna.db.crud.agent_errors import AgentNotFoundError
@@ -21,9 +22,6 @@ from farna.db.crud.snippet_folder import get_snippet_folder, list_snippet_folder
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/snippet-folders", tags=["snippet-folders"])
-
-_PERMISSION_LIST = "snippet.list"
-_PERMISSION_MANAGE = "snippet.manage"
 
 
 class SnippetFolderCreate(BaseModel):
@@ -51,7 +49,7 @@ class SnippetFolderResponse(BaseModel):
 @handle_db_errors("snippet_folders.list")
 async def list_snippet_folders_endpoint(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> list[SnippetFolderResponse]:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -70,7 +68,7 @@ async def list_snippet_folders_endpoint(
 async def create_snippet_folder_endpoint(
     req: SnippetFolderCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetFolderResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -92,7 +90,7 @@ async def create_snippet_folder_endpoint(
 async def get_snippet_folder_endpoint(
     folder_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetFolderResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -113,7 +111,7 @@ async def update_snippet_folder_endpoint(
     folder_id: uuid.UUID,
     req: SnippetFolderUpdate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetFolderResponse:
     updates = req.model_dump(exclude_unset=True)
     if not updates:
@@ -142,7 +140,7 @@ async def update_snippet_folder_endpoint(
 async def delete_snippet_folder_endpoint(
     folder_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> None:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)

@@ -646,6 +646,8 @@ def _capture_worker_logs(rehearsal: Rehearsal, evidence_dir: Path) -> None:
         for log_name in (
             "saq-runs.out.log",
             "saq-runs.err.log",
+            "saq-runs-2.out.log",
+            "saq-runs-2.err.log",
             "saq-system.out.log",
             "saq-system.err.log",
             "backend.out.log",
