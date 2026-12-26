@@ -45,9 +45,6 @@ VERSIONS_DIR = str(Path(REPO_ROOT, "backend", "src", "farna", "db", "migrations"
 _RE_REVISION = re.compile(r"(?m)^revision:\s*str\s*=\s*\"([^\"]+)\"")
 _RE_DOWN_STRING = re.compile(r"(?m)^down_revision:.*=\s*\"([^\"]+)\"")
 _RE_PREFIX = re.compile(r"^(\d{4})_")
-#: A git revision-range argument: never starts with ``-`` and admits only
-#: revision-name characters, so a caller-supplied range can never be parsed by
-#: git as an option or smuggled as a second argument (pythonsecurity:S8705).
 _DIFF_RANGE_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
 
 
@@ -98,13 +95,6 @@ def _merge_head_present() -> bool:
 
 
 def _safe_diff_range(diff_range: str) -> str | None:
-    """Return *diff_range* only when it is a safe git revision-range argument.
-
-    The returned string is the fresh ``fullmatch`` result, so the tainted argv
-    value does not reach the ``git diff`` subprocess, and the pattern cannot
-    start with ``-`` so the value can never be read as a git option
-    (pythonsecurity:S8705).
-    """
     matched = _DIFF_RANGE_RE.fullmatch(diff_range or "")
     return matched.group(0) if matched else None
 
@@ -352,9 +342,6 @@ def _main(argv: list[str] | None = None) -> int:
             )
             return 0
         if _merge_head_present():
-            # A merge commit whose migration tree matches MERGE_HEAD inherits
-            # main's migrations unchanged (including any pre-existing numeric
-            # prefix pairs on main); nothing in this merge needs renumbering.
             print(
                 "check-migration-heads: no migration files differ from MERGE_HEAD - OK",
                 file=sys.stderr,

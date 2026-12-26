@@ -1,11 +1,3 @@
-"""Mutation-gate coverage for the onboarding-job policy check in GraphValidator.
-
-The policy contract tests live in ``tests/unit/core/onboarding_jobs``; these
-tests sit in the ``tests/unit/graph_validator`` selection so the diff-mutation
-gate sees the check itself and the ``validate_definition``, ``validate`` and
-``validate_for_run`` call sites that forward the pipeline config into it.
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
