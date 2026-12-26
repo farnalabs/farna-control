@@ -450,10 +450,10 @@ function tagValues() {
   return draft.value.tagsText.split(',').map((tag) => tag.trim()).filter(Boolean)
 }
 
-async function createSnippet(): Promise<Snippet> {
+async function createSnippet(): Promise<Snippet | null> {
   const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
   if (response.error) throw response.error
-  return response.data as Snippet
+  return (response.data as Snippet | undefined) ?? null
 }
 
 async function updateSnippet(targetId: string): Promise<Snippet> {
@@ -481,7 +481,7 @@ async function saveSnippet() {
       ? t('views.AgentSnippetsView.status_created')
       : t('views.AgentSnippetsView.status_saved')
     await loadLibrary()
-    const refreshed = snippets.value.find((item) => item.id === snippet.id)
+    const refreshed = snippet ? snippets.value.find((item) => item.id === snippet.id) : undefined
     selected.value = refreshed ?? (isCreate ? snippet : null)
   } catch (error_) {
     saveError.value = t('views.AgentSnippetsView.save_error', { error: formatError(error_) })

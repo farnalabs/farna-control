@@ -117,7 +117,16 @@ describe('AgentSnippetsView', () => {
     expect(source.text()).toContain('<b>not html</b>')
     expect(source.attributes('tabindex')).toBe('0')
     expect(source.classes()).toContain('overflow-auto')
+    expect(source.classes()).toContain('focus-visible:outline-none')
+    expect(source.classes()).toContain('focus-visible:ring-2')
+    expect(source.classes()).toContain('focus-visible:ring-ring')
     expect(wrapper.find('b').exists()).toBe(false)
+  })
+
+  it('keeps a single h1 heading for the snippet page', async () => {
+    const { wrapper } = await makeWrapper()
+    expect(wrapper.findAll('h1')).toHaveLength(1)
+    expect(wrapper.findAll('[data-page-heading]')).toHaveLength(1)
   })
 
   it('renders pulse placeholders while the library request is pending', async () => {
@@ -315,7 +324,7 @@ describe('AgentSnippetsView', () => {
       return Promise.resolve({
         data: {
           items: [
-            { ...SNIPPET, id: 'snippet-1', tags: ['zeta', 'alpha'] },
+            { ...SNIPPET, id: 'snippet-1', tags: ['Zeta', 'alpha'] },
             { ...SNIPPET, id: 'snippet-2', name: 'Second guide', tags: ['middle'] },
           ],
           total: 2,
@@ -326,7 +335,7 @@ describe('AgentSnippetsView', () => {
     })
     const { wrapper } = await makeWrapper()
     const tagTexts = wrapper.get('[data-testid="snippet-tag-filters"]').findAll('button').map((button) => button.text())
-    expect(tagTexts).toEqual(['alpha', 'middle', 'zeta'])
+    expect(tagTexts).toEqual(['alpha', 'middle', 'Zeta'])
   })
 
   it('renders defaults for a snippet without a version, tags or folder and updates role snippets', async () => {
@@ -444,6 +453,19 @@ describe('AgentSnippetsView', () => {
     const error = document.querySelector('[data-testid="snippet-editor-error"]')
     expect(error?.textContent).toContain('Could not save the snippet: Snippet slug already exists')
     expect(error?.getAttribute('aria-live')).toBe('assertive')
+  })
+
+  it('closes the editor and reloads when a create response omits the snippet payload', async () => {
+    postMock.mockResolvedValue({ data: undefined, error: undefined })
+    const { wrapper } = await makeWrapper()
+    await wrapper.get('[data-testid="snippet-new-button"]').trigger('click')
+    await flushPromises()
+    setNativeValue('snippet-editor-name', 'Fresh guide')
+    setNativeValue('snippet-editor-slug', 'fresh-guide')
+    clickDialogButton('snippet-editor-save')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="snippet-editor-dialog"]')).toBeNull()
+    expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_created'))
   })
 
   it('edits a snippet, adding a version only when the body changed, and assigns tags', async () => {
