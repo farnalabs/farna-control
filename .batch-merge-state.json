@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "1ba56243c794a4a8dccdb4d39373bcf04eabf0c1",
+  "batch_head_sha": "255ae6dc44c5e0fa179bc45905748e779392f019",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -301,7 +301,39 @@
       "message": "multiple Alembic migration heads detected: 0404_api_key_lifecycle_policy (backend/src/farna/db/migrations/versions/0404_api_key_lifecycle_policy.py), 0404_observation_capture_redaction (backend/src/farna/db/migrations/versions/0404_observation_capture_redaction.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:migration_heads",
+      "group_total": 1,
+      "partial": false,
+      "sha": "255ae6dc44c5e0fa179bc45905748e779392f019"
+    }
+  ],
+  "repair_commit": "255ae6dc44c5e0fa179bc45905748e779392f019",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0404_api_key_lifecycle_policy.py",
+          "backend/src/farna/db/migrations/versions/0404_observation_capture_redaction.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:migration_heads"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-26T19:19:32Z",
+  "updated_at": "2026-12-26T19:23:57Z",
   "version": 1
 }
