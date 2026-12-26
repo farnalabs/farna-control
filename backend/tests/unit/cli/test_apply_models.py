@@ -666,11 +666,11 @@ class TestPipelineEntityContracts:
 
     def test_node_field_set_mirrors_api_model(self) -> None:
         """Drift alarm: the apply node mirror must cover every API node field
-        (except the agent_id <-> agent swap) — a silently-dropped declarative
-        field would create permanent plan drift."""
+        (except the agent_id <-> agent and config-only agent_version refs) — a
+        silently-dropped declarative field would create permanent plan drift."""
         from farna.api.routes.pipelines import PipelineGraphNode
 
-        apply_fields = set(ApplyGraphNode.model_fields) - {"agent"}
+        apply_fields = set(ApplyGraphNode.model_fields) - {"agent", "agent_version"}
         api_fields = set(PipelineGraphNode.model_fields) - {"agent_id"}
         assert apply_fields == api_fields
 
@@ -1348,3 +1348,30 @@ class TestForwardReferenceMergeGate:
         )
         merged = base.merge_entities(other)
         assert [t.display_key() for t in merged.entities.triggers] == ["p/hook"]
+
+
+class TestFarnaAgentModelCoverage:
+    def test_snippet_folder_none_and_plan_edge_branches(self) -> None:
+        from farna.cli.apply.models import SnippetEntity
+        from farna.cli.apply.plan import KIND_SCHEMA, plan_entity
+
+        entity = SnippetEntity.model_validate({"slug": "role-one", "name": "Role", "kind": "role", "versions": [{"version": 1, "body": "x\n"}]})
+        assert entity.folder is None
+        decision = plan_entity(
+            KIND_SCHEMA,
+            "alpha",
+            {"description": "d", "abstract_name": None, "versions": [{"version": "v1", "version_number": 1, "definition_json": {"a": 1}, "published": False}]},
+            {"description": "d", "abstract_name": None, "versions": [{"version": "v2", "version_number": 2, "definition_json": {"a": 2}, "published": False}]},
+        )
+        assert decision.status == "updated"
+        with pytest.raises(ValueError, match="desired entity not recognised"):
+            plan_entity(KIND_SCHEMA, "alpha", None, None)
+        from farna.cli.apply.plan import KIND_SYSTEM_MAP
+
+        system_map = plan_entity(
+            KIND_SYSTEM_MAP,
+            "map",
+            {"description": "d", "owner_team_id": None, "visibility": "org", "default_map": False, "revision": {"content": {}}},
+            {"description": "d", "owner_team_id": None, "visibility": "org", "default_map": False},
+        )
+        assert system_map.status == "unchanged"
