@@ -220,20 +220,30 @@ def _is_skip_marker_reference(node: ast.AST, aliases: Mapping[str, tuple[str, ..
     return terminal in {"skip", "xfail"}
 
 
-def _marks_expression_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+def _expr_skips(
+    expr: ast.AST,
+    aliases: Mapping[str, tuple[str, ...]],
+    skip_names: frozenset[str],
+) -> bool:
+    if isinstance(expr, ast.Name) and expr.id in skip_names:
+        return True
     if isinstance(expr, ast.List | ast.Tuple | ast.Set):
-        return any(_marks_expression_skips(item, aliases) for item in expr.elts)
+        return any(_expr_skips(item, aliases, skip_names) for item in expr.elts)
     if isinstance(expr, ast.Starred):
-        return _marks_expression_skips(expr.value, aliases)
+        return _expr_skips(expr.value, aliases, skip_names)
     if isinstance(expr, ast.BinOp):
-        return _marks_expression_skips(expr.left, aliases) or _marks_expression_skips(expr.right, aliases)
+        return _expr_skips(expr.left, aliases, skip_names) or _expr_skips(expr.right, aliases, skip_names)
     if isinstance(expr, ast.IfExp):
-        return _marks_expression_skips(expr.body, aliases) or _marks_expression_skips(expr.orelse, aliases)
+        return _expr_skips(expr.body, aliases, skip_names) or _expr_skips(expr.orelse, aliases, skip_names)
     if isinstance(expr, ast.Call):
         if _is_skip_marker_reference(expr.func, aliases):
             return True
         return _param_marks_contain_skip(expr, aliases)
     return _is_skip_marker_reference(expr, aliases)
+
+
+def _marks_expression_skips(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
+    return _expr_skips(expr, aliases, frozenset())
 
 
 def _param_marks_contain_skip(expr: ast.AST, aliases: Mapping[str, tuple[str, ...]]) -> bool:
@@ -337,6 +347,14 @@ def _function_parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> t
     return tuple(names)
 
 
+def _is_pytestmark_target(target: ast.AST, pytestmark_names: frozenset[str]) -> bool:
+    if isinstance(target, ast.Name):
+        return target.id in pytestmark_names
+    if isinstance(target, ast.Subscript):
+        return isinstance(target.value, ast.Name) and target.value.id in pytestmark_names
+    return False
+
+
 class _ModuleScopeCollector(ast.NodeVisitor):
     """Collect module-import-time calls, raises and ``pytestmark`` values.
 
@@ -344,10 +362,11 @@ class _ModuleScopeCollector(ast.NodeVisitor):
     default arguments are evaluated at definition time and are walked.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, pytestmark_names: frozenset[str]) -> None:
         self.calls: list[ast.Call] = []
         self.raises: list[ast.Raise] = []
         self.pytestmark_values: list[ast.expr] = []
+        self._pytestmark_names = pytestmark_names
         self._class_depth = 0
 
     def _visit_function_header(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -383,7 +402,7 @@ class _ModuleScopeCollector(ast.NodeVisitor):
         self.calls.append(node)
         if self._class_depth == 0:
             chain = _attribute_chain(node.func)
-            if len(chain) == 2 and chain[0] == "pytestmark" and chain[1] in {"append", "extend", "insert"}:
+            if len(chain) == 2 and chain[0] in self._pytestmark_names and chain[1] in {"append", "extend", "insert"}:
                 self.pytestmark_values.extend(node.args)
         self.generic_visit(node)
 
@@ -392,21 +411,99 @@ class _ModuleScopeCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if self._class_depth == 0:
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "pytestmark":
-                    self.pytestmark_values.append(node.value)
+        if self._class_depth == 0 and any(_is_pytestmark_target(target, self._pytestmark_names) for target in node.targets):
+            self.pytestmark_values.append(node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if self._class_depth == 0 and isinstance(node.target, ast.Name) and node.target.id == "pytestmark" and node.value is not None:
+        if self._class_depth == 0 and node.value is not None and _is_pytestmark_target(node.target, self._pytestmark_names):
             self.pytestmark_values.append(node.value)
         self.generic_visit(node)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if self._class_depth == 0 and isinstance(node.target, ast.Name) and node.target.id == "pytestmark":
+        if self._class_depth == 0 and _is_pytestmark_target(node.target, self._pytestmark_names):
             self.pytestmark_values.append(node.value)
         self.generic_visit(node)
+
+
+def _iter_module_scope_statements(statements: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
+    for statement in statements:
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        yield statement
+        if isinstance(statement, ast.If | ast.Try | ast.With | ast.For | ast.While | ast.Match):
+            for nested in _nested_module_statements(statement):
+                if not isinstance(nested, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    yield nested
+
+
+def _pytestmark_names(tree: ast.Module) -> frozenset[str]:
+    names: set[str] = {"pytestmark"}
+    changed = True
+    while changed:
+        changed = False
+        for statement in _iter_module_scope_statements(tree.body):
+            value: ast.expr | None = None
+            targets: list[ast.expr] = []
+            if isinstance(statement, ast.Assign):
+                value = statement.value
+                targets = list(statement.targets)
+            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+                value = statement.value
+                targets = [statement.target]
+            if not isinstance(value, ast.Name) or value.id not in names:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    changed = True
+    return frozenset(names)
+
+
+def _skip_valued_names(tree: ast.Module, aliases: Mapping[str, tuple[str, ...]]) -> frozenset[str]:
+    names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        known = frozenset(names)
+        for statement in _iter_module_scope_statements(tree.body):
+            value: ast.expr | None = None
+            targets: list[ast.expr] = []
+            if isinstance(statement, ast.Assign):
+                value = statement.value
+                targets = list(statement.targets)
+            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+                value = statement.value
+                targets = [statement.target]
+            if value is None or not _expr_skips(value, aliases, known):
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    changed = True
+    return frozenset(names)
+
+
+def _pytestmark_mutating_helpers(
+    tree: ast.Module,
+    aliases: Mapping[str, tuple[str, ...]],
+    pytestmark_names: frozenset[str],
+    skip_names: frozenset[str],
+) -> frozenset[str]:
+    helpers: set[str] = set()
+    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)):
+        for child in _body_nodes(function):
+            mutates = False
+            if isinstance(child, ast.Call):
+                chain = _attribute_chain(child.func)
+                mutates = len(chain) == 2 and chain[0] in pytestmark_names and chain[1] in {"append", "extend", "insert"} and any(_expr_skips(argument, aliases, skip_names) for argument in child.args)
+            elif isinstance(child, ast.Assign):
+                mutates = any(_is_pytestmark_target(target, pytestmark_names) for target in child.targets) and _expr_skips(child.value, aliases, skip_names)
+            elif isinstance(child, ast.AnnAssign | ast.AugAssign) and child.value is not None:
+                mutates = _is_pytestmark_target(child.target, pytestmark_names) and _expr_skips(child.value, aliases, skip_names)
+            if mutates:
+                helpers.add(function.name)
+    return frozenset(helpers)
 
 
 def _module_scope_skip(
@@ -414,17 +511,21 @@ def _module_scope_skip(
     aliases: Mapping[str, tuple[str, ...]],
     skipping_helpers: frozenset[str],
 ) -> bool:
-    collector = _ModuleScopeCollector()
+    pytestmark_names = _pytestmark_names(tree)
+    skip_names = _skip_valued_names(tree, aliases)
+    collector = _ModuleScopeCollector(pytestmark_names)
     collector.visit(tree)
-    if any(_decorator_or_mark_skips(value, aliases) for value in collector.pytestmark_values):
+    if any(_expr_skips(value, aliases, skip_names) for value in collector.pytestmark_values):
         return True
     if any(_usefixtures_names([value], aliases) & skipping_helpers for value in collector.pytestmark_values):
         return True
+    mutation_helpers = _pytestmark_mutating_helpers(tree, aliases, pytestmark_names, skip_names)
+    all_helpers = skipping_helpers | mutation_helpers
     for call in collector.calls:
         if _call_skips(call, aliases):
             return True
         chain = _resolve_chain(call.func, aliases)
-        if len(chain) == 1 and chain[0] in skipping_helpers:
+        if len(chain) == 1 and chain[0] in all_helpers:
             return True
     return any(_raise_skips(raise_node, aliases) for raise_node in collector.raises)
 
@@ -605,6 +706,14 @@ def _nested_module_statements(statement: ast.stmt) -> Iterator[ast.stmt]:
             yield from _nested_module_statements(child)
 
 
+def _target_names(target: ast.AST) -> Iterator[str]:
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, ast.Tuple | ast.List):
+        for element in target.elts:
+            yield from _target_names(element)
+
+
 def _apply_binding_mutation(
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]],
     statement: ast.stmt,
@@ -613,13 +722,32 @@ def _apply_binding_mutation(
     allow_definition: bool,
 ) -> None:
     if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
-        if allow_definition and statement.name.startswith("test_"):
-            bindings[statement.name] = (statement, False)
+        if statement.name.startswith("test_"):
+            if allow_definition:
+                bindings[statement.name] = (statement, False)
+            else:
+                bindings.pop(statement.name, None)
+        return
+    if isinstance(statement, ast.ClassDef):
+        if statement.name.startswith("test_"):
+            bindings.pop(statement.name, None)
+        return
+    if isinstance(statement, ast.Import):
+        for alias in statement.names:
+            bound = alias.asname or alias.name.split(".")[0]
+            if bound.startswith("test_"):
+                bindings.pop(bound, None)
+        return
+    if isinstance(statement, ast.ImportFrom):
+        for alias in statement.names:
+            bound = alias.asname or alias.name
+            if bound != "*" and bound.startswith("test_"):
+                bindings.pop(bound, None)
         return
     if isinstance(statement, ast.Delete):
         for target in statement.targets:
-            if isinstance(target, ast.Name):
-                bindings.pop(target.id, None)
+            for name in _target_names(target):
+                bindings.pop(name, None)
         return
     value: ast.expr | None = None
     targets: list[ast.expr] = []
@@ -648,60 +776,68 @@ def _module_effective_bindings(
     aliases: Mapping[str, tuple[str, ...]],
 ) -> dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
     bindings: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = {}
+    direct_statements = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.Assign,
+        ast.AnnAssign,
+        ast.AugAssign,
+        ast.Delete,
+        ast.Import,
+        ast.ImportFrom,
+    )
     for statement in tree.body:
-        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            _apply_binding_mutation(bindings, statement, aliases, allow_definition=isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef))
-            continue
-        if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Delete):
-            _apply_binding_mutation(bindings, statement, aliases, allow_definition=False)
+        if isinstance(statement, direct_statements):
+            _apply_binding_mutation(
+                bindings,
+                statement,
+                aliases,
+                allow_definition=isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef),
+            )
             continue
         for nested in _nested_module_statements(statement):
             _apply_binding_mutation(bindings, nested, aliases, allow_definition=False)
     return bindings
 
 
-@dataclass(frozen=True)
-class _ConftestAnalysis:
-    skipping_fixtures: frozenset[str]
-    module_skip: bool
+def _parse_conftest_chain(
+    conftest_paths: Sequence[Path],
+) -> tuple[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str]], ...]:
+    parsed: list[tuple[ast.Module, Mapping[str, tuple[str, ...]], frozenset[str]]] = []
+    for path in conftest_paths:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        aliases = _import_aliases(tree)
+        parsed.append((tree, aliases, _fixture_names(tree, aliases)))
+    return tuple(parsed)
 
 
-def _analyze_conftest(path: Path, parent_fixtures: frozenset[str]) -> _ConftestAnalysis:
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-        return _ConftestAnalysis(frozenset(), False)
-    aliases = _import_aliases(tree)
-    skipping_helpers = _skipping_helper_names(tree, aliases, parent_fixtures)
-    fixture_names = _fixture_names(tree, aliases)
-    own_skipping_fixtures = frozenset(name for name in skipping_helpers if name in fixture_names)
-    all_skipping = skipping_helpers | parent_fixtures
-    module_skip = _module_scope_skip(tree, aliases, all_skipping)
-    if not module_skip and _autouse_skipping_fixture(tree, aliases, all_skipping):
-        module_skip = True
-    return _ConftestAnalysis(own_skipping_fixtures, module_skip)
-
-
-def _directory_conftest_context(
-    directory: Path,
-    root: Path,
-    cache: dict[Path, tuple[frozenset[str], bool]],
-) -> tuple[frozenset[str], bool]:
-    cached = cache.get(directory)
-    if cached is not None:
-        return cached
-    fixtures: frozenset[str] = frozenset()
+def _conftest_chain_context(conftest_paths: Sequence[Path]) -> tuple[frozenset[str], bool]:
+    parsed = _parse_conftest_chain(conftest_paths)
+    if not parsed:
+        return frozenset(), False
+    combined: frozenset[str] = frozenset()
+    changed = True
+    while changed:
+        changed = False
+        discovered: set[str] = set(combined)
+        for tree, aliases, fixture_names in parsed:
+            helpers = _skipping_helper_names(tree, aliases, combined)
+            discovered.update(name for name in helpers if name in fixture_names)
+        if frozenset(discovered) != combined:
+            combined = frozenset(discovered)
+            changed = True
     module_skip = False
-    if directory != root and directory.parent.is_relative_to(root):
-        fixtures, module_skip = _directory_conftest_context(directory.parent, root, cache)
-    conftest = directory / "conftest.py"
-    if conftest.is_file():
-        analysis = _analyze_conftest(conftest, fixtures)
-        fixtures = fixtures | analysis.skipping_fixtures
-        module_skip = module_skip or analysis.module_skip
-    result = (fixtures, module_skip)
-    cache[directory] = result
-    return result
+    for tree, aliases, _fixture_names in parsed:
+        helpers = _skipping_helper_names(tree, aliases, combined)
+        all_skipping = helpers | combined
+        if _module_scope_skip(tree, aliases, all_skipping) or _autouse_skipping_fixture(tree, aliases, all_skipping):
+            module_skip = True
+            break
+    return combined, module_skip
 
 
 def _conftest_context(
@@ -709,9 +845,26 @@ def _conftest_context(
     root: Path,
     cache: dict[Path, tuple[frozenset[str], bool]],
 ) -> tuple[frozenset[str], bool]:
-    if not path.parent.is_relative_to(root):
+    directory = path.parent
+    if not directory.is_relative_to(root):
         return frozenset(), False
-    return _directory_conftest_context(path.parent, root, cache)
+    cached = cache.get(directory)
+    if cached is not None:
+        return cached
+    conftest_paths: list[Path] = []
+    current = directory
+    while True:
+        conftest = current / "conftest.py"
+        if conftest.is_file():
+            conftest_paths.append(conftest)
+        if current == root:
+            break
+        if not current.parent.is_relative_to(root):
+            break
+        current = current.parent
+    result = _conftest_chain_context(conftest_paths)
+    cache[directory] = result
+    return result
 
 
 def _module_e2e_functions(

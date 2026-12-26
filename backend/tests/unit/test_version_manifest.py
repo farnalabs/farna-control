@@ -1736,6 +1736,63 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             pytest.skip("later")
         """,
     ),
+    (
+        "pytestmark_alias_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pm = pytestmark
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_subscript_assignment_skip",
+        """
+        import pytest
+
+        pytestmark = [None]
+        pytestmark[0] = pytest.mark.skip(reason="later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_extend_marker_variable_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2031,6 +2088,47 @@ _BINDING_MUTATION_SOURCES: tuple[tuple[str, str], ...] = (
         del test_fake_stack_end_to_end
         """,
     ),
+    (
+        "deleted_tuple_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del (test_fake_stack_end_to_end,)
+        """,
+    ),
+    (
+        "deleted_list_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del [test_fake_stack_end_to_end]
+        """,
+    ),
+    (
+        "shadowed_by_class",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        class test_fake_stack_end_to_end:
+            pass
+        """,
+    ),
+    (
+        "shadowed_by_conditional_definition",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if True:
+            def test_fake_stack_end_to_end() -> None:
+                pytest.skip("later")
+        """,
+    ),
 )
 
 
@@ -2065,6 +2163,121 @@ def test_supported_stack_e2e_gate_accepts_redefinition_after_skipped_definition(
     )
 
     assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_rejects_import_shadowed_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "helpers.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            def test_fake_stack_end_to_end() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        from helpers import test_fake_stack_end_to_end
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an import shadowing the test must remove the earlier definition"
+
+
+def test_supported_stack_e2e_gate_rejects_reverse_cross_conftest_fixture_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def root_fixture(child_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def child_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(root_fixture) -> None:
+            assert root_fixture
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a root conftest fixture depending on a child conftest skipping fixture must reject the test"
+
+
+def test_supported_stack_e2e_gate_rejects_reverse_cross_conftest_autouse_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture(autouse=True)
+            def root_fixture(child_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def child_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse root conftest fixture depending on a child skipping fixture must reject the test"
 
 
 _UNCOLLECTABLE_MODULE_LEVEL_SOURCES: tuple[tuple[str, str], ...] = (
