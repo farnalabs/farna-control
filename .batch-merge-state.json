@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "d3b0eaaa6ad0b48cf8fb0d62ffe8539c112db854",
-  "batch_head_sha": "7fb33edda08a0b132b67c3e66280fd22166602f1",
+  "batch_head_sha": "1ba56243c794a4a8dccdb4d39373bcf04eabf0c1",
   "batch_id": "1798300647-c88e17e7",
   "branch": "batch/1798300647-c88e17e7",
   "checkpointed_at": "2026-12-26T15:57:45Z",
@@ -270,13 +270,7 @@
       ],
       "number": 4781,
       "title": "fix(FAR-3594): install binutils so the .deb MXC ELF scan uses readelf"
-    }
-  ],
-  "options": {
-    "batch_size": 13,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3569-onboarding-result-next-steps",
       "head_sha": "22908194be7cfe05cf9c8d45ac796b89c4bbec6c",
@@ -291,8 +285,23 @@
       "title": "feat(FAR-3569): onboarding result and What shall we do next?"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 13,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0404_api_key_lifecycle_policy.py",
+        "backend/src/farna/db/migrations/versions/0404_observation_capture_redaction.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0404_api_key_lifecycle_policy (backend/src/farna/db/migrations/versions/0404_api_key_lifecycle_policy.py), 0404_observation_capture_redaction (backend/src/farna/db/migrations/versions/0404_observation_capture_redaction.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-26T19:18:15Z",
+  "updated_at": "2026-12-26T19:19:32Z",
   "version": 1
 }
