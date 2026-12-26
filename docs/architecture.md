@@ -1613,10 +1613,13 @@ fixture it uses (including autouse, fixture dependency chains across conftest
 levels and `getfixturevalue`), or a module helper it calls. The effective
 module binding is resolved in source order, so a later redefinition wins and a
 rebinding (including class or import shadowing) or `del` removes the test.
-Detection is static and conservative: a conditional module-level skip rejects
-the module rather than risking a false pass, while a skipped sibling in the
-same module is ignored. Together with manifest validation and the
-supported-stack row check, generation also
+Detection is static and conservative over the test module and ancestor
+conftest ASTs: a conditional module-level skip rejects the module rather than
+risking a false pass, while a skipped sibling in the same module is ignored.
+Deliberately dynamic dispatch (for example `getattr` with a computed name or a
+skip helper defined in a non-conftest external module) is outside this static
+check. Together with manifest validation and the supported-stack row check,
+generation also
 rejects any entry marked supported that lacks a tuple version, the support
 window, the probe or declined outcome, or the proof cell, so an unproven tuple
 is never rendered as supported.

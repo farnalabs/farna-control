@@ -1793,6 +1793,132 @@ _SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
             assert 1 == 1
         """,
     ),
+    (
+        "pytestmark_mutated_marker_variable_skip",
+        """
+        import pytest
+
+        markers = []
+        markers.append(pytest.mark.skip(reason="later"))
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_subscript_marker_variable_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = []
+        pytestmark.append(markers[0])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_marker_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            marker = pytest.mark.skip(reason="later")
+            pytestmark.append(marker)
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_list_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            markers = [pytest.mark.skip(reason="later")]
+            pytestmark.extend(markers)
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_list_append_function_form",
+        """
+        import pytest
+
+        pytestmark = []
+        list.append(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        _append = pytestmark.append
+        _append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_tuple_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        pm, _ = pytestmark, None
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_method_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            @staticmethod
+            def apply() -> None:
+                pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _Applier.apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
 )
 
 
@@ -2127,6 +2253,34 @@ _BINDING_MUTATION_SOURCES: tuple[tuple[str, str], ...] = (
         if True:
             def test_fake_stack_end_to_end() -> None:
                 pytest.skip("later")
+        """,
+    ),
+    (
+        "rebound_by_tuple_unpacking",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end, extra = (None, 1)
+        """,
+    ),
+    (
+        "rebound_by_walrus",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if (test_fake_stack_end_to_end := None):
+            pass
+        """,
+    ),
+    (
+        "shadowed_by_star_import",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        from helpers import *
         """,
     ),
 )
