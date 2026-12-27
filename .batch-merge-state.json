@@ -1,5 +1,85 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-27T07:47:48Z",
+  "attempt": 0,
+  "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
+  "batch_head_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
+  "batch_id": "1798357716-f6c2ac94",
+  "branch": "batch/1798357716-f6c2ac94",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-27T07:48:36Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "aefed993555c3e0ab6cd433151ee3ec540225368",
+      "number": 4690,
+      "reason": "not approved",
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "462ac712e04c6df36ddefd5e0da8cd8d887cdd9d",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "ce0e72c3f6236235baae6cc90ade825afd56d628",
+      "number": 4798,
+      "reason": "not approved",
+      "title": "docs(FAR-3532): Farna Agents operator runbook and .farna schema docs"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3528-agent-ui-b",
+      "head_sha": "1042b58f5f379882c1d7d13a08807f339e3f3344",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "db: migrations",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4717,
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_ref": "renovate/javascript-dependencies",
+      "head_sha": "5498c0cba75534edb5dfcfa83473365bbe109bbb",
+      "labels": [
+        "area: frontend"
+      ],
+      "number": 4795,
+      "title": "chore(deps): update dependency vue-i18n to v11.7.0"
+    },
+    {
+      "head_ref": "deliver/far-3599-merge-train-gates",
+      "head_sha": "60f12f5742e4d98b407e3c36805c9162ea06dc64",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4797,
+      "title": "ci(FAR-3599) [partial]: run deploy-parity backend lint and Agents catalogue spec in the merge train"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-27T07:48:36Z",
   "version": 1
 }
