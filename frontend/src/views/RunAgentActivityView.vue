@@ -123,46 +123,12 @@
             {{ $t('views.RunAgentActivityView.capability_deltas_empty') }}
           </p>
           <div v-else class="space-y-3">
-            <dl
+            <CapabilityDeltaRow
               v-for="(delta, index) in capabilityDeltas"
-              :key="`${delta.port ?? ''}-${delta.capability ?? ''}-${index}`"
-              data-testid="agent-activity-capability-delta-row"
-              class="rounded-lg border bg-muted/30 px-4 py-3 text-sm"
-            >
-              <div class="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
-                <div>
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_port') }}</dt>
-                  <dd>{{ delta.port || '—' }}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_adapter') }}</dt>
-                  <dd>
-                    {{ delta.adapter_identifier || '—' }}
-                    <span v-if="delta.adapter_version" class="text-muted-foreground">({{ delta.adapter_version }})</span>
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_capability') }}</dt>
-                  <dd>{{ delta.capability || '—' }}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_requirement') }}</dt>
-                  <dd>{{ capabilityRequirementLabel(delta.requirement) }}</dd>
-                </div>
-                <div class="sm:col-span-2">
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_reason') }}</dt>
-                  <dd>{{ delta.reason || '—' }}</dd>
-                </div>
-                <div class="sm:col-span-2">
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_effect') }}</dt>
-                  <dd>{{ delta.effect || '—' }}</dd>
-                </div>
-                <div class="sm:col-span-2">
-                  <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_reference') }}</dt>
-                  <dd><code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{{ delta.reference || '—' }}</code></dd>
-                </div>
-              </div>
-            </dl>
+              :key="capabilityDeltaKey(delta, index)"
+              :delta="delta"
+              row-testid="agent-activity-capability-delta-row"
+            />
           </div>
         </DataCard>
       </template>
@@ -181,6 +147,8 @@ import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorAlert from '@/components/shared/ErrorAlert.vue'
 import Notice from '@/components/shared/Notice.vue'
 import AgentActivityRecord from '@/components/runs/AgentActivityRecord.vue'
+import CapabilityDeltaRow from '@/components/runs/CapabilityDeltaRow.vue'
+import { capabilityDeltaKey, type CapabilityDelta } from '@/components/runs/capabilityDeltas'
 import { api } from '@/lib/api/client'
 import type { components } from '@/lib/api/client'
 
@@ -259,9 +227,9 @@ const sections = computed(() =>
   })),
 )
 
-const capabilityDeltas = computed<Record<string, string>[]>(() => {
+const capabilityDeltas = computed<CapabilityDelta[]>(() => {
   const deltas = activity.value?.capability_deltas ?? []
-  return deltas as Record<string, string>[]
+  return deltas as CapabilityDelta[]
 })
 
 const degradedClasses = computed<string>(() => (activity.value?.degraded_capture_classes ?? []).join(', '))
@@ -272,10 +240,4 @@ const hasAnyActivity = computed<boolean>(
     || capabilityDeltas.value.length > 0
     || Boolean(activity.value?.capability_deltas_unavailable),
 )
-
-function capabilityRequirementLabel(requirement: string | undefined): string {
-  if (requirement === 'required') return t('views.RunDetailView.capability_delta_required')
-  if (requirement === 'optional') return t('views.RunDetailView.capability_delta_optional')
-  return requirement || '—'
-}
 </script>
