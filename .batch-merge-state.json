@@ -51,6 +51,47 @@
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
     }
   ],
+  "failed_at": "2026-12-27T06:09:34Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160983588435,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160983758560,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160992535273,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160983588435,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160983758560,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160992535273,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52064087273
+  },
   "included": [
     {
       "head_ref": "dist/far-3527-agent-ui",
@@ -112,10 +153,11 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52064087273,
-  "updated_at": "2026-12-27T05:41:05Z",
+  "updated_at": "2026-12-27T06:09:34Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
 }
