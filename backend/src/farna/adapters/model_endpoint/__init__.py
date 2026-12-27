@@ -218,7 +218,7 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        """Return the model completion for a prompt, reusing the cached response for a repeated request."""
+        """Return the model completion for a prompt."""
         if timeout_seconds is not None:
             _resolve_timeout(timeout_seconds, self._timeout_seconds)
         body = self._chat_body(prompt, model=model)
