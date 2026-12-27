@@ -89,11 +89,6 @@
       "count": 4
     }
   },
-  "src/__tests__/ParameterPortForm.coverage.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
   "src/__tests__/ParameterSchemasView-branches.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3

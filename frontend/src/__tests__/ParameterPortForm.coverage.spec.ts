@@ -1,7 +1,24 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import ParameterPortForm from '../components/pipeline/composite/ParameterPortForm.vue'
 import type { ParameterPort } from '../types/pipeline'
+
+interface ParameterPortFormVm {
+  localValue: unknown
+}
+
+function isParameterPortFormVm(value: object): value is ParameterPortFormVm {
+  return 'localValue' in value
+}
+
+function formVm(wrapper: VueWrapper): ParameterPortFormVm {
+  const vm: object = wrapper.vm
+  if (!isParameterPortFormVm(vm)) {
+    throw new Error('ParameterPortForm wrapper.vm is missing localValue')
+  }
+  return vm
+}
 
 function makePort(type: ParameterPort['type'], default_value?: unknown, multiline = false, options: ParameterPort['options'] = []): ParameterPort {
   return {
@@ -22,28 +39,28 @@ describe('ParameterPortForm resolveDefaultFallback (SonarCloud coverage)', () =>
     const wrapper = mount(ParameterPortForm, {
       props: { port: makePort('boolean'), modelValue: undefined },
     })
-    expect((wrapper.vm as any).localValue).toBe(false)
+    expect(formVm(wrapper).localValue).toBe(false)
   })
 
   it('falls back to 0 for number ports with no value', () => {
     const wrapper = mount(ParameterPortForm, {
       props: { port: makePort('number'), modelValue: undefined },
     })
-    expect((wrapper.vm as any).localValue).toBe(0)
+    expect(formVm(wrapper).localValue).toBe(0)
   })
 
   it('falls back to empty string for string ports with no value', () => {
     const wrapper = mount(ParameterPortForm, {
       props: { port: makePort('string'), modelValue: undefined },
     })
-    expect((wrapper.vm as any).localValue).toBe('')
+    expect(formVm(wrapper).localValue).toBe('')
   })
 
   it('prefers an explicit default_value over the fallback', () => {
     const wrapper = mount(ParameterPortForm, {
       props: { port: makePort('string', 'preset'), modelValue: undefined },
     })
-    expect((wrapper.vm as any).localValue).toBe('preset')
+    expect(formVm(wrapper).localValue).toBe('preset')
   })
 
   it('emits changes for each control and renders reference placeholders', async () => {
@@ -89,7 +106,7 @@ describe('ParameterPortForm resolveDefaultFallback (SonarCloud coverage)', () =>
     // A select port can arrive with no label (use the placeholder copy) and no
     // options array (treat as empty). Both are the fallback arms of the AppSelect
     // bindings the native <select> used to cover implicitly.
-    const port = { ...makePort('select'), label: '', options: undefined as any }
+    const port: ParameterPort = { ...makePort('select'), label: '', options: undefined }
     const wrapper = mount(ParameterPortForm, { props: { port, modelValue: '' } })
     const select = wrapper.findComponent({ name: 'Select' })
     expect(select.exists()).toBe(true)
