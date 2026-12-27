@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Fetch open PRs with the fields we need. NOTE: --limit caps at 200;
+          # Fetch open PRs with the fields we need.
           # gh pr list caps this request at 1000 rows; a repository with more open
           # PRs needs an explicit pagination change rather than silently assuming
           # the returned set is complete. The product currently stays below that

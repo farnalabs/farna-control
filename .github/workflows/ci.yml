@@ -332,6 +332,8 @@ jobs:
       - run: uv run --no-build --no-sync ruff check .
       - name: Ruff format check
         run: uv run --no-build --no-sync ruff format --check .
+      - name: CI cell matrix and live parity evidence check
+        run: uv run --no-build --no-sync python ../scripts/generate_ci_cell_matrix.py
       - run: uv run --no-build --no-sync mypy src/farna/
       - run: uv run --no-build --no-sync bandit -r src/farna/ -ll
       - name: Deptry (dependency contract)
@@ -2013,7 +2015,7 @@ jobs:
           COMMENTS_ERR=$(mktemp)
           COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
           if [ "$COMMENTS_RC" -eq 0 ] && [ -n "$COMMENT_PAGES" ]; then
-            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: .user.login}))}' 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
+            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: (.user.login? // "")}))}' 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
           fi
           if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
             ERR=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n' ' ' || true)
@@ -2368,7 +2370,8 @@ jobs:
           # attempt number is the highest ever recorded for this signature plus
           # one, so markers stay unique even after older attempts age out; a
           # re-run re-dispatches and records a new attempt. A marker write
-          # failure is a WARNING only: the dispatch itself was delivered.
+          # failure is retried once and then fails the job closed (exit 1): a
+          # silent undercount would let the per-signature budget be bypassed.
           NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"
           if [ -n "${SIGNATURE:-}" ]; then
             ATTEMPT_ERR=$(mktemp)
