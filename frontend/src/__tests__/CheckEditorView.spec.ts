@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -133,18 +133,6 @@ async function flush() {
   await nextTick()
 }
 
-async function chooseOption(wrapper: VueWrapper, testid: string, value: string) {
-  const select = wrapper.find(`[data-testid="${testid}"]`)
-  expect(select.exists(), `select ${testid} exists`).toBe(true)
-  await select.trigger('click')
-  await flush()
-  const option = wrapper.find(`.p-select-option [data-value="${value}"]`)
-  expect(option.exists(), `option ${value} for ${testid} exists`).toBe(true)
-  await option.trigger('mousedown')
-  await option.trigger('click')
-  await flush()
-}
-
 describe('CheckEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -232,8 +220,21 @@ describe('CheckEditorView', () => {
     })
     await flush()
 
-    await chooseOption(wrapper, 'check-editor-check-type', 'deterministic')
-    await chooseOption(wrapper, 'check-editor-deterministic-type', 'custom_function')
+    const mechanismSelect = wrapper.find('[data-testid="check-editor-check-type"]')
+    await mechanismSelect.trigger('click')
+    await flush()
+    const deterministicOption = wrapper.find('.p-select-option [data-value="deterministic"]')
+    await deterministicOption.trigger('mousedown')
+    await deterministicOption.trigger('click')
+    await flush()
+
+    const typeSelect = wrapper.find('[data-testid="check-editor-deterministic-type"]')
+    await typeSelect.trigger('click')
+    await flush()
+    const customFunctionOption = wrapper.find('.p-select-option [data-value="custom_function"]')
+    await customFunctionOption.trigger('mousedown')
+    await customFunctionOption.trigger('click')
+    await flush()
 
     const textarea = wrapper.find('textarea[data-testid="check-editor-config"]')
     expect(textarea.exists()).toBe(true)

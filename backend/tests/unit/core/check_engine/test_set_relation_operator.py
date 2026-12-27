@@ -264,11 +264,15 @@ class TestSetRelationFailClosed:
         assert result.score is None
         assert expected_fragment in result.detail
 
-    def test_error_payload_uses_shared_judge_configuration_code(self) -> None:
+    def test_error_payload_uses_shared_judge_configuration_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert JudgeErrorCode.JUDGE_CONFIGURATION == JUDGE_CONFIGURATION_CODE
+        monkeypatch.setattr(
+            "farna.core.check_engine.typed_judge.errors.JUDGE_CONFIGURATION_CODE",
+            "judge.configuration.sentinel",
+        )
         payload = evaluate_set_relation({"expected": [object()], "actual": ["a"]}, _SUBSET_CONFIG)
 
-        assert payload["error_code"] == JUDGE_CONFIGURATION_CODE
-        assert payload["error_code"] == JudgeErrorCode.JUDGE_CONFIGURATION.value
+        assert payload["error_code"] == "judge.configuration.sentinel"
 
     def test_deeply_nested_element_fails_closed_as_an_error(self) -> None:
         nested: list[Any] = []
