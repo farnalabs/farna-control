@@ -394,6 +394,7 @@ class Settings(BaseSettings):
     # Empty falls back to ``public_url`` (with a loopback rewrite to
     # host.docker.internal for local Docker workspaces).
     egress_broker_url: str = Field("", validation_alias="FARNA_CONTROL_EGRESS_BROKER_URL")
+    agent_bundle_control_url: str = Field("", validation_alias="FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL")
     # Browser-facing frontend base URL for post-login redirects (SSO) and
     # MCP OAuth authorize links.  In the standard self-host topology nginx
     # serves the SPA and the API on one origin, so ``public_url`` is
@@ -537,6 +538,13 @@ class Settings(BaseSettings):
     ratelimit_bypass_token: str = Field("", validation_alias="FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN")
 
     max_local_concurrency: int = Field(2, validation_alias="FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+    # Host-side directory the built-in runner may use as a workspace.
+    # Empty means the per-user default (~/.farna-control/workspace).
+    local_workspace_dir: str = Field("", validation_alias="FARNA_CONTROL_LOCAL_WORKSPACE_DIR")
+    # Docker-daemon-visible host path of the default workspace folder when the
+    # app runs in a container (Compose). Empty means the folder path is the
+    # same for the local and Docker runners (native installs).
+    local_workspace_host_dir: str = Field("", validation_alias="FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR")
 
     # ------------------------------------------------------------------
     # DB capacity monitor + 98% hard-stop (FAR-425/426, auto-detect FAR-1882)

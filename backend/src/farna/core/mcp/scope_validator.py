@@ -121,6 +121,9 @@ class ToolRequirement:
 
 
 # Secret-management permission shared by the create/delete/list secret tools.
+_SCOPE_AGENT_LIST = "agent.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_LIST = "snippet.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_MANAGE = "snippet.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_SECRET_MANAGE = "secret.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_CONNECTOR_LIST = "connector.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_PARAMETER_SCHEMA_LIST = "parameter_schema.list"  # nosec B105 — permission scope name, not a credential
@@ -228,6 +231,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # uses the same operator floor as the REST list endpoint.
     "list_api_keys": ToolRequirement("api_key.list"),
     "revoke_api_key": ToolRequirement("api_key.revoke"),
+    "get_orphaned_api_keys": ToolRequirement("api_key.list"),
+    "set_api_key_rotation_policy": ToolRequirement("api_key.update"),
     # FAR-614: the first caller-scoped (``.self``) MCP tools — get/set the
     # CALLER's own HITL email-alert preference. Target = the caller's account
     # by construction; no target parameter exists to misuse.
@@ -239,32 +244,32 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # FAR-695: read/list tools for the build-time entities that previously had
     # MCP write surfaces only. Each maps to the SAME permission key as the
     # corresponding REST route (agent.list / connector.list / etc.).
-    "list_agents": ToolRequirement("agent.list"),
-    "get_agent": ToolRequirement("agent.list"),
-    "list_agent_versions": ToolRequirement("agent.list"),
-    "get_agent_version": ToolRequirement("agent.list"),
-    "preview_agent_version": ToolRequirement("agent.list"),
+    "list_agents": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent": ToolRequirement(_SCOPE_AGENT_LIST),
+    "list_agent_versions": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
+    "preview_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
     "export_agent_version": ToolRequirement("agent.export"),
     "create_agent_version": ToolRequirement("agent.update"),
     "update_agent_version": ToolRequirement("agent.update"),
     "publish_agent_version": ToolRequirement("agent.publish"),
     "archive_agent_version": ToolRequirement("agent.publish"),
-    "list_snippets": ToolRequirement("snippet.list"),
-    "get_snippet": ToolRequirement("snippet.list"),
-    "list_snippet_versions": ToolRequirement("snippet.list"),
-    "get_snippet_version": ToolRequirement("snippet.list"),
-    "list_snippet_folders": ToolRequirement("snippet.list"),
-    "list_tags": ToolRequirement("snippet.list"),
-    "create_snippet": ToolRequirement("snippet.manage"),
-    "update_snippet": ToolRequirement("snippet.manage"),
-    "delete_snippet": ToolRequirement("snippet.manage"),
-    "create_snippet_version": ToolRequirement("snippet.manage"),
-    "set_snippet_tags": ToolRequirement("snippet.manage"),
-    "create_snippet_folder": ToolRequirement("snippet.manage"),
-    "update_snippet_folder": ToolRequirement("snippet.manage"),
-    "delete_snippet_folder": ToolRequirement("snippet.manage"),
-    "create_tag": ToolRequirement("snippet.manage"),
-    "delete_tag": ToolRequirement("snippet.manage"),
+    "list_snippets": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_versions": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet_version": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_folders": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_tags": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "create_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_version": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "set_snippet_tags": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
     "list_connectors": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "get_connector": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "list_connector_types": ToolRequirement(_SCOPE_CONNECTOR_LIST),

@@ -281,6 +281,25 @@ async def test_append_evidence_refuses_unowned_namespace_without_landing(session
     assert not await _all_evidence(session)
 
 
+async def test_append_evidence_scrubs_credentials_from_value(session: AsyncSession) -> None:
+    """OBS-02: the single Evidence write path scrubs a credential-bearing
+    payload before the durable JSONB row is staged."""
+    seeded = "ghp_" + ("a" * 40)
+    row = append_evidence(
+        session,
+        organisation_id=_ORG,
+        key="node_has_work",
+        subject_type="run",
+        subject_id=str(uuid.uuid4()),
+        value={"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+        producer_type="run",
+    )
+    assert seeded not in str(row.value)
+    assert "opaque-api-secret" not in str(row.value)
+    assert row.value["api_key"] == "[REDACTED]"
+    await session.rollback()
+
+
 # ---------------------------------------------------------------------------
 # (c) — a standing producer: every guardrail decision writes, nothing else does
 # ---------------------------------------------------------------------------
@@ -363,3 +382,31 @@ class TestFar1729GuardrailVersionStampSourcePin:
         check_results = [r for r in added if isinstance(r, CheckResult)]
         assert len(check_results) == 1
         assert check_results[0].check_definition_version == 5
+
+
+async def test_persist_guardrail_check_results_scrubs_credential_detail() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from farna.db.crud.run import _persist_guardrail_check_results
+
+    org_id = uuid.uuid4()
+    check_id = uuid.uuid4()
+    seeded = "ghp_" + ("a" * 40)
+    session = MagicMock()
+    result = MagicMock()
+    result.all = MagicMock(return_value=[SimpleNamespace(id=check_id, version=1)])
+    session.execute = AsyncMock(return_value=result)
+    gr = SimpleNamespace(check_id=check_id, passed=False, score=0.0, detail=f"leaked {seeded}")
+    await _persist_guardrail_check_results(
+        session,
+        org_id=org_id,
+        run_id=uuid.uuid4(),
+        guardrail_results=[gr],
+        guardrail_observed_by_check={check_id: False},
+    )
+    added = [c.args[0] for c in session.add.call_args_list]
+    check_results = [r for r in added if isinstance(r, CheckResult)]
+    assert len(check_results) == 1
+    assert check_results[0].detail is not None
+    assert seeded not in check_results[0].detail

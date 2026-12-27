@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from pytest_bdd import given, parsers, scenarios, then, when
 
+from farna.api.routes.model_backends import _HealthCheckOutcome
+from farna.model_backends.health import classify_health_failure
+
 with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/model_backends/configure.feature")
 with contextlib.suppress(FileNotFoundError, OSError):
@@ -34,6 +37,7 @@ def _make_mock_backend(name: str = "backend", provider: str = "openai", model_id
     b.visibility = "org"
     b.owner_team_id = None
     b.tier = "native"
+    b.status = "active"
     b.fallback_backend_ids = None
     b.account_id = USER_ID
     b.created_at = datetime.now(UTC)
@@ -295,7 +299,13 @@ def _post_health_check(request, mb, health_status, health_detail):
         ),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save_and_persist",
-            new=AsyncMock(return_value=(health_status, health_detail)),
+            new=AsyncMock(
+                return_value=_HealthCheckOutcome(
+                    health_status,
+                    health_detail,
+                    classify_health_failure(health_detail) if health_status == "unhealthy" else None,
+                )
+            ),
         ) as mock_health,
         patch("farna.api.routes.model_backends.set_rls_org", new=AsyncMock()),
         patch("farna.api.routes.model_backends.set_rls_user_context", new=AsyncMock()),

@@ -33,7 +33,7 @@ overrides:
   # openapi-typescript upgrades to @redocly/openapi-core 2.x (js-yaml ^5.2.2).
   "@redocly/openapi-core>js-yaml": "4.3.3"
   "postcss>nanoid": "^6.0.0"
-  rollup: "5.2.0"
+  rollup: "5.2.1"
   "@tanstack/query-core": "5.108.9"
   "@tanstack/vue-query": "5.108.9"
   # GHSA-mrhx-c7xc-m3w5 (CVE-2023-54404): zod <4.6.6 affected. Scoped to its
@@ -589,3 +589,8 @@ minimumReleaseAgeExclude:
   - 'eslint-plugin-vue@10.14.0'
   - '@lucide/vue@1.95.0'
   - '@lucide/vue@1.96.0'
+  - '@intlify/core-base@11.6.0'
+  - '@intlify/devtools-types@11.6.0'
+  - '@intlify/message-compiler@11.6.0'
+  - '@intlify/shared@11.6.0'
+  - 'vue-i18n@11.6.0'

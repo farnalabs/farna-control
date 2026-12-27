@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langgraph.graph import END
 
+from farna.core import hitl_manager
 from farna.core.pipeline_engine import graph_cache, hitl_context
 from farna.core.pipeline_engine.hitl_context import (
     _NAME_FIELD_MAX_CHARS,
@@ -34,6 +35,7 @@ from farna.core.pipeline_engine.hitl_context import (
     serialize_value,
     slice_with_marker,
 )
+from farna.credential_redaction import SENSITIVE_VALUE_MASK
 from farna.db.crud.hitl_review_config import make_review_id
 
 _UUID_SRC = "550e8400-e29b-41d4-a716-446655440000"
@@ -571,6 +573,131 @@ class TestTruncationBounds:
         assert len(context["pipeline_name"]) <= _NAME_FIELD_MAX_CHARS
 
 
+class TestStructuredCredentialRedaction:
+    async def test_artifact_summary_scrubs_credential_named_keys(self):
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        output = {"api_key": "opaque-api-secret", "accessToken": "opaque-access-token", "safe": "keep"}
+        context = await _build(_edge_graph(config), completed_node_outputs={_UUID_OTHER: output})
+        assert context is not None
+        summary = context["artifacts"][0]["summary"]
+        assert "opaque-api-secret" not in summary
+        assert "opaque-access-token" not in summary
+        assert "keep" in summary
+
+    async def test_subject_serialized_container_scrubs_credential_named_keys(self):
+        graph = _hitl_node_graph({"description": "Approve the deploy."})
+        context = await _build(
+            graph,
+            subject='{"api_key": "opaque-api-secret", "body": "ship it"}',
+        )
+        assert context is not None
+        assert context["subject"] is not None
+        assert "opaque-api-secret" not in context["subject"]
+        assert "<redacted>" in context["subject"]
+
+    async def test_subject_parent_scrubs_credential_named_keys(self):
+        graph = _hitl_node_graph({"description": "Approve the deploy."})
+        context = await _build(
+            graph,
+            subject="ship it",
+            subject_parent={"api_key": "opaque-api-secret", "body": "ship it"},
+            subject_leaf_key="body",
+        )
+        assert context is not None
+        parent = context["subject_parent"]
+        assert parent is not None
+        assert parent["api_key"] == "<redacted>"
+        assert parent["body"] == "ship it"
+
+    async def test_briefing_redacts_full_private_key_block_and_survives_durable_scrub(self):
+        """FAR-3421: the artifact and subject-parent HITL paths must not leave a
+        PEM private-key body behind — neither in the briefing nor after the
+        durable write-boundary scrub (``create_gate._scrub_durable_json``)."""
+        body = "MIIBWVB" * 16
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            context = await _build(
+                _edge_graph(config),
+                completed_node_outputs={_UUID_OTHER: {"pem": pem}},
+                subject=pem,
+                subject_parent={"pem": pem, "note": "keep"},
+                subject_leaf_key="pem",
+            )
+            assert context is not None, label
+            rendered = json.dumps(context)
+            assert body not in rendered, label
+            assert f"-----END {label}-----" not in rendered, label
+
+            durable = hitl_manager.HITLManager._scrub_durable_json(context)
+            durable_rendered = json.dumps(durable)
+            assert body not in durable_rendered, label
+            assert f"-----END {label}-----" not in durable_rendered, label
+
+    async def test_briefing_truncated_private_key_body_absent_after_durable_scrub(self):
+        """FAR-3421: a truncated private-key block (no END marker) must not
+        leak its body through the briefing or the durable write boundary."""
+        body = "MIIBWVB" * 16
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            truncated = f"-----BEGIN {label}-----\n{body}"
+            context = await _build(
+                _edge_graph(config),
+                completed_node_outputs={_UUID_OTHER: {"pem": truncated}},
+                subject=truncated,
+                subject_parent={"pem": truncated},
+                subject_leaf_key="pem",
+            )
+            assert context is not None, label
+            assert body not in json.dumps(context), label
+
+            durable = hitl_manager.HITLManager._scrub_durable_json({"modified_output": {"pem": truncated}, "reason": truncated})
+            durable_rendered = json.dumps(durable)
+            assert body not in durable_rendered, label
+
+    async def test_malformed_private_key_end_preserves_sibling_fields(self):
+        """FAR-3421: a malformed END marker ends the mask at its label instead
+        of swallowing the rest of the serialized briefing/JSON."""
+        body = "MIIBWVB" * 16
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+            context = await _build(
+                _edge_graph(config),
+                completed_node_outputs={_UUID_OTHER: {"pem": pem, "z_note": "KEEP"}},
+                subject_parent={"pem": pem, "z_note": "KEEP"},
+                subject_leaf_key="pem",
+            )
+            assert context is not None, label
+            summary = context["artifacts"][0]["summary"]
+            assert body not in summary, label
+            assert "KEEP" in summary, label
+            parent = context["subject_parent"]
+            assert parent is not None, label
+            assert parent["z_note"] == "KEEP", label
+            assert body not in str(parent), label
+
+    async def test_value_shaped_canonical_credentials_are_redacted(self):
+        """FAR-3421: the HITL briefing paths apply the canonical value-pattern
+        masker, not the narrower sanitizer-only list."""
+        secrets = (
+            "rk_live_" + "A" * 24,
+            "redis://:s3cretpass@redis.internal:6379/0",
+            "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+        )
+        for secret in secrets:
+            output = {"note": f"value {secret} tail", "reason": f"failed with {secret}"}
+            context = await _build(
+                _hitl_node_graph({"description": "Approve the deploy."}),
+                completed_node_outputs={_UUID_SRC: output},
+                subject=f"value {secret} tail",
+                subject_parent={"note": f"value {secret} tail"},
+                subject_leaf_key="note",
+            )
+            assert context is not None, secret
+            assert secret not in json.dumps(context), secret
+
+
 class TestRedactionAndTextBounds:
     """FAR-188 redaction + capture-side text bounds (review findings)."""
 
@@ -581,15 +708,15 @@ class TestRedactionAndTextBounds:
         assert context is not None
         summary = context["artifacts"][0]["summary"]
         assert "ghp_" not in summary
-        assert "<redacted>" in summary
+        assert SENSITIVE_VALUE_MASK in summary
 
     async def test_reason_is_redacted(self):
         graph = _hitl_node_graph({"description": "Human confirms the incident resolution."})
-        leaked = {"reason": f"model call failed with key sk-{'x' * 12}"}
+        leaked = {"reason": f"model call failed with key sk-{'x' * 24}"}
         context = await _build(graph, completed_node_outputs={_UUID_SRC: leaked})
         assert context is not None
         assert "sk-" not in context["reason"]
-        assert "<redacted>" in context["reason"]
+        assert SENSITIVE_VALUE_MASK in context["reason"]
 
     async def test_reason_bounded_to_text_field_max(self):
         graph = _hitl_node_graph({"description": "Human confirms the incident resolution."})
@@ -756,7 +883,7 @@ class TestSubjectCapture:
         )
         assert context is not None
         assert "ghp_" not in context["subject"]
-        assert "<redacted>" in context["subject"]
+        assert SENSITIVE_VALUE_MASK in context["subject"]
 
     async def test_legacy_gate_without_subject_omits_field(self):
         """Legacy gates that never declared subject_path have no subject."""

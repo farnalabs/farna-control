@@ -8,6 +8,8 @@ auto-detected one.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from typing import Any
@@ -143,3 +145,17 @@ def test_viewer_is_forbidden(viewer_client: TestClient) -> None:
 def test_unauthenticated_is_rejected(unauth_client: TestClient) -> None:
     response = unauth_client.get("/api/v1/admin/db-capacity")
     assert response.status_code == 401
+
+
+def test_importing_api_dependencies_has_no_circular_import() -> None:
+    """Regression: the dependency import path must not cycle through
+    agent_resolution, environment_profile_pinning, team_visibility and graph_validator."""
+    script = "from farna.api.dependencies import get_db_session\nfrom farna.core.agent_resolution import load_agent_versions\nassert callable(get_db_session)\nassert callable(load_agent_versions)\n"
+    completed = subprocess.run(  # noqa: S603 - fixed argv; the current interpreter, no shell
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"

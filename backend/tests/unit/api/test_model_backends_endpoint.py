@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
+from farna.api.routes.model_backends import _HealthCheckOutcome
 from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.settings import Settings, get_settings
@@ -51,6 +52,7 @@ def _make_backend(credentials_ciphertext: bytes = b"encrypted", tier: str = "nat
     mb.credentials_ciphertext = credentials_ciphertext
     mb.default_params = {}
     mb.visibility = "org"
+    mb.status = "active"
     mb.owner_team_id = None
     mb.tier = tier
     mb.fallback_backend_ids = None
@@ -75,7 +77,7 @@ def _patch_health_check_on_save() -> Generator[None, None, None]:
     gating production behavior on a runtime ``isinstance`` check."""
     with patch(
         "farna.api.routes.model_backends._run_health_check_on_save",
-        new=AsyncMock(return_value=("ok", None)),
+        new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
     ):
         yield
 
@@ -1825,7 +1827,7 @@ def test_update_endpoint_change_with_api_key_rebinds_and_health_checks_new_host(
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=stub),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save_and_persist",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
         ) as health_mock,
         patch("farna.api.routes.model_backends.append_audit_event_isolated", new=AsyncMock()) as audit_mock,
     ):

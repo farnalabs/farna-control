@@ -76,10 +76,10 @@ from typing import Any, TypeVar
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.graph_validator._types import try_parse_uuid, try_parse_uuids
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
+from farna.util.uuid import try_parse_uuid, try_parse_uuids
 
 _MismatchT = TypeVar("_MismatchT")
 

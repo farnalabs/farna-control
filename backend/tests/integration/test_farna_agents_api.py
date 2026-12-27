@@ -54,14 +54,15 @@ async def agents_client(
     db_url: str,
     app_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
 ) -> AsyncGenerator[AsyncClient, None]:
     from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
     from farna.api.main import app
-    from farna.core import agent_version_service
     from farna.settings import Settings, get_settings
 
-    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+    registry = tmp_path / "model-management.json"
+    registry.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(registry))
     settings = Settings(
         database_url=db_url,
         secret_key=_VALID_32,

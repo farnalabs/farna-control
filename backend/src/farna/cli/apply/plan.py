@@ -50,6 +50,8 @@ class Decision:
 
 KIND_SCHEMA = "schema"
 KIND_BACKEND = "model_backend"
+KIND_SNIPPET = "snippet"
+KIND_AGENT = "agent"
 KIND_PIPELINE = "pipeline"
 KIND_TRIGGER = "trigger"
 KIND_SYSTEM_MAP = "system_map"
@@ -209,6 +211,45 @@ def _system_map_current_view(current: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+def _snippet_current_view(current: dict[str, Any], desired_view: dict[str, Any]) -> dict[str, Any]:
+    """Current snippet view restricted to declared version numbers and additive tags."""
+    live_versions: dict[int, dict[str, Any]] = current.get("versions") or {}
+    desired_numbers = {int(item["version"]) for item in desired_view.get("versions") or []}
+    versions = [live_versions[number]["view"] for number in sorted(live_versions) if number in desired_numbers]
+    desired_tags = {str(tag).lower() for tag in desired_view.get("tags") or []}
+    view: dict[str, Any] = {
+        "name": current.get("name"),
+        "kind": current.get("kind"),
+        "tags": sorted(str(tag).lower() for tag in (current.get("tags") or []) if str(tag).lower() in desired_tags),
+        "versions": versions,
+    }
+    if "folder_id" in desired_view:
+        folder_id = current.get("folder_id")
+        view["folder_id"] = None if folder_id is None else str(folder_id)
+    return view
+
+
+def _agent_current_view(current: dict[str, Any], desired_view: dict[str, Any]) -> dict[str, Any]:
+    """Current agent view restricted to declared version numbers and managed keys."""
+    desired_versions = {int(item["version"]): item for item in desired_view.get("versions") or []}
+    live_versions: dict[int, dict[str, Any]] = current.get("versions") or {}
+    versions: list[dict[str, Any]] = []
+    for number in sorted(desired_versions):
+        record = live_versions.get(number)
+        if record is None:
+            continue
+        view = dict(record["view"])
+        if "published" not in desired_versions[number]:
+            view.pop("published", None)
+        versions.append(view)
+    return {
+        "name": current.get("name"),
+        "description": current.get("description"),
+        "kind": current.get("kind"),
+        "versions": versions,
+    }
+
+
 _CURRENT_VIEWS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     KIND_SCHEMA: _schema_current_view,
     KIND_BACKEND: _backend_current_view,
@@ -247,6 +288,10 @@ def _current_view(kind: str, current: dict[str, Any], desired_view: dict[str, An
         return _pipeline_current_view(current, desired_view)
     if kind == KIND_TRIGGER:
         return _trigger_current_view(current, desired_view)
+    if kind == KIND_SNIPPET:
+        return _snippet_current_view(current, desired_view)
+    if kind == KIND_AGENT:
+        return _agent_current_view(current, desired_view)
     return _CURRENT_VIEWS[kind](current)
 
 

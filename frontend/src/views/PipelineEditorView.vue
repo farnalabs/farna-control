@@ -485,60 +485,13 @@
                 data-testid="pipeline-editor-owner-team-status"
               >{{ ownerTeamStatus }}</output>
             </div>
-            <!-- FAR-1558: per-pipeline environment profile - the runtime provider
-                 this pipeline's runs dispatch on. Gated on the
-                 `environment_profiles` plan feature because the profile list
-                 endpoint is feature-gated (an ungated fetch would fail on plans
-                 without it). Change semantics: an untouched select sends
-                 nothing (the stored binding stays OMITTED/unchanged), choosing
-                 "None (default route)" sends an explicit `null` (clears the
-                 binding and restores the default route), choosing a profile
-                 sends its id. -->
-            <div
-              v-if="showEnvironmentProfileControl"
-              class="flex items-center gap-1"
-              v-tooltip.bottom="$t('views.PipelineEditorView.environment_profile_hint')"
-            >
-              <label
-                for="pipeline-environment-profile"
-                class="whitespace-nowrap text-[10px] text-muted-foreground"
-                :title="$t('views.PipelineEditorView.environment_profile_hint')"
-              >{{ $t('views.PipelineEditorView.environment_profile_label') }}:</label>
-              <AppSelect
-                id="pipeline-environment-profile"
-                :model-value="environmentProfileInput"
-                class="w-56"
-                size="small"
-                :options="environmentProfileSelectOptions"
-                option-label="label"
-                option-value="value"
-                :title="$t('views.PipelineEditorView.environment_profile_hint')"
-                :label="$t('views.PipelineEditorView.environment_profile_label')"
-                :pt="{ label: { 'aria-describedby': 'pipeline-environment-profile-help' } }"
-                :disabled="!canUpdatePipeline"
-                @update:model-value="updateEnvironmentProfile"
-                data-testid="pipeline-editor-environment-profile"
-              >
-                <template #option="{ option }">
-                  <span :data-value="option.value">{{ option.label }}</span>
-                </template>
-              </AppSelect>
-              <span id="pipeline-environment-profile-help" class="sr-only">{{ $t('views.PipelineEditorView.environment_profile_hint') }}</span>
-              <!-- A bind/clear write is async: announce its outcome, and fail
-                   LOUD on error (role="alert"), never silently. -->
-              <span
-                v-if="environmentProfileError"
-                role="alert"
-                class="max-w-56 truncate text-xs text-destructive"
-                :title="environmentProfileError"
-                data-testid="pipeline-editor-environment-profile-error"
-              >{{ environmentProfileError }}</span>
-              <output
-                v-else-if="environmentProfileStatus"
-                class="max-w-56 truncate text-[10px] text-muted-foreground"
-                data-testid="pipeline-editor-environment-profile-status"
-              >{{ environmentProfileStatus }}</output>
-            </div>
+            <PipelineEnvironmentProfileControl
+              ref="pipelineEnvironmentProfileControlRef"
+              :pipeline-id="pipelineId"
+              :pipeline="pipeline"
+              :can-update-pipeline="canUpdatePipeline"
+              @bound="setPipelineEnvironmentProfile"
+            />
             <!-- FAR-1257: per-pipeline HITL review window override. Empty =
                  clear the override (inherit the org default); the value is
                  seconds, the same envelope the API enforces (60..604800). -->
@@ -1262,7 +1215,7 @@
         ref="nodePanelRef"
         v-bind="sheetDialogAttrs(NODE_SHEET_TITLE_ID)"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
-        @keydown="onSheetKeydown"
+        @keydown.capture="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
           <h2 :id="NODE_SHEET_TITLE_ID" class="text-base font-semibold">{{ $t('views.PipelineEditorView.node_properties') }}</h2>
@@ -1750,6 +1703,36 @@
             </dd>
           </div>
           <!-- Runner (sandbox_agent): template, command, env, context -->
+          <NodeRunnerSection
+            v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
+            :node-id="selectedNodeData.id"
+            :node-type="selectedNodeData.node_type"
+            :environment-profile-id="selectedNodeData.environment_profile_id ?? null"
+            :pipeline-default-profile-id="pipelineDefaultEnvironmentProfileId"
+            :profiles="environmentProfilesStore.profiles"
+            :read-only="graphReadOnly"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            :validation-issues="graphValidationIssues"
+            :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
+            :profiles-error="environmentProfilesStore.error"
+            @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
+            @retry-profiles="retryEnvironmentProfiles"
+          />
+          <div v-if="!isViewing && selectedNodeData.node_type === 'composite' && selectedCompositeRef">
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.composite_template_label') }}</dt>
+            <dd class="mt-1">
+              <Button
+                type="button"
+                variant="secondary-text"
+                size="xs"
+                data-testid="pipeline-editor-edit-composite-template"
+                @click="openCompositeTemplateEditor"
+              >
+                {{ $t('views.PipelineEditorView.edit_composite_template') }}
+              </Button>
+            </dd>
+          </div>
           <template v-if="selectedNodeData.node_type === 'sandbox_agent'">
             <div v-if="selectedNodeData.template_id">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.template') }}</dt>
@@ -1898,7 +1881,7 @@
         ref="edgePanelRef"
         v-bind="sheetDialogAttrs(EDGE_SHEET_TITLE_ID)"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
-        @keydown="onSheetKeydown"
+        @keydown.capture="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
           <h2 :id="EDGE_SHEET_TITLE_ID" class="text-base font-semibold">{{ $t('views.PipelineEditorView.edge_properties') }}</h2>
@@ -2491,6 +2474,8 @@ import { useDataFetch } from '../composables/useDataFetch'
 import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTrap'
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
+import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
+import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import {
   coverageFromStored,
   maxRetriesFromStored,
@@ -2542,12 +2527,6 @@ import { formatDateShort } from '../lib/formatDate'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
-import {
-  layoutNodes,
-  layoutNodesIncrementalWithBaseline,
-  type GraphNodeInput,
-  type ProvenanceMap,
-} from '../utils/graph-layout'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
 import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
@@ -2561,7 +2540,6 @@ import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { runnerTierLabelKeyForProvider } from '../lib/runnerTiers'
 import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
@@ -2569,6 +2547,9 @@ import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
+import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
   type EditableConnectorBinding, type EditorEdge, type EditorNode, type ModelBackendRecord, type ParameterDefinition,
@@ -2579,16 +2560,6 @@ import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelin
 import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
-defineExpose({
-  convertBackendNode,
-  convertBackendEdge,
-  buildNodePayload,
-  buildEdgePayload,
-  nodeCommandFields,
-  populateEdgeForm: (edge: EditorEdge) => populateEdgeForm(edgeForm, edge),
-  buildHitlReviewConfig: () =>
-    buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
-})
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -2617,12 +2588,14 @@ function nodeTypeBadgeClass(nodeType: string | undefined): string {
   if (nodeType === 'hitl') return 'badge bg-rose-500/10 text-rose-600 dark:bg-rose-900 dark:text-rose-300'
   if (nodeType === 'dispatch') return 'badge bg-node-dispatch/10 text-node-dispatch-text dark:bg-node-dispatch-surface'
   if (nodeType === 'connector') return 'badge bg-teal-500/10 text-teal-700 dark:bg-teal-900 dark:text-teal-300'
+  if (nodeType === 'composite') return 'badge bg-node-composite/10 text-node-composite-text'
   return 'badge badge-status-primary'
 }
 
 function nodeTypeLabel(nodeType: string | undefined): string {
   if (nodeType === 'manual') return t('views.PipelineEditorView.manual')
   if (nodeType === 'sandbox_agent') return t('views.PipelineEditorView.sandbox_agent')
+  if (nodeType === 'composite') return t('views.PipelineEditorView.node_composite_label')
   if (nodeType === 'router') return t('views.PipelineEditorView.node_router_label')
   if (nodeType === 'hitl') return t('views.PipelineEditorView.node_hitl_label')
   // FAR-1141: a dispatch node must never fall through to the agent label —
@@ -2656,36 +2629,6 @@ const singlePrPerRun = computed<boolean>({
   },
 })
 const selectedEdgeData = ref<EditorEdge | null>(null)
-const canvasPaletteOpen = ref(false)
-const canvasPaletteQuery = ref('')
-const canvasPaletteIndex = ref(0)
-const canvasPaletteInputRef = ref<HTMLInputElement | null>(null)
-const keyboardConnectSourceId = ref<string | null>(null)
-// Only read actions survive when the graph is read-only (historic view, or a
-// role that cannot update it): every write command mutates the live graph.
-const canvasCommands = computed(() => {
-  const writeCommands = [
-    { id: 'add-node', label: t('views.PipelineEditorView.canvas_command_add_node'), shortcut: 'A' },
-    { id: 'connect', label: t('views.PipelineEditorView.canvas_command_connect'), shortcut: 'E' },
-    { id: 'arrange', label: t('views.PipelineEditorView.canvas_command_arrange'), shortcut: '' },
-    { id: 'toggle-hitl', label: t('views.PipelineEditorView.canvas_command_toggle_hitl'), shortcut: '' },
-  ]
-  const readCommands = [
-    { id: 'fit', label: t('views.PipelineEditorView.canvas_command_fit'), shortcut: '' },
-    { id: 'timeline', label: t('views.PipelineEditorView.canvas_command_timeline'), shortcut: '' },
-  ]
-  return graphReadOnly.value ? readCommands : [...writeCommands, ...readCommands]
-})
-const filteredCanvasCommands = computed(() => {
-  const query = canvasPaletteQuery.value.trim().toLowerCase()
-  return query ? canvasCommands.value.filter((command) => command.label.toLowerCase().includes(query)) : canvasCommands.value
-})
-// Filtering shrinks the list, so a selection made before typing can point at a
-// command that no longer exists (or at a different one). Reset the selection
-// whenever the query changes so Enter always runs the highlighted command.
-watch(canvasPaletteQuery, () => {
-  canvasPaletteIndex.value = 0
-})
 const showSaveAsDropdown = ref(false)
 const saveAsDropdownTriggerRef = ref<ButtonInstance | null>(null)
 const saveAsDropdownRef = ref<HTMLElement | null>(null)
@@ -2736,66 +2679,6 @@ const defaultEdgeOptions = {
   domAttributes: { tabindex: '0' },
 }
 
-// Layout ownership is frontend provenance (FAR-2420), not inferred from
-// coordinates. The graph API still has no ownership field, so this small map is
-// persisted in localStorage per pipeline: a manual drag records `user`, while
-// Arrange records `generated`. The entry is deliberately absent for legacy
-// graphs; those retain the FAR-2410 non-zero-position heuristic until the user
-// or Arrange establishes explicit provenance. This keeps finite {x: 0, y: 0}
-// positions authoritative once they have an ownership record without mutating
-// historic snapshot data.
-type LayoutOwnership = 'user' | 'generated'
-const LAYOUT_OWNERSHIP_STORAGE_KEY = 'modulo.pipeline.layoutOwnership'
-function readLayoutOwnership(): Record<string, LayoutOwnership> {
-  if (typeof localStorage === 'undefined') return {}
-  try {
-    const parsed = JSON.parse(localStorage.getItem(LAYOUT_OWNERSHIP_STORAGE_KEY) ?? '{}')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return Object.fromEntries(
-      Object.entries(parsed).filter((entry): entry is [string, LayoutOwnership] =>
-        entry[1] === 'user' || entry[1] === 'generated',
-      ),
-    )
-  } catch {
-    return {}
-  }
-}
-function persistLayoutOwnership(pipelineId: string, ownership: LayoutOwnership): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    const stored = readLayoutOwnership()
-    stored[pipelineId] = ownership
-    localStorage.setItem(LAYOUT_OWNERSHIP_STORAGE_KEY, JSON.stringify(stored))
-  } catch {
-    // Layout persistence is an enhancement; the in-memory map remains authoritative.
-  }
-}
-// These maps are component-local caches only. Never read ownership once at
-// module initialisation: two mounted editors (or two tabs) can otherwise keep
-// disagreeing about the persisted provenance.
-const layoutOwnershipPipelines = new Map<string, LayoutOwnership>()
-// Boolean projection of the map above (`ownership === 'user'`), kept so the
-// user-owned flag has one derivation instead of repeating the comparison.
-const userOwnedLayoutPipelines = new Map<string, boolean>()
-const layoutUserOwned = ref(false)
-const draftLayoutOwnership = ref<LayoutOwnership | undefined>(undefined)
-interface PositionSnapshot { x: number; y: number }
-interface ArrangeUndoSnapshot {
-  raw: Record<string, PositionSnapshot>
-  flow: Record<string, PositionSnapshot>
-  userOwned: boolean
-  ownership: LayoutOwnership | undefined
-  /** The generated layout BEFORE the Arrange action (for incremental undo). */
-  generatedLayout: Record<string, PositionSnapshot>
-  /** Provenance of each node before the Arrange action. */
-  provenance: ProvenanceMap
-}
-
-const arrangeUndo = ref<ArrangeUndoSnapshot | null>(null)
-/** The last computed generated layout (before user drags). */
-const lastGeneratedLayout = ref<Record<string, PositionSnapshot>>({})
-/** Provenance of each node's current position: 'user' for manual drags, 'generated' for layout. */
-const nodeProvenance = ref<ProvenanceMap>({})
 const connectionAnnouncement = ref('')
 const canvasAnnouncement = ref('')
 
@@ -4014,286 +3897,41 @@ async function loadParamSets() {
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
-function cacheLayoutOwnership(ownership: LayoutOwnership | undefined): void {
-  if (ownership) {
-    layoutOwnershipPipelines.set(pipelineId, ownership)
-    userOwnedLayoutPipelines.set(pipelineId, ownership === 'user')
-  } else {
-    layoutOwnershipPipelines.delete(pipelineId)
-    userOwnedLayoutPipelines.delete(pipelineId)
-  }
-}
-
-function refreshPersistedLayoutOwnership(): LayoutOwnership | undefined {
-  const persisted = readLayoutOwnership()[pipelineId]
-  cacheLayoutOwnership(persisted)
-  return persisted
-}
-
-function setDraftLayoutOwnership(ownership: LayoutOwnership | undefined): void {
-  draftLayoutOwnership.value = ownership
-  cacheLayoutOwnership(ownership)
-}
-
-function commitLayoutOwnership(ownershipOverride?: LayoutOwnership): void {
-  const ownership = ownershipOverride ?? draftLayoutOwnership.value
-  if (!ownership) return
-  persistLayoutOwnership(pipelineId, ownership)
-  cacheLayoutOwnership(ownership)
-}
-
-function getLayoutOwnership(): LayoutOwnership | undefined {
-  if (draftLayoutOwnership.value) return draftLayoutOwnership.value
-  // A fresh storage read is authoritative: refreshPersistedLayoutOwnership
-  // reads storage and syncs the provenance cache to it (setting or deleting
-  // this pipeline's entry), so the cache is exactly the persisted value. The
-  // old direct `readLayoutOwnership()` fallbacks were unreachable because the
-  // refresh cleared them, so nothing but the persisted value could ever
-  // surface here.
-  refreshPersistedLayoutOwnership()
-  return layoutOwnershipPipelines.get(pipelineId)
-}
-
-function handleLayoutOwnershipStorage(event: StorageEvent): void {
-  if (event.key !== LAYOUT_OWNERSHIP_STORAGE_KEY) return
-  // Do not overwrite an in-progress local draft. The existing dirty guard keeps
-  // a second tab from silently replacing unsaved graph edits; the next reload
-  // will read this newer persisted ownership deterministically.
-  if (isGraphDirty.value || draftLayoutOwnership.value !== undefined) return
-  const persisted = refreshPersistedLayoutOwnership()
-  draftLayoutOwnership.value = persisted
-  // Derive the flag from the just-synced cache instead of re-comparing the
-  // value: the cache is the single place that knows "this pipeline's layout is
-  // user-owned" (it is set to boolean on every sync, so a cleared entry reads
-  // as not-user-owned).
-  layoutUserOwned.value = userOwnedLayoutPipelines.get(pipelineId) === true
-}
-
-/** Anything the editor snapshots or re-positions: a raw node or a canvas node. */
-interface PositionedItem { id: string; position?: { x: number; y: number } | null }
-
-function snapshotPositions<T extends PositionedItem>(nodes: T[]): Record<string, PositionSnapshot> {
-  const snapshot: Record<string, PositionSnapshot> = {}
-  for (const node of nodes) {
-    if (node?.id && node.position) {
-      snapshot[node.id] = { x: node.position.x, y: node.position.y }
-    }
-  }
-  return snapshot
-}
-
-function restorePositions<T extends PositionedItem>(nodes: T[], snapshot: Record<string, PositionSnapshot>): T[] {
-  return nodes.map((node) => {
-    const position = snapshot[node.id]
-    return position ? { ...node, position: { ...position } } : node
-  })
-}
-
-/** True when the graph already carries a meaningful saved arrangement. */
-function hasPlacedPositions(nodes: PositionedItem[]): boolean {
-  return nodes.some((node) => {
-    const x = Number(node?.position?.x)
-    const y = Number(node?.position?.y)
-    return Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)
-  })
-}
-
-/**
- * The size Vue Flow measured for a rendered node, if it has measured it yet.
- *
- * FAR-2815: the backend graph carries no pixel dimensions and the cards size to
- * their own content (bounded only by a maximum width), so a layout fed only the backend fields
- * falls back to graph-layout's 200x100 defaults. A wider or taller real card
- * then lands on top of its neighbour when the ranks are spaced for 200x100.
- * Vue Flow stores the measured box on the live node, which is the only truthful
- * source for the arrangement.
- */
-function measuredNodeSize(id: string): { width?: number; height?: number } {
-  const dimensions = findNode(id)?.dimensions
-  const width = dimensions?.width
-  const height = dimensions?.height
-  return {
-    width: typeof width === 'number' && width > 0 ? width : undefined,
-    height: typeof height === 'number' && height > 0 ? height : undefined,
-  }
-}
-
-/**
- * Layout input for every node: measured canvas size when known, otherwise the
- * node's own (usually absent) dimensions so graph-layout applies its defaults.
- */
-function layoutNodeInputs(nodes: EditorNode[]): GraphNodeInput[] {
-  return nodes.map((node) => {
-    const measured = measuredNodeSize(node.id)
-    return {
-      id: node.id,
-      node_type: node.node_type,
-      label: node.label ?? undefined,
-      width: measured.width ?? node.width,
-      height: measured.height ?? node.height,
-      position: node.position ?? undefined,
-    }
-  })
-}
-
-function computeGraphLayout(): Record<string, PositionSnapshot> {
-  // Validate the source graph before layout so malformed/unknown fields cannot
-  // be carried into a generated arrangement.
-  validateCanonicalGraph({
-    nodes: rawNodes.value.map(buildNodePayload),
-    edges: rawEdges.value.map(buildEdgePayload),
-  })
-  const laidOut = layoutNodes(
-    layoutNodeInputs(rawNodes.value),
-    rawEdges.value.map((edge) => ({
-      source: edge.source_node_id,
-      target: edge.target_node_id,
-      edge_type: edge.edge_type,
-    })),
-  )
-  return Object.fromEntries(laidOut.map((node) => [node.id, { ...node.position }]))
-}
-
-/** Keep the inspector bound to the raw node after immutable position updates. */
-function rebindSelectedNode(): void {
-  const selected = selectedNodeData.value
-  if (!selected) return
-  const replacement = rawNodes.value.find((node) => node.id === selected.id)
-  if (replacement) selectedNodeData.value = replacement
-}
-
-/** Position-only update: every non-position node field is preserved. */
-function applyGraphPositions(positions: Record<string, PositionSnapshot>): void {
-  const apply = <T extends PositionedItem>(nodes: T[]): T[] =>
-    nodes.map((node) => {
-      const position = positions[node.id]
-      return position ? { ...node, position: { ...position } } : node
-    })
-  rawNodes.value = apply(rawNodes.value)
-  flowNodes.value = apply(flowNodes.value)
-  rebindSelectedNode()
-}
-
-/**
- * Generated layout is the default for a new/unplaced graph. Saved positions
- * are authoritative: an already-placed graph is never silently re-laid out.
- * `layoutOwnershipPipelines` carries explicit provenance across reloads. Legacy
- * graphs without an entry retain the non-zero-position fallback for compatibility.
- */
-function applyGeneratedLayoutIfUnplaced(): void {
-  if (rawNodes.value.length === 0) return
-  const ownership = getLayoutOwnership()
-  if (ownership === 'user' || ownership === 'generated') {
-    // An explicit provenance record makes even finite all-zero coordinates
-    // authoritative. Never infer that a persisted generated graph is unplaced.
-    layoutUserOwned.value = ownership === 'user'
-    return
-  }
-  if (hasPlacedPositions(rawNodes.value)) {
-    layoutUserOwned.value = true
-    return
-  }
-  const generatedPositions = computeGraphLayout()
-  applyGraphPositions(generatedPositions)
-  // Store the generated layout and mark all nodes as generated provenance
-  lastGeneratedLayout.value = generatedPositions
-  nodeProvenance.value = Object.fromEntries(
-    rawNodes.value.map((node) => [node.id, 'generated' as const]),
-  )
-  layoutUserOwned.value = false
-  setDraftLayoutOwnership('generated')
-}
-
-/** Explicit Arrange graph: replace the arrangement and restore generated ownership. */
-function arrangeGraph(): void {
-  if (graphReadOnly.value || rawNodes.value.length === 0) return
-  // Capture the pre-Arrange generated layout and provenance for incremental undo
-  const preArrangeGeneratedLayout = { ...lastGeneratedLayout.value }
-  const preArrangeProvenance = { ...nodeProvenance.value }
-  const undo: ArrangeUndoSnapshot = {
-    raw: snapshotPositions(rawNodes.value),
-    flow: snapshotPositions(flowNodes.value),
-    userOwned: layoutUserOwned.value,
-    ownership: getLayoutOwnership(),
-    generatedLayout: preArrangeGeneratedLayout,
-    provenance: preArrangeProvenance,
-  }
-  // Build nodes input for layoutNodesIncremental. Measured canvas sizes are
-  // included (FAR-2815): without them the layout spaces ranks and rows for its
-  // 200x100 defaults and a real, wider card overlaps its neighbour.
-  const nodesInput = layoutNodeInputs(rawNodes.value)
-  const edgesInput = rawEdges.value.map((edge) => ({
-    source: edge.source_node_id,
-    target: edge.target_node_id,
-    edge_type: edge.edge_type,
-  }))
-  const { nodes: laidOut, freshPositions } = layoutNodesIncrementalWithBaseline(
-    nodesInput,
-    edgesInput,
-    preArrangeGeneratedLayout,
-    preArrangeProvenance,
-  )
-  const newPositions = Object.fromEntries(laidOut.map((node) => [node.id, { ...node.position }]))
-  applyGraphPositions(newPositions)
-  // Store the PRE-delta generated baseline, not the positions with user offsets
-  // baked in: a later Arrange measures its delta against this baseline, so
-  // storing post-delta positions would collapse the delta to zero and snap
-  // user-offset nodes back onto the generated layout.
-  lastGeneratedLayout.value = freshPositions
-  nodeProvenance.value = Object.fromEntries(
-    laidOut.map((node) => [node.id, preArrangeProvenance[node.id] === 'user' ? 'user' as const : 'generated' as const]),
-  )
-  arrangeUndo.value = undo
-  layoutUserOwned.value = false
-  setDraftLayoutOwnership('generated')
-  void nextTick().then(() =>
-    fitView({ padding: 0.1 }).catch((error) => {
-      console.warn('[PipelineEditorView] Arrange graph fitView failed', error)
-    }),
-  )
-}
-
-/** One-step local undo for the last Arrange graph action. */
-function undoArrangeGraph(): void {
-  if (graphReadOnly.value || !arrangeUndo.value) return
-  const undo = arrangeUndo.value
-  rawNodes.value = restorePositions(rawNodes.value, undo.raw)
-  flowNodes.value = restorePositions(flowNodes.value, undo.flow)
-  layoutUserOwned.value = undo.userOwned
-  setDraftLayoutOwnership(undo.ownership)
-  // Restore the pre-Arrange generated layout and provenance
-  lastGeneratedLayout.value = undo.generatedLayout
-  nodeProvenance.value = undo.provenance
-  arrangeUndo.value = null
-}
-
-/** Copy Vue Flow's live drag positions into the graph payload. */
-function syncNodePositionsFromFlow(): void {
-  if (graphReadOnly.value) return
-  const flowById = new Map(flowNodes.value.map((node) => [node.id, node]))
-  rawNodes.value = rawNodes.value.map((node) => {
-    const flowNode = flowById.get(node.id)
-    if (!flowNode?.position) return node
-    return { ...node, position: { x: flowNode.position.x, y: flowNode.position.y } }
-  })
-  rebindSelectedNode()
-}
-
-function onNodeDragStop(): void {
-  if (graphReadOnly.value) return
-  const beforeDrag = snapshotPositions(rawNodes.value)
-  syncNodePositionsFromFlow()
-  // Mark dragged nodes as user provenance
-  for (const node of rawNodes.value) {
-    const previous = beforeDrag[node.id]
-    if (previous && node.position && (node.position.x !== previous.x || node.position.y !== previous.y)) {
-      nodeProvenance.value = { ...nodeProvenance.value, [node.id]: 'user' }
-    }
-  }
-  layoutUserOwned.value = true
-  setDraftLayoutOwnership('user')
-  arrangeUndo.value = null
-}
+const {
+  layoutUserOwned,
+  draftLayoutOwnership,
+  arrangeUndo,
+  lastGeneratedLayout,
+  nodeProvenance,
+  layoutOwnershipPipelines,
+  userOwnedLayoutPipelines,
+  readLayoutOwnership,
+  refreshPersistedLayoutOwnership,
+  setDraftLayoutOwnership,
+  commitLayoutOwnership,
+  getLayoutOwnership,
+  handleLayoutOwnershipStorage,
+  snapshotPositions,
+  restorePositions,
+  hasPlacedPositions,
+  layoutNodeInputs,
+  rebindSelectedNode,
+  applyGeneratedLayoutIfUnplaced,
+  arrangeGraph,
+  undoArrangeGraph,
+  syncNodePositionsFromFlow,
+  onNodeDragStop,
+} = usePipelineEditorLayout({
+  pipelineId,
+  rawNodes,
+  rawEdges,
+  flowNodes,
+  selectedNodeData,
+  graphReadOnly,
+  isGraphDirty: () => isGraphDirty.value,
+  findNode,
+  fitView,
+})
 
 async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
   pageError.value = null
@@ -4318,6 +3956,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
     }
     rawNodes.value = result.nodes || []
     rawEdges.value = result.edges || []
+    graphValidationIssues.value = result.validation_issues ?? []
     flowNodes.value = rawNodes.value.map(convertBackendNode)
     flowEdges.value = rawEdges.value.map(convertBackendEdge)
     // Ownership is read only after the backend graph has arrived. This avoids
@@ -4584,334 +4223,9 @@ function onPaneClick() {
   loadConnectorNodeFields(null)
 }
 
-// --- Canvas keyboard operation (FAR-2464) ---------------------------------
-// Keyboard equivalents for the canvas's mouse-only operations. Everything is
-// scoped to the canvas element (it is the focus owner), so a global shortcut
-// never fires while the user is typing in a toolbar input, the inspector or a
-// dialog. Historic (read-only) view keeps its existing semantics: the palette
-// only offers read actions (Fit view, Open version timeline), arrow keys move
-// focus only, and nudge/connect/add are early-returned.
-const NODE_NUDGE_STEP = 20
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-}
-
-/**
- * Signed unit component for one arrow key along one axis: +1 for the positive
- * key, -1 for the negative key, 0 for any other key. Shared by focus movement
- * and nudge so the two never disagree about which key is which direction.
- */
-function arrowAxisDelta(key: string, positiveKey: string, negativeKey: string): number {
-  if (key === positiveKey) return 1
-  if (key === negativeKey) return -1
-  return 0
-}
-
-function canvasNodeElement(id: string): HTMLElement | null {
-  const root = canvasRef.value
-  if (!root) return null
-  return Array.from(root.querySelectorAll<HTMLElement>('.vue-flow__node')).find(
-    (el) => el.dataset.id === id,
-  ) ?? null
-}
-
-function focusedGraphNodeId(): string | null {
-  const active = document.activeElement as HTMLElement | null
-  return active?.closest<HTMLElement>('.vue-flow__node')?.dataset.id ?? null
-}
-
-function focusGraphNode(id: string): void {
-  canvasNodeElement(id)?.focus({ preventScroll: true })
-}
-
-/** Nearest node in the pressed direction, by flow position (geometry only). */
-function nodeIdInDirection(fromId: string, key: string): string | null {
-  const nodes = displayNodes.value
-  const from = nodes.find((node) => node.id === fromId)
-  if (!from?.position) return null
-  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
-  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
-  let best: { id: string; distance: number } | null = null
-  for (const node of nodes) {
-    if (node.id === fromId || !node.position) continue
-    const nx = node.position.x - from.position.x
-    const ny = node.position.y - from.position.y
-    // Must make real progress along the pressed axis.
-    const along = nx * dx + ny * dy
-    if (along <= 0) continue
-    // Perpendicular offset is weighted so a straight-line neighbour wins.
-    const across = Math.abs(nx * dy) + Math.abs(ny * dx)
-    const distance = along + across * 2
-    if (!best || distance < best.distance) best = { id: node.id, distance }
-  }
-  return best?.id ?? null
-}
-
-function announceCanvas(message: string): void {
-  canvasAnnouncement.value = message
-}
-
-function startKeyboardConnect(): void {
-  if (graphReadOnly.value) return
-  const sourceId = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
-  if (!sourceId) {
-    announceCanvas(t('views.PipelineEditorView.canvas_connect_no_source'))
-    return
-  }
-  keyboardConnectSourceId.value = sourceId
-  announceCanvas(t('views.PipelineEditorView.canvas_connect_started'))
-}
-
 /** A drag from one node's source handle to another node's target handle. */
 function onConnect(connection: Connection): void {
   connectNodes(connection.source, connection.target)
-}
-
-/** Create the edge through the same raw/flow model a mouse connection uses. */
-function connectNodes(sourceId: string, targetId: string): void {
-  if (graphReadOnly.value || sourceId === targetId) return
-  const duplicate = rawEdges.value.some(
-    (edge) => edge.source_node_id === sourceId && edge.target_node_id === targetId,
-  )
-  if (duplicate) {
-    announceCanvas(t('views.PipelineEditorView.canvas_connect_duplicate'))
-    return
-  }
-  const id = randomUuid()
-  const edge = {
-    id,
-    source_node_id: sourceId,
-    target_node_id: targetId,
-    edge_type: 'normal',
-    condition_expression: null,
-    max_iterations: 0,
-    routing_label: '',
-    hitl_review_config: null,
-    source_port: 'out',
-    target_port: 'in',
-  }
-  rawEdges.value = [...rawEdges.value, edge]
-  // The canvas edge is projected from the backend edge so it carries the same
-  // id and data; one created by Vue Flow's `addEdges` has neither, and its
-  // properties panel then never opens (FAR-2855).
-  flowEdges.value = flowEdges.value.some((flowEdge) => flowEdge.source === sourceId && flowEdge.target === targetId)
-    ? flowEdges.value
-    : [...flowEdges.value, convertBackendEdge(edge, flowEdges.value.length)]
-  announceCanvas(t('views.PipelineEditorView.canvas_connect_done'))
-}
-
-/** Shift+Arrow keyboard nudge; a normal arrow moves focus between nodes. */
-function nudgeFocusedNode(key: string): void {
-  if (graphReadOnly.value) return
-  const id = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
-  if (!id) return
-  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
-  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
-  let movedAny = false
-  const nudge = <T extends PositionedItem>(nodes: T[]): T[] =>
-    nodes.map((node) => {
-      if (node.id !== id || !node.position) return node
-      movedAny = true
-      return {
-        ...node,
-        position: {
-          x: node.position.x + dx * NODE_NUDGE_STEP,
-          y: node.position.y + dy * NODE_NUDGE_STEP,
-        },
-      }
-    })
-  rawNodes.value = nudge(rawNodes.value)
-  flowNodes.value = nudge(flowNodes.value)
-  if (!movedAny) return
-  layoutUserOwned.value = true
-  setDraftLayoutOwnership('user')
-  rebindSelectedNode()
-  announceCanvas(t('views.PipelineEditorView.canvas_node_nudged'))
-}
-
-function toggleSelectedEdgeHitl(): void {
-  if (graphReadOnly.value) return
-  if (!selectedEdgeData.value) {
-    announceCanvas(t('views.PipelineEditorView.canvas_toggle_hitl_no_edge'))
-    return
-  }
-  edgeForm.hitl_enabled = !edgeForm.hitl_enabled
-  announceCanvas(
-    edgeForm.hitl_enabled
-      ? t('views.PipelineEditorView.canvas_toggle_hitl_on')
-      : t('views.PipelineEditorView.canvas_toggle_hitl_off'),
-  )
-}
-
-function openCanvasPalette(): void {
-  canvasPaletteOpen.value = true
-  canvasPaletteQuery.value = ''
-  canvasPaletteIndex.value = 0
-  void nextTick(() => canvasPaletteInputRef.value?.focus())
-}
-
-function closeCanvasPalette(): void {
-  canvasPaletteOpen.value = false
-  canvasRef.value?.focus({ preventScroll: true })
-}
-
-function runCanvasCommand(commandId: string): void {
-  canvasPaletteOpen.value = false
-  switch (commandId) {
-    case 'add-node':
-      addNode('agent')
-      break
-    case 'connect':
-      startKeyboardConnect()
-      break
-    case 'arrange':
-      arrangeGraph()
-      announceCanvas(t('views.PipelineEditorView.canvas_arranged'))
-      break
-    case 'fit':
-      void fitView({ padding: 0.1 })
-      announceCanvas(t('views.PipelineEditorView.canvas_fit_done'))
-      break
-    case 'toggle-hitl':
-      toggleSelectedEdgeHitl()
-      break
-    case 'timeline':
-      openVersionTimeline()
-      break
-  }
-  canvasRef.value?.focus({ preventScroll: true })
-}
-
-function onCanvasPaletteKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    closeCanvasPalette()
-    return
-  }
-  const count = filteredCanvasCommands.value.length
-  if (event.key === 'ArrowDown') {
-    event.preventDefault()
-    canvasPaletteIndex.value = count === 0 ? 0 : (canvasPaletteIndex.value + 1) % count
-    return
-  }
-  if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    canvasPaletteIndex.value = count === 0 ? 0 : (canvasPaletteIndex.value - 1 + count) % count
-    return
-  }
-  if (event.key === 'Enter') {
-    // A focused option button runs its command through its own click handler.
-    if ((event.target as HTMLElement | null)?.tagName === 'BUTTON') return
-    event.preventDefault()
-    const command = filteredCanvasCommands.value[canvasPaletteIndex.value]
-    if (command) runCanvasCommand(command.id)
-  }
-}
-
-/** Escape: cancel an in-progress keyboard connect, else clear the selection. */
-function handleCanvasEscape(event: KeyboardEvent): void {
-  if (keyboardConnectSourceId.value) {
-    keyboardConnectSourceId.value = null
-    announceCanvas(t('views.PipelineEditorView.canvas_connect_cancelled'))
-    return
-  }
-  if (selectedNodeData.value || selectedEdgeData.value) {
-    event.preventDefault()
-    onPaneClick()
-    canvasRef.value?.focus({ preventScroll: true })
-  }
-}
-
-/** Enter: complete a pending keyboard connect against the focused node. */
-function handleCanvasConnectConfirm(event: KeyboardEvent): void {
-  const sourceId = keyboardConnectSourceId.value
-  if (!sourceId) return
-  const targetId = focusedGraphNodeId()
-  if (!targetId) return
-  event.preventDefault()
-  connectNodes(sourceId, targetId)
-  keyboardConnectSourceId.value = null
-}
-
-/** Arrow keys: Shift nudges the focused node, otherwise move focus. */
-function handleCanvasArrow(event: KeyboardEvent): void {
-  event.preventDefault()
-  if (event.shiftKey) {
-    nudgeFocusedNode(event.key)
-    return
-  }
-  const currentId = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
-  if (!currentId) {
-    const first = displayNodes.value[0]?.id
-    if (first) focusGraphNode(first)
-    return
-  }
-  const nextId = nodeIdInDirection(currentId, event.key)
-  if (nextId) focusGraphNode(nextId)
-}
-
-/**
- * FAR-2816: Enter/Space on a focused canvas edge opens its properties.
- *
- * Vue Flow puts the edge in the tab order (see `defaultEdgeOptions`) but only a
- * pointer click emits `edge-click`, so a keyboard user could focus an edge and
- * get no further. The edge's <g> carries Vue Flow's `data-id`, which is enough
- * to route the key press through the same click path.
- */
-function activateFocusedCanvasEdge(event: KeyboardEvent): boolean {
-  if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return false
-  const target = event.target instanceof Element ? event.target : null
-  // Edges render as SVG <g class="vue-flow__edge" data-id="..."> (SVGElement
-  // carries `.dataset` just like HTMLElement does).
-  const edgeId = target?.closest<SVGElement>('.vue-flow__edge')?.dataset.id
-  if (!edgeId) return false
-  if (!inspectSourceEdges.value.some((edge) => edge.id === edgeId)) return false
-  event.preventDefault()
-  onEdgeClick({ edge: { id: edgeId } })
-  return true
-}
-
-/**
- * Canvas-scoped key handling. Deliberately ignores events originating in an
- * editable control (the palette input has its own handler) so typing a node
- * label can never trigger a shortcut.
- */
-function onCanvasKeydown(event: KeyboardEvent): void {
-  if (canvasPaletteOpen.value || isTypingTarget(event.target)) return
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault()
-    event.stopPropagation()
-    openCanvasPalette()
-    return
-  }
-  // Modified key presses belong to the browser/OS (Ctrl+A, Cmd+E, ...), not the
-  // canvas shortcuts below.
-  if (event.ctrlKey || event.metaKey || event.altKey) return
-  if (activateFocusedCanvasEdge(event)) return
-  switch (event.key) {
-    case 'Escape':
-      handleCanvasEscape(event)
-      return
-    case 'a':
-    case 'A':
-      event.preventDefault()
-      addNode('agent')
-      return
-    case 'e':
-    case 'E':
-      event.preventDefault()
-      startKeyboardConnect()
-      return
-    case 'Enter':
-      handleCanvasConnectConfirm(event)
-      return
-  }
-  if (event.key.startsWith('Arrow')) handleCanvasArrow(event)
 }
 
 // --- Editor viewport fit (FAR-1841 mobile, FAR-1851 desktop) --------------
@@ -4933,6 +4247,7 @@ const editorRootRef = ref<HTMLElement | null>(null)
 // (FAR-1861 — a VueFlow node/edge wrapper carries no tabindex, so capturing
 // `document.activeElement` at open yields <body> and restoring it is a no-op).
 const canvasRef = ref<HTMLElement | null>(null)
+const canvasPaletteInputRef = ref<HTMLInputElement | null>(null)
 const editorFitHeightPx = ref<number | null>(null)
 const editorFitStyle = computed(() =>
   editorFitHeightPx.value != null ? { height: `${editorFitHeightPx.value}px` } : undefined,
@@ -5088,7 +4403,7 @@ function onSheetKeydown(event: KeyboardEvent) {
 // `flush: 'post'` matters: the sheet's template ref only points at the rendered
 // element after the DOM update, so a default (pre) flush would read a stale ref
 // and miss the open.
-watch([selectedNodeData, selectedEdgeData], () => {
+watch([selectedNodeData, selectedEdgeData, isMobileSheet], () => {
   if (!isMobileSheet.value) return
   const panel = activeSheetElement()
   if (!panel) {
@@ -5318,7 +4633,6 @@ async function loadPipeline() {
     maxAutonomyInput.value = data?.max_autonomy_level ?? null
     syncHitlReviewWindowFromPipeline()
     syncQueueTimeoutFromPipeline()
-    syncEnvironmentProfileFromPipeline()
     syncOwnerTeamFromPipeline()
     syncRetryPolicyFromPipeline()
   } catch (e) {
@@ -5630,78 +4944,57 @@ async function updateOwnerTeam(selected: unknown) {
   }
 }
 
-// FAR-1558 slice 2: per-pipeline environment profile - the runtime provider
-// this pipeline's runs dispatch on. The select is the ONLY send site, which
-// is what makes omit-vs-null unambiguous: an untouched control fires no
-// request at all (the stored binding stays OMITTED and therefore unchanged),
-// while choosing "None (default route)" sends an explicit `null` (clears the
-// binding and restores the default route).
 const environmentProfilesStore = useEnvironmentProfilesStore()
-const environmentProfileInput = ref('')
-const environmentProfileUpdateError = ref<string | null>(null)
-const environmentProfileStatus = ref<string | null>(null)
-
-// The profile list endpoint is feature-gated (`environment_profiles`), so
-// render + fetch only when the plan grants it - never a request we know fails.
 const showEnvironmentProfileControl = computed(() =>
   planStore.featureEnabled('environment_profiles'),
 )
-
-// Options are the org's profiles, PLUS a placeholder for a binding the list
-// cannot resolve (the list is team-scoped, so a profile bound by another team
-// may be invisible here). Rendering the bound id as an option keeps the
-// control from displaying "None" while a binding is actually stored - the
-// select never misrepresents the current state.
-const environmentProfileOptions = computed(() => {
-  const rows = environmentProfilesStore.profiles.map((p) => ({
-    id: p.id,
-    label: profileOptionLabel(p.name, p.provider_type),
-  }))
-  const bound = environmentProfileInput.value
-  if (bound && !rows.some((row) => row.id === bound)) {
-    rows.unshift({
-      id: bound,
-      label: t('views.PipelineEditorView.environment_profile_unavailable'),
-    })
-  }
-  return rows
+const showNodeRunnerControl = computed(
+  () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
+)
+function retryEnvironmentProfiles(): void {
+  void environmentProfilesStore.fetchProfiles()
+}
+const pipelineEnvironmentProfileControlRef = ref<{ updateEnvironmentProfile: (selected: unknown) => Promise<void> } | null>(null)
+async function updateEnvironmentProfile(selected: unknown): Promise<void> {
+  await pipelineEnvironmentProfileControlRef.value?.updateEnvironmentProfile(selected)
+}
+function setPipelineEnvironmentProfile(value: string | null) {
+  if (pipeline.value) pipeline.value.environment_profile_id = value
+}
+const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
+const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
+  if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
+  return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
 })
-
-const environmentProfileSelectOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.environment_profile_none') },
-  ...environmentProfileOptions.value.map((row) => ({ value: row.id, label: row.label })),
-])
-
-// Load failure (feature gate, network) surfaces alongside a write failure -
-// a profile list we could not load must not render as a silent empty menu.
-const environmentProfileError = computed(() => {
-  if (environmentProfileUpdateError.value) return environmentProfileUpdateError.value
-  const loadError = environmentProfilesStore.error
-  if (showEnvironmentProfileControl.value && loadError && canUpdatePipeline.value) {
-    return t('views.PipelineEditorView.environment_profile_load_failed', { error: loadError })
-  }
-  return null
+const selectedCompositeRef = computed(() => {
+  const raw = selectedNodeData.value?.composite_ref
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : ''
 })
-
-// Option/status text: "<profile name> — <provider tier>" (e.g. "Staging
-// Docker — Bundled Runner (Docker)"). A profile with no resolvable tier
-// renders its name alone rather than trailing a dangling separator.
-function profileOptionLabel(name: string, providerType?: string | null): string {
-  const labelKey = runnerTierLabelKeyForProvider(providerType)
-  return labelKey ? `${name} — ${t(labelKey)}` : name
+function openCompositeTemplateEditor() {
+  const ref = selectedCompositeRef.value
+  const node = selectedNodeData.value
+  if (!ref || !node) return
+  const query: Record<string, string> = {}
+  if (node.id) query.composite_node_id = node.id
+  if (typeof node.environment_profile_id === 'string' && node.environment_profile_id) {
+    query.composite_profile_id = node.environment_profile_id
+  }
+  const pipelineDefault = pipelineDefaultEnvironmentProfileId.value
+  if (pipelineDefault) query.pipeline_default_profile_id = pipelineDefault
+  void router.push({ path: `/composites/${encodeURIComponent(ref)}/editor`, query })
 }
-
-function profileLabelForId(id: string): string {
-  const profile = environmentProfilesStore.profiles.find((p) => p.id === id)
-  return profile ? profileOptionLabel(profile.name, profile.provider_type) : id
+function setSelectedNodeEnvironmentProfile(value: string | null) {
+  const node = selectedNodeData.value
+  if (!node || graphReadOnly.value) return
+  node.environment_profile_id = value
+  if (!node.id) return
+  graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
+  if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
+  if (runError.value && isNodeRunnerServerMessage(runError.value)) {
+    runError.value = null
+    runErrorNeedsModelBackend.value = false
+  }
 }
-
-function syncEnvironmentProfileFromPipeline() {
-  const stored = (pipeline.value as { environment_profile_id?: string | null } | null)
-    ?.environment_profile_id
-  environmentProfileInput.value = stored ?? ''
-}
-
 watch(
   showEnvironmentProfileControl,
   (show) => {
@@ -5711,45 +5004,6 @@ watch(
   },
   { immediate: true },
 )
-
-async function updateEnvironmentProfile(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a profile id string (or null); narrow explicitly so an
-  // object can never stringify into "[object Object]" as a profile id.
-  const raw = typeof selected === 'string' ? selected : ''
-  // '' clears (explicit null on the wire); anything else binds that profile.
-  const val = raw === '' ? null : raw
-  environmentProfileInput.value = raw
-  environmentProfileUpdateError.value = null
-  environmentProfileStatus.value = null
-  try {
-    const { error } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { environment_profile_id: val },
-      signal,
-    }))
-    if (error) {
-      // A 422 is a refused bind (profile not visible to the pipeline's owner
-      // team, cross-org, ...) - never display a binding the server rejected.
-      environmentProfileUpdateError.value = t('views.PipelineEditorView.environment_profile_update_failed', {
-        error: formatApiError(error),
-      })
-      syncEnvironmentProfileFromPipeline()
-      return
-    }
-    if (pipeline.value) pipeline.value.environment_profile_id = val
-    environmentProfileStatus.value = val
-      ? t('views.PipelineEditorView.environment_profile_bound', { label: profileLabelForId(val) })
-      : t('views.PipelineEditorView.environment_profile_cleared')
-  } catch (e: unknown) {
-    // Timeout / network failure: same revert - the stored value was never
-    // updated, so the control must not keep showing the rejected choice.
-    environmentProfileUpdateError.value = t('views.PipelineEditorView.environment_profile_update_failed', {
-      error: formatApiError(e),
-    })
-    syncEnvironmentProfileFromPipeline()
-  }
-}
 
 function openRunDialog() {
   runPrompt.value = ''
@@ -5798,6 +5052,7 @@ async function saveGraph() {
   if (graphReadOnly.value) return
   savingGraph.value = true
   saveGraphError.value = null
+  graphValidationIssues.value = []
   const ownershipToCommit = draftLayoutOwnership.value
   try {
     // Sync current param set + overrides into selected node data
@@ -5819,13 +5074,14 @@ async function saveGraph() {
     // openapi-fetch returns HTTP failures in `error` without rejecting. Treat
     // those responses like transport failures so local ownership is committed
     // only after the server has accepted the graph.
-    throwOnError(saveResponse)
+    const savedGraph = throwOnError(saveResponse)
     // The server write is the commit point for ownership. Keep the local draft
     // until the PUT succeeds; a failed PUT never changes the persisted cache.
     if (ownershipToCommit) commitLayoutOwnership(ownershipToCommit)
     // Reload graph to sync flowNodes with saved state. Preserve the ownership
     // just committed even though this read starts from the backend graph.
     await loadGraph(true)
+    graphValidationIssues.value = savedGraph?.validation_issues ?? []
   } catch (e: unknown) {
     saveGraphError.value = formatApiError(e)
   } finally {
@@ -6023,6 +5279,78 @@ const inspectSourceNodes = computed<EditorNode[]>(() =>
 const inspectSourceEdges = computed<EditorEdge[]>(() =>
   isViewing.value ? stripHistoricList(viewRawEdges.value) : rawEdges.value,
 )
+
+const {
+  canvasPaletteOpen,
+  canvasPaletteQuery,
+  canvasPaletteIndex,
+  keyboardConnectSourceId,
+  canvasCommands,
+  filteredCanvasCommands,
+  isTypingTarget,
+  canvasNodeElement,
+  nodeIdInDirection,
+  startKeyboardConnect,
+  connectNodes,
+  nudgeFocusedNode,
+  toggleSelectedEdgeHitl,
+  runCanvasCommand,
+  onCanvasPaletteKeydown,
+  onCanvasKeydown,
+} = usePipelineEditorCanvasKeys({
+  canvasRef,
+  canvasPaletteInputRef,
+  canvasAnnouncement,
+  displayNodes,
+  inspectSourceEdges,
+  graphReadOnly,
+  selectedNodeData,
+  selectedEdgeData,
+  rawNodes,
+  rawEdges,
+  flowNodes,
+  flowEdges,
+  edgeForm,
+  layoutUserOwned,
+  setDraftLayoutOwnership,
+  rebindSelectedNode,
+  addNode,
+  arrangeGraph,
+  fitView,
+  openVersionTimeline,
+  onPaneClick,
+  onEdgeClick,
+})
+
+defineExpose({
+  convertBackendNode,
+  convertBackendEdge,
+  updateEnvironmentProfile,
+  buildNodePayload,
+  buildEdgePayload,
+  nodeCommandFields,
+  populateEdgeForm: (edge: EditorEdge) => populateEdgeForm(edgeForm, edge),
+  buildHitlReviewConfig: () =>
+    buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
+  canvasCommands,
+  isTypingTarget,
+  canvasNodeElement,
+  nodeIdInDirection,
+  startKeyboardConnect,
+  nudgeFocusedNode,
+  toggleSelectedEdgeHitl,
+  lastGeneratedLayout,
+  nodeProvenance,
+  layoutOwnershipPipelines,
+  userOwnedLayoutPipelines,
+  readLayoutOwnership,
+  getLayoutOwnership,
+  snapshotPositions,
+  restorePositions,
+  hasPlacedPositions,
+  layoutNodeInputs,
+  syncNodePositionsFromFlow,
+})
 
 const isViewing = computed(
   () =>

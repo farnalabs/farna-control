@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
-from farna.api.routes import health as health_module
+from farna.core import health as health_module
 from farna.db import alignment as alignment_module
 from farna.launcher import upgrade as launcher_upgrade
 from farna.schema_release import distance, preflight, query

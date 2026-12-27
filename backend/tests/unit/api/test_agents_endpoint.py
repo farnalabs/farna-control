@@ -499,6 +499,7 @@ def test_update_agent_patch_returns_200_and_reflects_update(client: TestClient) 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     agent_id = uuid.uuid4()
@@ -532,6 +533,7 @@ def test_update_agent_patch_returns_200_and_reflects_update(client: TestClient) 
     async def override_session() -> AsyncGenerator[AsyncSession, None]:
         async with engine.begin() as conn:
             await conn.run_sync(Agent.__table__.create)
+            await conn.run_sync(AgentVersion.__table__.create)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session:
             async with session.begin():
@@ -590,14 +592,18 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.parameter_schema import ParameterSchema
     from farna.db.models.pipeline import Pipeline
 
     async def _setup() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Agent.__table__.create, checkfirst=True)
+            await conn.run_sync(AgentVersion.__table__.create, checkfirst=True)
             await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
             await conn.run_sync(Pipeline.__table__.create, checkfirst=True)
+            await conn.run_sync(CompositeTemplate.__table__.create, checkfirst=True)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session, session.begin():
             for row in rows:

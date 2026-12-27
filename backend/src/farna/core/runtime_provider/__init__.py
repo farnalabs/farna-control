@@ -352,6 +352,24 @@ class WorkspaceSpec:
     # calls to the control-plane broker on the host (Docker maps the host
     # gateway name so the container can reach it).
     egress_broker_enabled: bool = False
+    # Canonical host folder selected from the organisation allowlist.
+    # Empty keeps the provider's own ephemeral workspace. The dispatch layer
+    # validates the selection against the allowlist before building the spec;
+    # providers re-validate the path (defence in depth). Local uses the folder
+    # directly as the run workspace (never deleted on teardown); Docker bind-
+    # mounts ONLY this folder at container path /workspace (rw, or ro when
+    # ``host_workspace_read_only`` is true).
+    host_workspace_path: str = ""
+    host_workspace_read_only: bool = False
+    # True when ``host_workspace_path`` is a Docker-daemon-visible host path
+    # translated from the app-container default folder (Compose mapping): the
+    # path exists on the Docker host, not inside this process, so the Docker
+    # provider validates it syntactically and lets the daemon check existence.
+    host_workspace_daemon_mapped: bool = False
+    # Per-dispatch local selection callback. Carried on the immutable request
+    # rather than stored on the shared provider instance, so concurrent local
+    # dispatches cannot cross-wire folders.
+    pending_workspace_selection: Any | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1031,15 +1049,6 @@ def build_hub(max_local_concurrency: int | None = None) -> RuntimeProviderHub:
     A new factory instance is returned on every call — the hub holds no
     process-global state and provider-owned clients are released explicitly
     via :meth:`RuntimeProviderHub.aclose` (per-provision disposal, ADR 029).
-
-    ``max_local_concurrency`` defaults (``None``) to the configured limit
-    resolved by
-    :func:`farna.core.runtime_provider.local.resolve_max_local_concurrency`
-    (runtime override > ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`` > Settings,
-    default 2). Every production builder leaves it unset so they all pass the
-    SAME limit to :class:`LocalRuntimeProvider` and thereby share one
-    local-sandbox semaphore per event loop (a provider built with a different
-    limit gets its own independent bound).
 
     Registration matrix (env-gated, operator opt-in = consent):
 

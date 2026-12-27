@@ -1,7 +1,7 @@
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from farna.db.models.base import JSONB_COL, OrgScoped
@@ -17,6 +17,7 @@ class PipelineSnapshot(OrgScoped):
     __tablename__ = "pipeline_snapshots"
     __table_args__ = (
         UniqueConstraint("pipeline_id", "snapshot_version", name="uq_pipeline_snapshot_version"),
+        Index("uq_pipeline_snapshots_id_organisation_id", "id", "organisation_id", unique=True),
         CheckConstraint("version_kind IN ('edit','run','draft')", name="ck_pipeline_snapshots_version_kind"),
         CheckConstraint(
             "created_kind IN ('initial','edit','rollback','run')",
@@ -75,6 +76,7 @@ class PipelineSnapshot(OrgScoped):
     )
     graph_json: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False)
     environment_profile_pins_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
+    agent_pins_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     connector_bindings_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     schema_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     prompt_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)

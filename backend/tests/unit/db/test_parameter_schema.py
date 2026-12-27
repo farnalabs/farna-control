@@ -655,3 +655,47 @@ def test_parameter_bindings_format() -> None:
     assert "parameter_set_id" in entry
     assert "resolved_values" in entry
     assert entry["resolved_values"]["model_backend"] == "gpt-4"
+
+
+@pytest.mark.asyncio
+async def test_list_schemas_page_two_offsets_past_first_hundred() -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.db.crud.parameter_schema import list_schemas
+    from farna.db.models.parameter_schema import ParameterSchema
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(ParameterSchema.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        org_id = uuid.uuid4()
+        account_id = uuid.uuid4()
+        async with factory() as session:
+            session.add_all(
+                [
+                    ParameterSchema(
+                        organisation_id=org_id,
+                        name=f"schema-{index:03d}",
+                        description=None,
+                        parameters=[],
+                        account_id=account_id,
+                    )
+                    for index in range(125)
+                ]
+            )
+            await session.commit()
+            first = await list_schemas(session, org_id=org_id, page=1, limit=100)
+            second = await list_schemas(session, org_id=org_id, page=2, limit=100)
+    finally:
+        await engine.dispose()
+
+    assert first.total == 125
+    assert len(first.items) == 100
+    assert first.has_more is True
+    assert first.page == 1
+    assert second.total == 125
+    assert len(second.items) == 25
+    assert second.has_more is False
+    assert second.page == 2
+    assert {item.id for item in first.items}.isdisjoint({item.id for item in second.items})

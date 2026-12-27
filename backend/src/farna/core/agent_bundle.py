@@ -118,8 +118,8 @@ def _validate_identity(identity: AgentIdentity) -> None:
         raise AgentBundleError("agent_identity_invalid", "agent id and version id must be safe identifiers") from exc
     if not isinstance(identity.persona_id, str) or not ID_RE.fullmatch(identity.persona_id) or len(identity.persona_id) > 64:
         raise AgentBundleError("agent_identity_invalid", "persona id must be a lower-case kebab-case identifier")
-    if not isinstance(identity.display_name, str) or not identity.display_name or len(identity.display_name) > 80:
-        raise AgentBundleError("agent_identity_invalid", "display name must be 1..80 characters")
+    if not isinstance(identity.display_name, str) or not identity.display_name or len(identity.display_name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in identity.display_name):
+        raise AgentBundleError("agent_identity_invalid", "display name must be 1..80 printable characters")
     if not isinstance(identity.purpose, str) or not identity.purpose or len(identity.purpose) > 120:
         raise AgentBundleError("agent_identity_invalid", "purpose must be 1..120 characters")
 
@@ -296,7 +296,7 @@ def _add_file(files: dict[str, str], path: str, content: str) -> None:
     files[path] = content
 
 
-def _validate_bundle_path(path: Any) -> str:
+def _validate_bundle_path_syntax(path: Any) -> tuple[str, list[str]]:
     if not isinstance(path, str) or not path or len(path) > MAX_PATH_LENGTH:
         raise AgentBundleError("agent_bundle_path_unsafe", "bundle file path must be a bounded non-empty relative path")
     if "\\" in path or path.startswith("/") or re.match(r"^[A-Za-z]:", path):
@@ -308,18 +308,27 @@ def _validate_bundle_path(path: Any) -> str:
     segments = path.split("/")
     if any(segment in {"", ".", ".."} or segment.startswith(".") for segment in segments):
         raise AgentBundleError("agent_bundle_path_unsafe", "bundle file path contains an unsafe segment")
+    return path, segments
+
+
+def _is_supported_bundle_path(path: str, segments: list[str]) -> bool:
     if path == "config.jsonc":
-        return path
+        return True
     if len(segments) == 2 and segments[0] == "personas" and path.endswith(".yaml"):
-        return path
-    if segments[0] == "resources" and len(segments) >= 3:
-        kind = segments[1]
-        leaf_count = len(segments) - 2
-        if kind == "skills":
-            return path
-        if kind in _RESOURCE_SINGLE_FILE_KINDS and leaf_count == 1:
-            return path
-    raise AgentBundleError("agent_bundle_path_unsafe", "bundle file path is outside the supported .farna source layout")
+        return True
+    if segments[0] != "resources" or len(segments) < 3:
+        return False
+    kind = segments[1]
+    if kind == "skills":
+        return True
+    return kind in _RESOURCE_SINGLE_FILE_KINDS and len(segments) - 2 == 1
+
+
+def _validate_bundle_path(path: Any) -> str:
+    validated, segments = _validate_bundle_path_syntax(path)
+    if not _is_supported_bundle_path(validated, segments):
+        raise AgentBundleError("agent_bundle_path_unsafe", "bundle file path is outside the supported .farna source layout")
+    return validated
 
 
 def _contains_secret_reference(content: str) -> bool:
@@ -349,10 +358,7 @@ def _validate_bundle_content(content: Any) -> str:
     return content
 
 
-def validate_runner_bundle(bundle: Any, *, canonical_text: str | None = None) -> dict[str, Any]:
-    """Validate a runner-facing bundle against the strict shared bootstrapper contract."""
-    if not isinstance(bundle, Mapping):
-        raise AgentBundleError("agent_bundle_invalid", "bundle must be a JSON object")
+def _validate_bundle_schema_version(bundle: Mapping[str, Any]) -> None:
     if "schemaVersion" not in bundle:
         raise AgentBundleError("agent_bundle_invalid", "bundle must declare schemaVersion")
     raw_version = bundle["schemaVersion"]
@@ -360,24 +366,43 @@ def validate_runner_bundle(bundle: Any, *, canonical_text: str | None = None) ->
         if isinstance(raw_version, (int, str)) and not isinstance(raw_version, bool):
             raise AgentBundleError("agent_bundle_unsupported_schema", "unsupported bundle schemaVersion")
         raise AgentBundleError("agent_bundle_invalid", "bundle schemaVersion must be an integer")
-    if set(bundle.keys()) != _BUNDLE_IDENTITY_KEYS:
-        raise AgentBundleError("agent_bundle_invalid", "bundle must contain exactly the schema fields")
+
+
+def _validate_bundle_agent_ids(bundle: Mapping[str, Any]) -> None:
     agent_id = bundle.get("agentId")
     agent_version_id = bundle.get("agentVersionId")
-    harness = bundle.get("harness")
-    persona_id = bundle.get("personaId")
-    model_id = bundle.get("modelId")
     if not isinstance(agent_id, str) or not SAFE_ID_RE.fullmatch(agent_id):
         raise AgentBundleError("agent_bundle_invalid", "bundle agentId must be a safe identifier")
     if not isinstance(agent_version_id, str) or not SAFE_ID_RE.fullmatch(agent_version_id):
         raise AgentBundleError("agent_bundle_invalid", "bundle agentVersionId must be a safe identifier")
+
+
+def _validate_bundle_selection(bundle: Mapping[str, Any]) -> None:
+    harness = bundle.get("harness")
+    persona_id = bundle.get("personaId")
+    model_id = bundle.get("modelId")
     if not isinstance(harness, str) or harness not in HARNESS_TARGETS:
         raise AgentBundleError("agent_bundle_invalid", "bundle harness must be a supported target")
     if not isinstance(persona_id, str) or not ID_RE.fullmatch(persona_id) or len(persona_id) > 64:
         raise AgentBundleError("agent_bundle_invalid", "bundle personaId must be a lower-case kebab-case identifier")
     if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
         raise AgentBundleError("agent_bundle_invalid", "bundle modelId must be 1..256 characters")
-    files = bundle.get("files")
+
+
+def _validate_bundle_file_entry(file_entry: Any, previous: str, seen: set[str]) -> str:
+    if not isinstance(file_entry, Mapping) or set(file_entry.keys()) != _BUNDLE_FILE_KEYS:
+        raise AgentBundleError("agent_bundle_invalid", "bundle file entries must contain exactly path and content")
+    path = _validate_bundle_path(file_entry["path"])
+    _validate_bundle_content(file_entry["content"])
+    if previous and _utf16_key(previous) >= _utf16_key(path):
+        raise AgentBundleError("agent_bundle_invalid", "bundle files must be sorted by path with no duplicates")
+    if path.lower() in seen:
+        raise AgentBundleError("agent_bundle_invalid", "bundle contains a case-colliding path")
+    seen.add(path.lower())
+    return path
+
+
+def _validate_bundle_files(files: Any) -> None:
     if not isinstance(files, list) or not files:
         raise AgentBundleError("agent_bundle_invalid", "bundle files must be a non-empty array")
     if len(files) > MAX_RESOURCE_FILES:
@@ -385,16 +410,19 @@ def validate_runner_bundle(bundle: Any, *, canonical_text: str | None = None) ->
     previous = ""
     seen: set[str] = set()
     for file_entry in files:
-        if not isinstance(file_entry, Mapping) or set(file_entry.keys()) != _BUNDLE_FILE_KEYS:
-            raise AgentBundleError("agent_bundle_invalid", "bundle file entries must contain exactly path and content")
-        path = _validate_bundle_path(file_entry["path"])
-        _validate_bundle_content(file_entry["content"])
-        if previous and _utf16_key(previous) >= _utf16_key(path):
-            raise AgentBundleError("agent_bundle_invalid", "bundle files must be sorted by path with no duplicates")
-        if path.lower() in seen:
-            raise AgentBundleError("agent_bundle_invalid", "bundle contains a case-colliding path")
-        previous = path
-        seen.add(path.lower())
+        previous = _validate_bundle_file_entry(file_entry, previous, seen)
+
+
+def validate_runner_bundle(bundle: Any, *, canonical_text: str | None = None) -> dict[str, Any]:
+    """Validate a runner-facing bundle against the strict shared bootstrapper contract."""
+    if not isinstance(bundle, Mapping):
+        raise AgentBundleError("agent_bundle_invalid", "bundle must be a JSON object")
+    _validate_bundle_schema_version(bundle)
+    if set(bundle.keys()) != _BUNDLE_IDENTITY_KEYS:
+        raise AgentBundleError("agent_bundle_invalid", "bundle must contain exactly the schema fields")
+    _validate_bundle_agent_ids(bundle)
+    _validate_bundle_selection(bundle)
+    _validate_bundle_files(bundle.get("files"))
     resolved_text = canonical_json(bundle)
     if canonical_text is not None and canonical_text != resolved_text:
         raise AgentBundleError("agent_bundle_not_canonical", "bundle text is not canonical JSON")
@@ -432,7 +460,7 @@ def render_guidance_root(composition: ResolvedComposition, identity: AgentIdenti
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdentity, resolved_model_id: str) -> RunnerBundle:
+def _validate_runner_bundle_inputs(composition: ResolvedComposition, identity: AgentIdentity, resolved_model_id: str) -> tuple[str, str, str]:
     _validate_identity(identity)
     _validate_composition_matches_identity(composition, identity)
     model_id = _validate_model_id(resolved_model_id)
@@ -444,6 +472,11 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
     model_class = composition.model_class
     if model_class is None:
         raise AgentBundleError("agent_model_class_missing", "resolved composition has no model class")
+    return model_id, harness, model_class
+
+
+def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdentity, resolved_model_id: str) -> RunnerBundle:
+    model_id, harness, model_class = _validate_runner_bundle_inputs(composition, identity, resolved_model_id)
     _assert_native_directories_disjoint(composition.guidance_snippets)
     if composition.guidance_snippets and len(render_guidance_root(composition, identity).encode("utf-8")) > GUIDANCE_ALWAYS_MAX_BYTES:
         raise AgentBundleError("agent_guidance_size_exceeded", "always-on guidance exceeds the root AGENTS.md ceiling")
@@ -537,7 +570,7 @@ def verify_bundle_bytes(raw: bytes, *, expect_digest: str, agent_version_id: str
         raise AgentBundleError("agent_bundle_invalid", "bundle response must not start with a BOM")
     try:
         parsed = json.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except ValueError as exc:
         raise AgentBundleError("agent_bundle_invalid", "bundle response is not strict JSON") from exc
     try:
         canonical = canonical_json(parsed)

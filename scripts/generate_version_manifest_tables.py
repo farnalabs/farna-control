@@ -3,7 +3,7 @@
 
 The manifest lives at ``backend/src/farna/version_manifest/manifest.yaml``. This
 script renders the reference-stack, supported-stack, supported-stack tuple,
-component, Beta proof binding, capability, proof-cell and CI cell matrix
+component, named binding, capability, proof-cell and CI cell matrix
 base-cell tables into the generated block in ``docs/version-manifest.md``. The
 reference-stack rows join the version manifest's declared per-port bindings
 with each port's adapter capability manifest.
@@ -273,9 +273,9 @@ def _render_components(manifest: VersionManifest) -> list[str]:
 
 
 def _render_bindings(manifest: VersionManifest) -> list[str]:
-    lines = ["### Beta proof bindings", ""]
+    lines = ["### Named bindings", ""]
     if not manifest.bindings:
-        lines.append("No Beta proof bindings are declared yet.")
+        lines.append("No named bindings are declared yet.")
         return lines
     rows = [
         [

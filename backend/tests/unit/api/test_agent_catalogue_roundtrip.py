@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+import farna.db.models  # noqa: F401  (registers every table on Base.metadata)
 from farna.api.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
@@ -40,9 +41,11 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000103")
 _TABLE_NAMES = {
     "accounts",
     "agents",
+    "agent_versions",
     "audit_events",
     "audit_chain_heads",
     "checks",
+    "composite_templates",
     "connector_instances",
     "organisations",
     "org_memberships",
@@ -193,6 +196,16 @@ async def test_catalogue_lists_prebuilt_runtime_and_persona_bundles(asgi_client:
         assert item["version"] == "1.0.0"
         assert item["digest"].startswith("sha256:")
         assert item["provenance_class"] == "observed"
+        assert item["compatible_stack_tuples"] == ["python-uv-pytest"]
+        assert item["compatible_stack_names"] == ["Python with uv and pytest"]
+        assert item["required_capabilities"]
+        assert item["deprecated"] is False
+        assert item["deprecation_notice"] is None
+        assert item["replaced_by_version"] is None
+        assert len(item["available_versions"]) == 1
+        assert item["available_versions"][0]["version"] == item["version"]
+        assert item["available_versions"][0]["digest"] == item["digest"]
+        assert item["available_versions"][0]["deprecated"] is False
         for forbidden in ("rating", "average_rating", "review_count", "download_count", "price"):
             assert forbidden not in item
 

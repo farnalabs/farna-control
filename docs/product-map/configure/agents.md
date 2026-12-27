@@ -15,6 +15,7 @@ code:
   - backend/src/farna/api/routes/agent_versions.py
 unit-tests:
   - frontend/src/__tests__/agentsNavigationScaffold.spec.ts
+  - frontend/src/__tests__/AgentSnippetsView.spec.ts
   - frontend/src/__tests__/AgentEditorView.spec.ts
   - frontend/src/__tests__/AgentEditorResources.spec.ts
   - frontend/src/__tests__/AgentsManagementViews.spec.ts
@@ -39,7 +40,8 @@ snippet library, and the agent detail and version-history routes live under
 their live `/pipelines` parent so cancelling or following the breadcrumb never
 bounces a normal-mode user to the Dashboard. FAR-3527 part A delivers the
 management UIs for `/agents`, `/agents/:id` and `/agents/:id/versions`, while
-`/agents/snippets` remains the placeholder for FAR-3526. The four routes
+FAR-3526 delivers the `/agents/snippets` snippet library (folders, tags, search,
+plain-text source viewer and editor, delete guard). The four routes
 (`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`) remain
 `visibility: unreleased` (dev-mode only); `/agents/new` and `/agents/:id/edit`
 stay live.
@@ -79,7 +81,7 @@ stay live.
       `backend/tests/unit/api/test_agents_endpoint.py`)
       <!-- behaviour: agents-05 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_version_no_and_agent_metadata, backend/tests/unit/api/test_agents_endpoint.py::test_agent_response_coerces_version_metadata_types -->
 - [ ] Snippet library list, search, folder navigation, editor and delete flows
-      (FAR-3526)
+      delivered by FAR-3526 (`frontend/src/__tests__/AgentSnippetsView.spec.ts`)
       <!-- behaviour: agents-06 | tests: none -->
 - [ ] Pipeline node picker selects an exact published agent version and runner
       profile

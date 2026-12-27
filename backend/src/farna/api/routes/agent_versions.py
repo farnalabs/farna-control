@@ -28,15 +28,16 @@ from farna.core.agent_version_service import (
     update_draft_version_service,
 )
 from farna.core.audit_coverage import audited
+from farna.core.secret_use import actor_from_principal
 from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
     children_for_version,
     children_for_versions,
-    get_agent,
     get_agent_version,
     list_agent_versions,
 )
+from farna.db.crud.agent_version import require_agent as _require_agent
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -348,13 +349,6 @@ def _build_version_response(
     )
 
 
-async def _require_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid.UUID) -> Any:
-    agent = await get_agent(session, agent_id, org_id=org_id)
-    if agent is None:
-        raise AgentNotFoundError("Agent not found")
-    return agent
-
-
 @router.get("/{agent_id}/versions")
 @handle_db_errors("agents.list_versions")
 @handle_agent_errors
@@ -433,6 +427,7 @@ async def create_agent_version_endpoint(
             account_id=principal.account_id,
             agent_id=agent_id,
             payload=payload,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return await _version_response(session, version, children, org_id=principal.organisation_id)
@@ -483,6 +478,7 @@ async def update_agent_version_endpoint(
             agent_id=agent_id,
             version_id=version_id,
             payload=payload,
+            secret_use_actor=actor_from_principal(principal),
         )
         await session.refresh(version)
         return await _version_response(session, version, children, org_id=principal.organisation_id)
@@ -509,6 +505,7 @@ async def publish_agent_version_endpoint(
             account_id=principal.account_id,
             agent_id=agent_id,
             version_id=version_id,
+            secret_use_actor=actor_from_principal(principal),
         )
         children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
         await session.refresh(version)

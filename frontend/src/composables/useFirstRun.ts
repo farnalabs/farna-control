@@ -261,7 +261,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
    * The returned promise resolves after the FIRST status poll, so callers can
    * show progress; later polls (while the run is in flight) are scheduled.
    */
-  async function startFirstRun(specText: string): Promise<void> {
+  async function startFirstRun(specText: string, modelBackendId: string | null = null): Promise<void> {
     if (starting.value) return
     clearPollTimer()
     pollAttempts = 0
@@ -291,7 +291,11 @@ export function useFirstRun(options: FirstRunOptions = {}) {
         '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
         {
           params: { path: { primitive_id: item.id } },
-          body: { name: item.name, description: item.description ?? null },
+          body: {
+            name: item.name,
+            description: item.description ?? null,
+            model_backend_id: modelBackendId,
+          },
         },
       )
       if (materialiseErr || !materialised) {

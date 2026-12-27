@@ -71,7 +71,6 @@ from farna.api.mcp_tools._patch_surface import (
     finalize_cancelled_run,
     get_pipeline,
     get_run,
-    map_legacy_code,
     patchable_local,
     present_error,
     read_run_blobs,
@@ -86,7 +85,7 @@ from farna.core.exceptions import (
     SnapshotLockNotAvailableError,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
@@ -100,7 +99,7 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(r.error_code, r.error_detail, limit=200)
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
     return {
         "id": str(r.id),
         "pipeline_id": str(r.pipeline_id),
@@ -200,6 +199,14 @@ async def _list_runs_impl(
 
 def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, dict[str, Any] | None]:
     return _parse_uuid_param(pipeline_id, "pipeline_id")
+
+
+def _binding_refused_detail(exc: BindingRefusedError) -> str:
+    from farna.composition_root.execution_environment import execution_environment_refusal_message
+
+    if exc.detail:
+        return exc.detail
+    return execution_environment_refusal_message(exc.decision)
 
 
 class _EmptyPipelineGraphError(RuntimeError):
@@ -310,6 +317,13 @@ async def _trigger_pipeline_impl(
     }
 
 
+def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
+    _log.exception("trigger_pipeline failed — organisation deleted or missing")
+    if exc.deleted:
+        return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
+    return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
@@ -357,10 +371,7 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
         return {"error": "deployment_drain", "detail": str(exc)}
     except OrgDeletedError as exc:
-        _log.exception("trigger_pipeline failed — organisation deleted or missing")
-        if exc.deleted:
-            return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
-        return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+        return _org_deleted_error_response(exc)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,
@@ -392,10 +403,8 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
         return {"error": "binding_unbound", "detail": str(exc)}
     except BindingRefusedError as exc:
-        from farna.composition_root.execution_environment import execution_environment_refusal_message
-
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
+        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
@@ -464,9 +473,9 @@ def _run_status_base(run: Run) -> dict[str, Any]:
     if run.completed_at:
         result["completed_at"] = run.completed_at.isoformat()
     if run.error_code:
-        result["error_code"] = map_legacy_code(run.error_code)
+        result["error_code"] = canonicalize_run_error_code(run.error_code)
     if run.error_detail is not None:
-        _, error_detail = present_error(run.error_code, run.error_detail, limit=5000)
+        _, error_detail = present_error(canonicalize_run_error_code(run.error_code), run.error_detail, limit=5000)
         result["error_detail"] = error_detail
     return result
 
@@ -1011,7 +1020,7 @@ async def resource_run(run_id: str) -> str:
         f"Created: {run.created_at.isoformat()}",
     ]
     if run.error_code:
-        parts.append(f"Error: {map_legacy_code(run.error_code)}")
+        parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:
         parts.append(f"Total cost: ${run.total_cost_usd}")
     parts.extend(

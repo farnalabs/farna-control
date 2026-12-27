@@ -140,7 +140,6 @@ _MIGRATION_OWNED_FKS: dict[str, frozenset[str]] = {
     # FAR-2236 (0341): system_maps.published_revision_id -> system_map_revisions
     # (id, organisation_id). Declared in the migration after both tables exist;
     # the ORM keeps only a viewonly relationship (see db/models/system_map.py).
-    "agents": frozenset({"fk_agents_current_version"}),
     "system_maps": frozenset({"fk_system_maps_published_revision"}),
 }
 
@@ -243,11 +242,11 @@ _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_checks"}),
 }
 
-# FAR-3513 adds agents.kind nullable on the existing table (expand-only forbids
-# SET NOT NULL) while ck_agents_kind enforces non-null and the ORM declares the
-# non-null contract.
-_CHECK_ENFORCED_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
-    "agents": frozenset({"kind"}),
+# 0403 OBS-03 adds observation_captures.capture_degraded NULLABLE (expand-only
+# forbids SET NOT NULL) while the ORM declares the final NOT NULL contract; a
+# later contraction adds NOT NULL once every writer supplies the value.
+_EXPAND_ONLY_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
+    "observation_captures": frozenset({"capture_degraded"}),
 }
 
 # 0386 R1 legacy constraints and FKs retained on shared tables until R2.
@@ -343,10 +342,9 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
     if kind == "modify_nullable":
         # 0386 R1 adds the new Check columns nullable on existing tables; the
         # ORM declares their final NOT NULL contract (R2 contraction later).
-        if inner[3] in _R1_NULLABLE_COLUMNS.get(inner[2], frozenset()):
-            return True
-        # FAR-3513: nullable column made non-null by a CHECK constraint.
-        return inner[3] in _CHECK_ENFORCED_NULLABLE_COLUMNS.get(inner[2], frozenset())
+        # 0403 OBS-03 does the same for observation_captures.capture_degraded.
+        nullable_columns = _R1_NULLABLE_COLUMNS.get(inner[2], frozenset()) | _EXPAND_ONLY_NULLABLE_COLUMNS.get(inner[2], frozenset())
+        return inner[3] in nullable_columns
     if kind == "remove_fk":
         # The audit-chain FKs on the trigger-maintained columns — per-table.
         if inner[1].table.name in _AUDIT_CHAIN_FK_COLUMNS and bool({col.name for col in inner[1].columns} <= _AUDIT_CHAIN_FK_COLUMNS[inner[1].table.name]):

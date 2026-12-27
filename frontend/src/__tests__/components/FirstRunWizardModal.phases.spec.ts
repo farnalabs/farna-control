@@ -110,14 +110,35 @@ function mountShell(pinia = createPinia()) {
   })
 }
 
+const healthyBackend = {
+  id: 'backend-1',
+  name: 'existing',
+  display_name: 'Existing Model',
+  provider: 'openai',
+  model_id: 'gpt-4o',
+  has_credentials: true,
+  status: 'active',
+  tier: 'native',
+  visibility: 'org',
+  default_params: {},
+  base_url: null,
+}
+
+const modelBackendsResponse = { data: { total: 1, items: [healthyBackend] }, error: undefined }
+
 function mockApis() {
   getMock.mockImplementation(async (url: string) => {
     if (url === '/api/v1/onboarding/first-run') return { data: readyReadiness(), error: undefined }
     if (url === '/api/v1/model-backends/presets') return { data: { items: [], base_url_providers: [] }, error: undefined }
-    if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+    if (url === '/api/v1/model-backends') return modelBackendsResponse
     return { data: null, error: undefined }
   })
-  postMock.mockResolvedValue({ data: null, error: undefined })
+  postMock.mockImplementation(async (url: string) => {
+    if (url.includes('/health-check')) {
+      return { data: { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }, error: undefined }
+    }
+    return { data: null, error: undefined }
+  })
 }
 
 let state: ReturnType<typeof makeFirstRunState>
@@ -191,6 +212,23 @@ describe('FirstRunWizardModal - driven phase branches', () => {
     await settle(3)
     expect(el('[data-testid="first-run-wizard-error-announcer"]').textContent).toContain('Simplest Workflow starter could not be found')
 
+    wrapper.unmount()
+  })
+
+  it('announces every terminal failure status through the derived failed outcome', async () => {
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(3)
+
+    for (const status of ['check_failed', 'stalled', 'budget_exceeded', 'cost_ceiling_exceeded', 'router_no_match', 'compensation_failed']) {
+      state.phase.value = 'done'
+      state.runRecord.value = { status, error_detail: `reason for ${status}` }
+      await settle(3)
+      expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
+      expect(el('[data-testid="first-run-wizard-failure-reason"]').textContent).toBe(`reason for ${status}`)
+      expect(el('[data-testid="first-run-wizard-error-announcer"]').textContent).toBe(`reason for ${status}`)
+    }
     wrapper.unmount()
   })
 
@@ -304,10 +342,15 @@ describe('FirstRunWizardModal - driven phase branches', () => {
         return { data: readyReadiness({ runner_readiness: runnerReadiness }), error: undefined }
       }
       if (url === '/api/v1/model-backends/presets') return { data: { items: [], base_url_providers: [] }, error: undefined }
-      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      if (url === '/api/v1/model-backends') return modelBackendsResponse
       return { data: null, error: undefined }
     })
-    postMock.mockResolvedValue({ data: null, error: undefined })
+    postMock.mockImplementation(async (url: string) => {
+      if (url.includes('/health-check')) {
+        return { data: { status: 'healthy', detail: null, reason_code: null, checked_at: '2026-01-01T00:00:00Z' }, error: undefined }
+      }
+      return { data: null, error: undefined }
+    })
 
     const wrapper = mountShell()
     await settle(5)

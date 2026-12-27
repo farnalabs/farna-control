@@ -18,20 +18,6 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by an ``asyncio.Semaphore`` (default 2) configurable
-via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``. The semaphore is shared by every
-:class:`LocalRuntimeProvider` instance on the same event loop: each dispatch
-resolves its own provider (a fresh hub, per-provision disposal), so a
-per-instance semaphore would bound a single dispatch only instead of the
-process. Production workers run one event loop, so the bound is process-wide
-per configured limit; the registry is keyed by event loop only so independent
-test loops never share a primitive. A changed limit gets a fresh semaphore for
-new executions while executions already holding the old semaphore finish under
-the old bound, so old and new limits can overlap briefly during a change.
-The command timeout starts once a slot is acquired (queue wait is not counted),
-and a queued acquire is abort-aware: aborting a queued command returns promptly
-without running it and without consuming a slot.
-
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads
 ``output.json`` after the run), mapping the container-shaped ``/home/user/...``
@@ -77,6 +63,8 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.core.workspace_labels import NODE_ID, RUN_ID
+from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
@@ -89,57 +77,42 @@ _DESTROY_WAIT_TIMEOUT = 30.0
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
 
-#: Concurrency bounds, one per (event loop, configured limit). Each dispatch
-#: builds a fresh LocalRuntimeProvider (its own hub, released at dispatch end),
-#: so the bound must outlive any single instance to cap the process. Keyed by
-#: event loop so independent loops (tests) never share an asyncio primitive;
-#: keyed by the limit so a changed limit gets a fresh bound - executions
-#: already holding the old semaphore finish under the old bound, so old and new
-#: limits can overlap briefly during a change. Weak on the loop so a closed
-#: loop's entry is collected.
 _PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
 
 
-def resolve_max_local_concurrency() -> int:
-    """Resolve the effective local concurrency limit from override > env > settings.
-
-    The ONE resolver every production builder uses (``build_hub``, the
-    environment-profile route, ``runner_dispatch`` and
-    :func:`create_local_provider_from_env`) so they all pass the SAME limit to
-    :class:`LocalRuntimeProvider` and therefore share one semaphore per event
-    loop. An unparseable or non-positive value falls back to the default 2.
-    """
-    from farna.core.runtime_config.key_bridge import override_or
-    from farna.settings import get_settings
-
-    env_raw = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
-    if env_raw is not None:
-        fallback_raw = env_raw
-    else:
-        try:
-            fallback_raw = str(get_settings().max_local_concurrency)
-        except Exception:
-            fallback_raw = "2"
-    raw = override_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", fallback_raw)
+def _positive_concurrency(source: str, raw: object) -> int | None:
+    if raw is None:
+        return None
     try:
-        value = int(raw)
+        value = int(str(raw))
     except (TypeError, ValueError):
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s', falling back to 2", raw)
-        return 2
+        value = 0
     if value < 1:
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s' (< 1), falling back to 2", raw)
-        return 2
+        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value %r from %s, ignoring it", raw, source)
+        return None
     return value
 
 
-def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
-    """The local-sandbox bound for *max_concurrency* on this event loop.
+def resolve_max_local_concurrency() -> int:
+    from farna.core.runtime_config.key_bridge import get_override
+    from farna.settings import get_settings
 
-    Effectively process-wide in production (one event loop per worker): every
-    provider instance configured with the same limit shares it. A changed
-    limit gets a fresh semaphore; executions already running under the old one
-    keep the old bound until they finish.
-    """
+    resolved = _positive_concurrency("runtime override", get_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    resolved = _positive_concurrency("environment", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    try:
+        settings_value: object = get_settings().max_local_concurrency
+    except (RuntimeError, ValueError) as exc:
+        _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
+        return effective_local_concurrency(2)
+    resolved = _positive_concurrency("settings", settings_value)
+    return effective_local_concurrency(resolved if resolved is not None else 2)
+
+
+def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     by_limit = _PROCESS_CONCURRENCY_SEMAPHORES.get(loop)
     if by_limit is None:
@@ -156,45 +129,39 @@ async def _acquire_semaphore_or_abort(
     semaphore: asyncio.Semaphore,
     abort_event: asyncio.Event | None,
 ) -> bool:
-    """Acquire *semaphore*, or give up promptly when *abort_event* fires.
-
-    Returns ``True`` only while a slot is held for the caller. Returns
-    ``False`` without running anything when the abort fires before a slot is
-    obtained, and never leaks a slot: if the acquire completed in the same tick
-    as the abort (or the waiting task is cancelled while unwinding), the slot
-    it took is released before returning or re-raising.
-    """
     if abort_event is None:
         await semaphore.acquire()
         return True
     if abort_event.is_set():
         return False
     held = False
+    keep = False
+    succeeded = False
 
     async def _acquire() -> None:
         nonlocal held
         await semaphore.acquire()
-        # Set only once a slot is actually held, so the unwind path can never
-        # release a slot this call did not obtain.
         held = True
 
     acquire_task: asyncio.Task[None] = asyncio.create_task(_acquire())
     abort_task: asyncio.Task[bool] = asyncio.create_task(abort_event.wait())
-    keep = False
     try:
-        await asyncio.wait(
-            {acquire_task, abort_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        keep = held and not abort_event.is_set()
-    finally:
-        abort_task.cancel()
-        if not acquire_task.done():
-            acquire_task.cancel()
+        try:
+            await asyncio.wait(
+                {acquire_task, abort_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            keep = held and not abort_event.is_set()
+        finally:
+            abort_task.cancel()
+            if not acquire_task.done():
+                acquire_task.cancel()
         await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
-        if held and not keep:
+        succeeded = keep
+        return keep
+    finally:
+        if held and not succeeded:
             semaphore.release()
-    return keep
 
 
 @dataclass(frozen=True)
@@ -238,6 +205,76 @@ def _config_from_spec(spec: WorkspaceSpec) -> _WorkspaceSandboxConfig:
     )
 
 
+async def _resolve_workspace_selection(
+    pending: Any | None,
+    *,
+    org_id: str,
+    session_factory: Any | None,
+    run_id: str,
+    node_id: str,
+    profile_id: str,
+) -> SelectedWorkspaceFolder | None:
+    """Resolve the route-attached selection against the current allowlist."""
+    if pending is None:
+        return None
+    selected: SelectedWorkspaceFolder | None = await pending.resolve(
+        org_id=org_id,
+        session_factory=session_factory,
+        run_id=run_id,
+        node_id=node_id,
+        profile_id=profile_id,
+    )
+    return selected
+
+
+async def _audit_selected_workspace(
+    pending: Any | None,
+    selected: SelectedWorkspaceFolder | None,
+    *,
+    event_type: str,
+    run_id: str,
+    node_id: str,
+    profile_id: str,
+    code: str | None = None,
+) -> None:
+    """Emit a path-free workspace audit when this dispatch selected a folder."""
+    if pending is None or selected is None:
+        return
+    audit_kwargs: dict[str, Any] = {
+        "event_type": event_type,
+        "folder": selected,
+        "run_id": run_id,
+        "node_id": node_id,
+        "profile_id": profile_id,
+    }
+    if code is not None:
+        audit_kwargs["code"] = code
+    await pending.audit(**audit_kwargs)
+
+
+def _resolve_workspace_directory(
+    spec: WorkspaceSpec,
+    selected: SelectedWorkspaceFolder | None,
+    host_workspace_path: str,
+    host_workspace_read_only: bool,
+) -> tuple[str, bool]:
+    """Return ``(workspace_dir, host_backed)`` for the local tier."""
+    if not host_workspace_path:
+        try:
+            return tempfile.mkdtemp(prefix=f"{WORKSPACE_DIR_PREFIX}{spec.environment_profile_id}-"), False
+        except OSError as exc:
+            raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
+    if host_workspace_read_only:
+        raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot mount a selected host workspace read-only; select it read-write or use the Docker runner for a read-only bind mount.")
+    try:
+        workspace_dir = str(validate_host_workspace_path(host_workspace_path))
+    except WorkspacePathValidationError as exc:
+        raise RuntimeProviderError(f"Refused host workspace for the local runner: {exc.code}") from None
+    if selected is not None and workspace_dir != selected.path:
+        raise RuntimeProviderError(f"Allowlisted workspace folder {selected.id} no longer resolves to its selected path; refusing the local mount.")
+    return workspace_dir, True
+
+
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
@@ -273,6 +310,13 @@ def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
         resolved = candidate.resolve()
     except OSError as exc:
         raise RuntimeProviderError(f"Path {path!r} could not be resolved inside the workspace: {exc}") from exc
+    try:
+        if resolved.exists() or resolved.is_symlink():
+            # The shared containment primitive: resolves symlinks so a link
+            # inside the workspace cannot escape it.
+            return str(validate_path_within_root(resolved, workspace))
+    except WorkspacePathValidationError as exc:
+        raise RuntimeProviderError(f"Path {path!r} escapes the sandbox workspace") from exc
     if resolved != workspace and workspace not in resolved.parents:
         raise RuntimeProviderError(f"Path {path!r} escapes the sandbox workspace")
     return str(resolved)
@@ -408,6 +452,10 @@ class LocalRuntimeProvider(RuntimeProvider):
         self._max_concurrency = max_concurrency
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
+        # Refs backed by an allowlisted host folder. destroy_workspace
+        # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
+        self._host_workspaces: set[str] = set()
+
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
         # event). destroy_workspace aborts and waits for these before deleting
@@ -439,44 +487,113 @@ class LocalRuntimeProvider(RuntimeProvider):
         return await self._sandbox.discover()
 
     async def create_workspace(self, spec: WorkspaceSpec) -> str:
-        """Create a temp directory on the host as the workspace root.
+        """Create an ephemeral workspace, or use the selected allowlisted host folder.
+
+        Without a selected host folder this creates a temp directory on the
+        host as the workspace root (the historical behaviour). With a selected
+        host folder the folder itself is the run workspace: the sandbox works
+        directly in the allowlisted folder, so writes are live on the host
+        (never copied back), and ``destroy_workspace`` never deletes it.
+
+        The route-applied profile selection is resolved against the
+        organisation's CURRENT allowlist and the folder revalidated immediately
+        before creation (an admin removing the folder after route resolution
+        makes creation fail closed). A read-only selection is refused on this
+        tier during resolution with the typed refusal (the OS sandbox grants
+        the workspace read-write; Docker bind mounts support ``:ro``).
 
         A first-class ``spec.repo_url`` is cloned into the workspace through the
         sandbox; that single provisioning step is granted network access because
         the operator asked to clone a repository (it is not agent execution).
         """
+        metadata = spec.workspace_metadata or {}
+        run_id = str(metadata.get(RUN_ID) or (spec.run_id if spec.run_id is not None else ""))
+        node_id = str(metadata.get(NODE_ID) or "")
+        profile_id = str(spec.environment_profile_id) if spec.environment_profile_id is not None else ""
+        pending = spec.pending_workspace_selection
+        org_id = pending.org_id if pending is not None and pending.org_id is not None else str(spec.organisation_id)
+        session_factory = pending.session_factory if pending is not None else None
+        selected = await _resolve_workspace_selection(
+            pending,
+            org_id=org_id,
+            session_factory=session_factory,
+            run_id=run_id,
+            node_id=node_id,
+            profile_id=profile_id,
+        )
+        host_workspace_path = (spec.host_workspace_path or "").strip()
+        host_workspace_read_only = spec.host_workspace_read_only
+        if selected is not None:
+            host_workspace_path = selected.path
+            host_workspace_read_only = selected.read_only
         try:
-            workspace_dir = tempfile.mkdtemp(prefix=f"{WORKSPACE_DIR_PREFIX}{spec.environment_profile_id}-")
-        except OSError as exc:
-            raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
-        ref = str(uuid.uuid4())
-        config = _config_from_spec(spec)
-
-        try:
-            repo_url = spec.repo_url
-            if repo_url:
-                provisioning = _WorkspaceSandboxConfig(
-                    allow_network=True,
-                    readonly_paths=config.readonly_paths,
-                    extra_env=config.extra_env,
-                    timeout_seconds=config.timeout_seconds,
-                )
-                clone_result = await self._run_in_sandbox(
-                    workspace_dir,
-                    ["git", "clone", repo_url, "."],
-                    config=provisioning,
-                    cmd_timeout=spec.timeout_seconds,
-                )
-                if clone_result.exit_code != 0:
-                    detail = (clone_result.stderr or clone_result.stdout or "").strip()[:500]
-                    raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local workspace failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
-        except (asyncio.CancelledError, Exception):
-            await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
+            workspace_dir, host_backed = _resolve_workspace_directory(
+                spec,
+                selected,
+                host_workspace_path,
+                host_workspace_read_only,
+            )
+            ref = str(uuid.uuid4())
+            config = _config_from_spec(spec)
+            await self._clone_repo_if_requested(spec, workspace_dir, config, host_backed=host_backed)
+            self._workspaces[ref] = workspace_dir
+            self._configs[ref] = config
+            if host_backed:
+                self._host_workspaces.add(ref)
+        except Exception:
+            await _audit_selected_workspace(
+                pending,
+                selected,
+                event_type="runner_workspace_mount_refused",
+                run_id=run_id,
+                node_id=node_id,
+                profile_id=profile_id,
+                code="workspace_provision_failed",
+            )
             raise
-
-        self._workspaces[ref] = workspace_dir
-        self._configs[ref] = config
+        await _audit_selected_workspace(
+            pending,
+            selected,
+            event_type="runner_workspace_mounted",
+            run_id=run_id,
+            node_id=node_id,
+            profile_id=profile_id,
+        )
         return ref
+
+    async def _clone_repo_if_requested(
+        self,
+        spec: WorkspaceSpec,
+        workspace_dir: str,
+        config: _WorkspaceSandboxConfig,
+        *,
+        host_backed: bool,
+    ) -> None:
+        """Clone ``spec.repo_url`` into the workspace; clean up an ephemeral dir on failure."""
+        repo_url = spec.repo_url
+        if not repo_url:
+            return
+        try:
+            provisioning = _WorkspaceSandboxConfig(
+                allow_network=True,
+                readonly_paths=config.readonly_paths,
+                extra_env=config.extra_env,
+                timeout_seconds=config.timeout_seconds,
+            )
+            clone_result = await self._run_in_sandbox(
+                workspace_dir,
+                ["git", "clone", repo_url, "."],
+                config=provisioning,
+                cmd_timeout=spec.timeout_seconds,
+            )
+            if clone_result.exit_code != 0:
+                detail = (clone_result.stderr or clone_result.stdout or "").strip()[:500]
+                raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local workspace failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
+        except (asyncio.CancelledError, Exception):
+            # Cleanup safety: NEVER delete a selected host folder on failure.
+            if not host_backed:
+                await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
+            raise
 
     async def exec_command(
         self,
@@ -583,6 +700,10 @@ class LocalRuntimeProvider(RuntimeProvider):
     async def destroy_workspace(self, provider_ref: str) -> None:
         """Stop any live command for the workspace, then remove its temp dir.
 
+        A workspace backed by an allowlisted host folder is detached
+        only — its directory is NEVER deleted (the folder belongs to the host
+        operator, not the sandbox). Ephemeral mkdtemp workspaces are removed.
+
         State is only forgotten after the wait succeeds: on timeout the
         registration (workspace path, config and active runs) is kept intact so
         a retry or ``close()`` can still find and remove the temp directory.
@@ -591,6 +712,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         if workspace_dir is None:
             self._configs.pop(provider_ref, None)
             self._active_runs.pop(provider_ref, None)
+            self._host_workspaces.discard(provider_ref)
             return
         active = list(self._active_runs.get(provider_ref, set()))
         for abort, _finished in active:
@@ -600,9 +722,14 @@ class LocalRuntimeProvider(RuntimeProvider):
                 await asyncio.wait_for(asyncio.gather(*(finished.wait() for _abort, finished in active)), timeout=_DESTROY_WAIT_TIMEOUT)
             except TimeoutError as exc:
                 raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
+        host_backed = provider_ref in self._host_workspaces
         self._workspaces.pop(provider_ref, None)
         self._configs.pop(provider_ref, None)
         self._active_runs.pop(provider_ref, None)
+        self._host_workspaces.discard(provider_ref)
+        if host_backed:
+            _log.info("Local workspace %s is host-folder backed; detaching without deleting the host folder", provider_ref)
+            return
         try:
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
         except asyncio.CancelledError:
@@ -769,9 +896,6 @@ class LocalRuntimeProvider(RuntimeProvider):
             extra_env=config.extra_env,
         )
         container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
-        # The command timeout starts once the slot is acquired; queue time is
-        # not counted. The wait is abort-aware so kill() of a queued command
-        # returns promptly, runs nothing and consumes no slot.
         semaphore = _process_concurrency_semaphore(self._max_concurrency)
         if not await _acquire_semaphore_or_abort(semaphore, abort_event):
             return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)
@@ -835,5 +959,4 @@ def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str | 
 
 def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> LocalRuntimeProvider:
     """Build a LocalRuntimeProvider configured from the runtime store / environment."""
-    max_concurrency = effective_local_concurrency(resolve_max_local_concurrency())
-    return LocalRuntimeProvider(max_concurrency=max_concurrency, sandbox=sandbox)
+    return LocalRuntimeProvider(max_concurrency=resolve_max_local_concurrency(), sandbox=sandbox)

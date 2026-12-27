@@ -86,11 +86,13 @@ _COMMANDED_AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 
 _TABLE_NAMES = {
     "accounts",
+    "agent_versions",
     "agents",
     "audit_events",
     "audit_chain_heads",
     "connector_instances",
     "checks",
+    "composite_templates",
     "organisations",
     "org_memberships",
     "pipeline_edges",

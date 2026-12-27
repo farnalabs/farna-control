@@ -93,6 +93,7 @@ from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.trigger_streak import (
     enforce_no_delivery_streaks,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import apply_background_grant
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
@@ -6353,7 +6354,7 @@ async def _fail_nodeless_run(
     completed_at = datetime.now(UTC)
     run.status = "failed"
     run.error_code = _NODELESS_ZOMBIE_ERROR_CODE
-    run.error_detail = _build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count)
+    run.error_detail = scrub_text_credentials(_build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count))
     run.completed_at = completed_at
 
     if node_started:
@@ -6453,7 +6454,7 @@ async def _terminalize_node_deadline_run(
     run.status = "failed"
     run.error_code = _NODE_DEADLINE_EXCEEDED_ERROR_CODE
     run.node_deadline_watchdog_fired_count = int(run.node_deadline_watchdog_fired_count or 0) + 1
-    run.error_detail = _build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text)
+    run.error_detail = scrub_text_credentials(_build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text))
     run.completed_at = now
     await session.flush()
 
@@ -11090,6 +11091,33 @@ async def _sweep_run_api_keys(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.run_api_key_sweep_failed", exc_info=True)
 
 
+async def _sweep_agent_bundle_grants(summary: dict[str, Any]) -> None:
+    """Best-effort compensating revocation sweep for agent bundle grants."""
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grant_sweep
+
+        result = await revoke_agent_bundle_grant_sweep(_open_system_factory())
+        summary["agent_bundle_grants_scanned"] = result.get("scanned", 0)
+        summary["agent_bundle_grants_revoked"] = result.get("revoked", 0)
+        summary["agent_bundle_grants_errors"] = result.get("errors", 0)
+        if result.get("revoked") or result.get("errors"):
+            _log.info(
+                "dispatcher_reconcile.agent_bundle_grant_sweep",
+                extra={
+                    "scanned": result.get("scanned", 0),
+                    "revoked": result.get("revoked", 0),
+                    "errors": result.get("errors", 0),
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["agent_bundle_grants_scanned"] = 0
+        summary["agent_bundle_grants_revoked"] = 0
+        summary["agent_bundle_grants_errors"] = 0
+        _log.warning("dispatcher_reconcile.agent_bundle_grant_sweep_failed", exc_info=True)
+
+
 async def _sweep_rollback_thresholds(summary: dict[str, Any]) -> None:
     """Best-effort rollback-threshold evaluation sweep.
 
@@ -11206,6 +11234,7 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_pipeline_decay_alerts(redis_client, summary)
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
+    await _sweep_agent_bundle_grants(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)
     await _sweep_schema_enforcement_facts(summary)

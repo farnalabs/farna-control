@@ -18,6 +18,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -631,3 +632,40 @@ def test_optimize_llm_call_handles_string_and_list_content(client: tuple[TestCli
     backend.invoke.return_value = MagicMock(content=[{"text": "part1"}, "part2"])
     part_message = MagicMock()
     assert asyncio.run(llm_call([part_message])) == "part1part2"
+
+
+def test_update_agent_accepts_apply_cli_metadata_payload(client: tuple[TestClient, AsyncMock]) -> None:
+    """Contract round-trip: the CLI metadata PATCH payload validates on the real endpoint."""
+    from farna.cli.apply.agent_apply import _agent_metadata_patch_payload
+
+    http, _session = client
+    captured: dict[str, object] = {}
+    current = {
+        "name": "Old",
+        "description": "Old description",
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "template_id": None,
+    }
+    payload = _agent_metadata_patch_payload(current, SimpleNamespace(name="Renamed", description="New description"))
+    updated = _make_agent()
+    updated.name = "Renamed"
+    updated.description = "New description"
+    updated.required_environment_capabilities = ["harness:opencodev1"]
+
+    async def _update_agent(_session: object, _agent_id: object, updates: dict[str, object], **_kwargs: object) -> MagicMock:
+        captured.update(updates)
+        return updated
+
+    with (
+        patch(f"{_PREFIX}get_agent", new=AsyncMock(return_value=_make_agent())),
+        patch(f"{_PREFIX}update_agent", new=_update_agent),
+        patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = http.patch(f"/api/v1/agents/{_AGENT_ID}", json=payload)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "Renamed"
+    assert captured["required_environment_capabilities"] == ["harness:opencodev1"]
+    assert captured["template_id"] is None
+    assert captured["name"] == "Renamed"

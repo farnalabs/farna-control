@@ -1,8 +1,8 @@
 """Architecture test: the unit suite's audit-session-double autouse gate actually gates.
 
 ``tests/unit/conftest.py``'s ``_isolated_audit_session`` installs a double over
-``farna.core.audit_coverage._shared_session_factory`` through a STRING
-``monkeypatch.setattr`` target — resolving it imports the audit/app stack
+``farna.core.audit_coverage._shared_session_factory`` on the shared
+``monkeypatch`` — resolving the module imports the audit/app stack
 (fastapi + sqlalchemy + db.models, ~1.8-3.8 s measured 2026-10-13) on EVERY
 unit test, including pure-logic packages that never touch an ``audited(...)``
 route. The fixture now runs only when ``_audit_session_double_needed`` says the
@@ -22,7 +22,7 @@ on a live Postgres it writes a real audit row). These tests pin:
 - the PATCH path via a ``sys.modules`` marker (surface already loaded);
 - the PATCH path via source mention (the lazy in-body-import shape);
 - the PATCH path's teardown: closing the fixture generator restores the
-  real factory (the ``monkeypatch.context()`` ordering contract);
+  real factory;
 - the conservative-comment-mention shape still installs (false positives
   are safe).
 
@@ -40,7 +40,9 @@ from pathlib import Path
 import pytest
 
 import farna.core.audit_coverage as _audit_coverage
+import tests.conftest as _root_conftest
 import tests.unit.conftest as _unit_conftest
+from tests.helpers.audit_session import AUDIT_SESSION_DOUBLE_MARKER_ATTR, install_audit_session_double
 
 _FAKE_MODNAME = "gate_audit_probe_mod"
 
@@ -79,13 +81,12 @@ def test_gate_skips_without_hint_and_does_not_import_audit_stack(
 
     The asserts run INSIDE the fixture-body window — while the generator is
     suspended at its ``yield`` — NOT after ``gen.close()``. Closing first
-    unwinds the ``monkeypatch.context()`` install, so a fixture with the gate
+    unwinds the shared-monkeypatch install, so a fixture with the gate
     removed would leave the factory restored and this test would still pass;
     observing the state the fixture actually installs for the test body is
     what makes the pin discriminating. (The ``sys.modules`` probe alone could
-    not: string ``monkeypatch.setattr`` resolves each dotted part through
-    ``getattr`` on the already-imported parent package, so the ungated install
-    never re-imports the module it patches.)
+    not: module resolution walks the already-imported parent package, so the
+    ungated install never re-imports the module it patches.)
     """
     request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
     _drop_audit_markers(monkeypatch)
@@ -173,7 +174,7 @@ def test_gate_teardown_restores_real_factory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Closing the fixture generator exits the ``monkeypatch.context()``.
+    """Closing the fixture generator runs its ``finally`` teardown.
 
     The audit-order rationale (unpatch at fixture teardown, not mid-
     finalization) depends on this: the double must be live for the whole
@@ -201,3 +202,67 @@ def test_gate_predicate_is_conservative_on_mention(
     needed = _unit_conftest._audit_session_double_needed(request)
 
     assert needed is True
+
+
+def test_layered_module_patch_does_not_leak_the_audit_double(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+
+    def _layered_factory() -> object:
+        return object()
+
+    gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
+    next(gen)
+    try:
+        assert _audit_coverage._shared_session_factory is not _REAL_FACTORY
+        monkeypatch.setattr(_audit_coverage, "_shared_session_factory", _layered_factory)
+        assert _audit_coverage._shared_session_factory is _layered_factory
+    finally:
+        gen.close()
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+    monkeypatch.undo()
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+
+
+def test_audit_session_leak_guard_passes_for_the_real_factory() -> None:
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+    _root_conftest._assert_real_audit_session_factory()
+
+
+def test_audit_session_leak_guard_raises_for_a_leaked_double(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
+        with pytest.raises(AssertionError, match="audit-session double"):
+            _root_conftest._assert_real_audit_session_factory()
+    finally:
+        uninstall()
+    _root_conftest._assert_real_audit_session_factory()
+
+
+def test_audit_session_leak_guard_skips_when_audit_module_not_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _root_conftest._AUDIT_COVERAGE_MODULE in sys.modules
+    monkeypatch.delitem(sys.modules, _root_conftest._AUDIT_COVERAGE_MODULE)
+    monkeypatch.delattr(sys.modules["farna.core"], "audit_coverage")
+    _root_conftest._assert_real_audit_session_factory()
+    assert _root_conftest._AUDIT_COVERAGE_MODULE not in sys.modules
+
+
+def test_audit_session_double_marker_constant_is_mirrored() -> None:
+    assert AUDIT_SESSION_DOUBLE_MARKER_ATTR == _root_conftest._AUDIT_SESSION_DOUBLE_MARKER_ATTR
+
+
+def test_audit_session_leak_guard_fixture_is_wired_to_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
+        with pytest.raises(AssertionError, match="audit-session double"):
+            _root_conftest._guard_real_audit_session_factory.__wrapped__()
+    finally:
+        uninstall()

@@ -290,6 +290,28 @@ async def test_compensate_blocked_run_no_hub_writes_summary(audit_patch: Any):
 
 
 @pytest.mark.asyncio
+async def test_compensate_blocked_run_scrubs_credentials_from_summary(audit_patch: Any):
+    """OBS-02: the persisted blocked_partial_summary JSONB scrubs credentials
+    echoed in the guardrail block message before the durable write."""
+    session = _FakeSession()
+    run = _FakeRun()
+    seeded = "ghp_" + ("a" * 40)
+    with patch(
+        "farna.db.crud.run_node_outputs.read_run_outputs",
+        new=AsyncMock(return_value=None),
+    ):
+        summary = await compensate_blocked_run(
+            session,
+            run,
+            guardrail_block=f"Guardrail blocked: leaked {seeded}",
+            blocking_check_name="secret",
+        )
+    assert seeded not in str(summary)
+    assert seeded not in str(run.blocked_partial_summary)
+    assert summary["blocked"] is True
+
+
+@pytest.mark.asyncio
 async def test_compensate_blocked_run_compensates_connector_node(audit_patch: Any):
     graph = {
         "nodes": [

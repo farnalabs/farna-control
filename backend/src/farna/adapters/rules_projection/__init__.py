@@ -11,7 +11,8 @@ credential-shaped values and never alter the enforcement boundary.
 
 The Beta projection supports the ``python-uv-pytest`` stack tuple only. A
 request for any other stack tuple fails closed with a named error; the
-TypeScript stack projection ships with its supported stack in v1.
+TypeScript stack projection fixture remains a separate v1 acceptance item and is
+not claimed by the TypeScript supported-stack tuple's proof cell.
 """
 
 from __future__ import annotations

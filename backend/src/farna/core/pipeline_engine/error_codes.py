@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
+from farna.credential_redaction import redact_secret_values_in_text
 
 _log = logging.getLogger(__name__)
 
@@ -182,6 +182,11 @@ _CODE_CONNECTOR_AIR_GAP_REFUSED = "connector.air_gap_refused"
 # the class name is what the executor publishes, so it needs this alias.
 _CODE_MODEL_AIR_GAP_REFUSED = "model.air_gap_refused"
 _CODE_SCOPE_VIOLATION = "scope.violation"
+_CODE_BOOTSTRAP_CONTROL_URL_MISSING = "bootstrap.control_url_missing"
+_CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED = "bootstrap.bootstrapper_failed"
+_CODE_AGENT_BUNDLE_UNREACHABLE = "agent_bundle.unreachable"
+_CODE_AGENT_BUNDLE_AUTH_FAILED = "agent_bundle.auth_failed"
+_CODE_AGENT_BUNDLE_INVALID = "agent_bundle.invalid"
 
 
 @dataclass(frozen=True)
@@ -536,6 +541,120 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Sandbox network failure.",
+    ),
+    "bootstrap.manifest_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap manifest is invalid.",
+    ),
+    "bootstrap.token_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch token is missing.",
+    ),
+    _CODE_BOOTSTRAP_CONTROL_URL_MISSING: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is missing.",
+    ),
+    _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED: ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed before harness execution.",
+    ),
+    "bootstrap.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Runner bundle bytes did not match the pinned digest.",
+    ),
+    "bootstrap.control_url_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is invalid.",
+    ),
+    "bootstrap.runtime_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner image lacks the wrapper, bootstrapper or Node runtime.",
+    ),
+    "bootstrap.version_incompatible": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper version is incompatible with the pinned agent contract.",
+    ),
+    "bootstrap.compile_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed to compile the agent bundle.",
+    ),
+    "bootstrap.check_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper check failed against the generated profile.",
+    ),
+    "bootstrap.path_collision": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Generated runner profile collided with an existing path.",
+    ),
+    "bootstrap.source_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap source mode or local source is invalid.",
+    ),
+    "bootstrap.command_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner harness command file is missing or empty.",
+    ),
+    "bootstrap.wrapper_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap wrapper failed without a typed stage error.",
+    ),
+    _CODE_AGENT_BUNDLE_UNREACHABLE: ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Agent bundle fetch was unreachable or timed out.",
+    ),
+    _CODE_AGENT_BUNDLE_AUTH_FAILED: ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle fetch authentication or grant validation failed.",
+    ),
+    _CODE_AGENT_BUNDLE_INVALID: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle response or manifest identity is invalid.",
+    ),
+    "agent_bundle.too_large": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle exceeded the bounded size or file-count cap.",
+    ),
+    "agent_bundle.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Agent bundle bytes did not match the pinned digest.",
     ),
     _CODE_SANDBOX_RATE_LIMITED: ErrorCodeSpec(
         error_class="sandbox",
@@ -1173,6 +1292,34 @@ LEGACY_ALIASES: dict[str, str] = {
     # the capability refusal).
     "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
     "ScriptModeError": _CODE_SCRIPT_FAILED,
+    "AgentBundleGrantError": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
+    "agent_bundle_digest_mismatch": "agent_bundle.digest_mismatch",
+    "agent_bundle_bootstrap_failed": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
+    "agent_bundle_bootstrap_timeout": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_missing": _CODE_BOOTSTRAP_CONTROL_URL_MISSING,
+    "agent_bundle_control_url_invalid": "bootstrap.control_url_invalid",
+    "agent_bundle_grant_context_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_grant_mint_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_mismatch": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_version_not_published": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_terminal": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_inactive": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_invalid": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_budget_exhausted": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_text_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_budget_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_start_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_org_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_node_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_version_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_auth_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_too_large": "agent_bundle.too_large",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
@@ -1209,6 +1356,11 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3546: workspace allowlist refusals are raised as a typed dispatch
+    # refusal subclass. Preserve their stable code family in run analytics and
+    # the run UI instead of collapsing every removed/unavailable/mis-mapped
+    # folder into harness.unknown.
+    "WorkspaceFolderRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     # FAR-3512: dispatch-time profile-pin refusal (a SandboxDispatchUnboundError
     # subclass). Both the canonical dotted code and the raw class name resolve to
     # the registered code, never harness.unknown.
@@ -1565,6 +1717,32 @@ def canonicalize_error_for_write(
     return canonical, detail
 
 
+def map_bootstrap_error_code(code: str | None) -> str:
+    """Map a typed bootstrap/agent-bundle exception code to a registered canonical code.
+
+    Instance-level codes (``AgentBundleGrantError.code`` / wrapper envelopes)
+    are raw strings, not exception class names, so the legacy alias table alone
+    cannot resolve them. Every known code maps to a declared code — never to
+    ``harness.unknown`` — and unknown bootstrap-domain codes fail closed to the
+    generic bootstrap failure code.
+    """
+    if not code:
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
+    if code in ERROR_CODE_REGISTRY:
+        return code
+    if code in LEGACY_ALIASES:
+        return LEGACY_ALIASES[code]
+    if code == "digest_mismatch":
+        return "bootstrap.digest_mismatch"
+    if code == "missing_config":
+        return _CODE_BOOTSTRAP_CONTROL_URL_MISSING
+    if code.startswith("bootstrap."):
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
+    if code.startswith("agent_bundle_"):
+        return LEGACY_ALIASES.get(code, _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED)
+    return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
+
+
 def class_for(code: str | None) -> str:
     """Return the error class tag for a code (``"agent"``, ``"harness"``, ...).
 
@@ -1664,51 +1842,12 @@ def known_error_codes() -> set[str]:
 # still caps every other sanitizer caller (stack traces, context JSON, ...).
 _ERROR_DETAIL_HARD_LIMIT = 5000
 
-# Redaction patterns — char-class-only, NO alternations with nested quantifiers
-# (the codebase's own (a|b)+ ReDoS lesson). Each pattern is a single anchored
-# literal prefix + a flat char class + a flat quantifier, so worst-case work is
-# linear in the (capped) input. The AWS-key and GitHub fine-grained-PAT formats
-# are sourced from the canonical shared list in
-# :mod:`farna.core.secret_patterns` so the secret-format knowledge is never
-# duplicated or drifted across redaction sites.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+"),
-    # The body class includes ``-`` so the hyphenated vendor segments match:
-    # after the ``sk-`` prefix the current OpenAI key shapes run
-    # ``sk-proj-…``, ``sk-svcacct-…``, ``sk-None-…`` and OpenRouter runs
-    # ``sk-or-v1-…`` — a plain-alphanumeric body stops at the first hyphen
-    # and would leak those keys unredacted (FAR-613: persisted briefing
-    # content passes through this sanitizer). Short innocuous strings are
-    # unaffected: the 8-char minimum still applies to the whole body.
-    re.compile(r"sk-[A-Za-z0-9-]{8,}"),
-    re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"sk_live_[A-Za-z0-9]{8,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
-    AWS_ACCESS_KEY_PATTERN,
-    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
-    # ``r`` (Slack rotateable tokens) aligned with the canonical shared list
-    # in :mod:`farna.core.secret_patterns` (``xox[baprs]-``) — the two
-    # sites had drifted apart and a ``xoxr-`` token escaped this sanitizer.
-    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"://[^:\s@]+:[^@\s]+@"),
-    re.compile(r"secret_[A-Za-z0-9]{16,}"),
-    re.compile(r"npm_[A-Za-z0-9]{20,}"),
-    GITHUB_PAT_PATTERN,
-    # Vendor connector credential formats (FAR-513 defense-in-depth). These
-    # mirror the credential values the vendor connectors hold so a token that
-    # escapes a connector boundary is still caught by the sanitizer even when
-    # the value-based connector redaction was not applied.
-    re.compile(r"lin_api_[A-Za-z0-9]{20,}"),
-    re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"),
-    re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"),
-    re.compile(r"u\+[0-9A-Fa-f]{20,}"),
-    re.compile(r"xapp-[A-Za-z0-9-]{10,}"),
-    re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"),
-)
+# Redaction uses the canonical pattern list from
+# :mod:`farna.credential_redaction` via :func:`redact_secret_values_in_text`, so
+# secret-format knowledge (credit-card keys, tokens, Basic auth, ...) is never
+# duplicated or drifted across redaction sites. The sanitizer still strips
+# control chars first and then applies its own whole-match ``<redacted>``
+# marker.
 
 # Hard control characters (NUL, bell, vertical tab, form feed, C0 except
 # \n \t \r, DEL). Printable text, newlines, tabs and carriage returns pass
@@ -1732,9 +1871,7 @@ def sanitize_error_text(text: Any, limit: int | None = _ERROR_DETAIL_HARD_LIMIT)
         text = str(text)
     capped = text if limit is None else text[:limit]
     sanitized = _CONTROL_CHARS.sub("", capped)
-    for pattern in _SECRET_PATTERNS:
-        sanitized = pattern.sub("<redacted>", sanitized)
-    return sanitized
+    return redact_secret_values_in_text(sanitized, "<redacted>")
 
 
 def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None, str | None]:

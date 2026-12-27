@@ -92,7 +92,7 @@ async def test_capability_deltas_helper_reads_snapshot_rows_for_display(engine: 
     assert delta["adapter_version"] == "1"
     assert delta["capability"] == "work_item.list"
     assert delta["requirement"] == "optional"
-    assert delta["reason"] == "The Linear tracker binding is bound by issue reference and does not list work items."
+    assert delta["reason"] == "The tracker binding is bound by issue reference and does not list work items."
     assert delta["effect"] == "Ticket read, link and write remain available; work-item listing is reported as an optional capability delta."
     assert delta["reference"] == "binding_snapshot.tracker:linear"
 

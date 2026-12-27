@@ -49,53 +49,30 @@
         {{ $t('components.RunDetectionOnlyOutputs.disclosure') }}
       </p>
 
-      <div class="table-wrapper mt-3">
-        <table data-testid="run-detection-only-outputs-table" class="w-full text-left text-sm">
-          <caption class="sr-only">{{ $t('components.RunDetectionOnlyOutputs.table_caption') }}</caption>
-          <thead>
-            <tr>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_source') }}</th>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_name') }}</th>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_label') }}</th>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_provenance') }}</th>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_author') }}</th>
-              <th scope="col" class="table-header">{{ $t('components.RunDetectionOnlyOutputs.column_summary') }}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border">
-            <tr
-              v-for="output in outputs"
-              :key="output.id"
-              data-testid="run-detection-only-outputs-row"
-            >
-              <td class="table-cell">{{ sourceKindLabel(output.source_kind) }}</td>
-              <td class="table-cell font-mono text-xs">{{ output.source_name }}</td>
-              <td class="table-cell">{{ $t('components.RunDetectionOnlyOutputs.detection_only_label') }}</td>
-              <td class="table-cell">{{ $t('components.RunDetectionOnlyOutputs.provenance_reported') }}</td>
-              <td class="table-cell">{{ output.author }}</td>
-              <td class="table-cell">{{ summarize(output) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DetectionOnlyOutputsTable
+        :outputs="outputs"
+        :caption="$t('components.RunDetectionOnlyOutputs.table_caption')"
+        table-testid="run-detection-only-outputs-table"
+        row-testid="run-detection-only-outputs-row"
+        class="mt-3"
+      />
     </template>
   </DataCard>
 </template>
 
 <script setup lang="ts">
 import DataCard from '@/components/ui/DataCard.vue'
+import DetectionOnlyOutputsTable from '@/components/shared/DetectionOnlyOutputsTable.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorAlert from '@/components/shared/ErrorAlert.vue'
 import TableSkeleton from '@/components/shared/TableSkeleton.vue'
 import { onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'
 import type { components } from '@/lib/api/client'
 
 type DetectionOnlyOutput = components['schemas']['DetectionOnlyOutputItem']
 
 const props = defineProps<{ runId: string }>()
-const { t } = useI18n()
 
 const outputs = ref<DetectionOnlyOutput[]>([])
 const loading = ref(false)
@@ -129,18 +106,4 @@ async function load(): Promise<void> {
 
 onMounted(load)
 watch(() => props.runId, load)
-
-const SOURCE_KIND_KEYS: Record<string, string> = {
-  in_harness_hook: 'components.RunDetectionOnlyOutputs.source_in_harness_hook',
-  projected_rule_file: 'components.RunDetectionOnlyOutputs.source_projected_rule_file',
-}
-
-function sourceKindLabel(kind: string): string {
-  return t(SOURCE_KIND_KEYS[kind] ?? 'components.RunDetectionOnlyOutputs.source_unknown')
-}
-
-function summarize(output: DetectionOnlyOutput): string {
-  if (output.summary) return output.summary
-  return JSON.stringify(output.output)
-}
 </script>

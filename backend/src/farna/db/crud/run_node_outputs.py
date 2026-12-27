@@ -114,6 +114,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.base import JSONB_COL
 from farna.db.models.run_node_outputs import (
     FINAL_ATTEMPT_KEY,
@@ -377,35 +378,60 @@ def _sanitise_jsonb(value: Any) -> tuple[Any, bool]:
     return value, False
 
 
+def _sanitise_and_scrub_jsonb(value: Any) -> tuple[Any, bool, bool]:
+    """Return ``(value, illegal_changed, credential_changed)`` for a JSONB payload.
+
+    Two lossy-safety passes run in a fixed order: first
+    :func:`_sanitise_jsonb` replaces Postgres/JSONB-illegal code points (and
+    normalises tuples to lists), then :func:`scrub_credentials` redacts
+    structured and secret-shaped credential values before they can reach a
+    durable ``run_node_outputs`` row. Sanitising first also means a tuple
+    containing a credential is normalised to a list before the recursive
+    scrubber walks it.
+    """
+    cleaned, illegal_changed = _sanitise_jsonb(value)
+    scrubbed, credential_changed = scrub_credentials(cleaned, sentinel=REDACTED_VALUE, scrub_keys=True)
+    return scrubbed, illegal_changed, credential_changed
+
+
 def _sanitise_side(side: dict[str, Any] | None) -> tuple[dict[str, Any] | None, bool]:
-    """Sanitise one outputs/telemetry side (a node-id-keyed dict) — returns
-    ``(sanitised_side, changed)``; a ``None`` side stays ``None``."""
+    """Sanitise and credential-scrub one outputs/telemetry side.
+
+    Returns ``(sanitised_side, changed)``; a ``None`` side stays ``None``.
+    """
     if side is None:
         return None, False
-    cleaned, changed = _sanitise_jsonb(side)
-    return cleaned, changed
+    cleaned, illegal_changed, credential_changed = _sanitise_and_scrub_jsonb(side)
+    return cleaned, illegal_changed or credential_changed
 
 
 def _sanitise_jsonb_for_store(value: Any, *, run_id: uuid.UUID, label: str) -> Any:
-    """Sanitise one JSONB payload bound for ``run_node_outputs`` and log the change.
+    """Sanitise and credential-scrub one JSONB payload bound for ``run_node_outputs``.
 
     The single shared entry point EVERY JSONB writer to the table passes
     through — :func:`upsert_rows` (the four blob sides: outputs, telemetry,
     markers, artifacts) and the two targeted direct-upsert writers
     (:func:`persist_artifact_pointers`, :func:`persist_schema_enforcement_record`)
-    — so no writer can bypass the sanitiser and let U+0000 / a lone UTF-16
-    surrogate abort the Postgres jsonb INSERT (SQLSTATE 22P05, FAR-1602/FAR-1654).
+    — so no writer can bypass the protections and let U+0000 / a lone UTF-16
+    surrogate abort the Postgres jsonb INSERT (SQLSTATE 22P05, FAR-1602/FAR-1654)
+    or a credential persist raw.
 
-    Replacement is recursive across dict KEYS and string values (delegated to
-    :func:`_sanitise_jsonb`) and is the visible U+FFFD marker, so the sanitisation
-    is observable in the stored value rather than a silent drop; ``changed``
-    (reported by :func:`_sanitise_jsonb`) drives the warning log so the lossy
-    write is never silent.
+    Postgres/JSONB-illegal code points are replaced with the visible U+FFFD
+    marker (delegated to :func:`_sanitise_jsonb`), and credential-named or
+    secret-shaped values are redacted by :func:`scrub_credentials` (sentinel
+    ``[REDACTED]`` / the bullet mask). Each change is logged so neither rewrite
+    is silent.
     """
-    cleaned, changed = _sanitise_jsonb(value)
-    if changed:
+    cleaned, illegal_changed, credential_changed = _sanitise_and_scrub_jsonb(value)
+    if illegal_changed:
         _log.warning(
             "run_node_outputs: replaced Postgres/JSONB-illegal code points (NUL / lone surrogate) in the %s payload for run %s",
+            label,
+            run_id,
+        )
+    if credential_changed:
+        _log.warning(
+            "run_node_outputs: redacted credential-shaped values in the %s payload for run %s",
             label,
             run_id,
         )
@@ -857,7 +883,7 @@ async def replace_run_node_outputs(
     telemetry, telemetry_sanitised = _sanitise_side(telemetry)
     if outputs_sanitised or telemetry_sanitised:
         _log.warning(
-            "run_node_outputs: replaced Postgres/JSONB-illegal code points (NUL / lone surrogate) in the outputs/telemetry payload for run %s",
+            "run_node_outputs: sanitised outputs/telemetry payload (redacted credentials or replaced Postgres/JSONB-illegal code points) for run %s",
             run_id,
         )
     # ``_sanitise_side(None)`` is a no-op returning ``(None, False)``, so the

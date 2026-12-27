@@ -27,6 +27,11 @@ proof_cells:
     stack: python-uv-pytest
     status: not_run
     note: "The base end-to-end proof cell has no recorded passing execution yet; its execution proof ships with STACK-04 and is recorded here only once it passes."
+  - id: typescript-pnpm-vitest-base
+    kind: base_end_to_end
+    stack: typescript-pnpm-vitest
+    status: passed
+    evidence: "TypeScript supported-stack proof receipt backend/tests/fixtures/typescript_supported_stack/receipt.json (sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0) minted by scripts/run_typescript_stack_proof.py against the committed TypeScript fixture backend/tests/fixtures/typescript_supported_stack/fixture: the repository probe passes the fixture with observed TypeScript dependency and tsconfig.json evidence and derived toolchain, test and lint commands; the probe-discovered commands pnpm install --frozen-lockfile, pnpm exec vitest run and pnpm exec eslint . executed against the pinned pnpm 12.31.0, TypeScript 6.0.2, vitest 5.1.2 and eslint 10.17.0 on Node 26 with exit 0, plus pnpm exec tsc6 --noEmit exit 0 and the shared reference-stack conformance kit passed, with exact commands, exit codes, observed evidence and per-field derived/observed/unavailable provenance recorded in the receipt; verified by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_end_to_end (which also probes the real frontend/ and asserts a JavaScript repository without TypeScript declines with the named repository_unrecognised reason naming the missing TypeScript linkage, and verifies the receipt and generated tables) and reproduced live by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_live_proof_reproduces_receipt where the Node 26 toolchain is available. The governed ticket-to-PR run (WIZ-05) and TypeScript workspace rules projection (RULES-04) are recorded as unavailable and are not claimed by this cell."
 ci_matrix:
   base_cell:
     id: beta-reference-stack-base
@@ -52,18 +57,17 @@ supported_stacks:
   - id: typescript-pnpm-vitest
     name: TypeScript with pnpm and vitest
     milestone: v1
-    status: planned
+    status: supported
     versions:
-      language: null
-      toolchain: null
-      package_manager: null
-      test: null
-      lint: null
-    support_window: null
-    repository_probe: null
-    declined_outcome: null
-    proof_cell: null
-    pending_reason: "Deferred to v1; exact tuple versions, support window and proof cell are recorded when the TypeScript stack ships."
+      language: "6.0.2"
+      toolchain: "12.31.0"
+      package_manager: "12.31.0"
+      test: "5.1.2"
+      lint: "10.17.0"
+    support_window: "Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.31.0 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0)"
+    repository_probe: "Pass: the pnpm toolchain, vitest test command, eslint lint command and TypeScript linkage (typescript dependency or tsconfig.json) are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard (including repository_unrecognised naming the missing TypeScript linkage when the repository has no typescript dependency and no tsconfig.json); setup stops and no run is created"
+    proof_cell: typescript-pnpm-vitest-base
 components:
   - id: control_plane
     name: Control plane
@@ -132,9 +136,17 @@ bindings:
     adapter: linear
     role: beta_proof
     contract_version: "1.0"
+  - port: tracker
+    adapter: jira
+    role: additional_named
+    contract_version: "1.0"
   - port: source_host
     adapter: github
     role: beta_proof
+    contract_version: "1.0"
+  - port: source_host
+    adapter: gitlab
+    role: additional_named
     contract_version: "1.0"
   - port: rules_projection
     adapter: python-workspace-rules
@@ -151,6 +163,16 @@ capabilities:
     optional: []
     status: supported
     proof: "conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0"
+  - port: tracker
+    adapter: jira
+    contract_version: "1.0"
+    required:
+      - ticket.link
+      - ticket.read
+      - ticket.write
+    optional: []
+    status: supported
+    proof: "conformance-kit:tracker:sha256:6bc1590aad9d3a1df74a860e6f0957a7ce3e5f1ccaaea6b705a4bf0fa74c47d7:1.0"
   - port: source_host
     adapter: github
     contract_version: "1.0"
@@ -164,6 +186,19 @@ capabilities:
       - repo.write
     status: supported
     proof: "conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0"
+  - port: source_host
+    adapter: gitlab
+    contract_version: "1.0"
+    required:
+      - branch.create
+      - commit.create
+      - pull_request.create
+      - pull_request.read
+      - repo.read
+    optional:
+      - repo.write
+    status: supported
+    proof: "conformance-kit:source_host:sha256:c17866920dbae22c2afd428d0a643e04ae7f503340aa262c70213826bf850b8a:1.0"
   - port: rules_projection
     adapter: python-workspace-rules
     contract_version: "1.0"
@@ -180,5 +215,11 @@ capability_deltas:
     adapter: linear
     capability: work_item.list
     requirement: optional
-    reason: "The Linear tracker binding is bound by issue reference and does not list work items."
+    reason: "The tracker binding is bound by issue reference and does not list work items."
+    effect: "The run proceeds without work-item listing; ticket read, link and write remain available."
+  - port: tracker
+    adapter: jira
+    capability: work_item.list
+    requirement: optional
+    reason: "The tracker binding is bound by issue reference and does not list work items."
     effect: "The run proceeds without work-item listing; ticket read, link and write remain available."

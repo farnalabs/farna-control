@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   CanonicalPipelineGraphEdgeSchema,
   CanonicalPipelineGraphNodeSchema,
@@ -14,6 +16,13 @@ const node = {
   id: NODE_ID,
   node_type: 'agent',
   position: { x: 0, y: 0 },
+}
+
+function nodeFieldEntriesSource(): string {
+  const source = readFileSync(resolve(process.cwd(), 'src/types/pipeline-graph.ts'), 'utf8')
+  const match = /const\s+NODE_FIELDS\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/.exec(source)
+  if (match === null) throw new Error('NODE_FIELDS allowlist not found in pipeline-graph.ts')
+  return (match[1] ?? '').replace(/\/\/[^\n]*/g, '')
 }
 
 const edge = {
@@ -67,6 +76,86 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.nodes[0].node_type).toBe('licence_gate')
     expect(parsed.nodes[0].manifest_input_key).toBe('dependency_manifests')
     expect(parsed.nodes[0].licence_inventory_input_key).toBe('licence_inventory')
+  })
+
+  it('accepts environment_profile_id on canonical nodes and preserves it', () => {
+    const sandbox = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-node',
+    })
+    expect(sandbox.environment_profile_id).toBe('prof-node')
+
+    const composite = validateCanonicalGraph({
+      nodes: [
+        {
+          ...node,
+          id: TARGET_ID,
+          node_type: 'composite',
+          composite_ref: '00000000-0000-0000-0000-000000000005',
+          environment_profile_id: 'prof-scope',
+        },
+      ],
+      edges: [],
+    })
+    expect(composite.nodes[0].environment_profile_id).toBe('prof-scope')
+
+    const cleared = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: null,
+    })
+    expect(cleared.environment_profile_id).toBeNull()
+  })
+
+  it('accepts and preserves environment_profile_id once in the canonical node field allowlist', () => {
+    const bound = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-once',
+    })
+    expect(bound.environment_profile_id).toBe('prof-once')
+
+    const cleared = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: null,
+    })
+    expect(cleared.environment_profile_id).toBeNull()
+
+    const declarations = nodeFieldEntriesSource().match(/'environment_profile_id'/g) ?? []
+    expect(declarations).toHaveLength(1)
+  })
+
+  it('accepts the agent version pin and environment profile binding serialized on every node', () => {
+    // FAR-3521: PipelineGraphNode now serializes agent_version_id and
+    // environment_profile_id on every node (null when unbound) via
+    // model_dump(mode="json"). The strict schema rejects unknown keys, so
+    // omitting either from NODE_FIELDS broke every editor save/arrange.
+    const environmentProfileId = '00000000-0000-0000-0000-000000000005'
+    const agentVersionId = '00000000-0000-0000-0000-000000000006'
+    const parsed = validateCanonicalGraph({
+      nodes: [
+        {
+          ...node,
+          node_type: 'sandbox_agent',
+          environment_profile_id: environmentProfileId,
+          agent_version_id: agentVersionId,
+        },
+      ],
+      edges: [],
+    })
+
+    expect(parsed.nodes[0].environment_profile_id).toBe(environmentProfileId)
+    expect(parsed.nodes[0].agent_version_id).toBe(agentVersionId)
+
+    // Backend output emits the keys as null on unbound nodes too.
+    const unbound = validateCanonicalGraph({
+      nodes: [{ ...node, environment_profile_id: null, agent_version_id: null }],
+      edges: [],
+    })
+    expect(unbound.nodes[0].environment_profile_id).toBeNull()
+    expect(unbound.nodes[0].agent_version_id).toBeNull()
   })
 
   it('accepts a canonical edge and applies port defaults', () => {

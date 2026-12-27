@@ -12,14 +12,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.api.mcp_tools import farna_agent_versions, farna_snippets
 from farna.api.mcp_tools.agents import create_agent, list_agents
-from farna.core import agent_version_service
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.models.audit_event import AuditEvent
+from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
@@ -41,9 +41,10 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 @pytest.fixture
@@ -60,6 +61,7 @@ def mcp_env(engine: AsyncEngine) -> Any:
         patch("farna.api.mcp_server._session", new=fake_session),
         patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
         patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
+        patch("farna.api.mcp_server._ctx_role_val", return_value="admin"),
         patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
         patch("farna.api.mcp_server._check_agent_tool_scope", new=lambda *_a, **_k: None),
     ]
@@ -434,3 +436,47 @@ async def test_mcp_agent_version_malformed_nested_shapes_are_validation_failed(m
     for updates in bad_definitions:
         result = await farna_agent_versions.update_agent_version(str(agent.id), draft["id"], updates)
         assert result["error"] == "validation_failed", result
+
+
+async def test_mcp_agent_version_and_snippet_secret_use_denied(mcp_env: Any, registry: None) -> None:
+    from farna.api import mcp_server
+    from farna.api.mcp_tools import farna_agent_versions, farna_snippets
+
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Restricted Agent", slug="restricted-agent")
+    token = mcp_server._ctx_key_grants.set(frozenset({"agent.update", "agent.list", "snippet.manage", "snippet.list"}))
+    try:
+        denied_version = await farna_agent_versions.create_agent_version(
+            str(agent.id),
+            {
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "permissions_json": {"read": "allow"},
+                "required_environment_capabilities": ["harness:opencodev1"],
+                "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            },
+        )
+        assert denied_version["error"] == "secret_use_required"
+        denied_snippet = await farna_snippets.create_snippet(
+            name="Secret Snippet",
+            slug="secret-snippet",
+            kind="guidance",
+            snippet_body="Use {{ secrets.SNIP }}",
+        )
+        assert denied_snippet["error"] == "secret_use_required"
+    finally:
+        mcp_server._ctx_key_grants.reset(token)
+
+
+async def test_agent_mcp_tool_propagates_operational_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.api.mcp_tools._farna_agents import agent_mcp_tool
+
+    async def failing() -> dict[str, Any]:
+        raise OperationalError("SELECT 1", {}, Exception("database unavailable"))
+
+    wrapped = agent_mcp_tool("test.operational_error", "Operation failed")(failing)
+    monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True))
+    monkeypatch.setattr("farna.api.mcp_tools._patch_surface._check_agent_tool_scope", lambda *_args, **_kwargs: None)
+    with pytest.raises(OperationalError):
+        await wrapped()
