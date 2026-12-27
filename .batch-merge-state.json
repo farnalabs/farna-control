@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "a41e78a3634209b6e5921cda33c2a4a8ee52b8b7",
   "batch_head_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
   "batch_id": "1798339529-570f45e9",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-27T02:45:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "f67f36be-e853-4659-8ec2-dc718aa93c67",
   "created_at": "2026-12-27T02:45:29Z",
-  "dispatched_at": "2026-12-27T04:07:21Z",
+  "dispatched_at": "2026-12-27T05:00:09Z",
   "excluded": [
     {
       "head_sha": "d070b88bd2d42a17716221b9cc699a4a1b5172f5",
@@ -52,37 +51,6 @@
       "title": "fix(FAR-3601): rolling 24h Branch Fixer retry window and canonical committer identity"
     }
   ],
-  "failed_at": "2026-12-27T04:33:35Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160953532986,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160962016501,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160953532986,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160962016501,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52054661502
-  },
   "included": [
     {
       "head_ref": "dist/far-3379-stack-proof-gate",
@@ -102,9 +70,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52051849795
+    52051849795,
+    52054661502
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -137,25 +106,8 @@
     }
   ],
   "repair_commit": "59827bbe89bb502758416e5e58fee3aca8f60c53",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 52054661502
-  },
-  "run_id": 52054661502,
-  "updated_at": "2026-12-27T05:00:04Z",
-  "validation_conclusion": "failure",
+  "run_id": 52059948595,
+  "updated_at": "2026-12-27T05:00:39Z",
   "validation_pr_number": 4794,
   "version": 1
 }
