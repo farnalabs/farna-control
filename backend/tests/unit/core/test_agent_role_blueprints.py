@@ -1,5 +1,3 @@
-"""FAR-3631 role blueprint seeds and specialization contract tests."""
-
 from __future__ import annotations
 
 import json
@@ -8,6 +6,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -25,12 +24,14 @@ from farna.core.library_service.install import (
     _agent_bundle_entry,
     _build_bundle_from_pins,
     _reject_non_executable_agent_bindings,
+    _template_agent_entry,
 )
 from farna.core.secret_use import SecretUseActor
 from farna.db.crud.pipeline_snapshot import _materialize_agent_fields
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.library_primitive import LibraryPrimitive
+from farna.db.models.snippet import Snippet
 from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
@@ -624,7 +625,7 @@ async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: Async
     assert plain_mint_exc.value.error_code == "agent_not_executable"
 
 
-def _published_parent_ad(slug: str, server_id: uuid.UUID) -> dict[str, Any]:
+def _published_parent_ad(slug: str, server_id: uuid.UUID, second_server_id: uuid.UUID) -> dict[str, Any]:
     return {
         "kind": "harness",
         "agent_version": 1,
@@ -641,24 +642,37 @@ def _published_parent_ad(slug: str, server_id: uuid.UUID) -> dict[str, Any]:
         "snippets": [
             {"slug": "parent-role", "kind": "role", "version": 1, "name": "Parent Role", "body": "Parent role body.\n", "config_json": {}},
             {"slug": "parent-guidance", "kind": "guidance", "version": 1, "name": "Parent Guidance", "body": "Parent guidance body.\n", "config_json": {}},
+            {"slug": "parent-removable", "kind": "guidance", "version": 1, "name": "Parent Removable", "body": "Removable parent guidance.\n", "config_json": {}},
         ],
         "snippet_refs": [
             {"slug": "parent-role", "version": 1, "mode": "include", "target_key": "parent-role", "ordinal": 0},
             {"slug": "parent-guidance", "version": 1, "mode": "include", "target_key": "parent-guidance", "ordinal": 1},
+            {"slug": "parent-removable", "version": 1, "mode": "include", "target_key": "parent-removable", "ordinal": 2},
         ],
         "files": [
             {
                 "path": "skill/parent/SKILL.md",
                 "mode": "include",
                 "content": "---\nkind: skill\nid: parent\ndescription: Parent.\n---\n\nParent file.\n",
-            }
+            },
+            {
+                "path": "skill/removed/SKILL.md",
+                "mode": "include",
+                "content": "---\nkind: skill\nid: removed\ndescription: Removed.\n---\n\nRemoved parent file.\n",
+            },
         ],
-        "mcp_servers": [{"mcp_server_id": str(server_id), "mode": "include", "tools_hash": "a" * 64, "allowed_tools": ["read"]}],
-        "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY", "purpose": "model"}],
+        "mcp_servers": [
+            {"mcp_server_id": str(server_id), "mode": "include", "tools_hash": "a" * 64, "allowed_tools": ["read"]},
+            {"mcp_server_id": str(second_server_id), "mode": "include", "tools_hash": "a" * 64, "allowed_tools": ["read"]},
+        ],
+        "secret_refs": [
+            {"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY", "purpose": "model"},
+            {"env_var": "API_KEY_2", "mode": "include", "secret_key": "secretref://API_KEY_2", "purpose": "model second"},
+        ],
     }
 
 
-def _specialized_child_ad(parent_slug: str, server_id: uuid.UUID) -> dict[str, Any]:
+def _specialized_child_ad(parent_slug: str, server_id: uuid.UUID, second_server_id: uuid.UUID) -> dict[str, Any]:
     return {
         "kind": "harness",
         "agent_version": 1,
@@ -675,11 +689,14 @@ def _specialized_child_ad(parent_slug: str, server_id: uuid.UUID) -> dict[str, A
             {"slug": "child-role", "kind": "role", "version": 1, "name": "Child Role", "body": "Child role body.\n", "config_json": {}},
             {"slug": "child-guidance", "kind": "guidance", "version": 1, "name": "Child Guidance", "body": "Child guidance body.\n", "config_json": {}},
             {"slug": "parent-guidance-override", "kind": "guidance", "version": 1, "name": "Parent Guidance Override", "body": "Overridden parent guidance body.\n", "config_json": {}},
+            {"slug": "child-appended", "kind": "guidance", "version": 1, "name": "Child Appended", "body": "Appended child guidance.\n", "config_json": {}},
         ],
         "snippet_refs": [
             {"slug": "child-role", "version": 1, "mode": "include", "target_key": "child-role", "ordinal": 0},
             {"slug": "child-guidance", "version": 1, "mode": "include", "target_key": "child-guidance", "ordinal": 1},
             {"slug": "parent-guidance-override", "version": 1, "mode": "override", "target_key": "parent-guidance", "ordinal": 2},
+            {"slug": "child-appended", "version": 1, "mode": "append", "target_key": "child-appended", "ordinal": 3},
+            {"slug": "parent-removable", "version": 1, "mode": "remove", "target_key": "parent-removable", "ordinal": 4},
         ],
         "files": [
             {
@@ -692,22 +709,36 @@ def _specialized_child_ad(parent_slug: str, server_id: uuid.UUID) -> dict[str, A
                 "mode": "override",
                 "content": "---\nkind: skill\nid: parent\ndescription: Parent override.\n---\n\nOverridden parent file.\n",
             },
+            {
+                "path": "skill/removed/SKILL.md",
+                "mode": "remove",
+            },
         ],
-        "mcp_servers": [{"mcp_server_id": str(server_id), "mode": "override", "tools_hash": "a" * 64, "allowed_tools": ["read", "write"]}],
-        "secret_refs": [{"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"}],
+        "mcp_servers": [
+            {"mcp_server_id": str(server_id), "mode": "override", "tools_hash": "a" * 64, "allowed_tools": ["read", "write"]},
+            {"mcp_server_id": str(second_server_id), "mode": "repin", "tools_hash": "a" * 64, "allowed_tools": ["write"]},
+        ],
+        "secret_refs": [
+            {"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"},
+            {"env_var": "API_KEY_2", "mode": "remove"},
+        ],
     }
 
 
 async def test_specialization_export_round_trips_child_operations(session: AsyncSession, registry: None) -> None:
     server = await seed_mcp_server(session, tools_hash="a" * 64)
+    second_server = await seed_mcp_server(session, tools_hash="a" * 64)
+    second_server.name = "second-mcp"
     await seed_secret(session, "API_KEY")
+    await seed_secret(session, "API_KEY_2")
+    await session.flush()
     parent_agent = await seed_agent(session, name="Parent Blueprint", slug="parent-blueprint", kind="harness")
     parent_version = await materialize_agent_version(
         session,
         org_id=ORG_ID,
         created_by=ACCOUNT_ID,
         agent=parent_agent,
-        ad=_published_parent_ad("parent-blueprint", server.id),
+        ad=_published_parent_ad("parent-blueprint", server.id, second_server.id),
         resolved_agent_fields={"kind": "harness"},
         secret_use_allowed=True,
         secret_use_actor=_SECRET_ACTOR,
@@ -719,7 +750,7 @@ async def test_specialization_export_round_trips_child_operations(session: Async
         org_id=ORG_ID,
         created_by=ACCOUNT_ID,
         agent=child_agent,
-        ad=_specialized_child_ad("parent-blueprint", server.id),
+        ad=_specialized_child_ad("parent-blueprint", server.id, second_server.id),
         resolved_agent_fields={"kind": "harness"},
         secret_use_allowed=True,
         secret_use_actor=_SECRET_ACTOR,
@@ -730,23 +761,44 @@ async def test_specialization_export_round_trips_child_operations(session: Async
     exported = await export_agent_version_fields(session, child_agent, child_version, [], [])
     assert exported["parent_version_id"] == str(parent_version.id)
     assert exported["extends"] == {"agent": "parent-blueprint", "version": 1}
-    assert {ref["target_key"] for ref in exported["snippet_refs"]} == {"child-role", "child-guidance", "parent-guidance"}
+    assert {ref["target_key"] for ref in exported["snippet_refs"]} == {
+        "child-role",
+        "child-guidance",
+        "parent-guidance",
+        "child-appended",
+        "parent-removable",
+    }
     refs_by_target = {ref["target_key"]: ref for ref in exported["snippet_refs"]}
     assert refs_by_target["parent-guidance"]["mode"] == "override"
+    assert refs_by_target["child-appended"]["mode"] == "append"
+    assert refs_by_target["parent-removable"]["mode"] == "remove"
     assert "parent-role" not in refs_by_target
     files_by_path = {item["path"]: item for item in exported["files"]}
     assert files_by_path["skill/child/SKILL.md"]["mode"] == "include"
     assert files_by_path["skill/parent/SKILL.md"]["mode"] == "override"
-    assert exported["mcp_servers"] == [
-        {
+    assert files_by_path["skill/removed/SKILL.md"]["mode"] == "remove"
+    mcp_by_id = {item["mcp_server_id"]: item for item in exported["mcp_servers"]}
+    assert mcp_by_id == {
+        str(server.id): {
             "mcp_server_id": str(server.id),
             "mode": "override",
             "tools_hash": "a" * 64,
             "allowed_tools": ["read", "write"],
             "mcp_server_name": server.name,
-        }
+        },
+        str(second_server.id): {
+            "mcp_server_id": str(second_server.id),
+            "mode": "repin",
+            "tools_hash": "a" * 64,
+            "allowed_tools": ["write"],
+            "mcp_server_name": "second-mcp",
+        },
+    }
+    assert exported["secret_refs"] == [
+        {"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"},
+        {"env_var": "API_KEY_2", "mode": "remove", "secret_key": None, "purpose": None},
     ]
-    assert exported["secret_refs"] == [{"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"}]
+    exported["parent_version_id"] = str(uuid.uuid4())
 
     await validate_node_agent_version_bindings(
         session,
@@ -777,8 +829,11 @@ async def test_specialization_export_round_trips_child_operations(session: Async
     original_files = {item["path"]: item["content"] for item in original_resolved["files"]}
     imported_files = {item["path"]: item["content"] for item in imported_resolved["files"]}
     assert imported_files == original_files
-    assert [item["mcpServerId"] for item in imported_resolved["mcpServers"]] == [item["mcpServerId"] for item in original_resolved["mcpServers"]]
-    assert imported_resolved["mcpServers"][0]["allowedTools"] == ["read", "write"]
+    original_mcp = {item["mcpServerId"]: item["allowedTools"] for item in original_resolved["mcpServers"]}
+    imported_mcp = {item["mcpServerId"]: item["allowedTools"] for item in imported_resolved["mcpServers"]}
+    assert imported_mcp == original_mcp
+    assert imported_mcp[str(server.id)] == ["read", "write"]
+    assert imported_mcp[str(second_server.id)] == ["write"]
     original_secrets = {item["envVar"]: (item["reference"], item["purpose"]) for item in original_resolved["secretRefs"]}
     imported_secrets = {item["envVar"]: (item["reference"], item["purpose"]) for item in imported_resolved["secretRefs"]}
     assert imported_secrets == original_secrets
@@ -786,14 +841,94 @@ async def test_specialization_export_round_trips_child_operations(session: Async
     assert imported_resolved["harness"] == original_resolved["harness"]
     assert imported_resolved["model"]["modelClass"] == original_resolved["model"]["modelClass"]
 
-    from farna.db.models.snippet import Snippet
-
     deleted_snippet = (await session.execute(select(Snippet).where(Snippet.slug == "child-role"))).scalar_one()
     deleted_snippet.deleted_at = datetime(2026, 1, 1, tzinfo=UTC)
     await session.flush()
     after_delete = await export_agent_version_fields(session, child_agent, child_version, [], [])
     assert "child-role" not in {ref["target_key"] for ref in after_delete["snippet_refs"]}
     assert "child-guidance" in {ref["target_key"] for ref in after_delete["snippet_refs"]}
+
+
+def test_agent_entity_fingerprint_tracks_is_executable() -> None:
+    from farna.core.library_service.install import agent_entity_fingerprint
+
+    agent = SimpleNamespace(
+        name="Agent",
+        description="desc",
+        prompt_template="prompt",
+        is_executable=True,
+        connector_type_refs=[],
+        checks=None,
+        retry_policy={},
+        token_budget=None,
+        input_schema_id=None,
+        output_schema_id=None,
+        input_schema_version=None,
+        output_schema_version=None,
+    )
+    executable_fingerprint = agent_entity_fingerprint(agent)
+    agent.is_executable = False
+    assert agent_entity_fingerprint(agent) != executable_fingerprint
+
+
+async def test_preflight_reports_non_executable_blueprint_binding() -> None:
+    from farna.core.library_service.preflight import _build_preflight_bundle
+
+    template = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        source="farna_control",
+        primitive_type="pipeline_template",
+        name="Blueprint Binding Template",
+        slug="blueprint-binding-template",
+        description="Template that attempts to bind a non-executable blueprint.",
+        author="Farna Control",
+        version="1.0",
+        tags=[],
+        content_json={
+            "agents": [
+                {
+                    "name": "Blueprint Agent",
+                    "prompt_template": "Base role.",
+                    "kind": "harness",
+                    "is_executable": False,
+                    "agent_version": 1,
+                    "agent_version_status": "draft",
+                    "harness": "opencodev1",
+                    "model_class": "builder",
+                }
+            ],
+            "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+            "edges": [],
+        },
+        status="published",
+    )
+    bundle, issues = await _build_preflight_bundle(MagicMock(), ORG_ID, template)
+    assert bundle is None
+    assert issues[0].code == "bundle_unbuildable"
+    assert "non-executable blueprint agent" in issues[0].detail
+
+
+async def test_template_agent_entry_threads_parent_link_and_materialises_relationship(session: AsyncSession, registry: None) -> None:
+    _base_agent, base_version = await _materialize_blueprint(session, "reviewer-base")
+    tmpl_agent = {**_specialization_ad("reviewer-base"), "name": "Template Child", "parent_version_id": str(base_version.id)}
+    entry = _template_agent_entry(tmpl_agent, str(uuid.uuid4()), {})
+    assert entry["is_executable"] is True
+    assert entry["extends"] == {"agent": "reviewer-base", "version": 1}
+    assert entry["parent_version_id"] == str(base_version.id)
+    child_agent = await seed_agent(session, name="Template Child", slug="template-child", kind="harness")
+    version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=child_agent,
+        ad=entry,
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert version is not None
+    assert version.parent_version_id == base_version.id
+    assert version.status == "published"
 
 
 async def test_legacy_bundle_import_preserves_non_executable_agent() -> None:
@@ -883,7 +1018,6 @@ async def _create_full_import_engine() -> AsyncEngine:
 
 
 async def test_template_companion_agent_preserves_non_executable(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from farna.api.routes import library as library_routes

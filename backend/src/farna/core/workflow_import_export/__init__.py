@@ -848,6 +848,7 @@ def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVer
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
         "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
+        "is_executable": bool(getattr(a, "is_executable", True)),
     }
     payload.update(_agent_export_optional_fields(a))
     if version is not None:
@@ -1054,6 +1055,7 @@ def _v2_agent_entry(a: Agent) -> dict[str, Any]:
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
         "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
+        "is_executable": bool(getattr(a, "is_executable", True)),
         "agent_version_id": None,
         "agent_version": None,
         "agent_version_source": None,
@@ -1560,6 +1562,25 @@ def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _reject_non_executable_bundle_agent_bindings(
+    graph_nodes: list[dict[str, Any]],
+    agents_data: list[dict[str, Any]],
+) -> None:
+    non_executable = {str(agent.get("id")): str(agent.get("name") or agent.get("id") or "agent") for agent in agents_data if isinstance(agent, dict) and agent.get("is_executable") is False}
+    if not non_executable:
+        return
+    for node in graph_nodes:
+        if not isinstance(node, dict):
+            continue
+        agent_id = node.get("agent_id")
+        if agent_id is None:
+            continue
+        agent_key = str(agent_id)
+        if agent_key in non_executable:
+            label = node.get("label") or node.get("id") or "node"
+            raise ValueError(f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead")
+
+
 async def materialize_import(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1635,6 +1656,7 @@ async def materialize_import(
     # ``agent_id`` / ``output_schema_id`` / the connector instance id, and
     # ``strip_declared_policy_gates`` only pops ``policy_gate``.
     graph_nodes = _normalize_graph_nodes(sections.pipeline_info, ctx.warnings)
+    _reject_non_executable_bundle_agent_bindings(graph_nodes, sections.agents_data)
     _reject_sandbox_only_fields_off_sandbox(graph_nodes)
     # FAR-3512: importer must apply the same per-node/composite environment
     # profile validation as every other graph writer — flag, node type,

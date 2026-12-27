@@ -1490,7 +1490,6 @@ def _reject_non_executable_agent_bindings(
     graph_nodes: list[dict[str, Any]],
     agents: list[dict[str, Any]],
 ) -> None:
-    """Refuse a bundle graph node that binds a non-executable blueprint agent."""
     non_executable = {str(agent.get("id")): agent.get("name") or agent.get("slug") or str(agent.get("id")) for agent in agents if isinstance(agent, dict) and agent.get("is_executable") is False}
     if not non_executable:
         return
@@ -2058,6 +2057,7 @@ def agent_entity_fingerprint(agent: Agent) -> str:
             "name": agent.name,
             "description": agent.description,
             "prompt_template": agent.prompt_template,
+            "is_executable": bool(getattr(agent, "is_executable", True)),
             "connector_type_refs": agent.connector_type_refs,
             "checks": agent.checks,
             "retry_policy": agent.retry_policy,

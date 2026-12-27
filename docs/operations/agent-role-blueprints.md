@@ -2,7 +2,7 @@
 
 Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published blueprint and adds only stack-specific content.
 
-The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`). There is no standalone install endpoint for a bare agent library item: the built-in blueprints reach an organisation through the normal versioned agent-entry paths (a library collection that pins the blueprint, a workflow bundle whose agent entry carries it, or the template companion-agent materialisation). Those paths preserve `is_executable: false`, and for a versioned entry materialise the non-executable agent with its published version:
+The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`). A bare `agent` primitive is not installable as a library item: the library item installer accepts only collections, pipeline templates and legacy workflows. Built-in blueprints reach an organisation through a versioned agent-entry path that does not bind them to a pipeline node: an agent entry in a workflow bundle that no graph node references, or a non-executable agent pin in a library collection that also carries graph-producing pins (a collection pinning only the blueprint assembles no graph node and is refused as an empty pipeline). Template companion-agent materialisation can create the non-executable agent, but a template node that binds it is then rejected by graph save and the transaction rolls back. Those paths preserve `is_executable: false`, and for a versioned entry materialise the non-executable agent with its published version:
 
 | Base slug | Role | Expected permission posture |
 |---|---|---|
@@ -30,7 +30,7 @@ A specialization extends exactly one published base version through the existing
 - `farna-control apply` spells the same link as `extends: {agent: <parent-slug>, version: <parent-version-no>}` and resolves it to the parent version id.
 - A library or bundle agent entry may declare `extends: {agent: <parent-slug>, version: <parent-version-no>}` or a `parent_version_id` UUID. The transfer planner resolves either form to `parent_version_id` before writing the version. An export emits both `parent_version_id` and the portable `extends` reference, and `extends` takes precedence when both are present. For a child version (`parent_version_id` set), the export carries only the child's own snippet, file, MCP and secret-reference operations from its database child rows, preserving their operation modes (`include`/`override`/`remove`, plus `append` for snippets and `repin` for MCP servers) and the child's own version fields; inherited composition is not flattened, so a published specialization export re-imports over its parent without duplicate-target errors. A parentless version exports its resolved composition.
 
-The parent version must already exist in the target organisation, so materialise or install the base version before installing or importing a child entry (for a built-in blueprint, include it as a non-executable agent entry in the collection or bundle that materialises it, or install the collection/template that carries it). The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
+The parent version must already exist in the target organisation, so materialise or install the base version before installing or importing a child entry (for a built-in blueprint, include it as a non-executable agent entry in a workflow bundle or a library collection with graph-producing pins, as described above). A single bundle or collection that carries both the base entry and a child entry is not supported; preflight reports it as not installable. The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
 
 A second parent is not supported. Cross-cutting lenses such as security review, accessibility review, and SQL or migration checks are attached as reusable snippets (guidance snippets) or published as dedicated specializations of the same base. They are never expressed as a second base.
 
@@ -44,7 +44,7 @@ A specialization adds only its stack-specific material:
 - the required environment capabilities and model class the specialization needs;
 - permission refinements that tighten the inherited role posture.
 
-A child composes the base's full resolved composition first, then applies its own additions, overrides, and removals. The resolved composition is stored on the published child version as `resolved_json` and recorded with per-item provenance (`version`, `parent`, `override`, `removed`). A child does not repeat the base prompt, role snippets, or shared guidance.
+A child composes the base's full resolved composition first, then applies its own additions, overrides, and removals. The resolved composition is stored on the published child version as `resolved_json` and recorded with per-item provenance (`version`, `parent`, `override`, `removed`). The inherited pieces are the base's snippets (role and guidance bodies), files, MCP server references, secret references, permission defaults, required capabilities, harness and model class. `prompt_template` is not inherited: a child version sets its own `prompt_template`, whose prompt can rely on the inherited role snippets instead of repeating their text.
 
 Snippet operations are keyed by `target_key`:
 
@@ -65,6 +65,7 @@ POST /api/v1/agents/{specialization_agent_id}/versions
   "parent_version_id": "<published reviewer-base version id>",
   "harness": "opencodev1",
   "model_class": "builder",
+  "prompt_template": "Review the change using the inherited Reviewer contract and the Python guidance.",
   "required_environment_capabilities": ["harness:opencodev1"],
   "permissions_json": {"shell": "deny"},
   "agent_commands": ["run the stack checks"],
@@ -109,6 +110,7 @@ entities:
           extends: {agent: reviewer-base, version: 1}
           harness: opencodev1
           model_class: builder
+          prompt_template: "Review the change using the inherited Reviewer contract and the Python guidance."
           permissions: {shell: deny}
           snippets:
             - snippet: python-review-guidance
@@ -124,8 +126,8 @@ entities:
 
 A base blueprint is never executed in a pipeline node. The base stays `is_executable: false`:
 
-- A library install does not create a graph node for a standalone non-executable agent pin; it can still materialise the base agent so a specialization can extend it. Legacy (non-versioned) bundle and template agent entries preserve `is_executable: false` through materialisation, as do versioned entries.
-- A template or bundle that binds a non-executable blueprint in its pipeline graph is refused by the library bundle assembler; preflight reports the bundle as not installable.
+- A library install does not create a graph node for a standalone non-executable agent pin; when the collection also carries graph-producing pins it still materialises the base agent so a specialization can extend it. Legacy (non-versioned) bundle and template agent entries preserve `is_executable: false` through materialisation, as do versioned entries.
+- A template or bundle that binds a non-executable blueprint in its pipeline graph is refused by the library bundle assembler and by workflow import; preflight reports the bundle as not installable.
 - Graph save (`validate_node_agent_version_bindings`) and snapshot mint (`_materialize_agent_fields`) both reject a node that references a non-executable agent by `agent_version_id` or by `agent_id`, with the typed `agent_not_executable` error.
 - A specialization is a separate executable agent. Its published version points at the base version as its parent, so the child runs in place of the base and the base never executes.
 

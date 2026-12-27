@@ -495,9 +495,6 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         },
         tags=["agent", "harness", "starter", "snippets"],
     ),
-    # -----------------------------------------------------------------------
-    # Abstract role blueprints (non-executable harness bases)
-    # -----------------------------------------------------------------------
     _make_native(
         pid="00000000-0000-0000-0000-0000000000B2",
         primitive_type="agent",

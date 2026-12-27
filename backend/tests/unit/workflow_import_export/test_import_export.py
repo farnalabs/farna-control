@@ -980,6 +980,7 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "retry_policy": {"on": ["failure"], "max_retries": 1},
             "token_budget": 100,
             "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert bundle["schemas"] == [
@@ -1145,6 +1146,7 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
             "retry_policy": {},
             "token_budget": None,
             "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert not bundle["schemas"]
@@ -3453,4 +3455,59 @@ async def test_materialize_import_denies_versioned_agent_secret_refs_without_sec
         ],
     )
     with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_agent_export_dicts_carry_is_executable() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Blueprint",
+        description="desc",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="Base role.",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        kind="inline_llm",
+        template_id=None,
+        agent_commands=None,
+        is_executable=False,
+    )
+    assert mod._agent_export_dict(agent)["is_executable"] is False
+    assert mod._v2_agent_entry(agent)["is_executable"] is False
+
+
+async def test_materialize_rejects_graph_node_bound_to_non_executable_bundle_agent() -> None:
+    export_agent_id = uuid.uuid4()
+    bundle = _make_bundle(
+        pipeline={
+            "name": "Imported",
+            "description": "d",
+            "graph_nodes_json": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_type": "agent",
+                    "agent_id": str(export_agent_id),
+                }
+            ],
+            "retry_policy": {},
+            "node_timeout_seconds": 900,
+            "run_context_defaults": {},
+        },
+        agents=[
+            {
+                "id": str(export_agent_id),
+                "name": "Blueprint Agent",
+                "prompt_template": "Base role.",
+                "kind": "inline_llm",
+                "is_executable": False,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="non-executable blueprint agent"):
         await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)

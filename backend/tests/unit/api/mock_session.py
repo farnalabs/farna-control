@@ -118,7 +118,6 @@ def _is_guardrail_rows_query(stmt: Any) -> bool:
 
 
 def _is_agent_binding_rows_query(stmt: Any) -> bool:
-    """Matches the org-scoped agent rows read by ``validate_node_agent_version_bindings``."""
     if not isinstance(stmt, Select):
         return False
     sql = str(stmt)

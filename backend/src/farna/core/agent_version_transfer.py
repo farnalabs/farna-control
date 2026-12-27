@@ -1725,6 +1725,9 @@ async def export_agent_version_fields(
         harness = version.harness
         permissions = dict(version.permissions_json or {})
         capabilities = list(version.required_environment_capabilities or [])
+        prompt_template = version.prompt_template
+        token_budget = version.token_budget
+        agent_commands = version.agent_commands
     else:
         if resolved_json is not None:
             snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
@@ -1734,8 +1737,9 @@ async def export_agent_version_fields(
         mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
         secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
         model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
-    prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
-    token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
+        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
+        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
+        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
     fields: dict[str, Any] = {
         "kind": version.kind,
         "agent_version_id": str(version.id),
@@ -1749,7 +1753,7 @@ async def export_agent_version_fields(
         "model_class": model_class,
         "prompt_template": prompt_template,
         "token_budget": token_budget,
-        "agent_commands": version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None),
+        "agent_commands": agent_commands,
         "schema_profile": version.schema_profile,
         "required_environment_capabilities": capabilities,
         "permissions_json": permissions,
