@@ -29,9 +29,6 @@ gate while a promotion can never loosen an in-flight run (ADR 062 §3). The
 pinned-at-run-start value is carried in the reserved run_context key
 ``_pipeline_earned_at_start``. With the flag OFF, resolution is byte-identical
 to the S0 behaviour (``base`` = pinned default).
-
-When the flag or the live earned level cannot be read, resolution fails CLOSED: the effective level is ``manual_approval`` whatever the pinned
-levels or the recommendation say.
 """
 
 from __future__ import annotations
@@ -354,13 +351,6 @@ async def read_live_earned_autonomy(
     org_id: Any,
     pipeline_id: Any,
 ) -> str | None:
-    """Read a pipeline's live ``earned_autonomy_level`` (fail-closed).
-
-    Called by the HITL gate at resolution time so a demotion reaches an
-    in-flight run at its next gate. ``None`` means the read succeeded and no
-    level has been earned. A level that cannot be read (no factory, no ids, no
-    pipeline row, DB or RLS error) raises ``AutonomyStateUnavailableError``.
-    """
     if session_factory is None or org_id is None or pipeline_id is None:
         raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE)
     try:
@@ -384,11 +374,6 @@ async def read_live_earned_autonomy(
 
 
 async def is_autonomy_gating_enabled(*, org_id: Any) -> bool:
-    """Resolve the ``autonomy_gating`` feature flag (fail-closed).
-
-    Uses the strict resolver: a failed flag read raises
-    ``AutonomyStateUnavailableError`` rather than reporting the flag as OFF.
-    """
     try:
         from farna.core.feature_flags import get_registry
 

@@ -130,6 +130,21 @@ def test_human_gate_refuses_approval_stamped_for_another_gate():
     assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is not None
 
 
+def test_human_gate_foreign_stamp_refusal_names_unreadable_reason():
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "_hitl_decision": {"action": "approved", "review_id": "some-other-gate"},
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        unavailable_reason="earned_autonomy_unreadable",
+    )
+    assert refusal is not None
+    assert refusal.endswith("different gate: earned_autonomy_unreadable")
+
+
 def test_human_gate_refuses_approval_without_review_id_stamp():
     state = {
         "run_context": {"_pipeline_default_autonomy": "manual_approval"},
@@ -493,9 +508,6 @@ async def test_run_resolves_the_earned_level_and_refuses_on_a_demotion(monkeypat
 
 
 async def test_run_posts_when_the_gating_flag_is_off(monkeypatch):
-    # Flag OFF is the default deployment: the resolved (False, None, None) must not
-    # gate an automatic pipeline. Pins that the flag, not the earned read, is
-    # what turns gating on.
     import farna.core.pipeline_engine.node_runner as node_runner
 
     async def _resolve(**_kwargs):

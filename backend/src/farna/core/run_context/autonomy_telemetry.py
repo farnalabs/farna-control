@@ -43,8 +43,7 @@ Data model
         "autonomy_level": "manual_approval | notify_on_complete | fully_autonomous",
         "gate_outcome": "skipped | auto_approved | fired",
         "pipeline_id": "<pipeline_id>" | null,
-        "human_only": <bool>,
-        "reason": "<why a human was required>"   # only when autonomy state was unreadable
+        "human_only": <bool>
       }
     }
 
@@ -170,9 +169,6 @@ async def emit_autonomy_telemetry(
         Optional pipeline id, carried in the payload for joins.
     human_only:
         Whether the gate was configured ``human_only`` (always interrupts).
-    reason:
-        Why the level was forced to ``manual_approval`` (autonomy state could
-        not be read); added to the payload only when set.
     """
     if session_factory is None or org_id is None:
         return

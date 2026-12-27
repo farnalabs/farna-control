@@ -1,19 +1,3 @@
-"""Unit tests for the FAR-1175 live-read seams (no DB).
-
-The HITL gate resolves earned autonomy at gate time by calling two helpers:
-
-* ``read_live_earned_autonomy`` — reads the pipeline's live
-  ``earned_autonomy_level`` (``None`` only when no level has been earned), and
-* ``is_autonomy_gating_enabled`` — resolves the ``autonomy_gating`` feature
-  flag.
-
-Both fail closed (FAR-3625): an unreadable level or flag raises
-``AutonomyStateUnavailableError`` so the caller requires a human. These tests pin that contract with a fake
-session factory and patched crud/flag seams — the gate-time wiring that calls
-these helpers is exercised in
-``tests/unit/pipeline_engine/test_node_runner_hitl.py``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -67,8 +51,6 @@ def _patch_rls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestReadLiveEarnedAutonomy:
-    """``read_live_earned_autonomy`` reads the live pipeline row, fail-closed."""
-
     async def test_missing_session_factory_is_unreadable(self) -> None:
         with pytest.raises(at.AutonomyStateUnavailableError) as exc_info:
             await at.read_live_earned_autonomy(None, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
@@ -146,8 +128,6 @@ class _FlagRegistry:
 
 
 class TestIsAutonomyGatingEnabled:
-    """``is_autonomy_gating_enabled`` resolves the flag strictly."""
-
     async def test_resolves_the_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         registry = _FlagRegistry(True)
         monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)

@@ -155,7 +155,8 @@ def _human_gate_refusal(
         "publish_review.foreign_gate_approval_ignored",
         extra={"node_id": node_id, "decision_review_id": stamped_gate},
     )
-    return "review decision is human-gated (manual_approval) but the approval is stamped for a different gate"
+    refusal = "review decision is human-gated (manual_approval) but the approval is stamped for a different gate"
+    return refusal if unavailable_reason is None else f"{refusal}: {unavailable_reason}"
 
 
 def _resolve_inputs(binding: dict[str, Any], state: dict[str, Any]) -> ReviewPublishInput:
@@ -220,12 +221,6 @@ async def _run_publish_review_node(
         node_def=node_def,
     )
 
-    # FAR-3208: resolve autonomy exactly as the HITL gate does. The flag is
-    # resolved first (default OFF), so a default deployment pays no
-    # extra SELECT and resolves byte-identically to base autonomy; only with
-    # ``autonomy_gating`` ON is the live earned level read and combined with the
-    # run's pinned-at-start value inside resolve_autonomy (a demotion bites this
-    # decision point; a promotion cannot loosen an in-flight run).
     gating_enabled, earned_live, unavailable_reason = await node_runner._resolve_live_autonomy(
         org_id=state.get("_org_id"),
         session_factory=session_factory,

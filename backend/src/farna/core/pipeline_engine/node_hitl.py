@@ -1207,13 +1207,6 @@ async def _resolve_live_autonomy(
     run_id: Any,
     decision_point: str,
 ) -> tuple[bool, str | None, str | None]:
-    """Resolve the org ``autonomy_gating`` flag and, when on, the live earned level.
-
-    The flag is resolved FIRST (default OFF); the live earned level is read
-    only when the flag is ON, so the default gate path costs no extra per-gate
-    SELECT. Returns ``(gating_enabled, earned_live, unavailable_reason)``; a
-    failed read sets the reason so the caller requires a human.
-    """
     gating_enabled = False
     try:
         gating_enabled = await is_autonomy_gating_enabled(org_id=org_id)
@@ -1418,13 +1411,6 @@ def make_hitl_review_fn(
             return check_condition_skip
 
         # --- Autonomy skip/approve. ---
-        # FAR-1175 S1: the org's ``autonomy_gating`` flag is resolved FIRST
-        # (default OFF). Only when the flag is ON do we read the
-        # pipeline's live earned level — with the flag off (the default) the
-        # gate path costs NO extra per-gate SELECT and is byte-identical to S0.
-        # The live earned level is combined with the run's pinned-at-start value
-        # INSIDE resolve_autonomy so a demotion bites this in-flight run while a
-        # promotion does not.
         gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
             org_id=org_id,
             session_factory=session_factory,
