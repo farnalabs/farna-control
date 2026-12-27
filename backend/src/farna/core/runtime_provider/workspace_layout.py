@@ -6,13 +6,17 @@ CONTROL_HOME = "/home/user"
 WORKSPACE_MOUNT = "/workspace"
 WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
 
+BRIDGE_CMD_FILENAME = ".modulo_bridge_cmd.sh"
+BRIDGE_CONFIG_FILENAME = "modulo_bridge_config.json"
+BRIDGE_SCRIPT_FILENAME = "modulo_bridge.py"
+
 MANAGED_INPUT_DEST_DENYLIST = frozenset(
     {
         ".farna",
         ".git",
         ".gitconfig",
         ".git-policy",
-        ".modulo_bridge_cmd.sh",
+        BRIDGE_CMD_FILENAME,
         ".ssh",
         "agent-bundle.json",
         "agent.log",
@@ -20,8 +24,8 @@ MANAGED_INPUT_DEST_DENYLIST = frozenset(
         "bootstrap-error.json",
         "harness-command.sh",
         "input.json",
-        "modulo_bridge.py",
-        "modulo_bridge_config.json",
+        BRIDGE_SCRIPT_FILENAME,
+        BRIDGE_CONFIG_FILENAME,
         "output.json",
         "prompt.md",
         "runner-manifest.json",
@@ -82,6 +86,9 @@ def canonicalise_managed_input_dest(dest: object) -> str:
 
 
 __all__ = [
+    "BRIDGE_CMD_FILENAME",
+    "BRIDGE_CONFIG_FILENAME",
+    "BRIDGE_SCRIPT_FILENAME",
     "CONTROL_HOME",
     "MANAGED_INPUT_DEST_DENYLIST",
     "MANAGED_INPUT_MAX_DEPTH",

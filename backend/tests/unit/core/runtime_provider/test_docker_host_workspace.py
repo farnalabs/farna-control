@@ -13,6 +13,11 @@ import pytest
 
 from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
+from farna.core.runtime_provider.workspace_layout import (
+    BRIDGE_CMD_FILENAME,
+    BRIDGE_CONFIG_FILENAME,
+    BRIDGE_SCRIPT_FILENAME,
+)
 
 
 def _base_config(**kwargs: object) -> dict[str, object]:
@@ -570,9 +575,9 @@ _RESERVED_CONTROL_DESTS = (
     "output.json",
     "agent.log",
     "agent_command.sh",
-    "modulo_bridge.py",
-    "modulo_bridge_config.json",
-    ".modulo_bridge_cmd.sh",
+    BRIDGE_SCRIPT_FILENAME,
+    BRIDGE_CONFIG_FILENAME,
+    BRIDGE_CMD_FILENAME,
     "agent-bundle.json",
     "bootstrap-error.json",
     "harness-command.sh",

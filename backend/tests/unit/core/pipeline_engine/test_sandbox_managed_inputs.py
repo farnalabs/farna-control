@@ -18,6 +18,11 @@ from farna.core.pipeline_engine.sandbox_mode import (
     SANDBOX_CAPABILITY_WORKSPACE_INPUTS,
     _validate_sandbox_managed_inputs_config,
 )
+from farna.core.runtime_provider.workspace_layout import (
+    BRIDGE_CMD_FILENAME,
+    BRIDGE_CONFIG_FILENAME,
+    BRIDGE_SCRIPT_FILENAME,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -237,9 +242,9 @@ class TestDestValidation:
             "output.json",
             "agent.log",
             "agent_command.sh",
-            "modulo_bridge.py",
-            "modulo_bridge_config.json",
-            ".modulo_bridge_cmd.sh",
+            BRIDGE_SCRIPT_FILENAME,
+            BRIDGE_CONFIG_FILENAME,
+            BRIDGE_CMD_FILENAME,
             "agent-bundle.json",
             "bootstrap-error.json",
             "harness-command.sh",

@@ -17,6 +17,12 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.local import LocalRuntimeProvider, LocalWorkspaceProvisioningError
 from farna.core.runtime_provider.process_sandbox import SandboxPolicy
+from farna.core.runtime_provider.workspace_layout import (
+    BRIDGE_CMD_FILENAME,
+    BRIDGE_CONFIG_FILENAME,
+    BRIDGE_SCRIPT_FILENAME,
+    CONTROL_HOME,
+)
 from farna.core.workspace_errors import PendingWorkspaceSelection, WorkspaceFolderRefusedError
 from farna.core.workspace_labels import NODE_ID, RUN_ID
 from farna.core.workspace_paths import SelectedWorkspaceFolder
@@ -352,7 +358,7 @@ class TestHostBackedControlIsolation:
             await provider.write_file(ref, "/home/user/input.json", b"{}")
             await provider.write_file(ref, "/home/user/output.json", b'{"status":"ok"}')
             await provider.write_file(ref, "/home/user/schemas/node/input.active.json", b"{}")
-            await provider.write_file(ref, "/home/user/modulo_bridge.py", b"# bridge")
+            await provider.write_file(ref, f"{CONTROL_HOME}/{BRIDGE_SCRIPT_FILENAME}", b"# bridge")
             await provider.write_file(ref, "/home/user/agent.log", b"CONTROL_LOG")
             await provider.write_file(ref, "/home/user/context.md", b"CTX")
 
@@ -363,7 +369,7 @@ class TestHostBackedControlIsolation:
             assert (control_dir / "input.json").read_bytes() == b"{}"
             assert (control_dir / "output.json").read_bytes() == b'{"status":"ok"}'
             assert (control_dir / "schemas" / "node" / "input.active.json").read_bytes() == b"{}"
-            assert (control_dir / "modulo_bridge.py").read_bytes() == b"# bridge"
+            assert (control_dir / BRIDGE_SCRIPT_FILENAME).read_bytes() == b"# bridge"
             assert (control_dir / "agent.log").read_bytes() == b"CONTROL_LOG"
             assert (control_dir / "context.md").read_bytes() == b"CTX"
 
@@ -1049,9 +1055,9 @@ async def test_registered_input_root_dotdot_normalises_to_control_or_registered_
         "output.json",
         "agent.log",
         "agent_command.sh",
-        "modulo_bridge.py",
-        "modulo_bridge_config.json",
-        ".modulo_bridge_cmd.sh",
+        BRIDGE_SCRIPT_FILENAME,
+        BRIDGE_CONFIG_FILENAME,
+        BRIDGE_CMD_FILENAME,
         "agent-bundle.json",
         "bootstrap-error.json",
         "harness-command.sh",
@@ -1449,15 +1455,15 @@ async def test_bridge_command_file_maps_logical_paths_for_host_backed_agent(
             sandbox_envs=envs,
             _resolved_provider="local",
         )
-        assert wrapped == "python3 /home/user/modulo_bridge.py --wrap -- bash /home/user/.modulo_bridge_cmd.sh"
-        content = (await provider.read_file(ref, "/home/user/.modulo_bridge_cmd.sh")).decode("utf-8")
+        assert wrapped == f"python3 {CONTROL_HOME}/{BRIDGE_SCRIPT_FILENAME} --wrap -- bash {CONTROL_HOME}/{BRIDGE_CMD_FILENAME}"
+        content = (await provider.read_file(ref, f"{CONTROL_HOME}/{BRIDGE_CMD_FILENAME}")).decode("utf-8")
         assert str(control_dir / "prompt.md") in content
         assert str(folder.resolve() / "app.py") in content
         assert "/home/user/prompt.md" not in content
         assert "/workspace/app.py" not in content
-        assert envs["FARNA_CONTROL_BRIDGE_CONFIG"] == "/home/user/modulo_bridge_config.json"
+        assert envs["FARNA_CONTROL_BRIDGE_CONFIG"] == f"{CONTROL_HOME}/{BRIDGE_CONFIG_FILENAME}"
         mapped_env = provider.map_sandbox_env(ref, envs)
-        assert mapped_env["FARNA_CONTROL_BRIDGE_CONFIG"] == str(control_dir / "modulo_bridge_config.json")
+        assert mapped_env["FARNA_CONTROL_BRIDGE_CONFIG"] == str(control_dir / BRIDGE_CONFIG_FILENAME)
         assert state.bridge_server is server
     finally:
         await provider.destroy_workspace(ref)
