@@ -9,7 +9,7 @@ README for `.github/workflows/k8s-conformance.yml`.
 | Leg | Trigger | Cluster | Scope |
 | --- | --- | --- | --- |
 | `kind` | pull requests and pushes to `main`, path-filtered to `backend/src/farna/core/{runtime_provider,bundled_runner,pipeline_engine}/**`, `backend/tests/conformance/**`, `backend/pyproject.toml`, `backend/uv.lock` and the workflow itself, + `deploy/helm/**` (FAR-1558 follow-up: a chart-only change lints the chart without creating a cluster); manual via `workflow_dispatch` (`job=kind`). Pushes to `main` and manual dispatches are deliberately **unfiltered**. | throwaway [kind](https://kind.sigs.k8s.io) cluster, deleted `always()` | The runtime-provider conformance suite (`backend/tests/conformance/runtime_provider/`, marker `runtime_provider_conformance`) plus the negative suite (a deliberately broken adapter must fail; a kill-before-collect must be detected, never a synthetic success), plus `helm lint deploy/helm/farna-control` on the chart (runs whenever either the conformance surface or the chart changed). |
-| `managed` | weekly cron (Monday 04:00 UTC); manual via `workflow_dispatch` (`job=managed`) | ONE managed cloud per ISO week, rotating EKS -> AKS -> GKE so all three cycle over three weeks | The same conformance suite against a real cloud control plane. |
+| `managed` | weekly cron (Monday 04:00 UTC); manual via `workflow_dispatch` (`job=managed`) | ONE managed cloud per ISO week, rotating EKS -> AKS -> GKE -> DOKS so all four cycle over four weeks | The same conformance suite against a real cloud control plane. |
 | `staleness` | daily cron (05:17 UTC); manual via `workflow_dispatch` (`job=staleness`) | none | Last-green visibility on the deploy-staleness-check pattern: publishes the last-green dates to the run summary and fails when the gate goes dark. Counts only runs where the conformance suite step actually executed and passed (FAR-1620) - a path-skipped docs-only/chart-only success never refreshes last-green. |
 
 The suite itself is **deselected by default** (the `addopts` clause in
@@ -24,8 +24,8 @@ conformance run is green.**
 
 - `kind` green: the kind substrate is claimed. The claim is withdrawn by the
   next red kind-leg run.
-- A managed leg run green on week N: that one cloud (EKS, AKS or GKE) is
-  claimed until its next scheduled run. The other two clouds are unaffected -
+- A managed leg run green on week N: that one cloud (EKS, AKS, GKE or DOKS) is
+  claimed until its next scheduled run. The other three clouds are unaffected -
   each is claimed only by its own green run.
 - A red run withdraws the claim for that substrate immediately. There is no
   grace period on a red: green-after-red re-establishes the claim.
@@ -49,8 +49,8 @@ weekly run also cannot prove a row, the table says so.
 
 | Dimension | kind per-PR run | managed weekly run | Why |
 | --- | --- | --- | --- |
-| Workload identity (EKS IRSA, GKE Workload Identity, AKS Entra workload identity) | NOT proven | NOT proven by the suite | The suite authenticates with a plain kubeconfig/ServiceAccount token - it never assumes a cloud identity fabric. Cloud workload identity for customer workloads is exercised only when a customer configures it; the parity claim stops at "the ABC contract holds on this cluster". |
-| NetworkPolicy enforcement | NOT proven | NOT proven by the suite | kind's kindnet CNI does not enforce NetworkPolicy, so a policy applied on kind proves nothing about traffic. The suite therefore only asserts the provider's TYPED REFUSAL to claim egress enforcement without the chart's manifest (the `ProviderCapabilityUnsupportedError` contract; the conformance run carries no `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY` signal). With `workspaceNetworkPolicy.enabled=true` the chart renders that manifest and injects the signal, and a deny_all claim is accepted as a DECLARED posture; actual egress enforcement remains the customer's NetworkPolicy on an enforcing CNI. |
+| Workload identity (EKS IRSA, GKE Workload Identity, AKS Entra workload identity) | NOT proven | NOT proven by the suite | The suite authenticates with a plain kubeconfig/ServiceAccount token - it never assumes a cloud identity fabric. Cloud workload identity for customer workloads is exercised only when a customer configures it; the parity claim stops at "the ABC contract holds on this cluster". DOKS has no documented pod-identity federation equivalent to IRSA, GKE Workload Identity or AKS Entra workload identity, and the suite does not exercise cloud workload identity on any cloud. |
+| NetworkPolicy enforcement | NOT proven | NOT proven by the suite | kind's kindnet CNI does not enforce NetworkPolicy, so a policy applied on kind proves nothing about traffic. The suite therefore only asserts the provider's TYPED REFUSAL to claim egress enforcement without the chart's manifest (the `ProviderCapabilityUnsupportedError` contract; the conformance run carries no `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY` signal). With `workspaceNetworkPolicy.enabled=true` the chart renders that manifest and injects the signal, and a deny_all claim is accepted as a DECLARED posture; actual egress enforcement remains the customer's NetworkPolicy on an enforcing CNI. DOKS uses Cilium as its CNI, which supports NetworkPolicy, but the suite does not assert NetworkPolicy enforcement, so a green DOKS run proves the ABC contract and Pod Security `restricted` admission, not egress enforcement. |
 | Pod Security `restricted` admission | PROVEN - but only because the conformance namespace opts in | PROVEN as configured on that cluster | kind does NOT enforce Pod Security Admission by default. The conformance fixture labels its namespace `pod-security.kubernetes.io/enforce: restricted` (this is the "CI values" hook), so every workspace pod in the run is admitted under `restricted` or the run fails. A customer cluster's own admission policy can still be stricter. |
 | Cloud control-plane realism (RBAC edge cases, API server quotas, regional rate limits, node pools) | NOT proven | PROVEN (real control plane) | kind is a single-node cluster with a permissive admin kubeconfig. |
 | CNI / multi-node behavior | NOT proven (single node, kindnet) | Partially - depends on the cloud's default CNI | Out of scope for this gate; the gate is the ABC contract, not a distribution matrix. |
@@ -58,12 +58,17 @@ weekly run also cannot prove a row, the table says so.
 
 ## needs-human: managed-cluster secrets (not yet provisioned)
 
-The `managed` leg needs three repository secrets, each holding the RAW
+The `managed` leg needs four repository secrets, each holding the RAW
 kubeconfig YAML of a dedicated conformance cluster:
 
 - `K8S_CONFORMANCE_EKS_KUBECONFIG`
 - `K8S_CONFORMANCE_AKS_KUBECONFIG`
 - `K8S_CONFORMANCE_GKE_KUBECONFIG`
+- `K8S_CONFORMANCE_DOKS_KUBECONFIG`
+
+No DOKS managed claim exists until `K8S_CONFORMANCE_DOKS_KUBECONFIG` is
+provisioned and its leg runs green. The DigitalOcean operator guide is
+`docs/operations/digitalocean.md`.
 
 Requirements on each kubeconfig:
 

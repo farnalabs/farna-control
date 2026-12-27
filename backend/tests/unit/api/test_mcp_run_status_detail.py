@@ -289,6 +289,7 @@ class TestGetRunStatusImplParity(_McpCtx):
             patch("farna.api.mcp_server._session", return_value=make_session_context(session)),
             patch("farna.api.mcp_server._load_run_for_status", AsyncMock(return_value=run)),
             patch("farna.api.mcp_server.read_run_blobs", AsyncMock(return_value=blobs)),
+            patch("farna.api.mcp_tools.runs._load_governance_posture", AsyncMock(return_value=None)),
         ):
             return await _get_run_status_impl(str(run.id), detail)
 
@@ -321,6 +322,15 @@ class TestGetRunStatusImplParity(_McpCtx):
         assert "input_payload" not in result
         assert "deadline_triage" not in result
         assert "nodes" not in result
+
+    async def test_base_read_carries_the_governance_posture(self) -> None:
+        """FAR-1706: the MCP run surface carries the shared governance posture."""
+        result = await self._call(_run_row(), _blobs(markers=None), detail=False)
+
+        posture = result["governance_posture"]
+        assert posture["run_id"] == str(_RUN_ID)
+        assert posture["requested_target"]["provenance_class"] == "unavailable"
+        assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
 
     async def test_detail_true_without_input_payload_reads_none(self) -> None:
         result = await self._call(_run_row(input_payload=None), _blobs(markers=None), detail=True)

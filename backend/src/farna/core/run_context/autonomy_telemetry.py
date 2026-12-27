@@ -150,6 +150,7 @@ async def emit_autonomy_telemetry(
     gate_outcome: str,
     pipeline_id: uuid.UUID | str | None = None,
     human_only: bool = False,
+    reason: str | None = None,
 ) -> None:
     """Append a ``run.autonomy_level_applied`` audit event (fail-open).
 
@@ -190,6 +191,9 @@ async def emit_autonomy_telemetry(
             "pipeline_id": str(pipeline_id) if pipeline_id else None,
             "human_only": bool(human_only),
         }
+        if reason is not None:
+            payload["reason"] = reason
+            payload["summary"] = f"{payload['summary']}: {reason}"
     except Exception:  # pragma: no cover - fail-open telemetry
         _log.exception("autonomy_telemetry: failed to record event (ignored)")
         return

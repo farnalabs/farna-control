@@ -162,7 +162,7 @@ Supporting evidence recorded by the run:
 2. **The readiness skew policy for a database ahead of the image is decided in
    ADR 072 (assertion A).** FROM keeps serving and stays HTTP 200, reporting the
    `schema_alignment` sub-check degraded with the direction and release distance
-   (`backend/src/farna/api/routes/health.py::_check_schema_alignment`); the
+   (`backend/src/farna/core/health.py::_check_schema_alignment`); the
    `migrations` sub-check keeps its own at-head/pending question and no longer
    reports revision lag. Skew is
    degraded-only and never escalates readiness to unavailable; only a genuine

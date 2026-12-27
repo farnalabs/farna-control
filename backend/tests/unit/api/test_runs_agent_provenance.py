@@ -217,6 +217,98 @@ def test_build_run_response_omits_agent_provenance_without_pins() -> None:
     assert response.agent_provenance is None
 
 
+def _governance_binding_snapshot(run: Run) -> dict[str, Any]:
+    return {
+        "schema_version": "1",
+        "snapshot_identity": {
+            "run_id": str(run.id),
+            "minted_at": "2026-12-21T10:00:00+00:00",
+            "snapshot_digest": "sha256:" + "c" * 64,
+        },
+        "slots": [
+            {
+                "slot": "execution_environment",
+                "contract_version": "1.0",
+                "adapter_identifier": "unbound:execution_environment",
+                "adapter_version": "0",
+                "adapter_digest": "sha256:" + "a" * 64,
+                "manifest_digest": "sha256:" + "b" * 64,
+                "resolved_capabilities": [],
+                "capability_deltas": [],
+                "model_requested_classes": [],
+                "model_requested_identities": [],
+                "model_served_identities": [],
+                "model_identity_origins": [],
+                "model_identity_provenance": {},
+                "binding_config": {
+                    "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                    "conformance_agents": [
+                        {
+                            "agent_id": "11111111-1111-4111-8111-111111111111",
+                            "present": True,
+                            "registry_gated": False,
+                            "connector_type_refs": ["github"],
+                        }
+                    ],
+                    "conformance_connectors": [
+                        {
+                            "connector_instance_id": "66666666-6666-4666-8666-666666666666",
+                            "present": True,
+                            "status": "active",
+                            "connector_type_id": "github",
+                            "allowed_operations": ["read"],
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+
+
+def test_build_run_response_exposes_governance_posture_from_frozen_records() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+    binding_snapshot = _governance_binding_snapshot(run)
+
+    response = runs_module._build_run_response(run, binding_snapshot=binding_snapshot, historical_read=True)
+
+    posture = response.governance_posture
+    assert posture is not None
+    assert posture.run_id == str(run.id)
+    assert posture.requested_target.provenance_class == "unavailable"
+    assert posture.credential_scope.provenance_class == "derived"
+    assert posture.credential_scope.value["runtime_tier"] == "e2b"
+    assert posture.credential_scope.value["connectors"][0]["connector_type_id"] == "github"
+    assert posture.run_scope.provenance_class == "derived"
+    assert posture.run_scope.value["granted_connector_types"] == ["github"]
+    assert posture.launched_config_verification.value["verification_state"] == "consistent"
+    assert posture.egress_posture.value["posture"] == "enforced_by_substrate"
+    assert posture.node_start_conformance_revalidation.provenance_class == "unavailable"
+
+
+def test_build_run_response_omits_governance_posture_on_non_historical_responses() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+
+    response = runs_module._build_run_response(run)
+
+    assert response.governance_posture is None
+
+
+def test_build_run_response_governance_posture_is_honest_without_binding_snapshot() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+
+    response = runs_module._build_run_response(run, historical_read=True)
+
+    posture = response.governance_posture
+    assert posture is not None
+    assert posture.credential_scope.provenance_class == "unavailable"
+    assert posture.run_scope.provenance_class == "unavailable"
+    assert posture.egress_posture.provenance_class == "unavailable"
+    assert posture.launched_config_verification.value["verification_state"] == "unverifiable"
+
+
 def test_build_run_response_canonicalises_legacy_bootstrap_error_for_top_level_and_observed() -> None:
     snapshot = _snapshot(pins=_pins_nodes())
     run = _run(snapshot, error_code="digest_mismatch")

@@ -751,6 +751,45 @@ def _require_dispatch_spec(spec: "WorkspaceSpec | None") -> "WorkspaceSpec":
     return spec
 
 
+def _map_agent_text_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+    mapper = getattr(type(provider), "map_agent_text", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, text))
+    return text
+
+
+def _map_agent_command_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+    mapper = getattr(type(provider), "map_agent_command", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, text))
+    return text
+
+
+def _map_agent_path_for_provider(provider: "RuntimeProvider | None", provider_ref: str, path: str) -> str:
+    mapper = getattr(type(provider), "map_agent_path", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, path))
+    return path
+
+
+def _register_workspace_input_dests_for_provider(provider: "RuntimeProvider | None", provider_ref: str, workspace_inputs: Any) -> None:
+    mapper = getattr(type(provider), "map_workspace_input_dest", None)
+    if not callable(mapper):
+        return
+    from farna.core.runtime_provider import RuntimeProviderError
+    from farna.core.runtime_provider.workspace_layout import InvalidManagedInputDestError, canonicalise_managed_input_dest
+
+    for inp in workspace_inputs:
+        dest = getattr(inp, "dest", None)
+        if not isinstance(dest, str) or not dest:
+            continue
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+        mapper(provider, provider_ref, canonical)
+
+
 class _ProviderCommands:
     """``sandbox.commands`` stand-in on the FAR-1050 R4 dispatch path.
 
@@ -792,7 +831,11 @@ class _ProviderCommands:
         # dash (no ``pipefail``), which aborted every ``agent_commands`` script
         # that started with ``set -euo pipefail``. bash is a superset of sh for
         # the POSIX helper scripts routed through here.
-        argv = shell_builder(self._provider_ref, command, log_path=None) if callable(shell_builder) else ["bash", "-c", command]
+        if callable(shell_builder):
+            argv = shell_builder(self._provider_ref, command, log_path=None)
+        else:
+            mapped_command = _map_agent_command_for_provider(self._provider, self._provider_ref, command)
+            argv = ["bash", "-c", mapped_command]
         result = await self._provider.exec_command(
             self._provider_ref,
             argv,
@@ -843,6 +886,12 @@ class _ProviderMediatedHandle:
     async def kill(self, **_kwargs: Any) -> None:
         """T5 kill site: ``destroy_workspace`` on the provider that created it."""
         await self._provider.destroy_workspace(self.sandbox_id)
+
+    def map_workspace_input_dest(self, dest: str) -> str:
+        mapper = getattr(type(self._provider), "map_workspace_input_dest", None)
+        if callable(mapper):
+            return str(mapper(self._provider, self.sandbox_id, dest))
+        return dest
 
     async def get_metrics(self) -> list[WorkspaceMetrics]:
         """Resource-cap poll site: the ABC's ``get_metrics`` primitive (FAR-1050 R6).
