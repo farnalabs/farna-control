@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
-  "batch_head_sha": "0d83e8808ee4d47f166bf42dfe1d5c10b8425fd7",
+  "batch_head_sha": "892ff30ab73297b33f1986d78b8afacfbce0521f",
   "batch_id": "1798349307-6e1ae400",
   "branch": "batch/1798349307-6e1ae400",
   "checkpointed_at": "2026-12-27T05:28:48Z",
@@ -155,8 +155,45 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 2,
+      "partial": false,
+      "sha": "892ff30ab73297b33f1986d78b8afacfbce0521f"
+    }
+  ],
+  "repair_commit": "892ff30ab73297b33f1986d78b8afacfbce0521f",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 52064087273
+  },
   "run_id": 52064087273,
-  "updated_at": "2026-12-27T06:09:34Z",
+  "updated_at": "2026-12-27T06:14:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
