@@ -313,7 +313,10 @@ def test_canonical_request_and_client_factory_cover_body_and_header_branches() -
     with_params = httpx.Request("GET", "http://example.test/graphql?x=1&y=2")
     assert replay_module._canonical_request(with_params)["params"] == {"x": "1", "y": "2"}
 
+    requests: list[httpx.Request] = []
+
     def _handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
         return httpx.Response(200, json={"ok": True}, request=request)
 
     with_base = injected_transport_client(
@@ -324,9 +327,11 @@ def test_canonical_request_and_client_factory_cover_body_and_header_branches() -
     without_base = injected_transport_client(httpx.MockTransport(_handler), timeout=1)
     assert isinstance(with_base._transport, httpx.MockTransport)
     assert isinstance(without_base._transport, httpx.MockTransport)
-    response = replay_module._run_async(with_base.get("http://example.test/path"))
+    response = replay_module._run_async(with_base.get("/path"))
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+    assert str(requests[0].url) == "http://example.test/path"
+    assert requests[0].headers["Authorization"] == "token"
 
 
 def test_fixture_handler_rejects_extra_requests_and_request_drift() -> None:

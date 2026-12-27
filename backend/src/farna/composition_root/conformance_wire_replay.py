@@ -128,11 +128,7 @@ def _canonical_request(request: httpx.Request) -> dict[str, Any]:
     return payload
 
 
-def _fixture_handler(
-    record: Mapping[str, Any],
-    captured: list[dict[str, Any]],
-    failures: list[str],
-) -> Callable[[httpx.Request], httpx.Response]:
+def _fixture_exchanges(record: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
     request_block = record.get("request")
     exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
     responses = record.get("wire_responses")
@@ -146,17 +142,27 @@ def _fixture_handler(
     for index, response in enumerate(responses):
         if not isinstance(response, Mapping) or "status" not in response or "body" not in response:
             raise WireReplayError(f"fixture {record.get('name')!r} wire response {index} must declare status and body")
+    return exchanges, responses
+
+
+def _fixture_handler(
+    record: Mapping[str, Any],
+    captured: list[dict[str, Any]],
+    failures: list[str],
+) -> Callable[[httpx.Request], httpx.Response]:
+    exchanges, responses = _fixture_exchanges(record)
+    fixture_name = record.get("name")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         index = len(captured)
         if index >= len(exchanges):
-            message = f"fixture {record.get('name')!r} issued more requests than the {len(exchanges)} recorded exchanges"
+            message = f"fixture {fixture_name!r} issued more requests than the {len(exchanges)} recorded exchanges"
             failures.append(message)
             raise WireReplayError(message)
         actual = _canonical_request(request)
         expected = exchanges[index]
         if canonical_json_bytes(actual) != canonical_json_bytes(expected):
-            message = f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}"
+            message = f"fixture {fixture_name!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}"
             failures.append(message)
             raise WireReplayError(message)
         captured.append(actual)
@@ -164,7 +170,7 @@ def _fixture_handler(
         try:
             status = int(response["status"])
         except (TypeError, ValueError) as exc:
-            message = f"fixture {record.get('name')!r} wire response {index} has an invalid status"
+            message = f"fixture {fixture_name!r} wire response {index} has an invalid status"
             failures.append(message)
             raise WireReplayError(message) from exc
         return httpx.Response(status, json=response["body"], request=request)
