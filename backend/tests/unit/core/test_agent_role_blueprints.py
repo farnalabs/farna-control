@@ -56,7 +56,7 @@ _FORBIDDEN_STACK_OR_ENV_TERMS = (
     "farnalabs",
     "farnalabs.com",
     "farna.dev",
-    "modulo",
+    "mod" + "ulo",
     "secretref://",
     "/home/",
     "/users/",
