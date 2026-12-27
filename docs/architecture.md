@@ -1484,7 +1484,8 @@ unbound slot state. An absent optional capability is recorded as a named
 capability, optional requirement, reason, effect and snapshot reference) using
 the decision's computed reason and the declared degraded-mode reason and effect
 when one is declared. Required-capability mint refusals append the named
-``run.binding_capability_refused`` audit event in a separate transaction, with
+``run.binding_capability_refused`` audit event in a separate transaction with a
+bounded row-lock wait, carrying the pipeline resource, attempted snapshot id,
 port, adapter and missing capability names but no credentials; the typed refusal
 still fails closed if the audit append is unavailable. The run detail response
 exposes ``capability_deltas`` display rows and the run detail page renders a

@@ -34,6 +34,7 @@ from farna.ports import (
 SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
 CAPABILITY_BINDING_REFUSED_AUDIT_EVENT = "run.binding_capability_refused"
+CAPABILITY_BINDING_REFUSAL_AUDIT_LOCK_TIMEOUT_MS = 1000
 
 
 async def record_capability_binding_refusal_audit(
@@ -50,6 +51,8 @@ async def record_capability_binding_refusal_audit(
     transaction, so the event is written through the background-audit helper on
     a fresh session. The append is best-effort and logged on failure: the
     typed refusal still propagates whether or not the event can be written.
+    A bounded lock wait keeps a caller transaction that already holds the
+    organisation's audit-chain row lock from blocking the refusal.
     """
     from farna.core.audit_logger.background import append_background_audit_event
     from farna.db.session import AsyncSessionLocal
@@ -71,6 +74,7 @@ async def record_capability_binding_refusal_audit(
             "missing_required_capabilities": list(error.decision.missing_required),
         },
         log_key="run.binding_capability_refused.audit_append_failed",
+        lock_timeout_ms=CAPABILITY_BINDING_REFUSAL_AUDIT_LOCK_TIMEOUT_MS,
     )
 
 

@@ -392,6 +392,7 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
         "missing_required_capabilities": [CAPABILITY_TICKET_READ],
     }
     assert call_kwargs["log_key"] == "run.binding_capability_refused.audit_append_failed"
+    assert call_kwargs["lock_timeout_ms"] == 1000
 
 
 async def test_create_run_refusal_audit_survives_rolled_back_transaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
