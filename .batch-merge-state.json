@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-27T14:00:51Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798380038-fd0fd6a4::4805": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798380038-fd0fd6a4",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "pe\":\"text\",\"timestamp\":1798382045280,\"sessionID\":\"ses_d4814081bffes1PNMeRkSJa5lu\",\"part\":{\"id\":\"prt_2b7ec4562001SmlLkv8j4eMm4H\",\"messageID\":\"msg_2b7ec2fe0001U5m0FlcJSe37Nm\",\"sessionID\":\"ses_d4814081bffes1PNMeRkSJa5lu\",\"type\":\"text\",\"text\":\"The only conflicted path is `.github/workflows/ci.yml`, which is a forbidden path per the constraints (every other `.github/**` path is forbidden, and workflow/gate configuration must not be edited). The previous attempt already failed with `conflict_forbidden_paths` for editing this exact file.\\n\\nThis conflict cannot be resolved safely without modifying a forbidden path, so per rule 5 I left the conflict markers untouched and made no changes. The orchestrator should abort this PR merge and continue with the remaining PRs.\",\"time\":{\"start\":1798382044514,\"end\":1798382045231}}}\n{\"type\":\"step_finish\",\"timestamp\":1798382045280,\"sessionID\":\"ses_d4814081bffes1PNMeRkSJa5lu\",\"part\":{\"id\":\"prt_2b7ec4835001VMF89h64qJmRlF\",\"reason\":\"stop\",\"messageID\":\"msg_2b7ec2fe0001U5m0FlcJSe37Nm\",\"sessionID\":\"ses_d4814081bffes1PNMeRkSJa5lu\",\"type\":\"step-finish\",\"tokens\":{\"total\":25072,\"input\":492,\"output\":108,\"reasoning\":152,\"cache\":{\"write\":0,\"read\":24320}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [
-        ".github/workflows/ci.yml"
-      ],
-      "last_failure_at": "2026-12-27T14:34:05Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4805,
-      "timed_out": false,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "71cd6fd5-c87c-4f1f-81e7-c69e50065ae1",
   "created_at": "2026-12-27T14:00:39Z",
   "dispatched_at": null,
@@ -59,6 +40,12 @@
       "number": 4803,
       "reason": "PR head changed before compose",
       "title": "test(FAR-3614): child runs and reruns are held to current policy"
+    },
+    {
+      "head_sha": "a8e5fe017885e051c04fea8b9bdac798002711bf",
+      "number": 4805,
+      "reason": "PR head changed before compose",
+      "title": "ci(FAR-3583) [partial]: refresh SonarCloud main baseline after merge to main"
     }
   ],
   "included": [
@@ -161,19 +148,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "sonar/main-baseline-refresh",
-      "head_sha": "a8e5fe017885e051c04fea8b9bdac798002711bf",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci"
-      ],
-      "number": 4805,
-      "title": "ci(FAR-3583) [partial]: refresh SonarCloud main baseline after merge to main"
-    },
-    {
       "head_ref": "dist/far-3426-agent-activity",
       "head_sha": "e7beb3bd410708b58084ea7c5ad7bfae81f23d4e",
       "labels": [
@@ -217,6 +191,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:35:22Z",
+  "updated_at": "2026-12-27T14:52:20Z",
   "version": 1
 }
