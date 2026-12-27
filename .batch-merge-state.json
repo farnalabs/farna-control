@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "57ecb88bf6a28ff46b2967829a2cec83081796e6",
+  "batch_head_sha": "433aa238f85eaad36404ea6efa9a6c781ad0e3af",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -152,8 +152,69 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 2/6)",
+      "group_total": 5,
+      "partial": false,
+      "sha": "433aa238f85eaad36404ea6efa9a6c781ad0e3af"
+    }
+  ],
+  "repair_commit": "433aa238f85eaad36404ea6efa9a6c781ad0e3af",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 1/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 1/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 2/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 2/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit parity (4 workers)"
+        ],
+        "key": "job:Validation: frontend unit parity (4 workers)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 2/4"
+        ],
+        "key": "job:Validation: integration shard 2/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 2/6)"
+    ],
+    "run_id": 52078150837
+  },
   "run_id": 52078150837,
-  "updated_at": "2026-12-27T08:15:59Z",
+  "updated_at": "2026-12-27T08:34:36Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
