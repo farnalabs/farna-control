@@ -80,7 +80,7 @@ export function cleanPermissions(
 ): Record<string, AgentPermissionValue | null> {
   const result: Record<string, AgentPermissionValue | null> = {}
   for (const [key, value] of Object.entries(permissions)) {
-    result[key] = value === null ? null : value
+    result[key] = value ?? null
   }
   return result
 }

@@ -217,7 +217,7 @@ function toolNamesFor(server: McpServerLite | null): string[] {
     const name = item && typeof item === 'object' ? (item as Record<string, unknown>).name : undefined
     if (typeof name === 'string' && name.length > 0) names.add(name)
   }
-  return [...names].sort()
+  return [...names].sort((a, b) => a.localeCompare(b))
 }
 
 function onServerSelect(value: unknown): void {
@@ -234,7 +234,7 @@ function toggleTool(tool: string, checked: boolean | undefined): void {
   const next = new Set(allowedTools.value)
   if (checked) next.add(tool)
   else next.delete(tool)
-  allowedTools.value = [...next].sort()
+  allowedTools.value = [...next].sort((a, b) => a.localeCompare(b))
 }
 
 function addServer(): void {
@@ -298,7 +298,7 @@ function toggleRepinTool(entry: ResolvedMcpServerEntry, tool: string, checked: b
   const next = new Set(repinToolsFor(entry))
   if (checked) next.add(tool)
   else next.delete(tool)
-  repinSelections.value = { ...repinSelections.value, [entry.mcpServerId]: [...next].sort() }
+  repinSelections.value = { ...repinSelections.value, [entry.mcpServerId]: [...next].sort((a, b) => a.localeCompare(b)) }
 }
 
 function repinInherited(entry: ResolvedMcpServerEntry): void {

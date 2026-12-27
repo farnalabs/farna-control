@@ -182,6 +182,43 @@ export function originLabelKey(origin: string | null | undefined): string {
  * parent's value is recorded on the matching `override` entry as
  * `previousValue`; a `version` entry was added by the child and has none.
  */
+function stringPermissions(permissions: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [category, value] of Object.entries(permissions)) {
+    if (typeof value === 'string') result[category] = value
+  }
+  return result
+}
+
+function permissionOverridePreviousValues(provenance: AgentProvenance): Map<string, unknown> {
+  const previousByCategory = new Map<string, unknown>()
+  for (const entry of provenance.override ?? []) {
+    if (entry.field === 'permission' && entry.targetKey) {
+      previousByCategory.set(entry.targetKey, entry.previousValue)
+    }
+  }
+  return previousByCategory
+}
+
+function applyPermissionProvenanceEntry(
+  inherited: Record<string, string>,
+  entry: AgentProvenancePermission,
+  resolvedPermissions: Record<string, string>,
+  previousByCategory: Map<string, unknown>,
+): void {
+  const category = entry.targetKey
+  if (!category) return
+  const origin = entry.origin ?? 'parent'
+  if (origin === 'parent') {
+    const value = typeof entry.value === 'string' ? entry.value : resolvedPermissions[category]
+    if (typeof value === 'string') inherited[category] = value
+    return
+  }
+  if (origin !== 'override') return
+  const previous = previousByCategory.get(category)
+  if (typeof previous === 'string') inherited[category] = previous
+}
+
 export function inheritedPermissionValues(
   preview: AgentPreviewView | null | undefined,
 ): Record<string, string> {
@@ -189,31 +226,14 @@ export function inheritedPermissionValues(
   const resolvedPermissions = resolvedModelOf(preview).permissions ?? {}
   const entries = provenance.permission
   if (!entries) {
-    const fallback: Record<string, string> = {}
-    for (const [category, value] of Object.entries(resolvedPermissions)) {
-      if (typeof value === 'string') fallback[category] = value
-    }
+    const fallback = stringPermissions(resolvedPermissions)
     applyRemovedPermissions(fallback, provenance.removed)
     return fallback
   }
-  const previousByCategory = new Map<string, unknown>()
-  for (const entry of provenance.override ?? []) {
-    if (entry.field === 'permission' && entry.targetKey) {
-      previousByCategory.set(entry.targetKey, entry.previousValue)
-    }
-  }
+  const previousByCategory = permissionOverridePreviousValues(provenance)
   const inherited: Record<string, string> = {}
   for (const entry of entries) {
-    const category = entry.targetKey
-    if (!category) continue
-    const origin = entry.origin ?? 'parent'
-    if (origin === 'parent') {
-      const value = typeof entry.value === 'string' ? entry.value : resolvedPermissions[category]
-      if (typeof value === 'string') inherited[category] = value
-    } else if (origin === 'override') {
-      const previous = previousByCategory.get(category)
-      if (typeof previous === 'string') inherited[category] = previous
-    }
+    applyPermissionProvenanceEntry(inherited, entry, resolvedPermissions, previousByCategory)
   }
   applyRemovedPermissions(inherited, provenance.removed)
   return inherited
@@ -309,6 +329,13 @@ const DERIVED_OVERRIDE_FIELDS = new Set([
   'secret_ref',
 ])
 
+function formatProvenanceValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (value == null) return ''
+  return JSON.stringify(value) ?? ''
+}
+
 function overrideInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
   const items: InheritanceItem[] = []
   for (const entry of provenance.override ?? []) {
@@ -321,7 +348,7 @@ function overrideInheritanceItems(provenance: AgentProvenance): InheritanceItem[
       field: normalisedField,
       targetKey,
       origin: 'override',
-      detail: entry.previousValue != null ? `${String(entry.previousValue)} -> ${String(entry.value ?? '')}` : '',
+      detail: entry.previousValue != null ? `${formatProvenanceValue(entry.previousValue)} -> ${formatProvenanceValue(entry.value)}` : '',
     })
   }
   return items
@@ -368,8 +395,9 @@ export function findNewerPublishedParent<T extends { version_no?: number; status
     (version) => version.status === 'published' && (version.version_no ?? 0) > currentParentVersionNo,
   )
   if (candidates.length === 0) return null
-  return candidates.reduce((latest, candidate) =>
-    (candidate.version_no ?? 0) > (latest.version_no ?? 0) ? candidate : latest,
+  return candidates.reduce(
+    (latest, candidate) => ((candidate.version_no ?? 0) > (latest.version_no ?? 0) ? candidate : latest),
+    candidates[0],
   )
 }
 

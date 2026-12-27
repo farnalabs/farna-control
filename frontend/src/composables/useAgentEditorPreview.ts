@@ -34,6 +34,11 @@ interface ParentContext {
   versions: AgentVersionResponse[]
 }
 
+interface ParentCandidate {
+  id: string
+  name: string
+}
+
 export interface AgentEditorPreviewContext {
   isEdit: ComputedRef<boolean>
   agentId: ComputedRef<string>
@@ -121,6 +126,26 @@ function asPreview(data: unknown): AgentPreviewView | null {
   const record = data as Record<string, unknown>
   if (!('resolved_json' in record) && !('provenance' in record)) return null
   return data as AgentPreviewView
+}
+
+async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersionResponse[]> {
+  const items: AgentVersionResponse[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < 50; page += 1) {
+    const query: { limit: number; cursor?: string } = { limit: 100 }
+    if (cursor) query.cursor = cursor
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
+      params: { path: { agent_id: targetAgentId }, query },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const batch = (response.data?.items ?? []) as AgentVersionResponse[]
+    items.push(...batch)
+    if (!response.data?.has_more) break
+    const nextCursor: string | null = response.data?.next_cursor ?? null
+    if (!nextCursor || nextCursor === cursor) break
+    cursor = nextCursor
+  }
+  return items
 }
 
 export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
@@ -243,7 +268,7 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     currentParentVersionNo: number | null,
   ): void {
     const newer = findNewerPublishedParent(versions, currentParentVersionNo)
-    if (newer && newer.id && newer.version_no != null) {
+    if (newer?.id && newer.version_no != null) {
       parentNewerVersion.value = { id: newer.id, version_no: newer.version_no, agentName }
     } else {
       parentNewerVersion.value = null
@@ -263,8 +288,8 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
       return
     }
     const context = parentContext.value
-    if (context && context.versions.some((version) => version.id === parentId)) {
-      const parent = context.versions.find((version) => version.id === parentId)!
+    const parent = context?.versions.find((version) => version.id === parentId)
+    if (parent) {
       parentChecked.value = true
       setParentNewerFromVersions(context.agentName, context.versions, parent.version_no)
       return
@@ -278,26 +303,6 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
       }
     }
     parentNewerVersion.value = null
-  }
-
-  async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersionResponse[]> {
-    const items: AgentVersionResponse[] = []
-    let cursor: string | null = null
-    for (let page = 0; page < 50; page += 1) {
-      const query: { limit: number; cursor?: string } = { limit: 100 }
-      if (cursor) query.cursor = cursor
-      const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
-        params: { path: { agent_id: targetAgentId }, query },
-      })
-      if (response.error) throw new Error(formatApiError(response.error))
-      const batch = (response.data?.items ?? []) as AgentVersionResponse[]
-      items.push(...batch)
-      if (!response.data?.has_more) break
-      const nextCursor: string | null = response.data?.next_cursor ?? null
-      if (!nextCursor || nextCursor === cursor) break
-      cursor = nextCursor
-    }
-    return items
   }
 
   async function loadParentContext(
@@ -329,11 +334,6 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     } else if (!parentNewerVersion.value) {
       parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
     }
-  }
-
-  interface ParentCandidate {
-    id: string
-    name: string
   }
 
   async function findParentCandidate(
@@ -370,6 +370,17 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     }
   }
 
+  async function scanCandidatePage(candidates: ParentCandidate[], parentId: string): Promise<boolean> {
+    for (const candidate of candidates) {
+      if (candidate.id === ctx.agentId.value) continue
+      const found = await findParentCandidate(candidate, parentId)
+      if (!found) continue
+      acceptParentCandidate(candidate, parentId, found)
+      return true
+    }
+    return false
+  }
+
   async function scanLegacyParent(parentId: string): Promise<void> {
     let resolved = false
     for (let page = 1; page <= 50 && !resolved; page += 1) {
@@ -377,14 +388,8 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
       if (agentsResponse.error) throw new Error(formatApiError(agentsResponse.error))
       const candidates = agentsResponse.data?.items ?? []
       if (candidates.length === 0) break
-      for (const candidate of candidates) {
-        if (candidate.id === ctx.agentId.value) continue
-        const found = await findParentCandidate(candidate, parentId)
-        if (!found) continue
-        acceptParentCandidate(candidate, parentId, found)
-        resolved = true
-        break
-      }
+      resolved = await scanCandidatePage(candidates, parentId)
+      if (resolved) break
       const total = agentsResponse.data?.total ?? candidates.length
       if (page * 100 >= total) break
     }
