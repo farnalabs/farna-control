@@ -1344,7 +1344,7 @@ def test_supported_stack_e2e_test_gate_requires_dedicated_cited_non_skipped_test
 def test_supported_stack_e2e_test_gate_passes_on_committed_manifest() -> None:
     manifest = load_manifest()
 
-    assert GENERATOR.supported_stack_e2e_test_problems(manifest) == []
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest)
 
 
 def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
