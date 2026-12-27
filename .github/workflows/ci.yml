@@ -1885,6 +1885,10 @@ jobs:
       # permissions replace the workflow-level `contents: read`, so it must be
       # granted explicitly or the checkout fails.
       contents: read
+      # The retry check reads the head commit's check-runs to compute the
+      # failure signature; the `github.token` fallback needs this or the read
+      # is a 403 and the fail-safe would skip every dispatch.
+      checks: read
     # Guard predicate below is NEEDS-AWARE, not step-level `failure()`
     # (contains(needs.*.result, 'failure') || cancelled()). Step-level
     # `failure()` sees only THIS job's own previous steps: with every product
@@ -1968,9 +1972,18 @@ jobs:
           # dead end, so automation resumes automatically as older fixer
           # commits age out of the window. This rolling-window cap of 8 is the
           # OUTER bound; the progress-aware per-signature budget below pauses
-          # a PR earlier when it keeps repeating the SAME failure.
+          # a PR earlier when it keeps repeating the SAME failure. Fail SAFE: an
+          # unreadable commit list skips the dispatch and warns rather than
+          # assuming zero fixer commits.
+          COMMITS_RC=0
           FIX_COUNT=$(gh api "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" \
-            --jq "[.[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/dev/null || echo "0")
+            --jq "[.[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+          if [ "$COMMITS_RC" -ne 0 ] || [ -z "$FIX_COUNT" ]; then
+            ERR=$(head -c 300 /tmp/fixer_commits_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read PR #${PR_NUM} fixer commits (rc=${COMMITS_RC}) to apply the rolling 24h retry window; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           echo "fixer_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
           echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s) in the last 24h."
@@ -2053,8 +2066,6 @@ jobs:
                 echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
                 exit 1
               fi
-            elif [ -z "$RECENT_PAUSE" ]; then
-              echo "::warning::Could not read PR #${PR_NUM} comments to dedupe the Branch Fixer pause notice; skipping the comment rather than risking a repeat post."
             fi
           elif [ "$SIGNATURE_ATTEMPTS" -ge 3 ]; then
             # Progress-aware pause: three dispatches against the SAME failing
@@ -2083,8 +2094,6 @@ jobs:
                 echo "::error::Failed to post the Branch Fixer signature-pause comment on PR #${PR_NUM}"
                 exit 1
               fi
-            elif [ -z "$RECENT_SIGNATURE_PAUSE" ]; then
-              echo "::warning::Could not read PR #${PR_NUM} comments to dedupe the Branch Fixer signature-pause notice; skipping the comment rather than risking a repeat post."
             fi
           else
             echo "exhausted=false" >> "$GITHUB_OUTPUT"

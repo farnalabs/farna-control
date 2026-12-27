@@ -250,6 +250,7 @@ def _run_retry_check(
     check_runs: list[dict] | None = None,
     fail_check_runs: bool = False,
     fail_comments: bool = False,
+    fail_commits: bool = False,
 ) -> RetryRun:
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
@@ -276,6 +277,8 @@ def _run_retry_check(
         env["STUB_FAIL_CHECK_RUNS"] = "1"
     if fail_comments:
         env["STUB_FAIL_COMMENTS"] = "1"
+    if fail_commits:
+        env["STUB_FAIL_COMMITS"] = "1"
 
     bash = shutil.which("bash") or "/bin/bash"
     completed = subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a test-written script path
@@ -462,8 +465,9 @@ def test_dispatch_step_records_attempt_marker_from_retry_outputs() -> None:
 
 def test_fail_safe_guards_present_for_api_read_failures() -> None:
     run = _retry_run_block()
-    assert "Could not read the check runs for ${HEAD_SHA}" in run, "an unreadable check-runs list must warn loudly"
+    assert "Could not read PR #${PR_NUM} fixer commits" in run, "an unreadable commit list must warn loudly"
     assert "Could not read PR #${PR_NUM} comments" in run, "an unreadable comment list must warn loudly"
+    assert "Could not read the check runs for ${HEAD_SHA}" in run, "an unreadable check-runs list must warn loudly"
     assert "skipping Branch Fixer dispatch" in run, "an API read failure must skip the dispatch rather than run unbudgeted"
 
 
@@ -683,6 +687,19 @@ def test_signature_pause_comment_is_deduped_for_the_same_signature(tmp_path: Pat
     assert run.exit_code == 0, run.output
     assert run.exhausted == "true"
     assert not run.comments, "an existing signature-pause comment for this signature must suppress a repeat post"
+
+
+def test_fail_safe_skips_dispatch_when_fixer_commits_are_unreadable(tmp_path: Path) -> None:
+    canonical = _committers()[0]
+    commits = [_commit(canonical, 1)]
+
+    run = _run_retry_check(tmp_path, commits=commits, fail_commits=True)
+
+    assert run.exit_code == 0, run.output
+    assert run.exhausted == "true", "an unreadable commit list must skip the dispatch (fail-safe)"
+    assert not run.comments
+    assert "::warning::Could not read PR #" in run.output
+    assert "fixer commits" in run.output
 
 
 def test_fail_safe_skips_dispatch_when_check_runs_are_unreadable(tmp_path: Path) -> None:
