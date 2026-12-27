@@ -9020,9 +9020,10 @@ export interface paths {
          * Publish Primitive V2
          * @description Publish a primitive to the registry (v2 protocol).
          *
-         *     Accepts a signed payload — the client signs the primitive data with
-         *     their Ed25519 private key and sends the signature + public key.
-         *     The server verifies the signature before accepting.
+         *     Accepts a signed payload — the client signs the canonical primitive payload
+         *     (``author``, ``name``, ``version``, ``primitive_type``, ``description``,
+         *     ``tags``, ``content_json``) with their Ed25519 private key and sends the
+         *     signature + public key. The server verifies the signature before accepting.
          */
         post: operations["publish_primitive_v2_api_v1_registry_publish_post"];
         delete?: never;
@@ -23507,6 +23508,12 @@ export interface components {
             author: string;
             /** Name */
             name: string;
+            /**
+             * Version
+             * @description Primitive version covered by the signature
+             * @default 1.0
+             */
+            version: string;
             /** Primitive Type */
             primitive_type: string;
             /**
