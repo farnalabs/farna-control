@@ -1,7 +1,7 @@
 {
   "attempt": 4,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "bb8b04442fbdd28b1526d33381674253e70d2193",
+  "batch_head_sha": "241e3a4ec43a3e22af332a1e738053e674d5286b",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -207,80 +207,36 @@
       "group_total": 2,
       "partial": false,
       "sha": "bb8b04442fbdd28b1526d33381674253e70d2193"
+    },
+    {
+      "attempt": 4,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 1,
+      "partial": false,
+      "sha": "241e3a4ec43a3e22af332a1e738053e674d5286b"
     }
   ],
-  "repair_commit": "bb8b04442fbdd28b1526d33381674253e70d2193",
-  "repair_retries": {
-    "52098804209::job:Validation: sonarcloud": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "affeZZh0ZHNQh11Y7E\",\"type\":\"step-finish\",\"tokens\":{\"total\":63982,\"input\":3343,\"output\":65,\"reasoning\":24,\"cache\":{\"write\":0,\"read\":60550}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798371859785,\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"part\":{\"id\":\"prt_2b750dd43001Wwd8p8AK6wM5Ed\",\"messageID\":\"msg_2b750d20e001iV6lVtGC5ik815\",\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798371860406,\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"part\":{\"id\":\"prt_2b750dd46001RHrj7VPZLh27mt\",\"messageID\":\"msg_2b750d20e001iV6lVtGC5ik815\",\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"type\":\"text\",\"text\":\"Repaired the SonarCloud failure group in the working tree. Quick gates passed: `git diff --check` and Python syntax compilation.\",\"time\":{\"start\":1798371859782,\"end\":1798371860342}}}\n{\"type\":\"step_finish\",\"timestamp\":1798371860406,\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"part\":{\"id\":\"prt_2b750df79001K8h7Uq8KsWgE7D\",\"reason\":\"stop\",\"messageID\":\"msg_2b750d20e001iV6lVtGC5ik815\",\"sessionID\":\"ses_d48b2e5eaffeZZh0ZHNQh11Y7E\",\"type\":\"step-finish\",\"tokens\":{\"total\":64067,\"input\":145,\"output\":32,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":63890}},\"cost\":0}}\n",
-        "quick_gate_failure": "- ruff_format: Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.\n- warning eslint_unavailable: frontend/node_modules not present; ESLint skipped (never installed)"
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: sonarcloud",
-      "last_failure_at": "2026-12-27T11:44:23Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/api/routes/agents.py",
-          "frontend/src/components/agents/AgentMcpEditor.vue",
-          "frontend/src/composables/useAgentEditorPreview.ts",
-          "frontend/src/composables/useAgentInheritance.ts",
-          "frontend/src/composables/useAgentResources.ts",
-          "frontend/src/lib/agentEditorResources.ts"
+  "repair_commit": "241e3a4ec43a3e22af332a1e738053e674d5286b",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: sonarcloud"
         ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format",
-            "status": "failed"
-          },
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "frontend_eslint",
-            "status": "skipped"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format"
-          }
-        ],
-        "ok": false,
-        "skipped": [
-          "frontend_eslint"
-        ],
-        "warnings": [
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "eslint_unavailable"
-          }
-        ]
-      },
-      "run_id": 52098804209,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+        "key": "job:Validation: sonarcloud",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: sonarcloud"
+    ],
+    "run_id": 52098804209
   },
   "run_id": 52098804209,
-  "updated_at": "2026-12-27T11:44:25Z",
+  "updated_at": "2026-12-27T11:54:35Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
