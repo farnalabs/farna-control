@@ -2881,7 +2881,7 @@ class _BindingTargetCollector(ast.NodeVisitor):
     def __init__(self) -> None:
         self.names: set[str] = set()
 
-    def visit(self, node: ast.AST) -> None:
+    def visit(self, node: ast.AST) -> None:  # NOSONAR python:S3776 - single static AST-analysis pass; behaviour pinned by backend/tests/unit/test_version_manifest.py
         if isinstance(node, ast.For | ast.AsyncFor):
             self.names.update(_target_names(node.target))
             self.generic_visit(node)
