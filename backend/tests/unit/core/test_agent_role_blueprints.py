@@ -14,7 +14,9 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.core import agent_version_transfer as transfer
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.agent_version_transfer import export_agent_version_fields, materialize_agent_version, plan_agent_version_import
+from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
 from farna.core.library_service.install import (
     CollectionInstallError,
@@ -23,6 +25,7 @@ from farna.core.library_service.install import (
     _reject_non_executable_agent_bindings,
 )
 from farna.core.secret_use import SecretUseActor
+from farna.db.crud.pipeline_snapshot import _materialize_agent_fields
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -572,3 +575,28 @@ def test_agent_bundle_entry_rejects_invalid_is_executable() -> None:
     )
     with pytest.raises(CollectionInstallError, match="invalid is_executable"):
         _agent_bundle_entry(pin, {})
+
+
+async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: AsyncSession, registry: None) -> None:
+    base_agent, base_version = await _materialize_blueprint(session, "reviewer-base")
+    pinned_node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "agent_version_id": str(base_version.id),
+        "agent_commands": ["run"],
+    }
+    with pytest.raises(AgentVersionBindingError) as pinned_exc:
+        await validate_node_agent_version_bindings(session, [pinned_node], ORG_ID)
+    assert pinned_exc.value.error_code == "agent_not_executable"
+    plain_node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "agent_id": str(base_agent.id),
+        "agent_commands": ["run"],
+    }
+    with pytest.raises(AgentVersionBindingError) as pinned_mint_exc:
+        await _materialize_agent_fields(session, [pinned_node], organisation_id=ORG_ID)
+    assert pinned_mint_exc.value.error_code == "agent_not_executable"
+    with pytest.raises(AgentVersionBindingError) as plain_mint_exc:
+        await _materialize_agent_fields(session, [plain_node], organisation_id=ORG_ID)
+    assert plain_mint_exc.value.error_code == "agent_not_executable"

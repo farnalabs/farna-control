@@ -49,6 +49,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.schema import Schema
 from farna.db.models.snapshot_agent_pin import (
     AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT,
+    AGENT_NOT_EXECUTABLE,
     AGENT_VERSION_AGENT_MISMATCH,
     AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING,
     AGENT_VERSION_KIND_MISMATCH,
@@ -743,6 +744,10 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
         except (TypeError, ValueError):
             raise _agent_version_mint_error(str(node.get("id") or ""), NODE_AGENT_VERSION_INVALID, f"has an invalid agent_version_id value {raw_version_id!r}") from None
     versions_by_id = await _load_pinned_agent_versions(session, version_ids, organisation_id)
+    pinned_agent_ids = {version.agent_id for version in versions_by_id.values() if getattr(version, "agent_id", None) is not None}
+    pinned_agents_by_id: dict[uuid.UUID, Agent] = {}
+    if pinned_agent_ids:
+        pinned_agents_by_id = {row.id: row for row in (await session.execute(select(Agent).where(Agent.id.in_(pinned_agent_ids)))).scalars().all()}
 
     agent_ids = _ids(node.get("agent_id") for node in nodes if node.get("agent_version_id") is None)
     agents: list[Agent] = []
@@ -762,6 +767,9 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
             version = versions_by_id.get(uuid.UUID(str(raw_version_id)))
             if version is None:
                 raise _agent_version_mint_error(node_id, AGENT_VERSION_NOT_FOUND, f"agent_version_id '{raw_version_id}' does not resolve to an agent version in this organisation")
+            pinned_agent = pinned_agents_by_id.get(version.agent_id)
+            if pinned_agent is not None and getattr(pinned_agent, "is_executable", True) is False:
+                raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{version.agent_id}'")
             _validate_agent_version_for_node(node, version)
             schema_id = _apply_agent_version_fields(node, version)
             if schema_id is not None:
@@ -777,6 +785,8 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
         agent = agents_by_id.get(uuid.UUID(str(agent_id)))
         if agent is None:
             continue
+        if getattr(agent, "is_executable", True) is False:
+            raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent.id}'")
         schema_id = _apply_agent_fields(node, agent)
         if schema_id is not None:
             parameter_schema_ids.add(schema_id)

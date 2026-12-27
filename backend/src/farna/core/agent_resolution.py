@@ -29,8 +29,10 @@ from farna.core.agent_validation import (
 )
 from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.db.crud.agent_version import load_agent_versions
+from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (
+    AGENT_NOT_EXECUTABLE,
     AGENT_VERSION_AGENT_MISMATCH,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
@@ -42,6 +44,7 @@ from farna.db.models.snapshot_agent_pin import (
 )
 
 __all__ = [
+    "AGENT_NOT_EXECUTABLE",
     "AgentResolution",
     "agent_version_node_compatible",
     "load_agent_versions",
@@ -261,3 +264,22 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
     versions_by_id = await load_agent_versions(session, org_id, version_ids)
     for node, require_uuid in declared:
         _validate_one_binding(node, versions_by_id, require_uuid_node_id=require_uuid)
+    agent_ids: set[uuid.UUID] = set()
+    for version_row in versions_by_id.values():
+        parsed_version_agent_id = _parse_uuid_text(getattr(version_row, "agent_id", None))
+        if parsed_version_agent_id is not None:
+            agent_ids.add(parsed_version_agent_id)
+    if not agent_ids:
+        return
+    agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
+    agents_by_id = {row.id: row for row in agent_rows}
+    for node, _require_uuid in declared:
+        node_id = str(_node_field(node, "id") or "")
+        parsed_version = _parse_uuid_text(_node_field(node, "agent_version_id"))
+        pinned_version = versions_by_id.get(parsed_version) if parsed_version is not None else None
+        agent_id = _parse_uuid_text(getattr(pinned_version, "agent_id", None)) if pinned_version is not None else None
+        if agent_id is None:
+            continue
+        agent_row = agents_by_id.get(agent_id)
+        if agent_row is not None and getattr(agent_row, "is_executable", True) is False:
+            raise _binding_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent_id}'")

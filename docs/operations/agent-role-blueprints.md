@@ -28,9 +28,9 @@ A specialization extends exactly one published base version through the existing
 
 - `agent_versions.parent_version_id` stores the exact parent version. The resolver accepts one parent and composes that parent's full chain.
 - `farna-control apply` spells the same link as `extends: {agent: <parent-slug>, version: <parent-version-no>}` and resolves it to the parent version id.
-- A library or bundle agent entry may declare `extends: {agent: <parent-slug>, version: <parent-version-no>}` or a `parent_version_id` UUID. The transfer planner resolves either form to `parent_version_id` before writing the version. An export emits both `parent_version_id` and the portable `extends` reference.
+- A library or bundle agent entry may declare `extends: {agent: <parent-slug>, version: <parent-version-no>}` or a `parent_version_id` UUID. The transfer planner resolves either form to `parent_version_id` before writing the version. An export emits both `parent_version_id` and the portable `extends` reference, and `extends` takes precedence when both are present.
 
-The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
+The parent version must already exist in the target organisation, so materialise or install the base version before installing or importing a child entry. The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
 
 A second parent is not supported. Cross-cutting lenses such as security review, accessibility review, and SQL or migration checks are attached as reusable snippets (guidance snippets) or published as dedicated specializations of the same base. They are never expressed as a second base.
 
@@ -126,6 +126,7 @@ A base blueprint is never bound to a pipeline node. The base stays `is_executabl
 
 - A library install does not create a graph node for a standalone non-executable agent pin; it can still materialise the base agent so a specialization can extend it.
 - A template or bundle that binds a non-executable blueprint in its pipeline graph is refused by the library bundle assembler; preflight reports the bundle as not installable.
+- Graph save (`validate_node_agent_version_bindings`) and snapshot mint (`_materialize_agent_fields`) reject a node that references a non-executable agent by `agent_version_id` or `agent_id` with the typed `agent_not_executable` error.
 - A specialization is a separate executable agent. Its published version points at the base version as its parent, so the child runs in place of the base and the base never executes.
 
 ## Versioning
@@ -140,6 +141,7 @@ A base blueprint is never bound to a pipeline node. The base stays `is_executabl
 
 - Built-in base definitions: `backend/src/farna/core/library_service/_seed_data.py`
 - Composition and provenance: `backend/src/farna/core/agent_composition.py`
+- Graph-save and snapshot-mint non-executable binding rejection: `backend/src/farna/core/agent_resolution.py`, `backend/src/farna/db/crud/pipeline_snapshot.py`
 - Version draft, publish, archive, and resolution: `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_resolution.py`
 - Bundle and library transfer fields (`parent_version_id`, `extends`, `is_executable`): `backend/src/farna/core/agent_version_transfer.py`
 - Library bundle assembly and non-executable binding refusal: `backend/src/farna/core/library_service/install.py`
