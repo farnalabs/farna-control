@@ -72,6 +72,37 @@
       "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
     }
   ],
+  "failed_at": "2026-12-27T19:44:24Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161285959733,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161295587784,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161285959733,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161295587784,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52158591818
+  },
   "included": [
     {
       "head_ref": "deliver/far-3398-postmerge-fixes",
@@ -161,10 +192,11 @@
     "batch_size": 6,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52158591818,
-  "updated_at": "2026-12-27T19:18:57Z",
+  "updated_at": "2026-12-27T19:44:24Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4825,
   "version": 1
 }
