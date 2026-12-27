@@ -482,11 +482,14 @@ describe('AgentPermissionsEditor', () => {
     wrapper.unmount()
   })
 
-  it('treats a non-string select value as inherit', () => {
+  it('treats a non-string select value as inherit', async () => {
     const wrapper = mount(AgentPermissionsEditor, { props: { modelValue: { read: 'allow' }, preview } })
     const vm = wrapper.vm as unknown as { onSelect: (category: string, value: unknown) => void }
     vm.onSelect('read', null)
-    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({})
+    const emitted = wrapper.emitted('update:modelValue')?.at(-1)?.[0]
+    expect(emitted).toEqual({})
+    await wrapper.setProps({ modelValue: emitted as Record<string, null> })
+    expect(selectedValue(wrapper, 'agent-permission-read')).toBe('')
     wrapper.unmount()
   })
 })
