@@ -1664,23 +1664,37 @@ own or an ancestor conftest, covering either the module file or an ancestor
 directory (glob matching mirrors pytest's absolute-path pattern matching, not a
 bare basename). The effective module binding is resolved in source order, so a
 later redefinition wins and a rebinding (including class, import, loop-target,
-context-manager and exception-target shadowing, tuple and walrus rebinding, a
-global-mutating module helper) or `del` removes the test. Detection is static
-and conservative over the test module and ancestor conftest ASTs: a conditional
-module-level skip rejects the module rather than risking a false pass, while a
-skipped sibling in the same module is ignored. Constructs beyond the forms above
-(for example computed or non-constant `getattr` attribute names, non-literal
-`collect_ignore` values, a fixture name computed by a non-constant expression or
-function call, a starred `usefixtures` argument whose iterable is not a
-statically resolvable literal or constant-bound list/tuple/set such as
-`usefixtures(*fixture_names())`, a falsy `__test__` value computed by a
-non-static expression such as `flag = bool(0)`, a loop iterable that is not a
-literal list/tuple/set or dict such as a variable container, a skip callable
-stored inside a container or mapping element such as `fs[0]()` or `d["s"]()`,
-`functools.partial`, starred unpacking whose arity
-cannot be matched statically and whose right-hand side is not statically
-skip-marked, or a skip helper defined in a non-conftest external module) are
-outside this static check. Together with
+context-manager and exception-target shadowing, tuple and starred tuple/list
+target rebinding, walrus rebinding, a global-mutating module helper) or `del`
+removes the test. Every falsy-marker check evaluates each unpacked assignment
+target/value pair separately (so `__test__, x = False, True`,
+`[__test__, x] = [False, True]`, `flag = False; __test__, x = flag, True`, a
+global helper's `__test__, x = False, True`,
+`a, test_name.__test__, b = 1, False, 2` and a literal starred tuple/list
+element in the right-hand side such as `__test__, x = *[False], True` are
+detected), and a conditional expression is evaluated on its selected branch
+when its test is a literal constant (`__test__ = False if True else True` is
+falsy) and otherwise treated as falsy when either branch is statically falsy.
+Detection is static and conservative over the test module and ancestor conftest
+ASTs: a conditional module-level skip rejects the module rather than risking a
+false pass, while a skipped sibling in the same module is ignored. Constructs
+beyond these forms (for example computed or non-constant `getattr` attribute
+names, non-literal `collect_ignore` values, a fixture name computed by a
+non-constant expression or function call, a starred `usefixtures` argument
+whose iterable is not a statically resolvable literal or constant-bound
+list/tuple/set such as `usefixtures(*fixture_names())`, a falsy `__test__`
+value computed by a non-static expression such as `flag = bool(0)`, an unpacked
+falsy-marker assignment whose right-hand side is not a literal tuple/list or
+contains a non-literal or starred-set element (for example
+`pair = (1, False); a, test_name.__test__ = pair` or
+`__test__, x = *values, True`) or whose starred structure cannot be matched
+statically, a conditional expression whose test is not a literal constant and
+neither branch is statically falsy, a loop iterable that is not a literal
+list/tuple/set or dict such as a variable container, a skip callable stored
+inside a container or mapping element such as `fs[0]()` or `d["s"]()`,
+`functools.partial`, starred unpacking whose arity cannot be matched statically
+and whose right-hand side is not statically skip-marked, or a skip helper
+defined in a non-conftest external module) are outside its scope. Together with
 manifest validation and the supported-stack row check, generation also rejects
 any entry marked supported that lacks a tuple version, the support window, the
 probe or declined outcome, or the proof cell, so an unproven tuple is never
