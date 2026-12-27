@@ -508,6 +508,8 @@ def test_raw_store_with_unrelated_audit_variable_is_not_a_read_handler(tmp_path:
     backend_root = _write_fixture(
         tmp_path,
         """\
+from somewhere import require_permission
+
 _CODE_BREAK_GLASS = "capture.break_glass.read"
 
 
@@ -516,6 +518,7 @@ class RawCaptureStore:
 
 
 def read_raw_capture(*, reason: str, expires_at: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
     audit = "not an event"
     return {"reason": reason, "expires_at": expires_at, "audit": audit}
 """,
@@ -524,9 +527,8 @@ def read_raw_capture(*, reason: str, expires_at: str) -> dict[str, str]:
     assert any("read handler" in problem for problem in problems)
 
 
-def test_raw_store_with_optional_reason_and_audit_without_arguments_fails_closed(tmp_path: Path) -> None:
-    backend_root = _write_fixture(
-        tmp_path,
+def _handler_problems(tmp_path: Path, function_body: str) -> list[str]:
+    body = (
         """\
 from somewhere import append_audit_event, require_permission
 
@@ -537,13 +539,87 @@ class RawCaptureStore:
     __tablename__ = "raw_capture_store"
 
 
-def read_raw_capture(*, reason: str | None = None, ttl: int = 0) -> dict[str, str]:
+"""
+        + function_body
+    )
+    backend_root = _write_fixture(tmp_path, body)
+    return _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+
+
+def test_raw_store_with_optional_reason_argument_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str | None = None, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read")
-    return {"reason": reason, "ttl": ttl}
+    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    return {"reason": reason, "time_bound": time_bound}
 """,
     )
-    problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_with_optional_time_bound_argument_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str | None = None) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    return {"reason": reason, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_handler_missing_reason_argument_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, why: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event("raw_capture.read", reason=why, time_bound=time_bound)
+    return {"why": why, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_handler_without_audit_emission_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    return {"reason": reason, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_handler_audit_call_missing_reason_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event("raw_capture.read", time_bound=time_bound)
+    return {"reason": reason, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_handler_audit_call_missing_time_bound_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event("raw_capture.read", reason=reason)
+    return {"reason": reason, "time_bound": time_bound}
+""",
+    )
     assert any("read handler" in problem for problem in problems)
 
 
@@ -627,7 +703,10 @@ def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
 
 
 def test_raw_store_may_also_require_another_permission_alongside_break_glass(tmp_path: Path) -> None:
-    body = _COMPLETE_BREAK_GLASS_BODY + '\n_OTHER = "pipeline.graph.read"\n'
+    body = _COMPLETE_BREAK_GLASS_BODY.replace(
+        "principal = require_permission(_CODE_BREAK_GLASS)",
+        'principal = require_permission(_CODE_BREAK_GLASS)\n    require_permission("pipeline.graph.read")',
+    )
     backend_root = _write_fixture(tmp_path, body)
     problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
     assert not problems, "; ".join(problems)

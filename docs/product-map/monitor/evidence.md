@@ -158,8 +158,9 @@ compatibility alias to the same view.
       raw columns on observation/capture models, and fails closed if a future
       raw store is introduced without a registered admin break-glass permission
       key (never a redacted operator-view key, including a cross-area
-      operator-view key) that gates the read route and a read handler with
-      required reason and time-bound parameters passed to its audit call
+      operator-view key whether literal or imported) and a read handler that
+      calls the permission gate with required reason and time-bound parameters
+      passed to its audit call
       <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_with_unrelated_audited_function_is_not_a_read_handler, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_cross_area_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_gate_a_route, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_columns_on_observation_models -->
 
 ## OBS-06 conditional contract
@@ -175,8 +176,8 @@ audit event per read. The architecture gate in
 check and a structural precondition check for that future contract: it detects
 declared raw-store names, tables and raw columns on observation/capture models,
 and fails closed unless the related code carries a registered admin break-glass
-key that gates the read route and a read handler with required reason and
-time-bound parameters that passes both to an audit-emission call. It is a
+key that the read handler calls as its permission gate, with required reason
+and time-bound parameters that both pass to an audit-emission call. It is a
 naming and structure check, not proof of runtime enforcement; a future
 raw-store change must also add unit and integration tests proving each read
 records reason and time bound and emits an audit event. The gate does not
