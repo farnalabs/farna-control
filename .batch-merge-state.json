@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
   "batch_head_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
   "batch_id": "1798391310-047b788c",
@@ -43,7 +43,6 @@
       "pr_number": 4805
     }
   ],
-  "continuation_run_id": "4a01814d-aa73-4429-b0f7-6b21f5e0043d",
   "created_at": "2026-12-27T17:08:30Z",
   "deterministic_repair": {
     "at": "2026-12-27T18:26:54Z",
@@ -57,7 +56,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-27T17:48:35Z",
+  "dispatched_at": "2026-12-27T18:46:55Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -90,57 +89,6 @@
       "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
     }
   ],
-  "failed_at": "2026-12-27T18:10:30Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161250753540,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161250753623,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161250753678,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161259111525,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161250753540,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161250753623,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161250753678,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161259111525,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52147584870
-  },
   "included": [
     {
       "head_ref": "slop/FAR-3175-planstore-spec",
@@ -293,8 +241,10 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52147584870
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -326,43 +276,8 @@
     }
   ],
   "repair_commit": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)"
-    ],
-    "run_id": 52147584870
-  },
-  "run_id": 52147584870,
-  "updated_at": "2026-12-27T18:46:52Z",
-  "validation_conclusion": "failure",
+  "run_id": 52154745755,
+  "updated_at": "2026-12-27T18:47:26Z",
   "validation_pr_number": 4822,
   "version": 1
 }
