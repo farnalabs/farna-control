@@ -412,7 +412,8 @@ def test_commit_list_is_paged_beyond_the_first_page() -> None:
 
 def test_exhausted_defaults_to_true_before_any_api_read() -> None:
     run = _retry_run_block()
-    default_index = run.index('echo "exhausted=true" >> "$GITHUB_OUTPUT"')
+    assert 'EXHAUSTED_TRUE="exhausted=true"' in run, "the fail-safe exhausted=true literal must be defined once"
+    default_index = run.index('echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"')
     first_api_index = run.index("gh api")
     assert default_index < first_api_index, "the step must default exhausted=true before any API read so an unexpected error cannot fail open"
 
@@ -426,8 +427,8 @@ def test_cap_is_eight_and_not_the_old_three_ever() -> None:
 def test_exports_fixer_attempts_and_exhausted() -> None:
     run = _retry_run_block()
     assert 'echo "fixer_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"' in run, "step must export fixer_attempts"
-    assert "exhausted=true" in run, "step must export exhausted=true when a cap is hit"
-    assert "exhausted=false" in run, "step must export exhausted=false below the caps"
+    assert 'echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"' in run, "step must export exhausted=true when a cap is hit"
+    assert 'echo "$EXHAUSTED_FALSE" >> "$GITHUB_OUTPUT"' in run, "step must export exhausted=false below the caps"
 
 
 def test_no_permanent_exhaustion_wording() -> None:

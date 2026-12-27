@@ -1965,7 +1965,9 @@ jobs:
           # Fail-safe default: any unexpected error below leaves the dispatch
           # suppressed (the dispatch steps also require this step to succeed)
           # instead of running unbudgeted. Only the allow path sets false.
-          echo "exhausted=true" >> "$GITHUB_OUTPUT"
+          EXHAUSTED_TRUE="exhausted=true"
+          EXHAUSTED_FALSE="exhausted=false"
+          echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
 
           # Branch Fixer committer identity (FAR-3603): the canonical name and
           # the transitional legacy aliases come from the workflow-level env
@@ -1997,7 +1999,7 @@ jobs:
           if [ "$COMMITS_RC" -ne 0 ] || [ -z "${FIX_COUNT:-}" ]; then
             ERR=$(head -c 300 "$COMMITS_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read PR #${PR_NUM} fixer commits (rc=${COMMITS_RC}) to apply the rolling 24h retry window; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -2020,7 +2022,7 @@ jobs:
           if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
             ERR=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read PR #${PR_NUM} comments (rc=${COMMENTS_RC}) to read the Branch Fixer attempt markers; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -2040,7 +2042,7 @@ jobs:
           if [ "$CHECK_RC" -ne 0 ]; then
             ERR=$(head -c 300 "$CHECK_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read the check runs for ${HEAD_SHA} (rc=${CHECK_RC}) to compute the failure signature; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           SIGNATURE=$(printf '%s\n' "${FAILING_CHECKS}" | sed '/^$/d' | LC_ALL=C sort -u | sha256sum | cut -d' ' -f1)
@@ -2076,7 +2078,7 @@ jobs:
           echo "PR #${PR_NUM} failure signature ${SIGNATURE}: ${SIGNATURE_ATTEMPTS} previous attempt(s) on this signature in the last 24h."
 
           if [ "$FIX_COUNT" -ge 8 ]; then
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             echo "::warning::Branch fixer paused for PR #${PR_NUM}: $FIX_COUNT fixer commit(s) in the last 24h (rolling-window cap: 8)."
             # Pause notice deduped to at most one per 12h: check existing PR
             # comments for the marker newer than 12h before posting. The
@@ -2088,23 +2090,21 @@ jobs:
               | select(((.author // "") as $a | $trusted | index($a)) != null)
               | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
               | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length')
-            if [ "$RECENT_PAUSE" = "0" ]; then
-              # FAR-1997: this job's checkout has not run at this point (and is
-              # skipped on the pause path), so `gh` cannot infer the repository
-              # from a git remote and an unqualified `gh pr comment` dies with
-              # "fatal: not a git repository" before reaching the API. Pass the
-              # repository explicitly. (Same fix, same class, as the
-              # dispatch-failure notice below.)
-              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
+            # FAR-1997: this job's checkout has not run at this point (and is
+            # skipped on the pause path), so `gh` cannot infer the repository
+            # from a git remote and an unqualified `gh pr comment` dies with
+            # "fatal: not a git repository" before reaching the API. Pass the
+            # repository explicitly. (Same fix, same class, as the
+            # dispatch-failure notice below.)
+            if [ "$RECENT_PAUSE" = "0" ] && ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
 
             The automated branch fixer is paused for this PR because $FIX_COUNT fixer commits occurred in the last 24 hours, reaching the rolling-window cap of 8.
 
             Automation resumes automatically as older fixer commits age out of the 24-hour window. No human action is required.
 
             <!-- branch-fixer:retry-window -->"; then
-                echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
-                exit 1
-              fi
+              echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
+              exit 1
             fi
           elif [ "$SIGNATURE_ATTEMPTS" -ge 3 ]; then
             # Progress-aware pause: three dispatches against the SAME failing
@@ -2112,7 +2112,7 @@ jobs:
             # signature. The pause lifts automatically when the failing check
             # set changes (a new signature matches no attempt markers) or when
             # the 24h window rolls past these attempts.
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             echo "::warning::Branch fixer paused for PR #${PR_NUM}: ${SIGNATURE_ATTEMPTS} attempts already made against the SAME failure signature ${SIGNATURE}."
             SIGNATURE_PAUSE_MARKER="<!-- branch-fixer:signature-pause -->"
             RECENT_SIGNATURE_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" --arg marker "$SIGNATURE_PAUSE_MARKER" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
@@ -2120,8 +2120,7 @@ jobs:
               | select((.body // "") | contains($marker))
               | select((.body // "") | contains("<!-- branch-fixer:signature: " + $sig + " -->"))
               | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length')
-            if [ "$RECENT_SIGNATURE_PAUSE" = "0" ]; then
-              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (repeated identical failure)
+            if [ "$RECENT_SIGNATURE_PAUSE" = "0" ] && ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (repeated identical failure)
 
             The automated branch fixer has already been dispatched ${SIGNATURE_ATTEMPTS} times for the same failing check set on this PR and the failure has not changed.
 
@@ -2131,12 +2130,11 @@ jobs:
 
             ${SIGNATURE_PAUSE_MARKER}
             <!-- branch-fixer:signature: ${SIGNATURE} -->"; then
-                echo "::error::Failed to post the Branch Fixer signature-pause comment on PR #${PR_NUM}"
-                exit 1
-              fi
+              echo "::error::Failed to post the Branch Fixer signature-pause comment on PR #${PR_NUM}"
+              exit 1
             fi
           else
-            echo "exhausted=false" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_FALSE" >> "$GITHUB_OUTPUT"
           fi
 
       # FAR-1843 D3 was a Branch Fixer in-flight cap in this job (counting
