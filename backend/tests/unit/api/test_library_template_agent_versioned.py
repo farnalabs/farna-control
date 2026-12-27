@@ -197,9 +197,12 @@ def _principal(grants: frozenset[str]) -> TenantPrincipal:
     )
 
 
-def test_create_pipeline_from_template_materialises_versioned_harness_agent() -> None:
+def test_create_pipeline_from_template_materialises_versioned_harness_agent(tmp_path: Any, monkeypatch: Any) -> None:
     import json
 
+    registry_path = tmp_path / "model-management.json"
+    registry_path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(registry_path))
     engine = asyncio.run(_create_engine_with_extra_tables())
     factory = session_factory(engine)
     workflow_id, _agent_primitive_id = asyncio.run(_seed_template_bundle(factory))

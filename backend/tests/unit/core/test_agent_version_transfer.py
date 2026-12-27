@@ -28,6 +28,7 @@ from farna.core.agent_version_transfer import (
     materialize_agent_version,
     plan_agent_version_import,
 )
+from farna.core.secret_use import SecretUseActor
 from farna.db.crud.agent_errors import AgentValidationError
 from farna.db.models.agent_version import (
     AgentVersion,
@@ -37,6 +38,7 @@ from farna.db.models.agent_version import (
     AgentVersionSnippet,
 )
 from farna.db.models.snippet import Snippet, SnippetVersion
+from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
@@ -48,6 +50,7 @@ from tests.unit.api.farna_agents_db import (
 )
 
 TOOLS_HASH = "a" * 64
+ADMIN_SECRET_ACTOR = SecretUseActor(organisation_id=ORG_ID, account_id=ACCOUNT_ID, org_role="admin")
 ROLE_BODY = "You review changes carefully.\n"
 GUIDANCE_BODY = "Prefer small reversible changes.\n"
 SKILL_FILE = "---\nkind: skill\nid: review\ndescription: Review changes.\n---\n\nRead the diff.\n"
@@ -61,9 +64,10 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(avs, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(avs, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text('{"classes": {"builder": {"model": "gpt-test"}}}', encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 def _ad(**overrides: Any) -> dict[str, Any]:
@@ -124,6 +128,7 @@ async def test_materialize_publishes_harness_version_and_exports_portable_fields
         ad=ad,
         resolved_agent_fields={"kind": "harness"},
         secret_use_allowed=True,
+        secret_use_actor=ADMIN_SECRET_ACTOR,
     )
     assert version is not None
     assert version.status == "published"
@@ -1146,7 +1151,7 @@ async def test_create_agent_defaults_kind_to_inline(session: AsyncSession) -> No
     assert agent.kind == "inline_llm"
 
 
-async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_materialize_import_end_to_end_copies_versioned_agent(registry: None) -> None:
     from datetime import UTC, datetime
 
     from farna.core import workflow_import_export as wix
@@ -1155,9 +1160,7 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
     from tests.unit.api.farna_agents_db import ACCOUNT_ID as TEST_ACCOUNT_ID
     from tests.unit.api.farna_agents_db import ORG_ID as TEST_ORG_ID
 
-    monkeypatch.setattr(avs, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
-    monkeypatch.setattr(avs, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
-    tables = [*_TABLES, "pipelines", "pipeline_edges", "library_primitives", "teams", "connector_instances"]
+    tables = [*_TABLES, "pipeline_edges", "library_primitives", "teams", "connector_instances"]
     test_engine = create_async_engine("sqlite+aiosqlite://", echo=False)
     try:
         async with test_engine.begin() as conn:
@@ -1279,6 +1282,7 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
                 TEST_ACCOUNT_ID,
                 bundle,
                 secret_use_allowed=True,
+                secret_use_actor=ADMIN_SECRET_ACTOR,
             )
             agent_id = uuid.UUID(result["agents"]["{{AGENT_ID}}"])
             version = (await session.execute(select(AgentVersion).where(AgentVersion.agent_id == agent_id))).scalar_one()
@@ -1341,7 +1345,7 @@ async def test_upgrade_agent_savepoint_rolls_back_child_writes_on_publish_failur
         "snippet_refs": [{"slug": "upgrade-role", "version": 1, "mode": "include", "target_key": "upgrade-role", "ordinal": 0}],
     }
     with pytest.raises(CollectionUpgradeError, match="publish rejected"):
-        await _reconcile_agent_entity(session, ORG_ID, agent.id, content, {}, [], created_by=ACCOUNT_ID)
+        await _reconcile_agent_entity(session, ORG_ID, agent.id, content, {}, [], created_by=ACCOUNT_ID, secret_use_actor=ADMIN_SECRET_ACTOR)
     await session.refresh(agent)
     assert not agent.prompt_template
     assert agent.description == "Reviews changes and reports what could not be verified."

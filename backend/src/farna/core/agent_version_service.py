@@ -11,12 +11,12 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.agent_bundle import AgentBundleError, verify_bundle_bytes
 from farna.core.agent_composition import (
     CAPABILITY_RE,
@@ -49,7 +49,6 @@ from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.core.secret_use import (
     SURFACE_AGENT_VERSION_SECRET_REF,
     SecretUseActor,
-    actor_has_secret_use,
     agent_delivery_digest,
     agent_secret_bindings,
     enforce_secret_use,
@@ -156,6 +155,25 @@ def _validate_agent_commands(value: Any) -> list[str]:
     return list(value)
 
 
+async def _schema_version_exists(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    schema_id: uuid.UUID,
+    version: str,
+) -> bool:
+    existing = (
+        await session.execute(
+            select(SchemaVersion.id).where(
+                SchemaVersion.schema_id == schema_id,
+                SchemaVersion.version == version,
+                SchemaVersion.organisation_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    return existing is not None
+
+
 async def _validate_schema_pair(
     session: AsyncSession,
     *,
@@ -167,16 +185,7 @@ async def _validate_schema_pair(
     if schema_id is None:
         return None, None
     resolved_version = version or "latest"
-    existing = (
-        await session.execute(
-            select(SchemaVersion.id).where(
-                SchemaVersion.schema_id == schema_id,
-                SchemaVersion.version == resolved_version,
-                SchemaVersion.organisation_id == org_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if existing is None:
+    if not await _schema_version_exists(session, org_id=org_id, schema_id=schema_id, version=resolved_version):
         raise _validation(f"{field} references a schema version that does not exist in this organisation")
     return schema_id, resolved_version
 
@@ -634,82 +643,105 @@ async def _prepare_children(
     return prepared
 
 
-def _secret_refs_written(
+def _clears_existing_secret_refs(
     payload: Mapping[str, Any],
-    existing_children: AgentVersionChildren | None = None,
+    existing_children: AgentVersionChildren | None,
 ) -> bool:
-    """Whether ``payload`` writes secret references or clears existing bindings."""
-    if "secret_refs" not in payload:
+    """True when ``payload`` clears or removes existing secret-reference bindings."""
+    if "secret_refs" not in payload or existing_children is None:
         return False
-    if payload.get("secret_refs"):
+    existing_envs = {row.env_var for row in existing_children.secret_refs if row.mode != "remove"}
+    if not existing_envs:
+        return False
+    entries = payload.get("secret_refs")
+    if not entries:
         return True
-    if existing_children is None:
+    if not isinstance(entries, list):
         return False
-    return any(row.mode != "remove" for row in existing_children.secret_refs)
+    removed = {entry.get("env_var") for entry in entries if isinstance(entry, Mapping) and entry.get("mode") == "remove"}
+    return bool(removed & existing_envs)
 
 
-def _raise_secret_use_permission_denied(denial: PermissionDenied | None) -> None:
-    if denial is not None:
-        raise denial
-    raise PermissionDenied(
-        permission=SECRET_USE_PERMISSION,
-        required_role=resolve_required(SECRET_USE_PERMISSION),
-        actual_role=None,
-        reason="not_granted",
+def _children_digest_snapshot(
+    existing: AgentVersionChildren | None,
+    prepared: Mapping[str, Any],
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        snippets=prepared.get("snippets", existing.snippets if existing is not None else []),
+        files=prepared.get("files", existing.files if existing is not None else []),
+        mcp_servers=prepared.get("mcp_servers", existing.mcp_servers if existing is not None else []),
+        secret_refs=prepared.get("secret_refs", existing.secret_refs if existing is not None else []),
     )
 
 
-async def _enforce_secret_use_permission(
+def _version_digest_snapshot(version: AgentVersion, cleaned: Mapping[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=version.id,
+        parent_version_id=cleaned.get("parent_version_id", version.parent_version_id),
+        kind=cleaned.get("kind", version.kind),
+        harness=cleaned.get("harness", version.harness),
+        model_class=cleaned.get("model_class", version.model_class),
+        model_backend_id=cleaned.get("model_backend_id", version.model_backend_id),
+        agent_commands=cleaned.get("agent_commands", version.agent_commands),
+        permissions_json=cleaned.get("permissions_json", version.permissions_json) or {},
+        required_environment_capabilities=cleaned.get("required_environment_capabilities", version.required_environment_capabilities) or [],
+        prompt_template=cleaned.get("prompt_template", version.prompt_template),
+    )
+
+
+def _new_version_digest_snapshot(parent_id: uuid.UUID | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        parent_version_id=parent_id,
+        kind=None,
+        harness=None,
+        model_class=None,
+        model_backend_id=None,
+        agent_commands=None,
+        permissions_json={},
+        required_environment_capabilities=[],
+        prompt_template=None,
+    )
+
+
+def _bindings_for_state(chain_versions: list[Any], children_map: Mapping[uuid.UUID, Any]) -> set[Any]:
+    effective = resolve_effective_agent_secret_refs([children_map[row.id].secret_refs for row in chain_versions])
+    digest = agent_delivery_digest(chain_versions, children_map)
+    return agent_secret_bindings(effective, delivery_digest=digest)
+
+
+async def _proposed_create_bindings(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    account_id: uuid.UUID | None,
-    payload: Mapping[str, Any],
+    parent_id: uuid.UUID | None,
     prepared: Mapping[str, Any],
-    secret_use_allowed: bool,
-    operation: str,
-    resource_id: uuid.UUID | None = None,
-    existing_children: AgentVersionChildren | None = None,
-    stored_bindings: set[Any] | None = None,
-    denial: PermissionDenied | None = None,
-    actor: SecretUseActor | None = None,
-    audit_context: Mapping[str, Any] | None = None,
-) -> None:
-    """Fail closed when secret references are written without effective ``secret.use``."""
-    if secret_use_allowed:
-        return
-    clearing = "secret_refs" in payload and not payload.get("secret_refs") and existing_children is not None and any(row.mode != "remove" for row in existing_children.secret_refs)
-    if not _secret_refs_written(payload, existing_children):
-        return
-    incoming_map = {row["env_var"]: row["secret_key"].removeprefix("secretref://") for row in prepared.get("secret_refs") or [] if row.get("mode") != "remove" and row.get("secret_key")}
-    stored_map = {binding.target: binding.secret_key for binding in (stored_bindings or set())}
-    echo = False
-    if existing_children is not None and incoming_map:
-        echo = True
-        for env_var, key in incoming_map.items():
-            if stored_map.get(env_var) != key:
-                echo = False
-                break
-    if not clearing and actor is not None and not actor_has_secret_use(actor):
-        if echo:
-            return
-        digest = next(iter(stored_bindings)).delivery_digest if stored_bindings else ""
-        bindings = agent_secret_bindings(incoming_map, delivery_digest=digest)
-        await enforce_secret_use(
-            session,
-            actor=actor,
-            surface=SURFACE_AGENT_VERSION_SECRET_REF,
-            operation=operation,
-            resource_type="agent_version",
-            resource_id=resource_id,
-            incoming=bindings,
-            stored=set(stored_bindings or set()),
-            is_new_resource=resource_id is None,
-            audit_context=audit_context,
-        )
-        _raise_secret_use_permission_denied(denial)
-        return
-    _raise_secret_use_permission_denied(denial)
+) -> set[Any]:
+    chain: list[Any] = []
+    children_map: dict[uuid.UUID, Any] = {}
+    if parent_id is not None:
+        parent = await get_agent_version(session, parent_id, org_id=org_id)
+        if parent is not None:
+            chain, children_map, _ = await _chain_secret_state(session, org_id=org_id, version=parent)
+    snapshot = _new_version_digest_snapshot(parent_id)
+    children_map[snapshot.id] = _children_digest_snapshot(None, prepared)
+    return _bindings_for_state([*chain, snapshot], children_map)
+
+
+def _proposed_update_bindings(
+    *,
+    version: AgentVersion,
+    cleaned: Mapping[str, Any],
+    existing_children: AgentVersionChildren,
+    prepared: Mapping[str, Any],
+    stored_chain: list[Any],
+    stored_children_map: Mapping[uuid.UUID, Any],
+) -> set[Any]:
+    snapshot = _version_digest_snapshot(version, cleaned)
+    children_map = dict(stored_children_map)
+    children_map[version.id] = _children_digest_snapshot(existing_children, prepared)
+    chain = [snapshot if row.id == version.id else row for row in stored_chain]
+    return _bindings_for_state(chain, children_map)
 
 
 async def _audit(
@@ -875,8 +907,6 @@ async def create_draft_version_service(
     agent_id: uuid.UUID,
     payload: Mapping[str, Any],
     source: str = "authored",
-    secret_use_allowed: bool = False,
-    secret_use_denial: PermissionDenied | None = None,
     secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Create a new draft agent version with validated composition children."""
@@ -905,16 +935,17 @@ async def create_draft_version_service(
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
-    await _enforce_secret_use_permission(
+    proposed_bindings = await _proposed_create_bindings(session, org_id=org_id, parent_id=parent_id, prepared=prepared)
+    await enforce_secret_use(
         session,
-        org_id=org_id,
-        account_id=account_id,
-        payload=payload,
-        prepared=prepared,
-        secret_use_allowed=secret_use_allowed,
-        operation="agent_version.create",
-        denial=secret_use_denial,
         actor=secret_use_actor,
+        surface=SURFACE_AGENT_VERSION_SECRET_REF,
+        operation="agent_version.create",
+        resource_type="agent_version",
+        resource_id=None,
+        incoming=proposed_bindings,
+        stored=set(),
+        is_new_resource=True,
         audit_context={"agent_id": str(agent_id)},
     )
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
@@ -936,18 +967,6 @@ async def create_draft_version_service(
     )
     await session.flush()
     _chain, _children_map, incoming_bindings = await _chain_secret_state(session, org_id=org_id, version=created)
-    await enforce_secret_use(
-        session,
-        actor=secret_use_actor,
-        surface=SURFACE_AGENT_VERSION_SECRET_REF,
-        operation="agent_version.create",
-        resource_type="agent_version",
-        resource_id=created.id,
-        incoming=incoming_bindings,
-        stored=set(),
-        is_new_resource=True,
-        audit_context={"agent_id": str(agent_id), "version_id": str(created.id)},
-    )
     await record_secret_ref_stamps(
         session,
         org_id=org_id,
@@ -983,8 +1002,6 @@ async def update_draft_version_service(
     agent_id: uuid.UUID,
     version_id: uuid.UUID,
     payload: Mapping[str, Any],
-    secret_use_allowed: bool = False,
-    secret_use_denial: PermissionDenied | None = None,
     secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Edit a draft agent version and replace any supplied child-row collections."""
@@ -996,7 +1013,7 @@ async def update_draft_version_service(
         raise AgentNotFoundError(_AGENT_VERSION_NOT_FOUND)
     if version.status != "draft":
         raise AgentConflictError("Published and archived agent versions are immutable")
-    _stored_chain, _stored_children_map, stored_bindings = await _chain_secret_state(session, org_id=org_id, version=version)
+    stored_chain, stored_children_map, stored_bindings = await _chain_secret_state(session, org_id=org_id, version=version)
     existing_children = await children_for_version(session, org_id=org_id, version_id=version.id)
     cleaned = await _clean_scalar_payload(session, org_id=org_id, agent=agent, payload=payload, existing=version)
     parent_id = cleaned.get("parent_version_id", version.parent_version_id)
@@ -1007,19 +1024,25 @@ async def update_draft_version_service(
         payload=payload,
         existing_children=existing_children,
     )
-    await _enforce_secret_use_permission(
-        session,
-        org_id=org_id,
-        account_id=account_id,
-        payload=payload,
-        prepared=prepared,
-        secret_use_allowed=secret_use_allowed,
-        operation="agent_version.update",
-        resource_id=version.id,
+    clearing_secret_refs = _clears_existing_secret_refs(payload, existing_children)
+    proposed_bindings = _proposed_update_bindings(
+        version=version,
+        cleaned=cleaned,
         existing_children=existing_children,
-        stored_bindings=stored_bindings,
-        denial=secret_use_denial,
+        prepared=prepared,
+        stored_chain=stored_chain,
+        stored_children_map=stored_children_map,
+    )
+    await enforce_secret_use(
+        session,
         actor=secret_use_actor,
+        surface=SURFACE_AGENT_VERSION_SECRET_REF,
+        operation="agent_version.update",
+        resource_type="agent_version",
+        resource_id=version.id,
+        incoming=proposed_bindings,
+        stored=stored_bindings,
+        always_required_reason="clearing_requires_secret_use" if clearing_secret_refs else None,
         audit_context={"agent_id": str(agent_id), "version_id": str(version.id)},
     )
     if cleaned:
@@ -1036,17 +1059,6 @@ async def update_draft_version_service(
     )
     await session.flush()
     _incoming_chain, _incoming_children_map, incoming_bindings = await _chain_secret_state(session, org_id=org_id, version=version)
-    await enforce_secret_use(
-        session,
-        actor=secret_use_actor,
-        surface=SURFACE_AGENT_VERSION_SECRET_REF,
-        operation="agent_version.update",
-        resource_type="agent_version",
-        resource_id=version.id,
-        incoming=incoming_bindings,
-        stored=stored_bindings,
-        audit_context={"agent_id": str(agent_id), "version_id": str(version.id)},
-    )
     await record_secret_ref_stamps(
         session,
         org_id=org_id,
@@ -1747,6 +1759,26 @@ def _mask_secret_reference(value: str | None) -> str | None:
     return _MASK if value is not None else None
 
 
+def _snippet_entry_version_id(entry: Any) -> uuid.UUID | None:
+    if not isinstance(entry, Mapping):
+        return None
+    raw_id = entry.get("snippetVersionId")
+    if raw_id is None:
+        return None
+    try:
+        return uuid.UUID(str(raw_id))
+    except (TypeError, ValueError):
+        return None
+
+
+def _append_snippet_entries(entries: list[Any], ordered: list[uuid.UUID], seen: set[uuid.UUID]) -> None:
+    for entry in entries:
+        version_id = _snippet_entry_version_id(entry)
+        if version_id is not None and version_id not in seen:
+            seen.add(version_id)
+            ordered.append(version_id)
+
+
 def _resolved_snippet_version_ids(resolved_json: Any) -> list[uuid.UUID] | None:
     """Return effective snippet-version ids from a resolved composition.
 
@@ -1768,19 +1800,7 @@ def _resolved_snippet_version_ids(resolved_json: Any) -> list[uuid.UUID] | None:
         if not isinstance(entries, list):
             return None
         saw_list = True
-        for entry in entries:
-            if not isinstance(entry, Mapping):
-                continue
-            raw_id = entry.get("snippetVersionId")
-            if raw_id is None:
-                continue
-            try:
-                version_id = uuid.UUID(str(raw_id))
-            except (TypeError, ValueError):
-                continue
-            if version_id not in seen:
-                seen.add(version_id)
-                ordered.append(version_id)
+        _append_snippet_entries(entries, ordered, seen)
     return ordered if saw_list else None
 
 

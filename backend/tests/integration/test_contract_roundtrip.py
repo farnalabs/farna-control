@@ -831,6 +831,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
     },
     {
+        # FAR-3531 changed ``confirm_import_endpoint`` (secret-use actor and
+        # PermissionDenied arm). A live call needs a real bundle plus seeded
+        # org state to confirm, so its response wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/libraries/import/confirm",
+        "method": "post",
+        "operation_id": "confirm_import_endpoint_api_v1_libraries_import_confirm_post",
+    },
+    {
         # FAR-2938 added the triage fallback-rate read. A live call needs a
         # seeded run carrying a terminal ``triage`` record, which a fixed-sample
         # harness cannot seed without a per-route fixture, so the response wire
@@ -2811,6 +2820,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "resolved_model_backends": [],
         "name_conflicts": [],
         "available_teams": [],
+    },
+    "/api/v1/libraries/import/confirm": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Imported pipeline",
+        "primitive_id": "00000000-0000-0000-0000-000000000005",
+        "agent_count": 0,
+        "edge_count": 0,
+        "schema_count": 0,
+        "agents": {},
+        "schemas": {},
+        "warnings": [],
+        "connector_bindings": [],
     },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],

@@ -420,7 +420,6 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH, "allowed_tools": ["list_issues"]}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "{{ secrets.OPENAI_KEY }}", "purpose": "model"}],
             ),
-            secret_use_allowed=True,
         )
         assert parent.version_no == 1
         assert len(parent_children.snippets) == 2
@@ -489,7 +488,6 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
                 files=[{"path": "skill/review/SKILL.md", "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nRead the diff and tests.\n"}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
-            secret_use_allowed=True,
         )
         assert child.version_no == 1
         child_preview = await preview_agent_version_service(session, org_id=ORG_ID, agent_id=child_agent.id, version_id=child.id)
@@ -669,7 +667,6 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
             ),
-            secret_use_allowed=True,
         )
         await publish_agent_version_service(session, org_id=ORG_ID, account_id=ACCOUNT_ID, agent_id=agent.id, version_id=parent.id)
         draft, children = await create_draft_version_service(
@@ -681,7 +678,6 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 parent_version_id=str(parent.id),
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
-            secret_use_allowed=True,
         )
         masked_rows = mask_version_artifacts(draft, children)[1]
         assert masked_rows == [{"env_var": "OPENAI_API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": None}]
@@ -700,7 +696,6 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                     {"mode": "remove", "target_key": "role", "ordinal": 0},
                 ],
             },
-            secret_use_allowed=True,
         )
         assert updated.model_class == "builder"
         assert updated_children.secret_refs[0].secret_key == "secretref://OPENAI_KEY"
@@ -715,7 +710,6 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 agent_id=agent.id,
                 version_id=draft.id,
                 payload={"secret_refs": [{"env_var": "NEW_KEY", "secret_key": "\u2022" * 6}]},
-                secret_use_allowed=True,
             )
         with pytest.raises(AgentNotFoundError):
             await update_draft_version_service(
@@ -1000,7 +994,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "BAD ENV", "secret_key": "secretref://KEY"}]),
-                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -1009,7 +1002,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "literal"}]),
-                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -1018,7 +1010,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "\u2022" * 6}]),
-                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -1027,7 +1018,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://KEY", "purpose": "p" * 256}]),
-                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -1036,7 +1026,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://A"}, {"env_var": "API_KEY", "secret_key": "secretref://B"}]),
-                secret_use_allowed=True,
             )
         # Valid create with schema/backend/parameter schema plus list/get pagination.
         schema2 = await seed_schema(session, name="out")
@@ -1139,7 +1128,6 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
             account_id=ACCOUNT_ID,
             agent_id=harness.id,
             payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://NOT_IN_VAULT"}]),
-            secret_use_allowed=True,
         )
         with pytest.raises(AgentValidationError):
             await publish_agent_version_service(session, org_id=ORG_ID, account_id=ACCOUNT_ID, agent_id=harness.id, version_id=missing_secret_version.id)
@@ -1396,7 +1384,6 @@ async def test_service_validation_branches(engine: AsyncEngine, registry: None) 
                     account_id=ACCOUNT_ID,
                     agent_id=agent.id,
                     payload=_version_payload(secret_refs=bad_secret),
-                    secret_use_allowed=True,
                 )
 
 
@@ -1754,7 +1741,6 @@ async def test_parent_validation_and_inherited_snippet_targets(engine: AsyncEngi
                 account_id=ACCOUNT_ID,
                 agent_id=agent.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": 123}]),
-                secret_use_allowed=True,
             )
         # Parent that is still a draft fails at draft creation.
         with pytest.raises(AgentValidationError):
@@ -2003,7 +1989,6 @@ async def test_remove_modes_for_files_mcp_and_secret_refs(engine: AsyncEngine, r
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
-            secret_use_allowed=True,
         )
         await publish_agent_version_service(
             session,
@@ -2023,7 +2008,6 @@ async def test_remove_modes_for_files_mcp_and_secret_refs(engine: AsyncEngine, r
                 mcp_servers=[{"mcp_server_id": str(server.id), "mode": "remove"}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "mode": "remove"}],
             ),
-            secret_use_allowed=True,
         )
         assert children.files[0].mode == "remove"
         assert children.files[0].content is None
@@ -2067,7 +2051,6 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
-            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
@@ -2081,7 +2064,6 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "\u2022" * 6}],
             },
-            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
@@ -2092,7 +2074,6 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
             agent_id=agent.id,
             version_id=draft.id,
             payload={"mcp_servers": [], "secret_refs": []},
-            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_unbound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_unbound")) == 1
@@ -2108,7 +2089,6 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             },
-            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 2
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 2
@@ -2142,7 +2122,6 @@ async def test_remove_mode_validation_errors(engine: AsyncEngine, registry: None
                 account_id=ACCOUNT_ID,
                 agent_id=agent.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "mode": "bogus", "secret_key": "secretref://KEY"}]),
-                secret_use_allowed=True,
             )
 
 
@@ -2240,7 +2219,6 @@ async def test_malformed_child_collections_raise_validation_errors(engine: Async
                     account_id=ACCOUNT_ID,
                     agent_id=agent.id,
                     payload=payload,
-                    secret_use_allowed=True,
                 )
         draft, _ = await create_draft_version_service(
             session,
@@ -2258,7 +2236,6 @@ async def test_malformed_child_collections_raise_validation_errors(engine: Async
                     agent_id=agent.id,
                     version_id=draft.id,
                     payload=payload,
-                    secret_use_allowed=True,
                 )
 
 
@@ -2284,8 +2261,14 @@ def test_resolved_snippet_version_ids_handles_malformed_and_deduplicates() -> No
 
 
 async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEngine, registry: None) -> None:
-    from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied
+    from farna.core.secret_use import SecretUseDenied
 
+    no_secret_use = SecretUseActor(
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update"}),
+    )
     factory = session_factory(engine)
     async with factory() as session, session.begin():
         agent = await seed_agent(session)
@@ -2297,7 +2280,7 @@ async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEn
             agent_id=agent.id,
             payload=_version_payload(secret_refs=[]),
         )
-        assert empty_children.secret_refs == []
+        assert not empty_children.secret_refs
         updated, _ = await update_draft_version_service(
             session,
             org_id=ORG_ID,
@@ -2308,34 +2291,17 @@ async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEn
         )
         assert updated.id == empty_draft.id
 
-        with pytest.raises(PermissionDenied) as created_denied:
+        with pytest.raises(SecretUseDenied) as created_denied:
             await create_draft_version_service(
                 session,
                 org_id=ORG_ID,
                 account_id=ACCOUNT_ID,
                 agent_id=agent.id,
                 payload=_version_payload(secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]),
+                secret_use_actor=no_secret_use,
             )
-        assert created_denied.value.reason == "not_granted"
-        assert created_denied.value.actual_role is None
-
-        role_denial = PermissionDenied(
-            permission=SECRET_USE_PERMISSION,
-            required_role="operator",
-            actual_role="viewer",
-            reason="insufficient",
-        )
-        with pytest.raises(PermissionDenied) as role_denied:
-            await create_draft_version_service(
-                session,
-                org_id=ORG_ID,
-                account_id=ACCOUNT_ID,
-                agent_id=agent.id,
-                payload=_version_payload(secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]),
-                secret_use_denial=role_denial,
-            )
-        assert role_denied.value.actual_role == "viewer"
-        assert "got 'viewer'" in str(role_denied.value)
+        assert created_denied.value.reason == "new_resource_requires_secret_use"
+        assert "secret_use_required" in created_denied.value.detail
 
         await update_draft_version_service(
             session,
@@ -2344,9 +2310,8 @@ async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEn
             agent_id=agent.id,
             version_id=empty_draft.id,
             payload={"secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]},
-            secret_use_allowed=True,
         )
-        with pytest.raises(PermissionDenied):
+        with pytest.raises(SecretUseDenied) as cleared_denied:
             await update_draft_version_service(
                 session,
                 org_id=ORG_ID,
@@ -2354,4 +2319,7 @@ async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEn
                 agent_id=agent.id,
                 version_id=empty_draft.id,
                 payload={"secret_refs": []},
+                secret_use_actor=no_secret_use,
             )
+        assert cleared_denied.value.reason == "clearing_requires_secret_use"
+        assert "secret_use_required" in cleared_denied.value.detail

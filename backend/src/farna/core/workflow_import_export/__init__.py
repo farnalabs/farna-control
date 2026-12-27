@@ -787,6 +787,49 @@ async def _current_agent_version(
     return version, refs, snippets
 
 
+def _agent_export_optional_fields(a: Agent) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    slug = getattr(a, "slug", None)
+    if isinstance(slug, str) and slug:
+        extras["slug"] = slug
+    schema_profile = getattr(a, "schema_profile", None)
+    if isinstance(schema_profile, str) and schema_profile:
+        extras["schema_profile"] = schema_profile
+    capabilities = getattr(a, "required_environment_capabilities", None)
+    if isinstance(capabilities, list) and capabilities:
+        extras["required_environment_capabilities"] = [item for item in capabilities if isinstance(item, str)]
+    agent_commands = getattr(a, "agent_commands", None)
+    if isinstance(agent_commands, list) and agent_commands and not any(not isinstance(item, str) or not item for item in agent_commands):
+        extras["agent_commands"] = list(agent_commands)
+    return extras
+
+
+def _agent_version_export_fields(
+    a: Agent,
+    version: AgentVersion,
+    refs: list[AgentVersionSnippet],
+    snippets: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "kind": version.kind,
+        "agent_version_id": str(version.id),
+        "agent_version": version.version_no,
+        "agent_version_source": version.source,
+        "agent_version_status": getattr(version, "status", "published"),
+        "slug": getattr(a, "slug", None),
+        "snippet_refs": [
+            {
+                "snippet_version_id": str(ref.snippet_version_id),
+                "mode": ref.mode,
+                "target_key": ref.target_key,
+                "ordinal": ref.ordinal,
+            }
+            for ref in refs
+        ],
+        "snippets": snippets,
+    }
+
+
 def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVersionSnippet], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     """Serialise one agent row into the bundle's agents-section shape."""
     version, refs, snippets = version_data or (None, [], [])
@@ -806,39 +849,9 @@ def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVer
         "token_budget": a.token_budget,
         "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
     }
-    slug = getattr(a, "slug", None)
-    if isinstance(slug, str) and slug:
-        payload["slug"] = slug
-    schema_profile = getattr(a, "schema_profile", None)
-    if isinstance(schema_profile, str) and schema_profile:
-        payload["schema_profile"] = schema_profile
-    capabilities = getattr(a, "required_environment_capabilities", None)
-    if isinstance(capabilities, list) and capabilities:
-        payload["required_environment_capabilities"] = [item for item in capabilities if isinstance(item, str)]
-    agent_commands = getattr(a, "agent_commands", None)
-    if isinstance(agent_commands, list) and agent_commands and not any(not isinstance(item, str) or not item for item in agent_commands):
-        payload["agent_commands"] = list(agent_commands)
+    payload.update(_agent_export_optional_fields(a))
     if version is not None:
-        payload.update(
-            {
-                "kind": version.kind,
-                "agent_version_id": str(version.id),
-                "agent_version": version.version_no,
-                "agent_version_source": version.source,
-                "agent_version_status": getattr(version, "status", "published"),
-                "slug": getattr(a, "slug", None),
-                "snippet_refs": [
-                    {
-                        "snippet_version_id": str(ref.snippet_version_id),
-                        "mode": ref.mode,
-                        "target_key": ref.target_key,
-                        "ordinal": ref.ordinal,
-                    }
-                    for ref in refs
-                ],
-                "snippets": snippets,
-            }
-        )
+        payload.update(_agent_version_export_fields(a, version, refs, snippets))
     return payload
 
 
@@ -1026,6 +1039,37 @@ def _collect_agent_and_schema_ids(
     return agent_ids, schema_ids
 
 
+def _v2_agent_entry(a: Agent) -> dict[str, Any]:
+    return {
+        "id": str(a.id),
+        "name": a.name,
+        "description": a.description,
+        "input_schema": str(a.input_schema_id) if a.input_schema_id else None,
+        "output_schema": str(a.output_schema_id) if a.output_schema_id else None,
+        "prompt_template": a.prompt_template,
+        "template_id": a.template_id,
+        "agent_commands": a.agent_commands,
+        "connector_type_refs": list(a.connector_type_refs or []),
+        "checks": list(a.checks or []),
+        "retry_policy": dict(a.retry_policy or {}),
+        "token_budget": a.token_budget,
+        "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
+        "agent_version_id": None,
+        "agent_version": None,
+        "agent_version_source": None,
+        "agent_version_status": None,
+        "snippet_refs": [],
+        "snippets": [],
+    }
+
+
+def _add_v2_agent_schema_ids(schema_ids: set[uuid.UUID], a: Agent) -> None:
+    if a.input_schema_id:
+        schema_ids.add(a.input_schema_id)
+    if a.output_schema_id:
+        schema_ids.add(a.output_schema_id)
+
+
 async def _build_v2_agents_list(
     session: AsyncSession,
     agent_ids: set[uuid.UUID],
@@ -1036,39 +1080,14 @@ async def _build_v2_agents_list(
     if not agent_ids:
         return agents_list
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
-    agents = list(agent_result.scalars())
-    for a in agents:
+    for a in agent_result.scalars():
+        agent_entry = _v2_agent_entry(a)
         version_data = await _current_agent_version(session, a)
-        version, refs, snippets = version_data or (None, [], [])
-        agent_entry: dict[str, Any] = {
-            "id": str(a.id),
-            "name": a.name,
-            "description": a.description,
-            "input_schema": str(a.input_schema_id) if a.input_schema_id else None,
-            "output_schema": str(a.output_schema_id) if a.output_schema_id else None,
-            "prompt_template": a.prompt_template,
-            "template_id": a.template_id,
-            "agent_commands": a.agent_commands,
-            "connector_type_refs": list(a.connector_type_refs or []),
-            "checks": list(a.checks or []),
-            "retry_policy": dict(a.retry_policy or {}),
-            "token_budget": a.token_budget,
-            "kind": getattr(a, "kind", "inline_llm") or "inline_llm" if version is None else version.kind,
-            "agent_version_id": None if version is None else str(version.id),
-            "agent_version": None if version is None else version.version_no,
-            "agent_version_source": None if version is None else version.source,
-            "agent_version_status": None if version is None else version.status,
-            "snippet_refs": [{"snippet_version_id": str(ref.snippet_version_id), "mode": ref.mode, "target_key": ref.target_key, "ordinal": ref.ordinal} for ref in refs],
-            "snippets": snippets,
-        }
         if version_data is not None:
             version, refs, snippets = version_data
             agent_entry.update(await _export_agent_version_fields(session, a, version, refs, snippets))
         agents_list.append(agent_entry)
-        if a.input_schema_id:
-            schema_ids.add(a.input_schema_id)
-        if a.output_schema_id:
-            schema_ids.add(a.output_schema_id)
+        _add_v2_agent_schema_ids(schema_ids, a)
     return agents_list
 
 
@@ -2313,6 +2332,7 @@ async def _materialize_agent_version(
         resolved_agent_fields=resolved_agent_fields or _resolved_agent_version_fields(agent, ad),
         warnings=ctx.warnings,
         secret_use_allowed=ctx.secret_use_allowed,
+        secret_use_actor=ctx.secret_use_actor,
     )
 
 

@@ -456,7 +456,7 @@ async def test_mcp_agent_version_secret_refs_require_secret_use_permission(mcp_e
     token = _ctx_key_grants.set(frozenset({"agent.update"}))
     try:
         denied_create = await farna_agent_versions.create_agent_version(str(agent.id), definition)
-        assert denied_create["error"] == "insufficient_scope"
+        assert denied_create["error"] == "secret_use_required"
         assert "secret.use" in denied_create["detail"]
         listed = await farna_agent_versions.list_agent_versions(str(agent.id))
         assert listed["total"] == 0
@@ -477,9 +477,9 @@ async def test_mcp_agent_version_secret_refs_require_secret_use_permission(mcp_e
         denied_update = await farna_agent_versions.update_agent_version(
             str(agent.id),
             version_id,
-            {"secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY", "purpose": "changed"}]},
+            {"secret_refs": [{"env_var": "OTHER_API_KEY", "secret_key": "secretref://OPENAI_KEY", "purpose": "changed"}]},
         )
-        assert denied_update["error"] == "insufficient_scope"
+        assert denied_update["error"] == "secret_use_required"
         assert "secret.use" in denied_update["detail"]
     finally:
         _ctx_key_grants.reset(token)
@@ -509,7 +509,7 @@ async def test_mcp_agent_version_empty_secret_refs_allowed_without_secret_use_gr
     try:
         created = await farna_agent_versions.create_agent_version(str(agent.id), definition)
         assert created["status"] == "draft", created
-        assert created["secret_refs"] == []
+        assert not created["secret_refs"]
         updated = await farna_agent_versions.update_agent_version(str(agent.id), created["id"], {"secret_refs": []})
         assert updated.get("error") is None, updated
     finally:

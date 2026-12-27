@@ -822,6 +822,10 @@ def test_agent_version_secret_refs_require_secret_use_permission(api: tuple[Test
 
 
 def test_agent_version_empty_secret_refs_allowed_without_secret_use_grant(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    import asyncio
+
+    from farna.db.models.audit_event import AuditEvent
+
     client, engine, _factory = api
     agent = _create_harness_agent(client, engine, slug="secret-empty-gate")
     agent_id = agent["id"]
@@ -844,7 +848,7 @@ def test_agent_version_empty_secret_refs_allowed_without_secret_use_grant(api: t
     created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=[]))
     assert created.status_code == 201, created.text
     version = created.json()
-    assert version["secret_refs"] == []
+    assert not version["secret_refs"]
     updated = client.patch(
         f"/api/v1/agents/{agent_id}/versions/{version['id']}",
         json={"secret_refs": [], "model_class": "builder"},
@@ -864,7 +868,16 @@ def test_agent_version_empty_secret_refs_allowed_without_secret_use_grant(api: t
         json={"secret_refs": []},
     )
     assert denied_clear.status_code == 403, denied_clear.text
+    assert "secret_use_required" in denied_clear.json()["detail"]
     assert "secret.use" in denied_clear.json()["detail"]
+
+    async def _clear_denied_events() -> list[AuditEvent]:
+        async with _factory() as session:
+            return list((await session.execute(select(AuditEvent).where(AuditEvent.event_type == "secret_use_denied"))).scalars())
+
+    clear_events = asyncio.run(_clear_denied_events())
+    assert any(event.payload_json.get("operation") == "agent_version.update" for event in clear_events)
+    assert any("clearing_requires_secret_use" in str(event.payload_json) for event in clear_events)
 
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
     fetched = client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}")

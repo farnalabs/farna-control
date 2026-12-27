@@ -865,6 +865,7 @@ async def _reconcile_agent_version(
     warnings: list[str],
     *,
     secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> bool:
     """Materialise a newly-versioned pin definition onto the installed agent.
 
@@ -928,6 +929,7 @@ async def _reconcile_agent_version(
         resolved_agent_fields=resolved_fields,
         warnings=warnings,
         plan=plan,
+        secret_use_actor=secret_use_actor,
     )
     return True
 
@@ -1000,6 +1002,7 @@ async def _reconcile_agent_entity(
                 created_by,
                 warnings,
                 secret_use_allowed=secret_use_allowed,
+                secret_use_actor=secret_use_actor,
             ):
                 raise _AgentReconcileSkipError
             if content.get("agent_version") is None:
