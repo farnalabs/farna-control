@@ -16,13 +16,15 @@ this being a lightweight module.
 from __future__ import annotations
 
 import ipaddress
-import posixpath
 import re as _re
 from typing import Any
 
 from jinja2.sandbox import SandboxedEnvironment as SandboxedEnvironment  # noqa: PLC0414 - explicit re-export
 
-from farna.core.runtime_provider.process_sandbox import SANDBOX_HOME
+from farna.core.runtime_provider.workspace_layout import (
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+)
 from farna.util.sandbox_render import (
     TemplateRenderError,
     compile_template,
@@ -604,26 +606,11 @@ def _validate_sandbox_wallclock_budget_config(wallclock_budget_seconds: Any, _sa
 # Jinja block pattern: ``{{ ... }}`` or ``{% ... %}`` (non-greedy, any content).
 _JINJA_BLOCK_RE = _re.compile(r"\{\{.*?\}\}|\{%.*?%\}", _re.DOTALL)
 
-# Destination paths that must never be written by managed inputs.
-_DEST_DENYLIST = frozenset(
-    {
-        ".git",
-        "agent.log",
-        "output.json",
-        ".gitconfig",
-        ".git-policy",
-        ".ssh",
-    }
-)
-
 # Supported URL schemes for managed-input refs.
 _SUPPORTED_URL_SCHEMES = frozenset({"https", "ssh", "git@"})
 
 # Valid ref kinds.
 _VALID_REF_KINDS = frozenset({"branch", "tag", "sha"})
-
-# Maximum dest depth below /home/user/ (segments after /home/user/).
-_MAX_DEST_DEPTH = 8
 
 
 def _strip_jinja_blocks(text: str) -> str:
@@ -718,34 +705,10 @@ def _validate_managed_input_dest(dest: Any, index: int, node_id: str) -> None:
     """
     if not isinstance(dest, str) or not dest.strip():
         raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' must be a non-empty string")
-    dest = dest.strip()
-
-    # Canonicalise to absolute POSIX path.
-    if not posixpath.isabs(dest):
-        # Relative paths are resolved relative to /home/user/.
-        dest = posixpath.join(SANDBOX_HOME, dest)
-    dest = posixpath.normpath(dest)
-
-    # Reject "." or "/" or bare "/home/user".
-    if dest in (".", "/", SANDBOX_HOME):
-        raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} is not a valid target — must be a specific subdirectory under /home/user/")
-
-    # Must be under /home/user/.
-    home_prefix = "/home/user/"
-    if not dest.startswith(home_prefix) and dest != SANDBOX_HOME:
-        raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} resolves outside /home/user/ — workspace inputs must not traverse to other filesystem locations")
-
-    # Depth check (too deep is suspicious).
-    rel = dest[len("/home/user/") :] if dest.startswith(home_prefix) else ""
-    depth = len([p for p in rel.split("/") if p])
-    if depth > _MAX_DEST_DEPTH:
-        raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} is {depth} levels deep (max {_MAX_DEST_DEPTH})")
-
-    # Denylist check — compare the leaf name and trailing path component.
-    parts = [p for p in dest.split("/") if p]
-    for part in parts:
-        if part in _DEST_DENYLIST:
-            raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} contains denied path component '{part}'")
+    try:
+        canonicalise_managed_input_dest(dest)
+    except InvalidManagedInputDestError as exc:
+        raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {exc.detail}") from None
 
 
 def _validate_managed_input_ref(ref: Any, index: int, node_id: str) -> None:
