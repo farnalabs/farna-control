@@ -587,6 +587,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
