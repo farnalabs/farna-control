@@ -1131,8 +1131,6 @@ def _hitl_review_autonomy_result(
     earned level with the run's pinned-at-start level. Defaults reproduce the
     S0 signature exactly so existing callers/tests are unaffected.
     """
-    # FAR-1175 S1: with gating on, the base is the earned level — read live
-    # and combined with the run's pinned-at-start value inside resolve_autonomy).
     run_context: dict[str, Any] = state.get("run_context") or {}
     pipeline_default: str | None = run_context.get("_pipeline_default_autonomy")
     resolution = resolve_autonomy(
@@ -1425,10 +1423,6 @@ def make_hitl_review_fn(
             unavailable_reason=unavailable_reason,
         )
         autonomy = resolution.effective
-        # FAR-1163 S0: when the recommendation was clamped,
-        # record the clamp (requested/effective/ceiling) IN ADDITION to the
-        # normal level-applied event — on both the skip/auto-approve and the
-        # fired path. Fail-open like the sibling telemetry.
         await _emit_autonomy_clamp_event(
             session_factory=session_factory,
             org_id=org_id,

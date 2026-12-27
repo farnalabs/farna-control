@@ -212,16 +212,16 @@ def resolve_autonomy(
     if state_unavailable:
         return AutonomyResolution(effective=AutonomyLevel.MANUAL_APPROVAL, requested=rec, ceiling=ceiling, clamped=False)
 
-    has_earned = gating_enabled and _try_autonomy(earned_live, "live earned_autonomy_level") is not None
+    live_level = _try_autonomy(earned_live, "live earned_autonomy_level") if gating_enabled else None
     capped_at_earned = False
     if rec is None:
         effective = base
     elif autonomy_level_rank(rec) <= autonomy_level_rank(base):
         # Lowering is always allowed.
         effective = rec
-    elif has_earned:
+    elif live_level is not None:
         effective = base
-        capped_at_earned = True
+        capped_at_earned = live_level == base and autonomy_level_rank(base) < autonomy_level_rank(_min_level(rec, ceiling))
     else:
         effective = _min_level(rec, ceiling)
 

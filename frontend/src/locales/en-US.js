@@ -2047,7 +2047,7 @@ export default {
       "max_duration_s": "Max Duration (s)",
       "max_autonomy_level": "Autonomy ceiling",
       "max_autonomy_level_inherit": "Inherit pipeline default",
-      "max_autonomy_level_hint": "Hard cap on any agent autonomy recommendation. Recommendations can lower autonomy, but cannot raise it above this ceiling (or the pipeline default when inherited) unless you raise the ceiling here.",
+      "max_autonomy_level_hint": "Agent recommendations can lower autonomy, but cannot raise it above this ceiling (the default level if inherited). With autonomy gating on and an earned level set, they cannot raise it above the earned level either.",
       "governance_visibility_label": "Governance visibility",
       "governance_autonomy_chip": "Ceiling: {level}",
       "governance_autonomy_label": "Autonomy ceiling: {level}",

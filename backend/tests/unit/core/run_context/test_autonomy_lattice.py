@@ -20,11 +20,7 @@ The properties the product sells (ADR 062 / ``docs/autonomy-study.md``):
    clamp, the write-time ceiling validator, and BOTH manual promotion surfaces
    (REST + MCP). Two orderings would be a finding; none exists.
 6. A manual promotion above the ceiling is REFUSED (422 / ``validation_failed``),
-   never silently clamped. A context-setter *recommendation* above the ceiling
-   is a different, lower-trust path: it is clamped (to the earned base when gating
-   is on and a live earned level exists, else to the ceiling) and the clamp
-   drives the audited ``run.autonomy_recommendation_clamped`` event. Both are
-   pinned.
+   never silently clamped.
 
 The level set is declared as DATA (``LATTICE``) so adding a level to
 ``AutonomyLevel`` without extending the table fails
@@ -397,7 +393,7 @@ def test_recommendation_above_the_ceiling_is_held_at_the_earned_base_and_flagged
         assert resolution.effective == min(default, ceiling, key=autonomy_level_rank)
         assert resolution.requested == rec
         assert resolution.clamped
-        assert resolution.capped_at_earned
+        assert resolution.capped_at_earned == (autonomy_level_rank(default) < autonomy_level_rank(ceiling))
 
 
 async def test_a_clamped_recommendation_emits_the_audit_event_and_a_granted_one_does_not() -> None:

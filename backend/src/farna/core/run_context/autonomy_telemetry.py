@@ -222,13 +222,6 @@ async def emit_autonomy_clamp_telemetry(
 ) -> None:
     """Append a ``run.autonomy_recommendation_clamped`` audit event (fail-open).
 
-    Mirrors :func:`emit_autonomy_telemetry`
-    exactly: no-op without a session factory or org id, RLS org +
-    execution-context established inside the transaction before the
-    tamper-evident ``audit_events`` append, ``asyncio.CancelledError``
-    re-raised, every other failure logged and swallowed (telemetry must never
-    break a run).
-
     Parameters
     ----------
     session_factory:
@@ -242,8 +235,6 @@ async def emit_autonomy_clamp_telemetry(
         The autonomy level the recommendation asked for.
     effective:
         The autonomy level actually applied after the clamp.
-    ceiling:
-        The pipeline ceiling in force at the gate.
     pipeline_id:
         Optional pipeline id, carried in the payload for joins.
     """

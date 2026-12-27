@@ -471,6 +471,29 @@ class TestEarnedAutonomyResolution:
         assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
         assert resolution.capped_at_earned is False
 
+    @pytest.mark.parametrize(
+        ("pinned", "earned_live", "ceiling"),
+        [
+            ("notify_on_complete", "notify_on_complete", "notify_on_complete"),
+            ("fully_autonomous", "fully_autonomous", "notify_on_complete"),
+            ("notify_on_complete", "fully_autonomous", "fully_autonomous"),
+        ],
+        ids=["earned-equals-ceiling", "earned-above-ceiling", "pin-below-earned"],
+    )
+    def test_capped_at_earned_is_false_when_something_else_bound(self, pinned, earned_live, ceiling) -> None:
+        resolution = resolve_autonomy(
+            pipeline_default="notify_on_complete",
+            run_context={
+                PIPELINE_EARNED_AT_START_KEY: pinned,
+                PIPELINE_MAX_AUTONOMY_KEY: ceiling,
+                "autonomy_recommendation": "fully_autonomous",
+            },
+            earned_live=earned_live,
+            gating_enabled=True,
+        )
+        assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
+        assert resolution.capped_at_earned is False
+
     def test_only_pin_present_uses_pin(self) -> None:
         # An explicit ceiling must accompany the earned level — otherwise the
         # effective ceiling is the default and clamps the raise (S0 rule).
