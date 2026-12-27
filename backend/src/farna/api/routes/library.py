@@ -179,7 +179,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
-from farna.db.models.agent import _VALID_SCHEMA_PROFILES, AGENT_KINDS
+from farna.db.models.agent import _VALID_SCHEMA_PROFILES, AGENT_KINDS, Agent
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -3003,12 +3003,10 @@ def _template_agent_schema_version(schema_id: uuid.UUID | None, raw_version: Any
 
 @dataclass(frozen=True)
 class _TemplateAgentVersionContext:
-    """Resolved template-agent fields shared by its create and version steps."""
-
     org_id: uuid.UUID
     account_id: uuid.UUID
     slug: str
-    agent: Any
+    agent: Agent
     entry: dict[str, Any]
     primitive_name: str
     kind: str
