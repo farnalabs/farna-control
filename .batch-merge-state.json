@@ -79,8 +79,8 @@
       "title": "ci(FAR-3599) [partial]: run deploy-parity backend lint and Agents catalogue spec in the merge train"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T07:48:48Z",
+  "updated_at": "2026-12-27T07:48:53Z",
   "version": 1
 }
