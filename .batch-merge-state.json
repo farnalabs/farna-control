@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
-  "batch_head_sha": "a86b12a5feb9fa1f9b86fe9ac10f0d019acf7148",
+  "batch_head_sha": "615baf0da381b4da0f4865ccf087ea37c1b39f2f",
   "batch_id": "1798391310-047b788c",
   "branch": "batch/1798391310-047b788c",
   "checkpointed_at": "2026-12-27T17:09:01Z",
@@ -164,13 +164,7 @@
       ],
       "number": 4811,
       "title": "feat(FAR-3615, FAR-3616, FAR-3617, FAR-3618): fast pre-push gates for contract ratchet, complexity, Sonar rules and test-style"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-1798378382",
       "head_sha": "04c86af3f509cb1e8f1f98473ebfaab62572fe2f",
@@ -182,7 +176,13 @@
       ],
       "number": 4812,
       "title": "improve: align registry v2 signed payload with pull and verify"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3398-postmerge-fixes",
       "head_sha": "b3684923eb6df07a2f9fe0e2828854e3206626fa",
@@ -234,6 +234,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T17:37:21Z",
+  "updated_at": "2026-12-27T17:42:04Z",
   "version": 1
 }
