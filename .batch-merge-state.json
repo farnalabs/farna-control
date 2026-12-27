@@ -1,5 +1,79 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-27T20:47:48Z",
+  "attempt": 0,
+  "base_sha": "198f7635c305137000cd4fae7845eb162061fb38",
+  "batch_head_sha": "198f7635c305137000cd4fae7845eb162061fb38",
+  "batch_id": "1798404514-ea06e6d5",
+  "branch": "batch/1798404514-ea06e6d5",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-27T20:48:34Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "f38a5a6b45d6f531af89fc03e8654a9066952e67",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "0edd08a51db16e335ed1e045262b566a2af3a4d9",
+      "number": 4824,
+      "reason": "not approved",
+      "title": "feat(FAR-3411): enforce required-capability refusal audit and optional-capability deltas"
+    },
+    {
+      "head_sha": "9276ff5c6ac05dc4bb6e1bca1dfcf11e5ece7ac7",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3423-operator-view-key",
+      "head_sha": "d4a0347c2aaba730ef7d3ecbf0de3d07b8bdf653",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4826,
+      "title": "feat(FAR-3423): gate redacted operator view with attributable audit and permission matrix"
+    },
+    {
+      "head_ref": "slop/FAR-3293-next2",
+      "head_sha": "30e27e5f71fd9eb41f75669cb2152850853052e4",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4829,
+      "title": "refactor(FAR-3293) [partial]: extract historic view state from PipelineEditorView"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-27T20:48:34Z",
   "version": 1
 }
