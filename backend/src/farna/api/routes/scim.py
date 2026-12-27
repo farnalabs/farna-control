@@ -242,7 +242,42 @@ router = APIRouter(
 # ── Helpers ──────────────────────────────────────────────────────────
 
 
+_LIT_ATTRIBUTES: Final = "attributes"
+_LIT_BEFORE: Final = "before"
+_LIT_DEPARTMENT: Final = "department"
+_LIT_DISPLAY_NAME: Final = "displayName"
+_LIT_DIVISION: Final = "division"
+_LIT_EMAILS: Final = "emails"
+_LIT_EXCLUDED_ATTRIBUTES: Final = "excludedAttributes"
+_LIT_FAMILY_NAME: Final = "familyName"
+_LIT_FORMATTED: Final = "formatted"
+_LIT_FUNCTION: Final = "function"
+_LIT_GIVEN_NAME: Final = "givenName"
+_LIT_GROUPS_GROUP_ID: Final = "/Groups/{group_id}"
+_LIT_LOCATION: Final = "location"
+_LIT_MIDDLE_NAME: Final = "middleName"
+_LIT_OPERATIONS: Final = "Operations"
+_LIT_ORGANIZATION: Final = "organization"
+_LIT_PRIMARY: Final = "primary"
+_LIT_RESOURCE_TYPE: Final = "resourceType"
+_LIT_SCHEMAS: Final = "schemas"
+_LIT_SCIM_GROUP: Final = "scim_group"
+_LIT_SCIM_GROUP_UPDATED: Final = "scim_group_updated"
+_LIT_SCIM_USER: Final = "scim_user"
+_LIT_SCIM_USER_UPDATED: Final = "scim_user_updated"
+_LIT_SUPPORTED: Final = "supported"
+_LIT_USERS_USER_ID: Final = "/Users/{user_id}"
+_LIT_USER_NAME: Final = "userName"
+
 _log = logging.getLogger(__name__)
+
+
+def _user_not_found(user_id: uuid.UUID) -> str:
+    return f"User {user_id} not found"
+
+
+def _group_not_found(group_id: uuid.UUID) -> str:
+    return f"Group {group_id} not found"
 
 
 def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> HTTPException:
@@ -314,7 +349,7 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
             bind_audit_resource(request, user_id)
             if _is_break_glass(account):
                 bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found")
+        raise _scim_error(status.HTTP_404_NOT_FOUND, _user_not_found(user_id))
     return account
 
 
@@ -470,7 +505,7 @@ async def _deactivate_scim_user(
         caller_account_id=caller,
     )
     if account is None:
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found")
+        raise _scim_error(status.HTTP_404_NOT_FOUND, _user_not_found(user_id))
     return account
 
 
@@ -538,10 +573,10 @@ def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) ->
         _datetime_attr(resource, "updated_at"),
     )
     values: dict[str, object] = {
-        "resourceType": schema.resource_type,
+        _LIT_RESOURCE_TYPE: schema.resource_type,
         "created": created.isoformat() if created else "",
         "lastModified": updated.isoformat() if updated else "",
-        "location": f"{base_url}{schema.endpoint}/{resource.id}",
+        _LIT_LOCATION: f"{base_url}{schema.endpoint}/{resource.id}",
     }
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
@@ -575,10 +610,10 @@ def _stored_name_values(context: _UserContext) -> dict[str, object]:
     source = attributes.name_formatted if attributes.name_formatted is not None else derived
     formatted = _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, source)
     return {
-        "formatted": formatted,
-        "givenName": given,
-        "middleName": middle,
-        "familyName": family,
+        _LIT_FORMATTED: formatted,
+        _LIT_GIVEN_NAME: given,
+        _LIT_MIDDLE_NAME: middle,
+        _LIT_FAMILY_NAME: family,
     }
 
 
@@ -588,10 +623,10 @@ def _account_name_values(context: _UserContext) -> dict[str, object]:
     given_value = parts[0] if display_name else ""
     family_value = " ".join(parts[1:]) if len(parts) > 1 else ""
     return {
-        "formatted": _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
-        "givenName": _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
-        "middleName": None,
-        "familyName": _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
+        _LIT_FORMATTED: _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
+        _LIT_GIVEN_NAME: _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
+        _LIT_MIDDLE_NAME: None,
+        _LIT_FAMILY_NAME: _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
     }
 
 
@@ -618,7 +653,7 @@ def _render_emails(context: _UserContext) -> object:
     """Render ``emails``: stored list, derived primary, or omitted when unassigned."""
     if _is_unassigned(context, UNASSIGNED_EMAILS):
         return _OMIT
-    emails = context.schema.find("emails")
+    emails = context.schema.find(_LIT_EMAILS)
     stored = context.attributes.emails
     if stored:
         rendered: list[dict[str, object]] = []
@@ -631,12 +666,12 @@ def _render_emails(context: _UserContext) -> object:
             values: dict[str, object] = {
                 "value": entry_value,
                 "type": entry.get("type") or "work",
-                "primary": bool(entry.get("primary")),
+                _LIT_PRIMARY: bool(entry.get(_LIT_PRIMARY)),
             }
             rendered.append({sub.name: values.get(sub.name) for sub in emails.sub_attributes if sub.implemented})
         if rendered:
             return rendered
-    fallback: dict[str, object] = {"value": context.account.email, "type": "work", "primary": True}
+    fallback: dict[str, object] = {"value": context.account.email, "type": "work", _LIT_PRIMARY: True}
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
 
 
@@ -670,7 +705,7 @@ def _render_manager(context: _UserContext) -> object:
         "$ref": f"{context.base_url}{USER_SCHEMA.endpoint}/{value}",
     }
     if context.manager_display_name:
-        manager["displayName"] = context.manager_display_name
+        manager[_LIT_DISPLAY_NAME] = context.manager_display_name
     return manager
 
 
@@ -690,10 +725,10 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "id": lambda context: str(context.account.id),
         "externalId": lambda context: context.external_id if context.external_id is not None else _OMIT,
         "meta": lambda context: _render_meta(context.schema, context.base_url, context.account),
-        "userName": lambda context: context.account.email,
-        "displayName": _render_display_name,
+        _LIT_USER_NAME: lambda context: context.account.email,
+        _LIT_DISPLAY_NAME: _render_display_name,
         "name": _render_name,
-        "emails": _render_emails,
+        _LIT_EMAILS: _render_emails,
         "groups": _render_groups,
         "active": _render_active,
     }
@@ -701,9 +736,9 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
 
 _ENTERPRISE_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
     {
-        "department": _optional_attribute("department"),
-        "division": _optional_attribute("division"),
-        "organization": _optional_attribute("organization"),
+        _LIT_DEPARTMENT: _optional_attribute(_LIT_DEPARTMENT),
+        _LIT_DIVISION: _optional_attribute(_LIT_DIVISION),
+        _LIT_ORGANIZATION: _optional_attribute(_LIT_ORGANIZATION),
         "employeeNumber": _optional_attribute("employee_number"),
         "manager": _render_manager,
     }
@@ -714,7 +749,7 @@ _GROUP_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType
         "id": lambda context: str(context.group.id),
         "externalId": lambda context: context.external_id if context.external_id is not None else _OMIT,
         "meta": lambda context: _render_meta(context.schema, context.base_url, context.group),
-        "displayName": lambda context: context.group.name,
+        _LIT_DISPLAY_NAME: lambda context: context.group.name,
         "members": lambda context: context.members,
     }
 )
@@ -751,7 +786,7 @@ def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str,
     omitted. A renderer may return the ``_OMIT`` sentinel to leave an optional
     attribute out of this particular resource - ``externalId`` when NULL.
     """
-    payload: dict[str, object] = {"schemas": [schema.urn]}
+    payload: dict[str, object] = {_LIT_SCHEMAS: [schema.urn]}
     for attribute in schema.attributes:
         renderer = renderers.get(attribute.name)
         if renderer is None:
@@ -764,7 +799,7 @@ def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str,
 
 
 _ProjectionPath = tuple[str, ...]
-_PROJECTION_CORE_ATTRIBUTES: Final = frozenset({"id", "meta", "schemas"})
+_PROJECTION_CORE_ATTRIBUTES: Final = frozenset({"id", "meta", _LIT_SCHEMAS})
 _PROJECTION_DROP: Final = object()
 
 
@@ -801,9 +836,9 @@ class _ScimProjection:
             projected = self._project_value(attribute, value, (attribute.name,))
             if projected is not _PROJECTION_DROP:
                 result[attribute.name] = projected
-        schemas = result.get("schemas")
+        schemas = result.get(_LIT_SCHEMAS)
         if isinstance(schemas, list):
-            result["schemas"] = self._project_schemas(schemas, retained_extension_urns)
+            result[_LIT_SCHEMAS] = self._project_schemas(schemas, retained_extension_urns)
         return result
 
     def _project_schemas(self, schemas: list[object], retained_extension_urns: set[str]) -> list[object]:
@@ -896,8 +931,8 @@ def _parse_projection(
     if attributes is None and excluded_attributes is None:
         return None
     extension_schemas = tuple(extensions)
-    included = None if attributes is None else _parse_projection_list(attributes, "attributes", schema, extension_schemas)
-    excluded = None if excluded_attributes is None else _parse_projection_list(excluded_attributes, "excludedAttributes", schema, extension_schemas)
+    included = None if attributes is None else _parse_projection_list(attributes, _LIT_ATTRIBUTES, schema, extension_schemas)
+    excluded = None if excluded_attributes is None else _parse_projection_list(excluded_attributes, _LIT_EXCLUDED_ATTRIBUTES, schema, extension_schemas)
     return _ScimProjection(
         schema=schema,
         extensions=extension_schemas,
@@ -940,8 +975,8 @@ def _resolve_projection_path(
         if candidate.extension:
             return (candidate.urn, *_resolve_relative_path(candidate, remainder, token))
         return _resolve_relative_path(candidate, remainder, token)
-    if token.lower() == "schemas":
-        return ("schemas",)
+    if token.lower() == _LIT_SCHEMAS:
+        return (_LIT_SCHEMAS,)
     return _resolve_relative_path(schema, token, token)
 
 
@@ -1028,7 +1063,7 @@ def _user_to_scim(
     extension = _render_enterprise_extension(context)
     if extension:
         payload[ENTERPRISE_USER_SCHEMA_URN] = extension
-        payload["schemas"] = [context.schema.urn, ENTERPRISE_USER_SCHEMA_URN]
+        payload[_LIT_SCHEMAS] = [context.schema.urn, ENTERPRISE_USER_SCHEMA_URN]
     return payload if projection is None else projection.apply(payload)
 
 
@@ -1084,18 +1119,18 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
     if manager_value is None and isinstance(manager, Mapping):
         manager_value = manager_value_from_ref(find_attribute_value(manager, "$ref"))
-    raw_emails = find_attribute_value(payload, "emails")
+    raw_emails = find_attribute_value(payload, _LIT_EMAILS)
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
-        display_name=_str_or_none(find_attribute_value(payload, "displayName")),
-        name_given=_str_or_none(find_attribute_value(name, "givenName")),
-        name_middle=_str_or_none(find_attribute_value(name, "middleName")),
-        name_family=_str_or_none(find_attribute_value(name, "familyName")),
-        name_formatted=_str_or_none(find_attribute_value(name, "formatted")),
+        display_name=_str_or_none(find_attribute_value(payload, _LIT_DISPLAY_NAME)),
+        name_given=_str_or_none(find_attribute_value(name, _LIT_GIVEN_NAME)),
+        name_middle=_str_or_none(find_attribute_value(name, _LIT_MIDDLE_NAME)),
+        name_family=_str_or_none(find_attribute_value(name, _LIT_FAMILY_NAME)),
+        name_formatted=_str_or_none(find_attribute_value(name, _LIT_FORMATTED)),
         emails=normalize_emails(email_entries) or None,
-        department=_str_or_none(find_attribute_value(enterprise, "department")),
-        division=_str_or_none(find_attribute_value(enterprise, "division")),
-        organization=_str_or_none(find_attribute_value(enterprise, "organization")),
+        department=_str_or_none(find_attribute_value(enterprise, _LIT_DEPARTMENT)),
+        division=_str_or_none(find_attribute_value(enterprise, _LIT_DIVISION)),
+        organization=_str_or_none(find_attribute_value(enterprise, _LIT_ORGANIZATION)),
         employee_number=_str_or_none(find_attribute_value(enterprise, "employeeNumber")),
         manager_value=manager_value,
     )
@@ -1201,7 +1236,7 @@ async def _load_page_projection(
 # ── Request / Response models ────────────────────────────────────────
 
 
-_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({"schemas": "schemas", "operations": "Operations"})
+_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({_LIT_SCHEMAS: _LIT_SCHEMAS, "operations": _LIT_OPERATIONS})
 _PATCH_OPERATION_KEYS: Mapping[str, str] = MappingProxyType({"op": "op", "path": "path", "value": "value"})
 
 
@@ -1251,7 +1286,7 @@ class ScimUserRequest(BaseModel):
     active: bool = True
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
-    @model_validator(mode="before")
+    @model_validator(mode=_LIT_BEFORE)
     @classmethod
     def _canonicalize_keys(cls, data: Any) -> Any:
         if not isinstance(data, Mapping):
@@ -1269,7 +1304,7 @@ class ScimGroupRequest(BaseModel):
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
-    @model_validator(mode="before")
+    @model_validator(mode=_LIT_BEFORE)
     @classmethod
     def _canonicalize_keys(cls, data: Any) -> Any:
         if not isinstance(data, Mapping):
@@ -1289,15 +1324,15 @@ class ScimPatchRequest(BaseModel):
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
 
-    @model_validator(mode="before")
+    @model_validator(mode=_LIT_BEFORE)
     @classmethod
     def _canonicalize_keys(cls, data: Any) -> Any:
         if not isinstance(data, Mapping):
             return data
         canonical = canonicalize_named_keys(data, _PATCH_REQUEST_KEYS)
-        operations = canonical.get("Operations")
+        operations = canonical.get(_LIT_OPERATIONS)
         if isinstance(operations, list):
-            canonical["Operations"] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
+            canonical[_LIT_OPERATIONS] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
         return canonical
 
 
@@ -1364,15 +1399,15 @@ def _relative_resource_endpoint(endpoint: str) -> str:
 def _resource_type_document(schema: ScimSchema, base_url: str) -> dict[str, object]:
     """Render the RFC 7643 section 6 ResourceType document for one schema."""
     document: dict[str, object] = {
-        "schemas": [RESOURCE_TYPE_SCHEMA_URN],
+        _LIT_SCHEMAS: [RESOURCE_TYPE_SCHEMA_URN],
         "id": schema.resource_type,
         "name": schema.resource_type,
         "endpoint": _relative_resource_endpoint(schema.endpoint),
         "description": schema.description,
         "schema": schema.urn,
         "meta": {
-            "resourceType": "ResourceType",
-            "location": _discovery_location(base_url, f"{RESOURCE_TYPES_ENDPOINT}/{schema.resource_type}"),
+            _LIT_RESOURCE_TYPE: "ResourceType",
+            _LIT_LOCATION: _discovery_location(base_url, f"{RESOURCE_TYPES_ENDPOINT}/{schema.resource_type}"),
         },
     }
     extensions = [{"schema": extension.urn, "required": False} for extension in SCHEMAS if extension.extension and extension.schema_extension_for == schema.resource_type]
@@ -1397,26 +1432,26 @@ async def get_service_provider_config(
 ) -> dict[str, object]:
     base_url = _discovery_base_url(settings)
     return {
-        "schemas": [SERVICE_PROVIDER_CONFIG_SCHEMA_URN],
-        "patch": {"supported": True},
-        "bulk": {"supported": False, "maxOperations": 0, "maxPayloadSize": 0},
-        "filter": {"supported": True, "maxResults": 100},
-        "changePassword": {"supported": False},
-        "sort": {"supported": False},
-        "etag": {"supported": False},
+        _LIT_SCHEMAS: [SERVICE_PROVIDER_CONFIG_SCHEMA_URN],
+        "patch": {_LIT_SUPPORTED: True},
+        "bulk": {_LIT_SUPPORTED: False, "maxOperations": 0, "maxPayloadSize": 0},
+        "filter": {_LIT_SUPPORTED: True, "maxResults": 100},
+        "changePassword": {_LIT_SUPPORTED: False},
+        "sort": {_LIT_SUPPORTED: False},
+        "etag": {_LIT_SUPPORTED: False},
         "authenticationSchemes": [
             {
                 "name": "Bearer Token",
                 "description": "Bearer token from FARNA_CONTROL_SCIM_TOKEN env var",
                 "specUri": "https://www.rfc-editor.org/rfc/rfc6750",
                 "type": "bearer",
-                "primary": True,
+                _LIT_PRIMARY: True,
             }
         ],
         "documentationUri": _SCIM_DOCUMENTATION_URI,
         "meta": {
-            "resourceType": "ServiceProviderConfig",
-            "location": _discovery_location(base_url, SERVICE_PROVIDER_CONFIG_ENDPOINT),
+            _LIT_RESOURCE_TYPE: "ServiceProviderConfig",
+            _LIT_LOCATION: _discovery_location(base_url, SERVICE_PROVIDER_CONFIG_ENDPOINT),
         },
     }
 
@@ -1507,8 +1542,8 @@ async def list_users(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
-    attributes_query: str | None = Query(None, alias="attributes"),
-    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
+    attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
+    excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -1748,7 +1783,7 @@ async def _create_or_resolve_user(
             request=request,
             organisation_id=org_id,
             event_type="scim_user_created",
-            resource_type="scim_user",
+            resource_type=_LIT_SCIM_USER,
             resource_id=outcome.account.id,
             channel=_SCIM_AUDIT_CHANNEL,
         )
@@ -1775,12 +1810,12 @@ async def _create_or_resolve_user(
         Depends(
             audited(
                 "scim_user_created",
-                "scim_user",
+                _LIT_SCIM_USER,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -1794,7 +1829,7 @@ async def create_user(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
-    user_name = str(find_attribute_value(payload, "userName"))
+    user_name = str(find_attribute_value(payload, _LIT_USER_NAME))
     attributes = _attributes_from_payload(payload)
     try:
         async with session.begin():
@@ -1841,12 +1876,12 @@ async def create_user(
     )
 
 
-@router.get("/Users/{user_id}", dependencies=[Depends(require_scim_feature)])
+@router.get(_LIT_USERS_USER_ID, dependencies=[Depends(require_scim_feature)])
 async def get_user(
     user_id: uuid.UUID,
     request: Request,
-    attributes_query: str | None = Query(None, alias="attributes"),
-    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
+    attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
+    excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -1923,18 +1958,18 @@ async def get_user(
 
 
 @router.put(
-    "/Users/{user_id}",
+    _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
-                "scim_user_updated",
-                "scim_user",
+                _LIT_SCIM_USER_UPDATED,
+                _LIT_SCIM_USER,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -1948,7 +1983,7 @@ async def replace_user(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
-    user_name = str(find_attribute_value(payload, "userName"))
+    user_name = str(find_attribute_value(payload, _LIT_USER_NAME))
     attributes = _attributes_from_payload(payload)
     active: bool | None = None
     groups: list[ScimGroupRef] = []
@@ -1998,8 +2033,8 @@ async def replace_user(
                 session,
                 request=request,
                 organisation_id=principal.organisation_id,
-                event_type="scim_user_updated",
-                resource_type="scim_user",
+                event_type=_LIT_SCIM_USER_UPDATED,
+                resource_type=_LIT_SCIM_USER,
                 resource_id=account.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
@@ -2058,18 +2093,18 @@ async def replace_user(
 
 
 @router.patch(
-    "/Users/{user_id}",
+    _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
-                "scim_user_updated",
-                "scim_user",
+                _LIT_SCIM_USER_UPDATED,
+                _LIT_SCIM_USER,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2151,8 +2186,8 @@ async def patch_user(
                 session,
                 request=request,
                 organisation_id=principal.organisation_id,
-                event_type="scim_user_updated",
-                resource_type="scim_user",
+                event_type=_LIT_SCIM_USER_UPDATED,
+                resource_type=_LIT_SCIM_USER,
                 resource_id=account.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
@@ -2212,19 +2247,19 @@ async def patch_user(
 
 
 @router.delete(
-    "/Users/{user_id}",
+    _LIT_USERS_USER_ID,
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
                 "scim_user_deleted",
-                "scim_user",
+                _LIT_SCIM_USER,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2269,7 +2304,7 @@ async def delete_user(
                         request=request,
                         organisation_id=principal.organisation_id,
                         event_type="scim_user_deleted",
-                        resource_type="scim_user",
+                        resource_type=_LIT_SCIM_USER,
                         resource_id=user_id,
                         channel=_SCIM_AUDIT_CHANNEL,
                     )
@@ -2318,7 +2353,7 @@ async def delete_user(
         ) from None
 
     if not deleted:
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found")
+        raise _scim_error(status.HTTP_404_NOT_FOUND, _user_not_found(user_id))
 
 
 # ── Groups ───────────────────────────────────────────────────────────
@@ -2329,8 +2364,8 @@ async def list_groups(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
-    attributes_query: str | None = Query(None, alias="attributes"),
-    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
+    attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
+    excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -2470,7 +2505,7 @@ async def _create_new_scim_group(
         request=request,
         organisation_id=org_id,
         event_type="scim_group_created",
-        resource_type="scim_group",
+        resource_type=_LIT_SCIM_GROUP,
         resource_id=team.id,
         channel=_SCIM_AUDIT_CHANNEL,
     )
@@ -2507,12 +2542,12 @@ async def _create_or_resolve_group(
         Depends(
             audited(
                 "scim_group_created",
-                "scim_group",
+                _LIT_SCIM_GROUP,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2526,7 +2561,7 @@ async def create_group(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(GROUP_SCHEMA, payload)
-    display_name = str(find_attribute_value(payload, "displayName"))
+    display_name = str(find_attribute_value(payload, _LIT_DISPLAY_NAME))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -2569,11 +2604,11 @@ async def create_group(
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
-@router.get("/Groups/{group_id}", dependencies=[Depends(require_scim_feature)])
+@router.get(_LIT_GROUPS_GROUP_ID, dependencies=[Depends(require_scim_feature)])
 async def get_group(
     group_id: uuid.UUID,
-    attributes_query: str | None = Query(None, alias="attributes"),
-    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
+    attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
+    excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -2588,7 +2623,7 @@ async def get_group(
             await set_rls_org(session, principal.organisation_id)
             group = await scim_get_group(session, group_id)
             if group is None:
-                raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
+                raise _scim_error(status.HTTP_404_NOT_FOUND, _group_not_found(group_id))
             base_url = _get_base_url(settings)
             memberships = await scim_list_group_members(session, group_id)
             members = [group_member_ref(str(m.account_id), base_url) for m in memberships]
@@ -2626,18 +2661,18 @@ async def get_group(
 
 
 @router.put(
-    "/Groups/{group_id}",
+    _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
-                "scim_group_updated",
-                "scim_group",
+                _LIT_SCIM_GROUP_UPDATED,
+                _LIT_SCIM_GROUP,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2651,14 +2686,14 @@ async def replace_group(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(GROUP_SCHEMA, payload)
-    display_name = str(find_attribute_value(payload, "displayName"))
+    display_name = str(find_attribute_value(payload, _LIT_DISPLAY_NAME))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, group_id)
             group = await scim_get_group(session, group_id)
             if group is None:
-                raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
+                raise _scim_error(status.HTTP_404_NOT_FOUND, _group_not_found(group_id))
 
             member_ids = await _resolve_group_member_ids(
                 session,
@@ -2688,8 +2723,8 @@ async def replace_group(
                 session,
                 request=request,
                 organisation_id=principal.organisation_id,
-                event_type="scim_group_updated",
-                resource_type="scim_group",
+                event_type=_LIT_SCIM_GROUP_UPDATED,
+                resource_type=_LIT_SCIM_GROUP,
                 resource_id=group.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
@@ -2734,18 +2769,18 @@ async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: 
 
 
 @router.patch(
-    "/Groups/{group_id}",
+    _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
-                "scim_group_updated",
-                "scim_group",
+                _LIT_SCIM_GROUP_UPDATED,
+                _LIT_SCIM_GROUP,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2766,7 +2801,7 @@ async def patch_group(
             bind_audit_resource(request, group_id)
             group = await scim_get_group(session, group_id)
             if group is None:
-                raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
+                raise _scim_error(status.HTTP_404_NOT_FOUND, _group_not_found(group_id))
 
             async def _rename_group(name: str) -> None:
                 await scim_update_group(session, group, name=name)
@@ -2813,8 +2848,8 @@ async def patch_group(
                 session,
                 request=request,
                 organisation_id=principal.organisation_id,
-                event_type="scim_group_updated",
-                resource_type="scim_group",
+                event_type=_LIT_SCIM_GROUP_UPDATED,
+                resource_type=_LIT_SCIM_GROUP,
                 resource_id=group.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
@@ -2853,19 +2888,19 @@ async def patch_group(
 
 
 @router.delete(
-    "/Groups/{group_id}",
+    _LIT_GROUPS_GROUP_ID,
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
         Depends(
             audited(
                 "scim_group_deleted",
-                "scim_group",
+                _LIT_SCIM_GROUP,
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
                 success_event_inline=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope=_LIT_FUNCTION,  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
     ],
 )
@@ -2887,7 +2922,7 @@ async def delete_group(
                     request=request,
                     organisation_id=principal.organisation_id,
                     event_type="scim_group_deleted",
-                    resource_type="scim_group",
+                    resource_type=_LIT_SCIM_GROUP,
                     resource_id=group_id,
                     channel=_SCIM_AUDIT_CHANNEL,
                 )
@@ -2922,4 +2957,4 @@ async def delete_group(
         ) from None
 
     if not deleted:
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
+        raise _scim_error(status.HTTP_404_NOT_FOUND, _group_not_found(group_id))
