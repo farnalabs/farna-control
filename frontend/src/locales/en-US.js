@@ -4186,8 +4186,7 @@ export default {
       "cancel": "Cancel",
       "pipeline_ready": "{name} is ready.",
       "model_backend": "Model backend",
-      "model_backend_placeholder": "Select a model backend",
-      "model_backend_help": "The agent created from this workflow will use this model backend."
+      "model_backend_placeholder": "Select a model backend"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",
