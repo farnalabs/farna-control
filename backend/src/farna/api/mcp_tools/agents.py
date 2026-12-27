@@ -14,7 +14,7 @@ keeps working.
 
 Shared helpers resolve lazily through ``mcp_tools._patch_surface`` so
 ``mock.patch("farna.api.mcp_server.<name>")`` still intercepts the call made
-from this module (the test suite's stated patch contract). ``create_agent``'s flat signature IS the MCP tool's public JSON schema (MCPServer derives the parameters from it): python:S107 is excluded file-scoped in ``sonar-project.properties`` — do not reshape it.
+from this module (the test suite's stated patch contract).
 """
 
 from __future__ import annotations

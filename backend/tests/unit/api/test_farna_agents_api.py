@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import ExitStack, contextmanager
@@ -421,6 +422,24 @@ def test_agent_api_error_helper_fallback() -> None:
     mapped = domain_error_to_http(ValueError("unexpected"))
     assert isinstance(mapped, HTTPException)
     assert mapped.status_code == 500
+
+
+def test_agent_bundle_error_maps_to_422_via_composition_base() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes._agent_api_errors import domain_error_to_http, handle_agent_errors
+    from farna.core.agent_bundle import AgentBundleError
+
+    error = AgentBundleError("agent_bundle_invalid", "detail")
+    assert domain_error_to_http(error).status_code == 422
+
+    @handle_agent_errors
+    async def raises_bundle_error() -> None:
+        raise error
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(raises_bundle_error())
+    assert caught.value.status_code == 422
 
 
 def test_duplicate_agent_slug_returns_clear_409(api: tuple[TestClient, AsyncEngine, Any]) -> None:

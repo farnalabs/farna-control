@@ -1,4 +1,4 @@
-"""Pin the public MCP schema of the ``create_pipeline`` tool.
+"""Pin the public MCP schema of the ``create_pipeline`` and ``create_agent`` tools.
 
 An MCP tool's Python signature *is* its advertised JSON schema: MCPServer derives
 ``inputSchema`` from the function's parameters. So a signature edit made for an
@@ -96,8 +96,8 @@ def test_create_agent_param_names_pinned() -> None:
     from farna.api.mcp_server import mcp
 
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
-    properties = dict(tools["create_agent"].input_schema)["properties"]
-    assert set(properties) == {
+    schema = dict(tools["create_agent"].input_schema)
+    assert set(schema["properties"]) == {
         "name",
         "prompt_template",
         "description",
@@ -113,3 +113,4 @@ def test_create_agent_param_names_pinned() -> None:
         "kind",
         "slug",
     }
+    assert schema["required"] == ["name", "prompt_template"]
