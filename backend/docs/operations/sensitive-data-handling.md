@@ -320,20 +320,52 @@ admin role (never a redacted operator-view key such as `evidence.read`), require
 and record a reason and a time bound for every read, and emit one audit event
 per read. The Beta architecture gate in
 `backend/tests/architecture/test_observation_raw_store.py` detects declared
-raw-store names, tables and raw columns on observation/capture models, and fails
-closed unless the related code carries a registered admin break-glass key and
-every gated read handler calls that permission gate with required reason and
-time-bound parameters whose values pass to an audit-emission call (never reusing
-a redacted operator-view key, including a cross-area operator-view key, whether
-literal or resolved from an imported constant). The gate is a naming and
-structure check, not proof of runtime enforcement; a future raw-store change
-must also add unit and integration tests proving each read records reason and
-time bound and emits an audit event. Its negative controls separately pin
-optional reason and time-bound arguments, a missing reason argument, a missing
-audit emission, an audit call missing reason or time bound, static placeholders,
-a mixed gated handler set, an ungated key and a reused operator-view key. The
-raw-content vocabulary is derived from the shared forbidden-field and evidence
-redaction vocabularies.
+raw-store names, tables and raw-content columns, and fails closed unless the
+related code carries a registered admin break-glass key and every gated read
+handler calls that permission gate with required reason and time-bound
+parameters whose values pass to an audit-emission call (never reusing a redacted
+operator-view key, including a cross-area operator-view key, whether literal or
+resolved from an imported constant). The detector uses these criteria:
+
+- **Store declarations** (class, table, filename and SQL `CREATE TABLE` names)
+  are raw-content stores when the name carries a `raw` or `unredacted` marker
+  with a store/content marker, or when it combines an observation/capture/store
+  marker (`capture`, `observation`, `trace`, `transcript`, `store` and their
+  plurals) with a term from the shared forbidden-field
+  (`FORBIDDEN_FIELD_CATEGORIES`) or sensitive-output evidence redaction
+  (`REDACTION_CLASS_FIELDS["sensitive_output"]`) vocabulary, or with a content
+  carrier such as `content`, `payload`, `transcript`, `text`, `messages`,
+  `prompt`, `output`, `reasoning` or `memory`. This is why `TranscriptStore`,
+  `ObservationContent` and `CapturePayload` are detected without a literal
+  `raw` token.
+- **Raw-content columns** are detected on every model, table and migration
+  (`add_column`, `create_table` and `Table` column declarations), regardless of
+  the table name. A column matches when its normalised name contains a shared
+  forbidden-field or sensitive-output term (for example `chain_of_thought`,
+  `transcript`, `model_response`, `raw_output`), or when it carries a `raw` or
+  `unredacted` marker plus a content noun. Ambiguous configuration/report terms
+  (`prompt`, `output_text`) count only inside an observation/capture store, and
+  metadata derivations whose final token is a hash, marker, count, size, id,
+  path, url or similar (`raw_output_markers`, `raw_payload_hash`,
+  `system_prompt_hash`) are not treated as raw content. A `raw` marker plus a
+  store/content marker on an observation/capture store (for example
+  `raw_payload` on `observation_captures`) is still detected.
+- **Legitimate non-raw names are not flagged**: for example
+  `observation_captures.payload`, `agents.prompt_template`,
+  `licence_gate_verdicts.output_text`, `webhook_payloads.raw_payload`,
+  `webhook_payloads.raw_body`, `trigger_events.raw_payload_hash`,
+  `run_node_outputs.raw_output_markers` and `checks.pre_version_raw` stay
+  outside the raw-content contract.
+
+The gate is a naming and structure check, not proof of runtime enforcement; a
+future raw-store change must also add unit and integration tests proving each
+read records reason and time bound and emits an audit event. Its negative
+controls separately pin optional reason and time-bound arguments, a missing
+reason argument, a missing audit emission, an audit call missing reason or time
+bound, static placeholders, a mixed gated handler set, an ungated key, a reused
+operator-view key, forbidden-vocabulary store and column names, and a raw-output
+column added to a non-observation model or migration; positive controls pin
+legitimate non-raw names that must not be flagged.
 
 ---
 

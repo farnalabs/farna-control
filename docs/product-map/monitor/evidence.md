@@ -154,14 +154,16 @@ compatibility alias to the same view.
       capture degraded; the failed value is absent from the capture row
       <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->
 - [x] OBS-06 Beta absence guard: no raw observation or capture store exists in
-      Beta. The architecture gate detects declared raw-store names/tables and
-      raw columns on observation/capture models, and fails closed if a future
-      raw store is introduced without a registered admin break-glass permission
-      key (never a redacted operator-view key, including a cross-area
-      operator-view key whether literal or imported) and every gated read
-      handler calls that permission gate with required reason and time-bound
-      parameters passed to its audit call
-      <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_with_unrelated_audited_function_is_not_a_read_handler, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_cross_area_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_gate_a_route, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_columns_on_observation_models -->
+      Beta. The architecture gate detects declared raw-store names/tables from
+      the shared forbidden-field and sensitive-output redaction vocabularies
+      (not only names carrying a literal raw token) and raw-content columns on
+      any model, table or migration, and fails closed if a future raw store is
+      introduced without a registered admin break-glass permission key (never a
+      redacted operator-view key, including a cross-area operator-view key
+      whether literal or imported) and every gated read handler calls that
+      permission gate with required reason and time-bound parameters passed to
+      its audit call
+      <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_with_unrelated_audited_function_is_not_a_read_handler, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_cross_area_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_gate_a_route, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_columns_on_observation_models, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_forbidden_vocabulary_store_and_column_names, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_output_column_on_non_observation_model, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_output_column_added_by_migration, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_ignores_legitimate_non_raw_names -->
 
 ## OBS-06 conditional contract
 
@@ -174,14 +176,15 @@ key; require and record a reason and time bound for every read; and emit one
 audit event per read. The architecture gate in
 `backend/tests/architecture/test_observation_raw_store.py` is the Beta absence
 check and a structural precondition check for that future contract: it detects
-declared raw-store names, tables and raw columns on observation/capture models,
-and fails closed unless the related code carries a registered admin break-glass
-key that every gated read handler calls as its permission gate, with required
-reason and time-bound parameters whose values pass to an audit-emission call. It
-is a naming and structure check, not proof of runtime enforcement; a future
-raw-store change must also add unit and integration tests proving each read
-records reason and time bound and emits an audit event. The gate does not
-create a raw store or imply that one exists.
+declared raw-store names, tables and raw-content columns on any model, table or
+migration (including raw-content vocabulary names that omit a literal raw
+token), and fails closed unless the related code carries a registered admin
+break-glass key that every gated read handler calls as its permission gate,
+with required reason and time-bound parameters whose values pass to an
+audit-emission call. It is a naming and structure check, not proof of runtime
+enforcement; a future raw-store change must also add unit and integration tests
+proving each read records reason and time bound and emits an audit event. The
+gate does not create a raw store or imply that one exists.
 
 ## Redaction rule editor
 
@@ -222,9 +225,11 @@ the page is careful about identity:
 - There is no raw capture store in Beta, so the v1-conditional break-glass read
   path is deliberately not implemented. It must be implemented with the raw
   store, in the same major change, if that store is ever approved. The
-  architecture gate detects explicit raw-store naming and structural
-  preconditions; it cannot prove runtime enforcement, so a future raw-store
-  change must also add unit and integration tests for each read.
+  architecture gate detects raw-store naming (including shared
+  forbidden-field/redaction vocabulary names) and raw-content columns on any
+  model, table or migration as structural preconditions; it cannot prove
+  runtime enforcement, so a future raw-store change must also add unit and
+  integration tests for each read.
 - `frontend/src/views/EvidenceIndexView.vue` is a superseded view: the
   `/admin/evidence` URL now renders `ComplianceEvidenceIndexView.vue` and no
   router entry mounts the old component, but it and its

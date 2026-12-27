@@ -20,6 +20,19 @@ from farna.core.evidence_redaction import REDACTION_CLASS_FIELDS
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BACKEND_ROOT = REPO_ROOT / "backend" / "src" / "farna"
 
+_IDENT_SPLIT = re.compile(r"[^a-z0-9]+")
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _identifier_token_list(name: str) -> list[str]:
+    spaced = _CAMEL_BOUNDARY.sub("_", name)
+    return [token for token in _IDENT_SPLIT.split(spaced.lower()) if token]
+
+
+def _identifier_tokens(name: str) -> set[str]:
+    return set(_identifier_token_list(name))
+
+
 _RAW_MARKERS = frozenset({"raw", "unredacted"})
 _BETA_CAPTURE_CLASSES = frozenset(
     {
@@ -38,8 +51,98 @@ _SHARED_CONTENT_TOKENS = frozenset(
         *(term for terms in FORBIDDEN_FIELD_CATEGORIES.values() for term in terms),
         *(key for keys in REDACTION_CLASS_FIELDS.values() for key in keys),
     )
-    for token in term.lower().replace("-", "_").split("_")
+    for token in _identifier_token_list(term)
     if token not in {"raw", "of", "the", "a", "an"}
+)
+_SHARED_RAW_CONTENT_TERMS: tuple[tuple[str, ...], ...] = tuple(
+    dict.fromkeys(
+        tokens
+        for term in (
+            *(term for terms in FORBIDDEN_FIELD_CATEGORIES.values() for term in terms),
+            *REDACTION_CLASS_FIELDS["sensitive_output"],
+        )
+        for tokens in (tuple(_identifier_token_list(term)),)
+        if tokens and tokens != ("raw",)
+    )
+)
+_AMBIGUOUS_SHARED_RAW_CONTENT_TERMS = frozenset({("prompt",), ("output", "text")})
+_METADATA_SUFFIXES = frozenset(
+    {
+        "hash",
+        "hashes",
+        "digest",
+        "digests",
+        "marker",
+        "markers",
+        "count",
+        "counts",
+        "size",
+        "bytes",
+        "length",
+        "flag",
+        "flags",
+        "checksum",
+        "id",
+        "ids",
+        "at",
+        "timestamp",
+        "path",
+        "url",
+    }
+)
+_DECLARATION_CONTENT_NOUNS = frozenset(
+    {
+        "content",
+        "contents",
+        "payload",
+        "payloads",
+        "transcript",
+        "transcripts",
+        "text",
+        "texts",
+        "message",
+        "messages",
+        "prompt",
+        "prompts",
+        "output",
+        "outputs",
+        "reasoning",
+        "thinking",
+        "thoughts",
+        "thought",
+        "monologue",
+        "scratchpad",
+        "analysis",
+        "memory",
+        "memories",
+    }
+)
+_COLUMN_CONTENT_NOUNS = frozenset(
+    {
+        "content",
+        "contents",
+        "text",
+        "texts",
+        "transcript",
+        "transcripts",
+        "message",
+        "messages",
+        "prompt",
+        "prompts",
+        "output",
+        "outputs",
+        "reasoning",
+        "thinking",
+        "thoughts",
+        "thought",
+        "monologue",
+        "scratchpad",
+        "analysis",
+        "memory",
+        "memories",
+        "response",
+        "responses",
+    }
 )
 _BROAD_STORE_MARKERS = (
     _NARROW_STORE_MARKERS
@@ -86,8 +189,6 @@ _NON_STORE_SUFFIXES = frozenset(
 )
 _OPERATOR_VIEW_KEYS = frozenset({"evidence.read", "observability.view"})
 _OPERATOR_VIEW_KEY_PATTERN = re.compile(r"operator[._-]?view|redacted", re.IGNORECASE)
-_IDENT_SPLIT = re.compile(r"[^a-z0-9]+")
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CREATE_TABLE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"']?([A-Za-z0-9_.]+)", re.IGNORECASE)
 _BREAK_GLASS_KEY = re.compile(r"^[a-z][a-z0-9_.-]*break[_-]?glass[a-z0-9_.-]*$", re.IGNORECASE)
@@ -104,13 +205,24 @@ class RawStoreDeclaration:
     kind: str
 
 
-def _identifier_token_list(name: str) -> list[str]:
-    spaced = _CAMEL_BOUNDARY.sub("_", name)
-    return [token for token in _IDENT_SPLIT.split(spaced.lower()) if token]
+def _contains_term(token_list: list[str], term: tuple[str, ...]) -> bool:
+    length = len(term)
+    if not length or length > len(token_list):
+        return False
+    return any(tuple(token_list[index : index + length]) == term for index in range(len(token_list) - length + 1))
 
 
-def _identifier_tokens(name: str) -> set[str]:
-    return set(_identifier_token_list(name))
+def _matching_raw_content_terms(token_list: list[str]) -> list[tuple[str, ...]]:
+    return [term for term in _SHARED_RAW_CONTENT_TERMS if _contains_term(token_list, term)]
+
+
+def _has_raw_content_vocabulary(name: str) -> bool:
+    token_list = _identifier_token_list(name)
+    if not token_list or token_list[-1] in _METADATA_SUFFIXES:
+        return False
+    if _matching_raw_content_terms(token_list):
+        return True
+    return bool(set(token_list) & _DECLARATION_CONTENT_NOUNS)
 
 
 def _is_raw_store_identifier(name: str, *, broad: bool = False) -> bool:
@@ -122,7 +234,29 @@ def _is_raw_store_identifier(name: str, *, broad: bool = False) -> bool:
     if token_list and token_list[-1] in _NON_STORE_SUFFIXES and not narrow_store:
         return False
     store_markers = _BROAD_STORE_MARKERS if broad else _NARROW_STORE_MARKERS
-    return bool(tokens & _RAW_MARKERS) and bool(tokens & store_markers)
+    if tokens & _RAW_MARKERS and tokens & store_markers:
+        return True
+    if not broad or not narrow_store:
+        return False
+    return _has_raw_content_vocabulary(name)
+
+
+def _is_raw_content_column(column_name: str, table_name: str) -> bool:
+    token_list = _identifier_token_list(column_name)
+    if not token_list or token_list[-1] in _METADATA_SUFFIXES:
+        return False
+    tokens = set(token_list)
+    table_narrow = bool(_identifier_tokens(table_name) & _NARROW_STORE_MARKERS)
+    matched_terms = _matching_raw_content_terms(token_list)
+    if any(term not in _AMBIGUOUS_SHARED_RAW_CONTENT_TERMS for term in matched_terms):
+        return True
+    if matched_terms and table_narrow:
+        return True
+    if not tokens & _RAW_MARKERS:
+        return False
+    if tokens & _COLUMN_CONTENT_NOUNS:
+        return True
+    return table_narrow and bool(tokens & _RAW_COLUMN_MARKERS)
 
 
 def _is_simple_identifier(value: str) -> bool:
@@ -153,10 +287,6 @@ def _target_names(node: ast.AST) -> set[str]:
     return {target.id for target in targets if isinstance(target, ast.Name)}
 
 
-def _has_raw_marker(tokens: set[str], markers: set[str] | frozenset[str]) -> bool:
-    return bool(tokens & _RAW_MARKERS) and bool(tokens & markers)
-
-
 def _class_table_name(node: ast.ClassDef) -> str | None:
     for child in node.body:
         if isinstance(child, (ast.Assign, ast.AnnAssign)) and "__tablename__" in _target_names(child):
@@ -165,14 +295,11 @@ def _class_table_name(node: ast.ClassDef) -> str | None:
 
 
 def _raw_column_names(node: ast.ClassDef, table_name: str) -> list[str]:
-    if not _identifier_tokens(table_name) & _NARROW_STORE_MARKERS:
-        return []
     names: list[str] = []
     for child in node.body:
         if isinstance(child, (ast.Assign, ast.AnnAssign)):
             for target in _target_names(child):
-                tokens = _identifier_tokens(target)
-                if _has_raw_marker(tokens, _RAW_COLUMN_MARKERS):
+                if _is_raw_content_column(target, table_name):
                     names.append(target)
     return names
 
@@ -187,11 +314,20 @@ def _add_column_raw_name(node: ast.Call) -> tuple[str, str] | None:
     column_name = _literal_str(column_node.args[0])
     if column_name is None:
         return None
-    if not _identifier_tokens(table_name) & _NARROW_STORE_MARKERS:
-        return None
-    if not _has_raw_marker(_identifier_tokens(column_name), _RAW_COLUMN_MARKERS):
+    if not _is_raw_content_column(column_name, table_name):
         return None
     return table_name, column_name
+
+
+def _table_call_raw_columns(node: ast.Call, table_name: str) -> list[str]:
+    raw_columns: list[str] = []
+    for argument in [*node.args[1:], *(keyword.value for keyword in node.keywords)]:
+        if not isinstance(argument, ast.Call) or _call_name(argument.func) != "Column" or not argument.args:
+            continue
+        column_name = _literal_str(argument.args[0])
+        if column_name is not None and _is_raw_content_column(column_name, table_name):
+            raw_columns.append(column_name)
+    return raw_columns
 
 
 def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
@@ -211,6 +347,7 @@ def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
                 table_name = _literal_str(node.args[0])
                 if table_name is not None:
                     names.append(("table", table_name))
+                    names.extend(("raw_column", column) for column in _table_call_raw_columns(node, table_name))
             raw_column = _add_column_raw_name(node)
             if raw_column is not None:
                 _table_name, column_name = raw_column
@@ -235,11 +372,7 @@ def find_raw_store_declarations(backend_root: Path) -> list[RawStoreDeclaration]
         if _is_raw_store_identifier(path.stem, broad=True):
             findings.append(RawStoreDeclaration(path=path, symbol=path.stem, kind="filename"))
         for kind, name in _declared_names(tree):
-            broad = kind in {"class", "table", "sql_table"}
-            if kind == "raw_column":
-                if _has_raw_marker(_identifier_tokens(name), _RAW_COLUMN_MARKERS):
-                    findings.append(RawStoreDeclaration(path=path, symbol=name, kind=kind))
-            elif _is_raw_store_identifier(name, broad=broad):
+            if kind == "raw_column" or _is_raw_store_identifier(name, broad=kind in {"class", "table", "sql_table"}):
                 findings.append(RawStoreDeclaration(path=path, symbol=name, kind=kind))
     return findings
 
@@ -878,3 +1011,164 @@ _CODE_RAW_CAPTURE_NOT_ALLOWED = "raw_capture_not_allowed"
         filename="refusal.py",
     )
     assert not find_raw_store_declarations(backend_root)
+
+
+def test_raw_store_detector_catches_forbidden_vocabulary_store_and_column_names(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    models = backend_root / "db" / "models"
+    models.mkdir(parents=True)
+    (models / "raw_vocabulary.py").write_text(
+        """\
+class TranscriptStore:
+    __tablename__ = "transcript_store"
+
+
+class ObservationContent:
+    __tablename__ = "observation_contents"
+
+
+class CapturePayload:
+    __tablename__ = "capture_payloads"
+
+
+class ObservationCapture:
+    __tablename__ = "observation_captures"
+    chain_of_thought: str
+    transcript: str
+    model_response: str
+""",
+        encoding="utf-8",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    for expected in (
+        "TranscriptStore",
+        "transcript_store",
+        "ObservationContent",
+        "observation_contents",
+        "CapturePayload",
+        "capture_payloads",
+        "chain_of_thought",
+        "transcript",
+        "model_response",
+    ):
+        assert expected in symbols
+    problems = _contract_problems(backend_root, PERMISSIONS)
+    assert any("break-glass permission key" in problem for problem in problems)
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_detector_catches_raw_output_column_on_non_observation_model(tmp_path: Path) -> None:
+    backend_root = _write_fixture(
+        tmp_path,
+        """\
+class Run:
+    __tablename__ = "runs"
+    raw_output: str
+    attempt_count: int
+""",
+        filename="run.py",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    assert "raw_output" in symbols
+    assert "attempt_count" not in symbols
+    problems = _contract_problems(backend_root, PERMISSIONS)
+    assert any("break-glass permission key" in problem for problem in problems)
+
+
+def test_raw_store_detector_catches_raw_output_column_added_by_migration(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    migrations = backend_root / "db" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "0500_add.py").write_text(
+        """\
+def upgrade(op, metadata):
+    op.add_column("runs", Column("raw_output"))
+    op.add_column("runs", Column("attempt_count"))
+    op.create_table("runs_shadow", Column("raw_output"))
+    Table("runs_shadow", metadata, Column("model_response"))
+""",
+        encoding="utf-8",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    assert "raw_output" in symbols
+    assert "model_response" in symbols
+    assert "attempt_count" not in symbols
+    problems = _contract_problems(backend_root, PERMISSIONS)
+    assert any("break-glass permission key" in problem for problem in problems)
+
+
+def test_raw_store_detector_ignores_legitimate_non_raw_names(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    models = backend_root / "db" / "models"
+    models.mkdir(parents=True)
+    (models / "legitimate.py").write_text(
+        """\
+def upgrade(op, metadata):
+    op.add_column("agents", Column("prompt_template"))
+    op.create_table("licence_gate_verdicts", Column("output_text"))
+    Table("run_node_outputs", metadata, Column("raw_output_markers"), Column("outputs_json"))
+
+
+class ObservationCapture:
+    __tablename__ = "observation_captures"
+    payload: dict
+    capture_degraded: bool
+
+
+class Agent:
+    __tablename__ = "agents"
+    prompt_template: str
+    prompt_version_history: str
+
+
+class ChatMessage:
+    __tablename__ = "chat_messages"
+    content: str
+
+
+class LicenceGateVerdict:
+    __tablename__ = "licence_gate_verdicts"
+    output_text: str
+
+
+class RunNodeOutput:
+    __tablename__ = "run_node_outputs"
+    raw_output_markers: str
+    outputs_json: str
+
+
+class WebhookPayload:
+    __tablename__ = "webhook_payloads"
+    raw_payload: str
+    raw_body: str
+
+
+class TriggerEvent:
+    __tablename__ = "trigger_events"
+    raw_payload_hash: str
+
+
+class Check:
+    __tablename__ = "checks"
+    pre_version_raw: str
+
+
+class McpServerObservationResponse:
+    pass
+
+
+class ObservationResult:
+    pass
+
+
+class RuntimeConfigStore:
+    __tablename__ = "runtime_config_store"
+
+
+class NodeObservation:
+    __tablename__ = "node_observations"
+""",
+        encoding="utf-8",
+    )
+    assert not find_raw_store_declarations(backend_root)
+    assert not _contract_problems(backend_root, PERMISSIONS)
