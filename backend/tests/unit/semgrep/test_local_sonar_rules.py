@@ -119,6 +119,13 @@ def test_duplicate_literal_rule_requires_three_occurrences_and_min_length() -> N
     assert re.search(pattern, _literal_source(3, "abcde")) is None
 
 
+def test_duplicate_literal_rule_ignores_adjacent_string_boundaries() -> None:
+    pattern = _rule_pattern("duplicate-string-literal.yml", "python-duplicate-string-literal")
+    snippet = 'a = "".join(f"one {index}" for index in range(3))\nb = "".join(f"two {index}" for index in range(3))\nc = "".join(f"three {index}" for index in range(3))\n'
+
+    assert re.search(pattern, snippet) is None
+
+
 def test_rules_declare_expected_scope_and_messages() -> None:
     super_doc = yaml.safe_load((RULE_DIR / "super-linear-regex.yml").read_text(encoding="utf-8"))
     dup_doc = yaml.safe_load((RULE_DIR / "duplicate-string-literal.yml").read_text(encoding="utf-8"))

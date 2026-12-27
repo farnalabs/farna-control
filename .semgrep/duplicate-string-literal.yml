@@ -5,11 +5,13 @@ rules:
   # Threshold: the SAME quoted literal (length >= 6) appears at least 3 times in
   # one file. Short literals (< 6 chars) are ignored to avoid noise from ".py",
   # "git", "utf-8". The quoted literal must match with the same quote character
-  # and exact content; single-use strings never match.
+  # and exact content; single-use strings never match. The negative lookbehind
+  # stops a match starting at the closing quote of "".join(f"...") (adjacent
+  # string boundaries are not a duplicated literal).
   - id: python-duplicate-string-literal
     patterns:
       - pattern-regex: |-
-          (["'])([^"'\n]{6,})\1(?:[\s\S]*?)\1\2\1(?:[\s\S]*?)\1\2\1
+          (?<!["'])(["'])([^"'\n]{6,})\1(?:[\s\S]*?)\1\2\1(?:[\s\S]*?)\1\2\1
     message: "Duplicate string literal repeated at least 3 times (Sonar python:S1192). Extract it to a named constant."
     languages: [python]
     severity: ERROR

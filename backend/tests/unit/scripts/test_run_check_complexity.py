@@ -31,6 +31,7 @@ _loader.exec_module(mod)
 _PY_REL = "backend/src/farna/example.py"
 _TS_REL = "frontend/src/lib/busy.ts"
 _VUE_REL = "frontend/src/views/BusyView.vue"
+_HANDLER_NAME = "handler"
 
 
 def _complex_python(branches: int) -> str:
@@ -166,9 +167,9 @@ def test_nested_python_function_inside_control_flow_is_measured() -> None:
 @pytest.mark.parametrize(
     ("declaration", "expected_name"),
     [
-        ("const handler: Handler = async (x: number): Promise<number> => {", "handler"),
-        ("const handler = async (x: number) => {", "handler"),
-        ("const handler: Handler = (x: number): Promise<number> => {", "handler"),
+        ("const handler: Handler = async (x: number): Promise<number> => {", _HANDLER_NAME),
+        ("const handler = async (x: number) => {", _HANDLER_NAME),
+        ("const handler: Handler = (x: number): Promise<number> => {", _HANDLER_NAME),
     ],
 )
 def test_named_arrow_keeps_its_name_including_async_and_typed_forms(declaration: str, expected_name: str) -> None:
