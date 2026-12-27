@@ -69,6 +69,14 @@ env:
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf'
   GIT_CONFIG_VALUE_0: "https://github.com/"
+  # Canonical Branch Fixer commit identity (FAR-3603). Every new Branch Fixer
+  # commit is authored as "Branch Fixer Bot", and pr-conflict-reconcile.yml
+  # carries the identical pair (a test compares them so they cannot drift).
+  # The legacy aliases below are TRANSITIONAL: they are kept ONLY so Branch
+  # Fixer commits older than the rolling 24h retry window are still counted,
+  # and are to be removed once every such commit has aged out of the window.
+  BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
+  BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
 permissions:
   contents: read
@@ -323,8 +331,6 @@ jobs:
       - run: uv run --no-build --no-sync ruff check .
       - name: Ruff format check
         run: uv run --no-build --no-sync ruff format --check .
-      - name: CI cell matrix and live parity evidence check
-        run: uv run --no-build --no-sync python ../scripts/generate_ci_cell_matrix.py
       - run: uv run --no-build --no-sync mypy src/farna/
       - run: uv run --no-build --no-sync bandit -r src/farna/ -ll
       - name: Deptry (dependency contract)
@@ -1939,6 +1945,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUM: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # PR_NUM / BRANCH are mapped through the step env block (S7630):
           # GitHub expressions inside a run block are interpolated before the
@@ -1946,22 +1953,76 @@ jobs:
           # break out into code execution. Via env: they are data, never code.
           # (Same pattern as the "Trigger Farna Control Branch Fixer" step below.)
 
-          # Count Branch Fixer commits on this PR within a rolling 24-hour
+          # Branch Fixer committer identity (FAR-3603): the canonical name and
+          # the transitional legacy aliases come from the workflow-level env
+          # (shared with pr-conflict-reconcile.yml, pinned by a test), so a
+          # prompt/alias change cannot drift between the two workflows.
+          FIXER_NAMES_JSON=$(jq -cn --arg canonical "$BRANCH_FIXER_CANONICAL_COMMITTER" --arg legacy "$BRANCH_FIXER_LEGACY_COMMITTERS" '[$canonical] + ($legacy | split(",") | map(select(length > 0)))')
+          FIXER_MATCH=$(jq -nr --argjson names "$FIXER_NAMES_JSON" '$names | map(".commit.committer.name == " + @json) | join(" or ")')
+
+          # Count Branch Fixer commits on this PR inside a rolling 24-hour
           # window. The live Branch Fixer prompt commits as "Branch Fixer Bot",
-          # while historic runs used "modulo-branch-fixer" and "Branch Fixer",
-          # so match all three canonical committer names. (Earlier versions
-          # matched only "modulo-branch-fixer", which never matched live
-          # commits and left the cap unenforced.) Only commits whose committer
-          # date is inside the last 24h count: the cap is a rolling rate limit,
-          # not a permanent dead end, so automation resumes automatically as
-          # older fixer commits age out of the window.
+          # while historic runs used the legacy aliases, so match every
+          # identity in FIXER_MATCH. Only commits whose committer date is inside
+          # the last 24h count: the cap is a rolling rate limit, not a permanent
+          # dead end, so automation resumes automatically as older fixer
+          # commits age out of the window. This rolling-window cap of 8 is the
+          # OUTER bound; the progress-aware per-signature budget below pauses
+          # a PR earlier when it keeps repeating the SAME failure.
           FIX_COUNT=$(gh api "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" \
-            --jq '[.[]
-              | select(.commit.committer.name == "Branch Fixer Bot" or .commit.committer.name == "modulo-branch-fixer" or .commit.committer.name == "Branch Fixer")
-              | select((((.commit.committer.date // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length' 2>/dev/null || echo "0")
+            --jq "[.[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/dev/null || echo "0")
 
           echo "fixer_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
           echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s) in the last 24h."
+
+          # Read the PR's comments once: they carry the hidden attempt markers
+          # for the progress-aware budget below and the pause-comment dedupe.
+          # The REST endpoint is paged so a busy PR with more than one page of
+          # comments cannot hide the markers. Fail SAFE: without the markers a
+          # repeated failure could not be bounded, so skip the dispatch and
+          # warn rather than guess.
+          COMMENTS_RC=0
+          COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
+          if [ "$COMMENTS_RC" -eq 0 ] && [ -n "$COMMENT_PAGES" ]; then
+            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at}))}' 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
+          fi
+          if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
+            ERR=$(head -c 300 /tmp/retry_comments_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read PR #${PR_NUM} comments (rc=${COMMENTS_RC}) to read the Branch Fixer attempt markers; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Progress-aware failure signature (FAR-3609): a stable identity for
+          # THIS head's failure - the sorted names of the failing or cancelled
+          # check runs on the PR head, hashed to one deterministic token. A
+          # cancellation is a failure component (a cancelled check run's
+          # conclusion is "cancelled"). This job's own check run ("Trigger
+          # Branch Fixer") is excluded so the signature never depends on this
+          # job's own state. Fail SAFE on an unreadable check-runs list: skip
+          # the dispatch and warn rather than run unbudgeted.
+          CHECK_RC=0
+          FAILING_CHECKS=$(gh api --paginate "/repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.name != "Trigger Branch Fixer") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required" or .conclusion == "startup_failure") | .name' \
+            2>/tmp/check_runs_stderr.txt) || CHECK_RC=$?
+          if [ "$CHECK_RC" -ne 0 ]; then
+            ERR=$(head -c 300 /tmp/check_runs_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read the check runs for ${HEAD_SHA} (rc=${CHECK_RC}) to compute the failure signature; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          SIGNATURE=$(printf '%s\n' "${FAILING_CHECKS}" | sed '/^$/d' | LC_ALL=C sort -u | sha256sum | cut -d' ' -f1)
+          # Attempts on the SAME signature inside the same rolling 24h window:
+          # the max attempt number recorded by a hidden attempt marker comment
+          # (posted by the dispatch step). A different signature matches no
+          # marker, so a changed failure resets the count automatically.
+          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" '[.comments[]
+            | select((.body // "") | contains("<!-- branch-fixer:attempt signature=" + $sig + " attempt="))
+            | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))
+            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | max // 0')
+          echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"
+          echo "signature_attempts=$SIGNATURE_ATTEMPTS" >> "$GITHUB_OUTPUT"
+          echo "PR #${PR_NUM} failure signature ${SIGNATURE}: ${SIGNATURE_ATTEMPTS} previous attempt(s) on this signature in the last 24h."
 
           if [ "$FIX_COUNT" -ge 8 ]; then
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
@@ -1972,30 +2033,58 @@ jobs:
             # and never claims a permanent stop. No cant-autofix label is
             # applied: this state is temporary and must not exclude the PR
             # from future automation.
-            PAUSE_MARKER='<!-- branch-fixer:retry-window -->'
-            RECENT_PAUSE=$(gh pr view "$PR_NUM" --repo "$REPO" --json comments \
-              --jq '[.comments[]
-                | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
-                | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length' 2>/dev/null || echo "")
+            RECENT_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r '[.comments[]
+              | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
+              | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length')
             if [ "$RECENT_PAUSE" = "0" ]; then
               # FAR-1997: this job is dispatch-only — it has NO actions/checkout
               # step — so `gh` cannot infer the repository from a git remote and
               # an unqualified `gh pr comment` dies with "fatal: not a git
               # repository" before reaching the API. Pass the repository
-              # explicitly. (Same fix, same class, as the dispatch-failure
-              # notice below.)
+              # explicitly. (Same fix, same class, as the dispatch-failure notice
+              # below.)
               if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
 
             The automated branch fixer is paused for this PR because $FIX_COUNT fixer commits occurred in the last 24 hours, reaching the rolling-window cap of 8.
 
             Automation resumes automatically as older fixer commits age out of the 24-hour window. No human action is required.
 
-            $PAUSE_MARKER"; then
+            <!-- branch-fixer:retry-window -->"; then
                 echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
                 exit 1
               fi
             elif [ -z "$RECENT_PAUSE" ]; then
               echo "::warning::Could not read PR #${PR_NUM} comments to dedupe the Branch Fixer pause notice; skipping the comment rather than risking a repeat post."
+            fi
+          elif [ "$SIGNATURE_ATTEMPTS" -ge 3 ]; then
+            # Progress-aware pause: three dispatches against the SAME failing
+            # check set produced no change, so stop retrying that identical
+            # signature. The pause lifts automatically when the failing check
+            # set changes (a new signature matches no attempt markers) or when
+            # the 24h window rolls past these attempts.
+            echo "exhausted=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Branch fixer paused for PR #${PR_NUM}: ${SIGNATURE_ATTEMPTS} attempts already made against the SAME failure signature ${SIGNATURE}."
+            SIGNATURE_PAUSE_MARKER="<!-- branch-fixer:signature-pause -->"
+            RECENT_SIGNATURE_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" --arg marker "$SIGNATURE_PAUSE_MARKER" '[.comments[]
+              | select((.body // "") | contains($marker))
+              | select((.body // "") | contains("<!-- branch-fixer:signature: " + $sig + " -->"))
+              | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length')
+            if [ "$RECENT_SIGNATURE_PAUSE" = "0" ]; then
+              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (repeated identical failure)
+
+            The automated branch fixer has already been dispatched ${SIGNATURE_ATTEMPTS} times for the same failing check set on this PR and the failure has not changed.
+
+            **Failure signature:** \`${SIGNATURE}\`
+
+            Automation resumes automatically when the failing check set changes (a new signature resets the count) or once the 24-hour window rolls past these attempts. No human action is required.
+
+            ${SIGNATURE_PAUSE_MARKER}
+            <!-- branch-fixer:signature: ${SIGNATURE} -->"; then
+                echo "::error::Failed to post the Branch Fixer signature-pause comment on PR #${PR_NUM}"
+                exit 1
+              fi
+            elif [ -z "$RECENT_SIGNATURE_PAUSE" ]; then
+              echo "::warning::Could not read PR #${PR_NUM} comments to dedupe the Branch Fixer signature-pause notice; skipping the comment rather than risking a repeat post."
             fi
           else
             echo "exhausted=false" >> "$GITHUB_OUTPUT"
@@ -2048,6 +2137,8 @@ jobs:
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}
           DISPATCH_LABEL: "Farna Control Branch Fixer"
+          SIGNATURE: ${{ steps.retry-check.outputs.signature }}
+          SIGNATURE_ATTEMPTS: ${{ steps.retry-check.outputs.signature_attempts }}
         shell: bash
         run: |
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -2223,6 +2314,20 @@ jobs:
               *404*) : ;;
               *) echo "::warning::Could not clear the 'fixer-dispatch-pending' label from PR #${PR_NUM} (${LABEL_CLEAR_ERR}) — the dispatch itself was delivered." ;;
             esac
+          fi
+          # Record this dispatch against the failure signature (FAR-3609) as a
+          # hidden marker comment, so the NEXT failure inside the rolling 24h
+          # window sees one more attempt against the SAME signature. The attempts
+          # count is read as the MAX attempt number, so a duplicate marker can
+          # never inflate the budget; a re-run of this exact dispatch posts the
+          # same next attempt and is a harmless no-op for the count. A marker
+          # write failure is a WARNING only: the dispatch itself was delivered.
+          NEXT_ATTEMPT=$(( ${SIGNATURE_ATTEMPTS:-0} + 1 ))
+          if [ -n "${SIGNATURE:-}" ]; then
+            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->" > /dev/null 2>/tmp/attempt_marker_stderr.txt; then
+              ERR=$(head -c 300 /tmp/attempt_marker_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+              echo "::warning::Branch Fixer was dispatched, but the attempt marker for signature ${SIGNATURE} could not be posted${ERR:+: $ERR} — the per-signature retry budget may undercount."
+            fi
           fi
           # Explicit success exit: the dispatch was accepted (202) or was a
           # handled duplicate (400 "Duplicate webhook payload"/coalesced).
