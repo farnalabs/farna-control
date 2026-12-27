@@ -3593,6 +3593,7 @@ export default {
       "prompt_dialog_title": "Prompt — {node}",
       "prompt_dialog_token_count": "~{count} tokens",
       "artifact_load_retry_aria": "Retry loading the artifact listing",
+      "agent_activity_link": "Agent activity",
     },
     "AdminRunRetentionView": {
       "run_retention": "Run Retention",
@@ -5832,6 +5833,29 @@ export default {
       "telemetry_otel_configured": "configured",
       "telemetry_otel_not_configured": "not configured",
       "telemetry_unavailable": "unavailable"
+    },
+    "RunAgentActivityView": {
+      "title": "Agent activity",
+      "subtitle": "Allowlisted metadata and configuration captured for this run.",
+      "back_to_run": "Back to run",
+      "scope_label": "Metadata and configuration only",
+      "scope_note": "Only allowlisted capture records are shown: configuration snapshot, governance events, tool-call and model-call metadata, approvals and policy decisions. Non-allowlisted fields are never captured, stored or shown.",
+      "loading": "Loading agent activity...",
+      "unavailable": "Agent activity is unavailable for this run. The rest of the run is unaffected.",
+      "retry": "Retry",
+      "capture_degraded_title": "Capture degraded",
+      "capture_degraded_note": "One or more capture records were withheld because they failed the capture allowlist or scrub check. This view is not complete.",
+      "capture_degraded_classes": "Capture classes affected: {classes}",
+      "empty": "No allowlisted metadata or configuration records were captured for this run.",
+      "section_configuration_snapshots": "Configuration snapshot",
+      "section_governance_events": "Governance events",
+      "section_tool_calls": "Tool-call metadata",
+      "section_model_calls": "Model-call metadata",
+      "section_approvals": "Approvals",
+      "section_policy_decisions": "Policy decisions",
+      "section_capability_deltas": "Binding capability deltas",
+      "section_empty": "No records were recorded in this section.",
+      "capability_deltas_empty": "No capability deltas were recorded for this run."
     }
   },
   "systemMaps": {
@@ -5970,6 +5994,19 @@ export default {
       "version_title": "Open the pipeline version this run executed",
       "current_title": "Open the pipeline (this run has no recorded version)",
       "version_chip": "v{version}"
+    },
+    "AgentActivityRecord": {
+      "record_label": "Record {index}",
+      "provenance_label": "Provenance",
+      "provenance_not_recorded": "Not recorded",
+      "captured_at_label": "Captured",
+      "schema_version_label": "Schema version",
+      "degraded_badge": "Capture degraded",
+      "withheld_note": "This record was withheld and its fields are not shown.",
+      "no_fields": "No metadata fields were recorded for this record.",
+      "field_column": "Field",
+      "value_column": "Value",
+      "value_unavailable": "Unavailable"
     },
     "RunDetectionOnlyOutputs": {
       "title": "Detection-only outputs",

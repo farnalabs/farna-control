@@ -71,6 +71,13 @@ SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
 SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
+# RUN-02 / OBS-04: the redacted operator Agent activity view sits behind its own
+# dedicated permission key. Named in the ``runs.`` namespace beside the other
+# run-read keys and deliberately distinct from the viewer-level ``run.status``
+# (a one-word edit cannot silently downgrade a privileged view to a viewer
+# read). It is non-delegable below, so no API-key grant set or OAuth scope can
+# carry it implicitly and general roles do not imply it.
+RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -95,6 +102,10 @@ PERMISSIONS: dict[str, str] = {
     "run.output": "runner",
     "run.checks": "runner",
     "run.status": "viewer",
+    # RUN-02: the redacted operator Agent activity view (allowlisted capture
+    # metadata only, never a raw store). Dedicated and admin-floor: viewer,
+    # runner and operator do not imply it, and it is non-delegable below.
+    "runs.agent_activity.read": "admin",
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
@@ -505,6 +516,10 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
         FERNET_ROTATION_PERMISSION,
         SENSITIVE_REVEAL_PERMISSION,
+        # RUN-02: the redacted operator Agent activity view is a privileged
+        # read surface behind its own dedicated key; it never becomes an OAuth
+        # scope or an API-key grant-set entry.
+        RUNS_AGENT_ACTIVITY_PERMISSION,
     }
 )
 # Credential lifecycle (api_key.*, oauth.client.*) and system administration
