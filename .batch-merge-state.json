@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
-  "batch_head_sha": "eda3c948570c5e617867e93988f480baeea8842b",
+  "batch_head_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
   "batch_id": "1798349307-6e1ae400",
   "branch": "batch/1798349307-6e1ae400",
   "checkpointed_at": "2026-12-27T05:28:48Z",
@@ -166,11 +166,58 @@
       "group_total": 2,
       "partial": false,
       "sha": "eda3c948570c5e617867e93988f480baeea8842b"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 1,
+      "partial": false,
+      "sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d"
     }
   ],
-  "repair_commit": "eda3c948570c5e617867e93988f480baeea8842b",
+  "repair_commit": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: sonarcloud"
+        ],
+        "key": "job:Validation: sonarcloud",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: sonarcloud"
+    ],
+    "run_id": 52069489391
+  },
   "run_id": 52069489391,
-  "updated_at": "2026-12-27T07:06:46Z",
+  "sonar_exceptions": [
+    {
+      "action": "nosonar",
+      "code": "self.wfile.write(raw)  # NOSONAR",
+      "file": "backend/src/farna/ci_cell_matrix/local_model_gateway.py",
+      "line": 66,
+      "pr_number": 4796,
+      "reason": "",
+      "rule": "",
+      "timestamp": "2026-12-27T07:13:47Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "self.wfile.write(raw)  # NOSONAR",
+      "file": "backend/src/farna/ci_cell_matrix/local_model_gateway.py",
+      "line": 79,
+      "pr_number": 4796,
+      "reason": "",
+      "rule": "",
+      "timestamp": "2026-12-27T07:13:47Z"
+    }
+  ],
+  "updated_at": "2026-12-27T07:13:49Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
