@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick } from 'vue'
 
 vi.mock('../composables/useApi', () => ({
   useApi: vi.fn(() => ({
@@ -29,7 +29,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import LibraryPipelineWizard from '../views/LibraryPipelineWizard.vue'
-import { api } from '../lib/api/client'
+import { api, getAccessToken } from '../lib/api/client'
 
 const PRIMITIVE = {
   id: 'test-id',
@@ -66,6 +66,94 @@ const PRIMITIVE_WITH_SUB_GRAPH = {
   },
 }
 
+const WORKFLOW_WITH_AGENT = {
+  ...PRIMITIVE,
+  primitive_type: 'workflow',
+  name: 'Simplest Workflow',
+  content_json: {
+    nodes: [
+      { id: 'no-agent' },
+      'raw-node',
+      null,
+      { id: 'empty-agent', agent: '' },
+      { id: 'spec-implementer', agent: 'spec-implementer' },
+    ],
+    edges: [],
+  },
+}
+
+const NON_AGENT_WORKFLOW = {
+  ...PRIMITIVE,
+  primitive_type: 'workflow',
+  name: 'Manual Workflow',
+  content_json: {
+    nodes: [
+      { id: 'manual', agent: null },
+      { id: 'no-agent' },
+    ],
+    edges: [],
+  },
+}
+
+function makeBackend(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'backend-1',
+    organisation_id: 'org-1',
+    name: 'backend-one',
+    display_name: 'Backend One',
+    provider: 'openai',
+    model_id: 'gpt-4.1',
+    has_credentials: true,
+    visibility: 'org',
+    owner_team_id: null,
+    tier: 'native',
+    status: 'active',
+    ...overrides,
+  }
+}
+
+function backendsPayload(items: unknown[]) {
+  return { items, total: items.length, page: 1, page_size: 100 }
+}
+
+type ApiResult = { data?: unknown; error?: unknown }
+
+function setGetHandler(handler: (url: string) => ApiResult | Promise<ApiResult>) {
+  vi.mocked(api.GET).mockImplementation(((url: string) => Promise.resolve(handler(url))) as never)
+}
+
+function mockGets(primitive: unknown = PRIMITIVE, backends: unknown[] = []) {
+  setGetHandler((url) => url === '/api/v1/model-backends'
+    ? { data: backendsPayload(backends), error: undefined }
+    : { data: primitive, error: undefined })
+}
+
+const AppSelectStub = defineComponent({
+  name: 'AppSelect',
+  inheritAttrs: false,
+  props: {
+    modelValue: { default: null },
+    options: { type: Array, default: () => [] },
+    optionLabel: { type: String, default: '' },
+    optionValue: { type: String, default: '' },
+    placeholder: { type: String, default: '' },
+    label: { type: String, default: '' },
+    id: { type: String, default: undefined },
+  },
+  emits: ['update:modelValue'],
+  methods: {
+    onChange(event: Event) {
+      this.$emit('update:modelValue', (event.target as HTMLSelectElement).value)
+    },
+  },
+  template: `
+    <select :id="id" :value="modelValue ?? ''" :data-testid="$attrs['data-testid']" @change="onChange">
+      <option value="">{{ placeholder }}</option>
+      <option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option>
+    </select>
+  `,
+})
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -74,23 +162,35 @@ const router = createRouter({
   ],
 })
 
+async function mountWizard(stubs: Record<string, unknown> = {}) {
+  router.push('/library/test-id/create-pipeline')
+  await router.isReady()
+  const wrapper = mount(LibraryPipelineWizard, {
+    global: {
+      plugins: [router],
+      stubs: { OwnershipPicker: true, VueFlow: true, Background: true, ...stubs },
+    },
+  })
+  await flushPromises()
+  await nextTick()
+  return wrapper
+}
+
+function lastPostBody(): Record<string, unknown> {
+  const call = vi.mocked(api.POST).mock.calls.at(-1) as unknown as [string, { body: Record<string, unknown> }]
+  return call[1].body
+}
+
 describe('LibraryPipelineWizard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(api.GET).mockResolvedValue({ data: PRIMITIVE, error: undefined })
+    vi.mocked(getAccessToken).mockReturnValue(`header.${btoa(JSON.stringify({ org_id: 'org-1' }))}.sig`)
+    mockGets()
     vi.mocked(api.POST).mockResolvedValue({ data: { id: 'new-id', name: 'Test Pipeline' }, error: undefined } as never)
   })
 
   it('renders without crashing', async () => {
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true },
-      },
-    })
-    await nextTick()
+    const wrapper = await mountWizard()
     expect(wrapper.exists()).toBe(true)
     expect(wrapper.text()).toContain('Create Pipeline from Template')
   })
@@ -103,16 +203,7 @@ describe('LibraryPipelineWizard', () => {
       return { data: { id: 'new-id', name: 'Test Pipeline' }, error: undefined } as never
     })
 
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true, VueFlow: true, Background: true },
-      },
-    })
-    await flushPromises()
-
+    const wrapper = await mountWizard()
     await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
     await flushPromises()
 
@@ -138,16 +229,7 @@ describe('LibraryPipelineWizard', () => {
       return { data: { id: 'new-id', name: 'Test Pipeline' }, error: undefined } as never
     })
 
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true, VueFlow: true, Background: true },
-      },
-    })
-    await flushPromises()
-
+    const wrapper = await mountWizard()
     await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
     await flushPromises()
 
@@ -165,22 +247,16 @@ describe('LibraryPipelineWizard', () => {
     expect(wrapper.find('[data-testid="library-wizard-view-pipeline"]').exists()).toBe(true)
   })
 
-
   it('handles primitive load error and retry', async () => {
-    vi.mocked(api.GET).mockResolvedValueOnce({ data: undefined, error: { detail: 'load failed' } } as never)
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, { global: { plugins: [router], stubs: { OwnershipPicker: true } } })
-    await flushPromises()
-    await nextTick()
+    setGetHandler((url) => url === '/api/v1/model-backends'
+      ? { data: backendsPayload([]), error: undefined }
+      : { data: undefined, error: { detail: 'load failed' } })
+    const wrapper = await mountWizard()
     expect(wrapper.text()).toContain('load failed')
   })
 
   it('handles direct create API error and catch fallback', async () => {
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, { global: { plugins: [router], stubs: { OwnershipPicker: true, VueFlow: true, Background: true } } })
-    await flushPromises()
+    const wrapper = await mountWizard()
 
     vi.mocked(api.POST).mockResolvedValueOnce({ data: undefined, error: { detail: 'create error' } } as never)
     await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
@@ -194,18 +270,8 @@ describe('LibraryPipelineWizard', () => {
   })
 
   it('renders sub-pipeline visualization for composites with sub_pipeline_graph_json', async () => {
-    vi.mocked(api.GET).mockResolvedValue({ data: PRIMITIVE_WITH_SUB_GRAPH, error: undefined })
-
-    router.push('/library/test-id-sub/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true, VueFlow: true, Background: true },
-      },
-    })
-    await flushPromises()
-    await nextTick()
+    mockGets(PRIMITIVE_WITH_SUB_GRAPH)
+    const wrapper = await mountWizard()
 
     // The sub-pipeline visualization section should be visible
     expect(wrapper.text()).toContain('Pipeline Visualization')
@@ -213,76 +279,171 @@ describe('LibraryPipelineWizard', () => {
   })
 
   it('renders primitive tags', async () => {
-    const primitiveWithTags = {
-      ...PRIMITIVE,
-      tags: ['tag1', 'tag2'],
-    }
-    vi.mocked(api.GET).mockResolvedValue({ data: primitiveWithTags, error: undefined })
-
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true },
-      },
-    })
-    await flushPromises()
-    await nextTick()
+    mockGets({ ...PRIMITIVE, tags: ['tag1', 'tag2'] })
+    const wrapper = await mountWizard()
 
     expect(wrapper.text()).toContain('tag1')
     expect(wrapper.text()).toContain('tag2')
   })
 
   it('renders primitive author and version', async () => {
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, {
-      global: {
-        plugins: [router],
-        stubs: { OwnershipPicker: true },
-      },
-    })
-    await flushPromises()
-    await nextTick()
+    const wrapper = await mountWizard()
 
     expect(wrapper.text()).toContain('Test Author')
     expect(wrapper.text()).toContain('1.0.0')
   })
 
   it('filters sub-pipeline edges whose endpoints are absent from the laid-out nodes', async () => {
-    vi.mocked(api.GET).mockResolvedValue({
-      data: { ...PRIMITIVE_WITH_SUB_GRAPH, content_json: { sub_pipeline_graph_json: {
+    mockGets({
+      ...PRIMITIVE_WITH_SUB_GRAPH,
+      content_json: { sub_pipeline_graph_json: {
         nodes: [{ id: 'node-1', type: 'agent', position: { x: 0, y: 0 }, data: {} }],
         edges: [{ source: 'node-1', target: 'missing' }, { source: 'missing', target: 'node-1' }],
-      } } },
-      error: undefined,
+      } },
     })
-    router.push('/library/test-id-sub/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, { global: { plugins: [router], stubs: { OwnershipPicker: true, VueFlow: true, Background: true } } })
-    await flushPromises()
-    await nextTick()
+    const wrapper = await mountWizard()
     expect(wrapper.text()).toContain('Pipeline Visualization')
   })
 
   it('renders template agents with descriptions and connector refs', async () => {
-    vi.mocked(api.GET).mockResolvedValue({ data: { ...PRIMITIVE, content_json: { agents: [{ name: 'Builder', description: 'Builds artifacts', connector_type_refs: [{ connector_type: 'github' }] }] } }, error: undefined })
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, { global: { plugins: [router], stubs: { OwnershipPicker: true } } })
-    await flushPromises()
+    mockGets({ ...PRIMITIVE, content_json: { agents: [{ name: 'Builder', description: 'Builds artifacts', connector_type_refs: [{ connector_type: 'github' }] }] } })
+    const wrapper = await mountWizard()
     expect(wrapper.text()).toContain('Builder')
     expect(wrapper.text()).toContain('Builds artifacts')
     expect(wrapper.text()).toContain('github')
   })
 
   it('renders an empty template-agent list when the payload omits agents', async () => {
-    vi.mocked(api.GET).mockResolvedValue({ data: { ...PRIMITIVE, content_json: {} }, error: undefined })
-    router.push('/library/test-id/create-pipeline')
-    await router.isReady()
-    const wrapper = mount(LibraryPipelineWizard, { global: { plugins: [router], stubs: { OwnershipPicker: true } } })
-    await flushPromises()
+    mockGets({ ...PRIMITIVE, content_json: {} })
+    const wrapper = await mountWizard()
     expect(wrapper.exists()).toBe(true)
+  })
+
+  it('shows the model backend select for an agent workflow with multiple usable backends, blocks create until chosen, and posts model_backend_id', async () => {
+    mockGets(WORKFLOW_WITH_AGENT, [
+      makeBackend({ id: 'backend-1', display_name: 'Backend One' }),
+      makeBackend({ id: 'backend-2', display_name: 'Backend Two', provider: 'anthropic' }),
+    ])
+    let resolvePost: (value: unknown) => void = () => {}
+    vi.mocked(api.POST).mockReturnValue(new Promise((resolve) => { resolvePost = resolve }) as never)
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    const select = wrapper.find('[data-testid="library-wizard-model-backend"]')
+    expect(select.exists()).toBe(true)
+    expect(select.findAll('option').map(option => option.text())).toEqual([
+      'Select a model backend',
+      'Backend One (openai)',
+      'Backend Two (anthropic)',
+    ])
+
+    const create = wrapper.find('[data-testid="library-wizard-create"]')
+    expect(create.attributes('disabled')).toBeDefined()
+    expect(vi.mocked(api.POST)).not.toHaveBeenCalled()
+
+    await select.setValue('backend-2')
+    await nextTick()
+    expect(create.attributes('disabled')).toBeUndefined()
+
+    await create.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+
+    resolvePost({ data: { id: 'created-id', name: 'Simplest Workflow' }, error: undefined })
+    await flushPromises()
+
+    const call = vi.mocked(api.POST).mock.calls.at(-1) as unknown as [string, { body: Record<string, unknown> }]
+    expect(call[0]).toBe('/api/v1/libraries/{primitive_id}/create-pipeline')
+    expect(call[1].body.model_backend_id).toBe('backend-2')
+  })
+
+  it('filters unusable model backends out of the select', async () => {
+    vi.mocked(getAccessToken).mockReturnValue(`header.${btoa(JSON.stringify({ org_id: 'org-1' }))}.sig`)
+    mockGets(WORKFLOW_WITH_AGENT, [
+      makeBackend({ id: 'usable-a', display_name: 'Usable A' }),
+      makeBackend({ id: 'usable-b', display_name: '', name: 'Fallback B' }),
+      makeBackend({ id: 'other-org', organisation_id: 'org-2' }),
+      makeBackend({ id: 'inactive', status: 'inactive' }),
+      makeBackend({ id: 'in-dev', tier: 'in_dev' }),
+      makeBackend({ id: 'team-private', visibility: 'team' }),
+      makeBackend({ id: 'no-credentials', has_credentials: false }),
+    ])
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    const select = wrapper.find('[data-testid="library-wizard-model-backend"]')
+    expect(select.exists()).toBe(true)
+    expect(select.findAll('option').map(option => option.attributes('value'))).toEqual(['', 'usable-a', 'usable-b'])
+    expect(select.findAll('option').map(option => option.text())).toEqual([
+      'Select a model backend',
+      'Usable A (openai)',
+      'Fallback B (openai)',
+    ])
+  })
+
+  it('shows no select and posts no model_backend_id when exactly one backend is usable', async () => {
+    mockGets(WORKFLOW_WITH_AGENT, [makeBackend()])
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+    const create = wrapper.find('[data-testid="library-wizard-create"]')
+    expect(create.attributes('disabled')).toBeUndefined()
+
+    await create.trigger('click')
+    await flushPromises()
+    expect('model_backend_id' in lastPostBody()).toBe(false)
+  })
+
+  it('shows no model backend select for a template with no agent steps', async () => {
+    mockGets(NON_AGENT_WORKFLOW, [makeBackend({ id: 'backend-1' }), makeBackend({ id: 'backend-2' })])
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
+    await flushPromises()
+    expect('model_backend_id' in lastPostBody()).toBe(false)
+  })
+
+  it('shows no model backend select for a workflow without a nodes list', async () => {
+    mockGets(
+      { ...PRIMITIVE, primitive_type: 'workflow', content_json: {} },
+      [makeBackend({ id: 'backend-1' }), makeBackend({ id: 'backend-2' })],
+    )
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+  })
+
+  it('keeps the automatic path when the model-backend list returns an error', async () => {
+    setGetHandler((url) => url === '/api/v1/model-backends'
+      ? { data: undefined, error: { detail: 'backends forbidden' } }
+      : { data: WORKFLOW_WITH_AGENT, error: undefined })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+    const create = wrapper.find('[data-testid="library-wizard-create"]')
+    expect(create.attributes('disabled')).toBeUndefined()
+    await create.trigger('click')
+    await flushPromises()
+    expect('model_backend_id' in lastPostBody()).toBe(false)
+  })
+
+  it('keeps the automatic path when the model-backend list request throws', async () => {
+    setGetHandler((url) => {
+      if (url === '/api/v1/model-backends') return Promise.reject(new Error('list exploded'))
+      return { data: WORKFLOW_WITH_AGENT, error: undefined }
+    })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('links View pipeline to the pipeline editor', async () => {
+    const wrapper = await mountWizard()
+    await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
+    await flushPromises()
+
+    const link = wrapper.find('[data-testid="library-wizard-view-pipeline"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/pipelines/new-id/editor')
   })
 })
