@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "198f7635c305137000cd4fae7845eb162061fb38",
-  "batch_head_sha": "198f7635c305137000cd4fae7845eb162061fb38",
+  "batch_head_sha": "8951984886488f8fa97b3cb4a1a946243dd3709b",
   "batch_id": "1798404514-ea06e6d5",
   "branch": "batch/1798404514-ea06e6d5",
   "checkpointed_at": "2026-12-27T20:48:46Z",
@@ -41,12 +41,7 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3423-operator-view-key",
       "head_sha": "d4a0347c2aaba730ef7d3ecbf0de3d07b8bdf653",
@@ -60,7 +55,13 @@
       ],
       "number": 4826,
       "title": "feat(FAR-3423): gate redacted operator view with attributable audit and permission matrix"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3293-next2",
       "head_sha": "30e27e5f71fd9eb41f75669cb2152850853052e4",
@@ -75,6 +76,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T20:48:51Z",
+  "updated_at": "2026-12-27T20:52:55Z",
   "version": 1
 }
