@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "80b713d972c2a0f61dc546ae0105873538fdf8e0",
-  "batch_head_sha": "a4d1d51fe5d5a0749a3e1eaabea7d37175274e97",
+  "batch_head_sha": "ae3a9c063999fb18b100c7163e7f065bee101c03",
   "batch_id": "1798380038-fd0fd6a4",
   "branch": "batch/1798380038-fd0fd6a4",
   "checkpointed_at": "2026-12-27T14:00:51Z",
@@ -155,13 +155,7 @@
       ],
       "number": 4806,
       "title": "feat(FAR-3426): add metadata-only Agent activity view"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3557-workspace-folder-selector",
       "head_sha": "b54054641e31be8b6872aa6a1c663b581f50e297",
@@ -174,7 +168,13 @@
       ],
       "number": 4807,
       "title": "feat(FAR-3557): workspace-folder selector for environment profiles"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/committer-progress-retry",
       "head_sha": "1156b5e27d3392d5e10ac13f3b5b2908f6715556",
@@ -191,6 +191,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:57:18Z",
+  "updated_at": "2026-12-27T15:01:29Z",
   "version": 1
 }
