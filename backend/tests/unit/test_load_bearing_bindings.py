@@ -173,6 +173,28 @@ def test_runtime_adapter_probe_reports_failure(monkeypatch: pytest.MonkeyPatch) 
     assert "runtime.unavailable" in probe.detail
 
 
+def test_runtime_adapter_child_environment_is_allowlisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, str]] = []
+    real_run = subprocess.run
+
+    def _recording_run(argv: list[str], **kwargs: Any) -> object:
+        env = kwargs.get("env")
+        captured.append(dict(env) if isinstance(env, dict) else {})
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setenv("FARNA_SECRET_SENTINEL", "secret")
+    monkeypatch.setattr(agent_runtime_module.subprocess, "run", _recording_run)
+    adapter = LocalProcessAgentRuntimeAdapter()
+    session_id = str(adapter.create_session("env-allowlist")["session_id"])
+    try:
+        executed = adapter.execute(session_id, "env-task")
+    finally:
+        adapter.teardown(session_id)
+    assert executed["output"] == "env-task"
+    assert "FARNA_SECRET_SENTINEL" not in captured[0]
+    assert set(captured[0]) <= set(agent_runtime_module._ENV_ALLOWLIST)
+
+
 def test_composition_root_runtime_builder_reports_missing_executable() -> None:
     adapter = build_agent_runtime_adapter(executable="farna-missing-runtime-interpreter")
     session_id = str(adapter.create_session("missing-executable")["session_id"])
