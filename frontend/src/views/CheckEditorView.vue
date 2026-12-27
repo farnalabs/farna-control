@@ -1059,7 +1059,7 @@ const DETERMINISTIC_DEFAULTS: Record<DeterministicType, string> = {
     2,
   ),
   custom_function: JSON.stringify(
-    { function: "def evaluate(output):\n    return output.get('score', 0) >= 0.8" },
+    { function: 'set_relation', function_config: { left_field: 'expected', right_field: 'actual', relation: 'subset' } },
     null,
     2,
   ),

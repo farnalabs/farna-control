@@ -87,6 +87,7 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
     owner: '/agents',
     subpages: [
       { path: '/agents/snippets', name: 'agent-snippets' },
+      { path: '/agents/catalogue', name: 'agent-catalogue' },
       { path: '/agents/agent-1', name: 'agent-detail' },
       { path: '/agents/agent-1/versions', name: 'agent-versions' },
     ],

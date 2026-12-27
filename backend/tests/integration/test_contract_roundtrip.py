@@ -566,6 +566,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -3953,6 +3958,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "current_version_id": None,
+        "current_version_no": None,
+        "current_version_status": None,
+        "current_version_digest": None,
+        "current_version_parent_no": None,
+        "current_version_harness": None,
+        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",

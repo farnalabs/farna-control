@@ -323,6 +323,8 @@ jobs:
       - run: uv run --no-build --no-sync ruff check .
       - name: Ruff format check
         run: uv run --no-build --no-sync ruff format --check .
+      - name: CI cell matrix and live parity evidence check
+        run: uv run --no-build --no-sync python ../scripts/generate_ci_cell_matrix.py
       - run: uv run --no-build --no-sync mypy src/farna/
       - run: uv run --no-build --no-sync bandit -r src/farna/ -ll
       - name: Deptry (dependency contract)
@@ -1944,29 +1946,57 @@ jobs:
           # break out into code execution. Via env: they are data, never code.
           # (Same pattern as the "Trigger Farna Control Branch Fixer" step below.)
 
-          # Count how many times the branch fixer has already pushed fix commits
-          # to this PR. Each successful fix produces exactly one commit with
-          # committer "modulo-branch-fixer".
+          # Count Branch Fixer commits on this PR within a rolling 24-hour
+          # window. The live Branch Fixer prompt commits as "Branch Fixer Bot",
+          # while historic runs used "modulo-branch-fixer" and "Branch Fixer",
+          # so match all three canonical committer names. (Earlier versions
+          # matched only "modulo-branch-fixer", which never matched live
+          # commits and left the cap unenforced.) Only commits whose committer
+          # date is inside the last 24h count: the cap is a rolling rate limit,
+          # not a permanent dead end, so automation resumes automatically as
+          # older fixer commits age out of the window.
           FIX_COUNT=$(gh api "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" \
-            --jq '[.[] | select(.commit.committer.name == "modulo-branch-fixer")] | length' 2>/dev/null || echo "0")
+            --jq '[.[]
+              | select(.commit.committer.name == "Branch Fixer Bot" or .commit.committer.name == "modulo-branch-fixer" or .commit.committer.name == "Branch Fixer")
+              | select((((.commit.committer.date // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length' 2>/dev/null || echo "0")
 
-          echo "fix_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
-          echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s)."
+          echo "fixer_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s) in the last 24h."
 
-          if [ "$FIX_COUNT" -ge 3 ]; then
+          if [ "$FIX_COUNT" -ge 8 ]; then
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Branch fixer exhausted after $FIX_COUNT attempts against PR #${PR_NUM}."
-            # FAR-1997: this job is dispatch-only — it has NO actions/checkout
-            # step — so `gh` cannot infer the repository from a git remote and
-            # an unqualified `gh pr comment` dies with "fatal: not a git
-            # repository" before reaching the API. Pass the repository
-            # explicitly. (Same fix, same class, as the dispatch-failure notice
-            # below.)
-            gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Exhausted
+            echo "::warning::Branch fixer paused for PR #${PR_NUM}: $FIX_COUNT fixer commit(s) in the last 24h (rolling-window cap: 8)."
+            # Pause notice deduped to at most one per 12h: check existing PR
+            # comments for the marker newer than 12h before posting. The
+            # window rolls, so the notice says automation resumes on its own
+            # and never claims a permanent stop. No cant-autofix label is
+            # applied: this state is temporary and must not exclude the PR
+            # from future automation.
+            PAUSE_MARKER='<!-- branch-fixer:retry-window -->'
+            RECENT_PAUSE=$(gh pr view "$PR_NUM" --repo "$REPO" --json comments \
+              --jq '[.comments[]
+                | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
+                | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length' 2>/dev/null || echo "")
+            if [ "$RECENT_PAUSE" = "0" ]; then
+              # FAR-1997: this job is dispatch-only — it has NO actions/checkout
+              # step — so `gh` cannot infer the repository from a git remote and
+              # an unqualified `gh pr comment` dies with "fatal: not a git
+              # repository" before reaching the API. Pass the repository
+              # explicitly. (Same fix, same class, as the dispatch-failure
+              # notice below.)
+              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
 
-            The automated branch fixer has attempted $FIX_COUNT fixes against this PR but CI is still failing. Manual intervention is required.
+            The automated branch fixer is paused for this PR because $FIX_COUNT fixer commits occurred in the last 24 hours, reaching the rolling-window cap of 8.
 
-            The branch fixer will not retry again on this PR."
+            Automation resumes automatically as older fixer commits age out of the 24-hour window. No human action is required.
+
+            $PAUSE_MARKER"; then
+                echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
+                exit 1
+              fi
+            elif [ -z "$RECENT_PAUSE" ]; then
+              echo "::warning::Could not read PR #${PR_NUM} comments to dedupe the Branch Fixer pause notice; skipping the comment rather than risking a repeat post."
+            fi
           else
             echo "exhausted=false" >> "$GITHUB_OUTPUT"
           fi
