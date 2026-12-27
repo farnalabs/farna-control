@@ -51,6 +51,37 @@
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
     }
   ],
+  "failed_at": "2026-12-27T07:06:46Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161009448179,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161011267098,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161009448179,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161011267098,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52069489391
+  },
   "included": [
     {
       "head_ref": "dist/far-3527-agent-ui",
@@ -112,7 +143,7 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52064087273
   ],
@@ -139,7 +170,8 @@
   ],
   "repair_commit": "eda3c948570c5e617867e93988f480baeea8842b",
   "run_id": 52069489391,
-  "updated_at": "2026-12-27T06:34:08Z",
+  "updated_at": "2026-12-27T07:06:46Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
 }
