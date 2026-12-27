@@ -1,5 +1,74 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-27T21:58:01Z",
+  "attempt": 0,
+  "base_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
+  "batch_head_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
+  "batch_id": "1798408836-f67284db",
+  "branch": "batch/1798408836-f67284db",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-27T22:00:36Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "f38a5a6b45d6f531af89fc03e8654a9066952e67",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3411-capability-delta",
+      "head_sha": "7270853f9ee4b5c24540ef9b15040f09dc43c687",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "batch-carry-forward"
+      ],
+      "number": 4824,
+      "title": "feat(FAR-3411): enforce required-capability refusal audit and optional-capability deltas"
+    },
+    {
+      "head_ref": "deliver/far-3631-role-blueprints",
+      "head_sha": "702b5cfea1dd3e11a2b04b411484062a3a379b21",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4832,
+      "title": "feat(FAR-3631): add abstract Implementer, Reviewer and Fixer role blueprints"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-27T22:00:36Z",
   "version": 1
 }
