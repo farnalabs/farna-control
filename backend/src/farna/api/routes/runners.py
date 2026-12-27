@@ -40,7 +40,7 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_feature, require_permission
+from farna.api.dependencies import get_db_session, require_feature, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import air_gap_provider_type_filter
@@ -654,7 +654,7 @@ async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> 
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def list_runner_workspace_folders_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential(_WORKSPACE_MANAGE_PERMISSION)],
 ) -> RunnerWorkspaceFoldersResponse:
     """List the organisation's allowlisted host workspace folders + capability.
 
@@ -684,7 +684,7 @@ async def list_runner_workspace_folders_route(
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def get_runner_workspace_capability(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential(_WORKSPACE_READ_PERMISSION)],
 ) -> RunnerWorkspaceCapabilityResponse:
     """Runner readiness, default-folder status and path-free allowlist summaries.
 

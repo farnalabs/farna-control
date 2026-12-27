@@ -16,7 +16,7 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import environment_profiles as env_profiles_routes
 from farna.api.routes import runners as runners_routes
-from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_allowlist import (
@@ -98,6 +98,12 @@ def _make_client(
         org_role=role,
     )
     app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username=role,
+        organisation_id=org_id,
+        account_id=account_id,
+        org_role=role,
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: TenantPrincipal(
         username=role,
         organisation_id=org_id,
         account_id=account_id,
