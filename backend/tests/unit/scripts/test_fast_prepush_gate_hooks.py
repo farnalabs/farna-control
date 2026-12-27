@@ -129,7 +129,7 @@ def test_prepush_checklist_documents_test_style_command() -> None:
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(  # noqa: S603 - fixed git argv against a temp repo; S607 git from PATH in test
-        ["git", "-C", str(repo), "-c", "user.email=test@example.com", "-c", "user.name=Test", *args],  # noqa: S607
+        ["git", "-C", str(repo), "-c", "user.email=test@example.com", "-c", "user.name=Test", *args],  # noqa: S607 - git from PATH in a temp test repo
         capture_output=True,
         text=True,
         check=True,

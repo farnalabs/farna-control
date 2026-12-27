@@ -241,9 +241,6 @@ def parse_roundtrip_samples(test_module_text: str) -> tuple[frozenset[str], froz
         elif name == "SAMPLE_PAYLOADS":
             payload_keys.update(_dict_keys_from_node(value, key_env))
 
-    # ALL_SAMPLED_ROUTES (SAMPLED_ROUTES + CONTRACT_SAMPLED_ROUTES) is folded into
-    # `covered` by the loop above because both contributing collections were seen;
-    # the machine-only set is added for parity with `_covered_route_ids`.
     covered.update(machine_routes)
     if not covered:
         raise ContractRatchetError("could not parse any sampled routes from test_contract_roundtrip.py (parser returned nothing)")
