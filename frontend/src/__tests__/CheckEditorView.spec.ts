@@ -2,6 +2,37 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
+import type { TypedJudgeDraft } from '../components/check/typedJudge'
+
+interface ApiResponseFixture {
+  data?: unknown
+  error?: unknown
+}
+
+interface ApiRequestFixture {
+  params?: {
+    path?: Record<string, string>
+    query?: Record<string, unknown>
+  }
+  body?: Record<string, unknown>
+}
+
+type ApiClientCall = (url: string, init?: ApiRequestFixture) => Promise<ApiResponseFixture>
+
+interface RouteLocationFixture {
+  query?: Record<string, unknown>
+}
+
+type RouterReplace = (to: RouteLocationFixture) => Promise<void>
+
+const { apiGetMock, apiPostMock, apiPutMock, apiDeleteMock, getAccessTokenMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn<ApiClientCall>().mockResolvedValue({ data: { items: [] } }),
+  apiPostMock: vi.fn<ApiClientCall>().mockResolvedValue({ data: {} }),
+  apiPutMock: vi.fn<ApiClientCall>().mockResolvedValue({ data: {} }),
+  apiDeleteMock: vi.fn<ApiClientCall>().mockResolvedValue({ data: {} }),
+  getAccessTokenMock: vi.fn<() => string>().mockReturnValue('mock-token'),
+}))
 
 vi.mock('../composables/useApi', () => ({
   useApi: vi.fn(() => ({
@@ -13,12 +44,12 @@ vi.mock('../composables/useApi', () => ({
 }))
 
 vi.mock('../lib/api/client', () => ({
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: getAccessTokenMock,
   api: {
-    GET: vi.fn().mockResolvedValue({ data: { items: [] } }),
-    POST: vi.fn().mockResolvedValue({ data: {} }),
-    PUT: vi.fn().mockResolvedValue({ data: {} }),
-    DELETE: vi.fn().mockResolvedValue({ data: {} }),
+    GET: apiGetMock,
+    POST: apiPostMock,
+    PUT: apiPutMock,
+    DELETE: apiDeleteMock,
   },
 }))
 
@@ -29,8 +60,8 @@ vi.mock('vue-i18n', () => ({
 // A mutable route query lets a test seed ?pipeline_id= before mount; the
 // replace spy proves the URL is kept in sync with the selector.
 const routerMocks = vi.hoisted(() => ({
-  push: vi.fn().mockResolvedValue(undefined),
-  replace: vi.fn().mockResolvedValue(undefined),
+  push: vi.fn<RouterReplace>().mockResolvedValue(undefined),
+  replace: vi.fn<RouterReplace>().mockResolvedValue(undefined),
   query: {} as Record<string, unknown>,
 }))
 
@@ -40,7 +71,7 @@ vi.mock('vue-router', async () => {
   routerMocks.query = query
   // Behave like the real router for the one thing this page does: replacing
   // the query also updates the route the component reads back.
-  const replace = vi.fn(async (to: { query?: Record<string, unknown> }) => {
+  const replace = vi.fn<RouterReplace>(async (to) => {
     for (const key of Object.keys(query)) delete query[key]
     Object.assign(query, to?.query ?? {})
   })
@@ -82,14 +113,108 @@ import CheckEditorView from '../views/CheckEditorView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
-import { api, getAccessToken } from '../lib/api/client'
 import PageTabs from '../components/PageTabs.vue'
 
-const apiGET = api.GET as ReturnType<typeof vi.fn>
-const apiPOST = api.POST as ReturnType<typeof vi.fn>
-const apiPUT = api.PUT as ReturnType<typeof vi.fn>
-const apiDELETE = api.DELETE as ReturnType<typeof vi.fn>
-const getAccessTokenMock = getAccessToken as ReturnType<typeof vi.fn>
+type CheckDefinitionResponse = components['schemas']['CheckDefinitionResponse']
+type PipelineResponse = components['schemas']['PipelineResponse']
+type PipelineGraphNode = components['schemas']['PipelineGraphNode']
+
+type CheckDefinitionFixture = Omit<CheckDefinitionResponse, 'config_json'> & {
+  config_json?: Record<string, unknown>
+}
+
+type PipelineFixture = Pick<PipelineResponse, 'id' | 'name' | 'description'>
+
+type GraphNodeFixture = Pick<PipelineGraphNode, 'position'> & {
+  id: string
+  node_type?: string
+  label?: string | null
+  agent_id?: string | null
+}
+
+interface SelectOptionFixture {
+  value?: string
+  label?: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isRecordArray(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.every(isRecord)
+}
+
+function isSelectOptionArray(value: unknown): value is SelectOptionFixture[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        isRecord(item) &&
+        (item.label === undefined || typeof item.label === 'string') &&
+        (item.value === undefined || typeof item.value === 'string'),
+    )
+  )
+}
+
+interface CheckEditorVm {
+  form: {
+    name: string
+    node_id: string
+    check_type: string
+    config_json: string
+    pass_threshold: number
+  }
+  typedDraft: TypedJudgeDraft
+  selectedPipelineId: string
+  pipelines: PipelineFixture[]
+  nodes: GraphNodeFixture[]
+  checks: CheckDefinitionFixture[]
+  editingCheckId: string | null
+  formSuccess: string | null
+  onPipelineChange: () => Promise<void>
+  onMechanismChange: (value: unknown) => void
+  onDeterministicTypeChange: (value: unknown) => void
+  setQuestionType: (question: { type: string }, value: unknown) => void
+  buildConfigForSave: () => Record<string, unknown>
+  replacePipelineQuery: (pipelineId?: string, checkId?: string) => void
+}
+
+function isCheckEditorVm(value: unknown): value is CheckEditorVm {
+  if (!isRecord(value)) return false
+  const { form, typedDraft } = value
+  if (!isRecord(form)) return false
+  if (!isRecord(typedDraft)) return false
+  return (
+    typeof form.name === 'string' &&
+    typeof form.node_id === 'string' &&
+    typeof form.check_type === 'string' &&
+    typeof form.config_json === 'string' &&
+    typeof form.pass_threshold === 'number' &&
+    typeof typedDraft.verdictKind === 'string' &&
+    Array.isArray(typedDraft.questions) &&
+    typeof value.selectedPipelineId === 'string' &&
+    Array.isArray(value.pipelines) &&
+    Array.isArray(value.nodes) &&
+    Array.isArray(value.checks) &&
+    (value.editingCheckId === null || typeof value.editingCheckId === 'string') &&
+    (value.formSuccess === null || typeof value.formSuccess === 'string') &&
+    typeof value.onPipelineChange === 'function' &&
+    typeof value.onMechanismChange === 'function' &&
+    typeof value.onDeterministicTypeChange === 'function' &&
+    typeof value.setQuestionType === 'function' &&
+    typeof value.buildConfigForSave === 'function' &&
+    typeof value.replacePipelineQuery === 'function'
+  )
+}
+
+function viewVm(wrapper: { vm: unknown }): CheckEditorVm {
+  const vm = wrapper.vm
+  if (!isCheckEditorVm(vm)) {
+    throw new Error('mounted CheckEditorView instance does not expose the expected setup bindings')
+  }
+  return vm
+}
 
 // FAR-2620: the check-editor delete affordance mirrors TWO backend gates — the
 // `check.definition.delete` route permission (operator floor, resolved live by
@@ -107,11 +232,11 @@ function fakeJwt(orgRole: string): string {
   })}.test-signature`
 }
 
-function permissionsOk(permissions: string[]) {
+function permissionsOk(permissions: string[]): ApiResponseFixture {
   return { data: { permissions } }
 }
 
-function checkItem(over: Record<string, unknown> = {}) {
+function checkItem(over: Partial<CheckDefinitionFixture> = {}): CheckDefinitionFixture {
   return {
     id: 'check-1',
     pipeline_id: 'p1',
@@ -121,9 +246,19 @@ function checkItem(over: Record<string, unknown> = {}) {
     config_json: { pattern: '.*' },
     pass_threshold: 0.9,
     suite_id: null,
+    version: 1,
     created_by: 'user-1',
     ...over,
   }
+}
+
+function lastReplacedQuery(): Record<string, unknown> {
+  const call = routerMocks.replace.mock.calls.at(-1)
+  const query = call?.[0].query
+  if (!query) {
+    throw new Error('expected router.replace to have been called with a query')
+  }
+  return query
 }
 
 const stubs = { FeatureGate: { template: '<div><slot /></div>' } }
@@ -139,10 +274,10 @@ describe('CheckEditorView', () => {
     vi.clearAllMocks()
     for (const key of Object.keys(routerMocks.query)) delete routerMocks.query[key]
     getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
-    apiGET.mockResolvedValue({ data: { items: [] } })
-    apiPOST.mockResolvedValue({ data: {} })
-    apiPUT.mockResolvedValue({ data: {} })
-    apiDELETE.mockResolvedValue({ data: {} })
+    apiGetMock.mockResolvedValue({ data: { items: [] } })
+    apiPostMock.mockResolvedValue({ data: {} })
+    apiPutMock.mockResolvedValue({ data: {} })
+    apiDeleteMock.mockResolvedValue({ data: {} })
   })
 
   it('renders without crashing', async () => {
@@ -187,7 +322,7 @@ describe('CheckEditorView', () => {
     })
     // The typed mechanism renders the builder; the JSON textarea is the
     // deterministic sub-axis (ADR 066 D19), so switch the mechanism first.
-    ;(wrapper.vm as any).form.check_type = 'regex'
+    viewVm(wrapper).form.check_type = 'regex'
     await nextTick()
     const textarea = await vi.waitFor(() => {
       const el = wrapper.find('textarea[data-testid="check-editor-config"]')
@@ -196,17 +331,17 @@ describe('CheckEditorView', () => {
     })
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.regex')
 
-    ;(wrapper.vm as any).form.check_type = 'json_schema'
+    viewVm(wrapper).form.check_type = 'json_schema'
     await nextTick()
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.json_schema')
 
-    ;(wrapper.vm as any).form.check_type = 'custom_function'
+    viewVm(wrapper).form.check_type = 'custom_function'
     await nextTick()
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.custom_function')
 
     // An empty type must fall back to the model_judge placeholder, not render
     // a dangling `configPlaceholder.` key.
-    ;(wrapper.vm as any).form.check_type = ''
+    viewVm(wrapper).form.check_type = ''
     await nextTick()
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.model_judge')
   })
@@ -219,10 +354,7 @@ describe('CheckEditorView', () => {
       },
     })
 
-    const vm = wrapper.vm as unknown as {
-      onDeterministicTypeChange: (value: string) => void
-      form: { check_type: string; config_json: string }
-    }
+    const vm = viewVm(wrapper)
     vm.onDeterministicTypeChange('custom_function')
     await nextTick()
 
@@ -247,7 +379,7 @@ describe('CheckEditorView', () => {
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="check-editor-verdict-kind"]').exists()).toBe(true)
     })
-    ;(wrapper.vm as any).typedDraft.verdictKind = 'derivation'
+    viewVm(wrapper).typedDraft.verdictKind = 'derivation'
     await nextTick()
 
     const warning = wrapper.find('[data-testid="check-editor-derivation-warning"]')
@@ -290,8 +422,9 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
   }
 
   function selectPipeline(wrapper: Awaited<ReturnType<typeof mountView>>, pipelineId: string) {
-    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = pipelineId
-    return (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+    const vm = viewVm(wrapper)
+    vm.selectedPipelineId = pipelineId
+    return vm.onPipelineChange()
   }
 
   beforeEach(() => {
@@ -299,18 +432,18 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     vi.clearAllMocks()
     for (const key of Object.keys(routerMocks.query)) delete routerMocks.query[key]
     getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
-    apiGET.mockResolvedValue({ data: { items: [] } })
-    apiPOST.mockResolvedValue({ data: {} })
-    apiPUT.mockResolvedValue({ data: {} })
-    apiDELETE.mockResolvedValue({ data: {} })
+    apiGetMock.mockResolvedValue({ data: { items: [] } })
+    apiPostMock.mockResolvedValue({ data: {} })
+    apiPutMock.mockResolvedValue({ data: {} })
+    apiDeleteMock.mockResolvedValue({ data: {} })
   })
 
   it('initial load fetches pipelines; save is disabled with no pipeline/name chosen', async () => {
-    apiGET.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P One', description: null }] } })
+    apiGetMock.mockResolvedValue({ data: { items: [{ id: 'p1', name: 'P One', description: null }] } })
     const wrapper = mountView()
     await flush()
 
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/pipelines', {
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/pipelines', {
       params: { query: { page_size: 100 } },
     })
     const save = wrapper.find('[data-testid="check-editor-save"]')
@@ -318,13 +451,13 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
 
     // The select-prompt branch only renders when selectedPipelineId is cleared
     // entirely (it initialises to '__all__', so it is never shown on a fresh mount).
-    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = ''
+    viewVm(wrapper).selectedPipelineId = ''
     await nextTick()
     expect(wrapper.text()).toContain('views.CheckEditorView.prompt_select_pipeline')
   })
 
   it('selecting a pipeline loads its graph nodes and checks', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') return { data: { items: [{ id: 'p1', name: 'P One', description: null }] } }
       if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
         return { data: { nodes: [{ id: 'n1', node_type: 'agent', label: 'Writer', agent_id: 'a1', position: { x: 0, y: 0 } }] } }
@@ -338,10 +471,10 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await selectPipeline(wrapper, 'p1')
     await flush()
 
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/pipelines/{pipeline_id}/graph', {
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: 'p1' } },
     })
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
     expect(wrapper.text()).toContain('Existing Check')
     expect(wrapper.text()).toContain('regex')
     // FAR-2768: the existing-checks list sits on the page surface under its own
@@ -354,20 +487,21 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
   })
 
   it('falls back to empty collections when pipelines, graph and checks omit data', async () => {
-    apiGET.mockImplementation(async () => ({ data: undefined }))
+    apiGetMock.mockImplementation(async () => ({ data: undefined }))
     const wrapper = mountView()
     await flush()
 
     await selectPipeline(wrapper, 'p1')
     await flush()
 
-    expect((wrapper.vm as unknown as { pipelines: unknown[] }).pipelines).toEqual([])
-    expect((wrapper.vm as unknown as { nodes: unknown[] }).nodes).toEqual([])
-    expect((wrapper.vm as unknown as { checks: unknown[] }).checks).toEqual([])
+    const vm = viewVm(wrapper)
+    expect(vm.pipelines).toEqual([])
+    expect(vm.nodes).toEqual([])
+    expect(vm.checks).toEqual([])
   })
 
   it('graph load failure shows the nodes error without crashing the page', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines/{pipeline_id}/graph') throw new Error('graph down')
       return { data: { items: [] } }
     })
@@ -383,16 +517,20 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
       .find((a) => a.props('message') === 'views.CheckEditorView.failed_to_load_nodes')
     expect(nodesAlert?.exists()).toBe(true)
     // Retry reloads the graph.
-    apiGET.mockResolvedValue({ data: { nodes: [] } })
-    await (nodesAlert!.props('onRetry') as () => Promise<void>)()
+    apiGetMock.mockResolvedValue({ data: { nodes: [] } })
+    const retry = nodesAlert!.props('onRetry')
+    if (typeof retry !== 'function') {
+      throw new Error('expected the nodes ErrorAlert to expose an onRetry handler')
+    }
+    await retry()
     await flush()
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/pipelines/{pipeline_id}/graph', {
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: 'p1' } },
     })
   })
 
   it('checks load failure shows the checks error', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/checks') throw new Error('checks down')
       return { data: { items: [] } }
     })
@@ -408,10 +546,14 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
       .find((a) => a.props('message') === 'views.CheckEditorView.failed_to_load_checks')
     expect(checksAlert?.exists()).toBe(true)
     // Retry reloads the checks.
-    apiGET.mockResolvedValue({ data: { items: [] } })
-    await (checksAlert!.props('onRetry') as () => Promise<void>)()
+    apiGetMock.mockResolvedValue({ data: { items: [] } })
+    const retry = checksAlert!.props('onRetry')
+    if (typeof retry !== 'function') {
+      throw new Error('expected the checks ErrorAlert to expose an onRetry handler')
+    }
+    await retry()
     await flush()
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/checks', {
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/checks', {
       params: { query: { pipeline_id: 'p1' } },
     })
   })
@@ -424,17 +566,18 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
       },
     })
 
-    const vm = wrapper.vm as unknown as {
-      form: { check_type: string }
-      buildConfigForSave: () => Record<string, unknown>
-    }
+    const vm = viewVm(wrapper)
     expect(vm.form.check_type).toBe('model_judge')
     const config = vm.buildConfigForSave()
     // ADR 066 D8: a default create must satisfy the real write validator.
     expect(config.answer_contract).toBe('typed_questions')
     expect(config.field).toBe('output')
     expect(config.backing).toEqual({ kind: 'model_backend' })
-    expect((config.questions as Record<string, unknown>[])[0].type).toBe('noul')
+    const questions = config.questions
+    if (!isRecordArray(questions)) {
+      throw new Error('expected buildConfigForSave to emit a questions array')
+    }
+    expect(questions[0].type).toBe('noul')
     expect(config.pass_rule).toEqual({ kind: 'weighted_score_at_least', threshold: 0.5 })
     expect(config.verdict_kind).toBe('assessment')
     // The config's cut is pass_rule.threshold, never Check.pass_threshold.
@@ -449,9 +592,7 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await flush()
 
     await wrapper.find('[data-testid="check-editor-name"]').setValue('Fresh Check')
-    const typedConfig = (
-      wrapper.vm as unknown as { buildConfigForSave: () => Record<string, unknown> }
-    ).buildConfigForSave()
+    const typedConfig = viewVm(wrapper).buildConfigForSave()
     await wrapper.find('[data-testid="check-editor-pass-threshold"]').setValue('0.55')
     await nextTick()
 
@@ -460,10 +601,10 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await save.trigger('click')
     await flush()
 
-    expect(apiPOST).toHaveBeenCalledTimes(1)
-    const [url, options] = apiPOST.mock.calls[0]
+    expect(apiPostMock).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPostMock.mock.calls[0]
     expect(url).toBe('/api/v1/checks')
-    expect(options.body).toEqual({
+    expect(options?.body).toEqual({
       pipeline_id: 'p1',
       node_id: null,
       name: 'Fresh Check',
@@ -473,14 +614,14 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     })
     // FAR-631: the success flash now survives the form reset (reset runs
     // first, then the message is set), so the created message renders.
-    expect((wrapper.vm as unknown as { formSuccess: string | null }).formSuccess).toBe(
+    expect(viewVm(wrapper).formSuccess).toBe(
       'views.CheckEditorView.check_created',
     )
     expect(wrapper.text()).toContain('views.CheckEditorView.check_created')
   })
 
   it('save with a specific node selected maps node_id into the body', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
         return { data: { nodes: [{ id: 'n1', node_type: 'agent', label: 'Writer', agent_id: 'a1', position: { x: 0, y: 0 } }] } }
       }
@@ -490,7 +631,7 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await flush()
 
     await selectPipeline(wrapper, 'p1')
-    ;(wrapper.vm as unknown as { form: { node_id: string } }).form.node_id = 'n1'
+    viewVm(wrapper).form.node_id = 'n1'
     await nextTick()
     await wrapper.find('[data-testid="check-editor-name"]').setValue('Node Check')
     await nextTick()
@@ -498,8 +639,8 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    expect(apiPOST).toHaveBeenCalledTimes(1)
-    expect(apiPOST.mock.calls[0][1].body.node_id).toBe('n1')
+    expect(apiPostMock).toHaveBeenCalledTimes(1)
+    expect(apiPostMock.mock.calls[0][1]?.body?.node_id).toBe('n1')
   })
 
   it('invalid config JSON disables save and renders the parse error', async () => {
@@ -509,20 +650,18 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await selectPipeline(wrapper, 'p1')
     await wrapper.find('[data-testid="check-editor-name"]').setValue('Broken')
     // The JSON textarea belongs to the deterministic mechanism (ADR 066 D19).
-    ;(wrapper.vm as unknown as { onMechanismChange: (value: string) => void }).onMechanismChange(
-      'deterministic',
-    )
+    viewVm(wrapper).onMechanismChange('deterministic')
     await nextTick()
     await wrapper.find('textarea[data-testid="check-editor-config"]').setValue('{not json')
     await nextTick()
 
     expect(wrapper.find('[data-testid="check-editor-save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('views.CheckEditorView.invalid_json')
-    expect(apiPOST).not.toHaveBeenCalled()
+    expect(apiPostMock).not.toHaveBeenCalled()
   })
 
   it('edit flow: startEdit prefills the form, PUT carries the check id, cancel resets', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/checks') return { data: { items: [checkItem()] } }
       return { data: { items: [] } }
     })
@@ -534,39 +673,39 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
 
     await wrapper.find('[data-testid="check-editor-edit"]').trigger('click')
     await nextTick()
-    expect((wrapper.find('[data-testid="check-editor-name"]').element as HTMLInputElement).value).toBe('Existing Check')
-    expect((wrapper.find('[data-testid="check-editor-config"]').element as HTMLTextAreaElement).value).toContain('"pattern"')
+    expect(wrapper.find<HTMLInputElement>('[data-testid="check-editor-name"]').element.value).toBe('Existing Check')
+    expect(wrapper.find<HTMLTextAreaElement>('[data-testid="check-editor-config"]').element.value).toContain('"pattern"')
     expect(wrapper.text()).toContain('views.CheckEditorView.edit_check')
 
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    expect(apiPUT).toHaveBeenCalledTimes(1)
-    const [url, options] = apiPUT.mock.calls[0]
+    expect(apiPutMock).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPutMock.mock.calls[0]
     expect(url).toBe('/api/v1/checks/{check_id}')
-    expect(options.params.path.check_id).toBe('check-1')
-    expect(options.body.pass_threshold).toBe(0.9)
+    expect(options?.params?.path?.check_id).toBe('check-1')
+    expect(options?.body?.pass_threshold).toBe(0.9)
     // FAR-631: the updated message now survives the reset and renders (see
     // the create-path note above).
-    expect((wrapper.vm as unknown as { formSuccess: string | null }).formSuccess).toBe(
+    expect(viewVm(wrapper).formSuccess).toBe(
       'views.CheckEditorView.check_updated',
     )
     expect(wrapper.text()).toContain('views.CheckEditorView.check_updated')
 
     // After a successful save the form is reset and editing state cleared.
-    expect((wrapper.find('[data-testid="check-editor-name"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find<HTMLInputElement>('[data-testid="check-editor-name"]').element.value).toBe('')
 
     // Cancel button only exists in edit mode; drive resetForm through a fresh edit.
     await wrapper.find('[data-testid="check-editor-edit"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
-    expect((wrapper.find('[data-testid="check-editor-name"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find<HTMLInputElement>('[data-testid="check-editor-name"]').element.value).toBe('')
     expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(false)
   })
 
   it('delete flow: confirm deletes via the API and removes the check from the list', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === PERMISSIONS_URL) return permissionsOk([CHECK_DELETE_PERMISSION])
       if (url === '/api/v1/checks') return { data: { items: [checkItem()] } }
       return { data: { items: [] } }
@@ -584,27 +723,27 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     // Cancel first: no DELETE call, back to the single delete button.
     await wrapper.find('[data-testid="check-editor-cancel-delete"]').trigger('click')
     await nextTick()
-    expect(apiDELETE).not.toHaveBeenCalled()
+    expect(apiDeleteMock).not.toHaveBeenCalled()
 
     await wrapper.find('[data-testid="check-editor-delete"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="check-editor-confirm-delete"]').trigger('click')
     await flush()
 
-    expect(apiDELETE).toHaveBeenCalledTimes(1)
-    const [url, options] = apiDELETE.mock.calls[0]
+    expect(apiDeleteMock).toHaveBeenCalledTimes(1)
+    const [url, options] = apiDeleteMock.mock.calls[0]
     expect(url).toBe('/api/v1/checks/{check_id}')
-    expect(options.params.path.check_id).toBe('check-1')
+    expect(options?.params?.path?.check_id).toBe('check-1')
     expect(wrapper.text()).toContain('views.CheckEditorView.no_checks_yet')
   })
 
   it('delete failure with a 404 payload surfaces the already-deleted message', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === PERMISSIONS_URL) return permissionsOk([CHECK_DELETE_PERMISSION])
       if (url === '/api/v1/checks') return { data: { items: [checkItem()] } }
       return { data: { items: [] } }
     })
-    apiDELETE.mockRejectedValue(new Error('404 not found'))
+    apiDeleteMock.mockRejectedValue(new Error('404 not found'))
     const wrapper = mountView()
     await flush()
 
@@ -633,11 +772,7 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as {
-      onMechanismChange: (value: unknown) => void
-      onDeterministicTypeChange: (value: unknown) => void
-      setQuestionType: (question: { type: string }, value: unknown) => void
-    }
+    const vm = viewVm(wrapper)
 
     expect(() => vm.onMechanismChange(42)).not.toThrow()
     expect(() => vm.onDeterministicTypeChange(42)).not.toThrow()
@@ -655,7 +790,7 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
   // affordance must not inherit the editor's audience.
   function far2620MountView(orgRole: string, permissions: string[]) {
     getAccessTokenMock.mockReturnValue(fakeJwt(orgRole))
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === PERMISSIONS_URL) return permissionsOk(permissions)
       if (url === '/api/v1/checks') return { data: { items: [checkItem()] } }
       return { data: { items: [] } }
@@ -716,10 +851,10 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     for (const key of Object.keys(routerMocks.query)) delete routerMocks.query[key]
-    apiPOST.mockResolvedValue({ data: {} })
-    apiPUT.mockResolvedValue({ data: {} })
-    apiDELETE.mockResolvedValue({ data: {} })
-    apiGET.mockImplementation(async (url: string) => {
+    apiPostMock.mockResolvedValue({ data: {} })
+    apiPutMock.mockResolvedValue({ data: {} })
+    apiDeleteMock.mockResolvedValue({ data: {} })
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         return { data: { items: [{ id: 'p1', name: 'Ingest', description: null }] } }
       }
@@ -737,8 +872,8 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    expect((wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId).toBe('p1')
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
+    expect(viewVm(wrapper).selectedPipelineId).toBe('p1')
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
     expect(wrapper.find('[data-testid="check-editor-pipeline-link-notice"]').exists()).toBe(false)
     // A resolved link is already in the URL: nothing to rewrite on mount.
     expect(routerMocks.replace).not.toHaveBeenCalled()
@@ -749,33 +884,29 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    expect((wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId).toBe('__all__')
+    expect(viewVm(wrapper).selectedPipelineId).toBe('__all__')
     const notice = wrapper.find('[data-testid="check-editor-pipeline-link-notice"]')
     expect(notice.exists()).toBe(true)
     expect(notice.attributes('role')).toBe('status')
     expect(wrapper.find('[data-testid="check-editor-pipeline"]').exists()).toBe(true)
     // The stale id is dropped so a reload does not repeat the notice.
-    const replacedQuery = (routerMocks.replace.mock.calls.at(-1)?.[0] as { query: Record<string, unknown> }).query
-    expect(replacedQuery.pipeline_id).toBeUndefined()
+    expect(lastReplacedQuery().pipeline_id).toBeUndefined()
   })
 
   it('keeps the URL in sync when the pipeline selector changes', async () => {
     const wrapper = mountView()
     await flush()
-    const vm = wrapper.vm as unknown as {
-      selectedPipelineId: string
-      onPipelineChange: () => Promise<void>
-    }
+    const vm = viewVm(wrapper)
 
     vm.selectedPipelineId = 'p1'
     await vm.onPipelineChange()
     await flush()
-    expect((routerMocks.replace.mock.calls.at(-1)?.[0] as { query: Record<string, unknown> }).query.pipeline_id).toBe('p1')
+    expect(lastReplacedQuery().pipeline_id).toBe('p1')
 
     vm.selectedPipelineId = '__all__'
     await vm.onPipelineChange()
     await flush()
-    expect((routerMocks.replace.mock.calls.at(-1)?.[0] as { query: Record<string, unknown> }).query.pipeline_id).toBeUndefined()
+    expect(lastReplacedQuery().pipeline_id).toBeUndefined()
   })
 
   it('reads the first value of an array query param and can write an check id back to the URL', async () => {
@@ -784,14 +915,11 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as {
-      selectedPipelineId: string
-      replacePipelineQuery: (pipelineId?: string, checkId?: string) => void
-    }
+    const vm = viewVm(wrapper)
     expect(vm.selectedPipelineId).toBe('p1')
 
     vm.replacePipelineQuery('p1', 'check-1')
-    const replaced = (routerMocks.replace.mock.calls.at(-1)?.[0] as { query: Record<string, unknown> }).query
+    const replaced = lastReplacedQuery()
     expect(replaced.check_id).toBe('check-1')
     wrapper.unmount()
   })
@@ -802,7 +930,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     await flush()
     expect(wrapper.find('[data-testid="check-editor-pipeline-link-notice"]').exists()).toBe(true)
 
-    const vm = wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }
+    const vm = viewVm(wrapper)
     await vm.onPipelineChange()
     await flush()
 
@@ -816,7 +944,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as { editingCheckId: string | null; form: { name: string } }
+    const vm = viewVm(wrapper)
     expect(vm.editingCheckId).toBe('check-1')
     expect(vm.form.name).toBe('Existing Check')
   })
@@ -828,7 +956,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const pagedChecks = Array.from({ length: 21 }, (_, i) =>
       checkItem({ id: `check-page-${i}`, name: `Paged check ${i}` }),
     )
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         return { data: { items: [{ id: 'p1', name: 'Ingest', description: null }] } }
       }
@@ -844,16 +972,16 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/checks/{check_id}', {
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/checks/{check_id}', {
       params: { path: { check_id: 'check-off-page' } },
     })
-    const vm = wrapper.vm as unknown as { editingCheckId: string | null; form: { name: string } }
+    const vm = viewVm(wrapper)
     expect(vm.editingCheckId).toBe('check-off-page')
     expect(vm.form.name).toBe('Off-page check')
   })
 
   it('does not preselect a directly-fetched check that belongs to another pipeline', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         return { data: { items: [{ id: 'p1', name: 'Ingest', description: null }] } }
       }
@@ -869,7 +997,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as { editingCheckId: string | null; selectedPipelineId: string }
+    const vm = viewVm(wrapper)
     expect(vm.selectedPipelineId).toBe('p1')
     expect(vm.editingCheckId).toBeNull()
   })
@@ -880,7 +1008,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as { editingCheckId: string | null; selectedPipelineId: string }
+    const vm = viewVm(wrapper)
     expect(vm.selectedPipelineId).toBe('p1')
     expect(vm.editingCheckId).toBeNull()
     expect(wrapper.find('[data-testid="check-editor-pipeline-link-notice"]').exists()).toBe(false)
@@ -889,7 +1017,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
   it('treats a failed pipeline read as a load error, not as a missing pipeline', async () => {
     routerMocks.query.pipeline_id = 'p1'
     let pipelineAttempts = 0
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         pipelineAttempts += 1
         if (pipelineAttempts === 1) return { data: undefined, error: { detail: 'pipelines unavailable' } }
@@ -910,13 +1038,13 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     await wrapper.find('[data-testid="error-alert-retry"]').trigger('click')
     await flush()
 
-    const vm = wrapper.vm as unknown as { selectedPipelineId: string }
+    const vm = viewVm(wrapper)
     expect(vm.selectedPipelineId).toBe('p1')
-    expect(apiGET).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
   })
 
   it('labels node options by label, then node type, then short id', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         return { data: { items: [{ id: 'p1', name: 'P One', description: null }] } }
       }
@@ -937,20 +1065,28 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = 'p1'
-    await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+    const vm = viewVm(wrapper)
+    vm.selectedPipelineId = 'p1'
+    await vm.onPipelineChange()
     await flush()
 
     const nodeSelect = wrapper
       .findAllComponents(AppSelect)
-      .find((select) =>
-        (select.props('options') as Array<{ label?: string }>).some(
-          (option) => option.label === 'views.CheckEditorView.all_pipeline_outputs',
-        ),
-      )
+      .find((select) => {
+        const candidateOptions = select.props('options')
+        return (
+          isSelectOptionArray(candidateOptions) &&
+          candidateOptions.some(
+            (option) => option.label === 'views.CheckEditorView.all_pipeline_outputs',
+          )
+        )
+      })
     expect(nodeSelect?.exists()).toBe(true)
-    const options = nodeSelect!.props('options') as Array<{ value: string; label: string }>
-    expect(options).toEqual(
+    const nodeSelectOptions = nodeSelect!.props('options')
+    if (!isSelectOptionArray(nodeSelectOptions)) {
+      throw new Error('expected the node select to expose a list of options')
+    }
+    expect(nodeSelectOptions).toEqual(
       expect.arrayContaining([
         { value: 'n1', label: 'Writer' },
         { value: 'n2', label: 'agent' },
@@ -960,7 +1096,7 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
   })
 
   it('surfaces a malformed legacy model_judge config as invalid JSON instead of writing it', async () => {
-    apiGET.mockImplementation(async (url: string) => {
+    apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/pipelines') {
         return { data: { items: [{ id: 'p1', name: 'P One', description: null }] } }
       }
@@ -973,8 +1109,9 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const wrapper = mountView()
     await flush()
 
-    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = 'p1'
-    await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+    const vm = viewVm(wrapper)
+    vm.selectedPipelineId = 'p1'
+    await vm.onPipelineChange()
     await flush()
     await wrapper.find('[data-testid="check-editor-edit"]').trigger('click')
     await flush()
@@ -984,8 +1121,8 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     await save.trigger('click')
     await flush()
 
-    expect(apiPUT).not.toHaveBeenCalled()
-    expect(apiPOST).not.toHaveBeenCalled()
+    expect(apiPutMock).not.toHaveBeenCalled()
+    expect(apiPostMock).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('views.CheckEditorView.config_json_is_invalid')
   })
 })
