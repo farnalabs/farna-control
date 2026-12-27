@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
-  "batch_head_sha": "615baf0da381b4da0f4865ccf087ea37c1b39f2f",
+  "batch_head_sha": "5b0f34c250e2fde6f6b26176623fc23293979914",
   "batch_id": "1798391310-047b788c",
   "branch": "batch/1798391310-047b788c",
   "checkpointed_at": "2026-12-27T17:09:01Z",
@@ -176,13 +176,7 @@
       ],
       "number": 4812,
       "title": "improve: align registry v2 signed payload with pull and verify"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3398-postmerge-fixes",
       "head_sha": "b3684923eb6df07a2f9fe0e2828854e3206626fa",
@@ -193,7 +187,13 @@
       ],
       "number": 4815,
       "title": "fix(FAR-3398): land post-merge conformance matrix CI fixes"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1491-stale-refs",
       "head_sha": "11f007ce233809a3b0a5d804ec302f7e41f97945",
@@ -234,6 +234,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T17:43:21Z",
+  "updated_at": "2026-12-27T17:47:11Z",
   "version": 1
 }
