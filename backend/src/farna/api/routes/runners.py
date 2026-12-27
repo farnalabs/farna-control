@@ -598,7 +598,7 @@ class WorkspaceFolderSummary(BaseModel):
     name: str
     read_only: bool
     is_default: bool
-    exists_on_disk: bool
+    exists_on_disk: bool | None = None
 
 
 class RunnerWorkspaceCapabilityResponse(BaseModel):

@@ -90,7 +90,7 @@ export function workspaceSelectionIssue(
   const folders = state.capability?.folders ?? []
   const folder = folders.find((item) => item.id === selected)
   if (!folder) return 'stale'
-  if (folder.exists_on_disk === false) return 'missing_on_disk'
+  if (folder.exists_on_disk !== true) return 'missing_on_disk'
   if (folder.read_only && !providerSupportsReadOnly(state.capability, providerType)) {
     return 'read_only_unsupported'
   }

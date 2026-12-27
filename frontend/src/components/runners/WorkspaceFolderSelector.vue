@@ -3,7 +3,7 @@
     <legend :id="legendId" class="mb-1 block text-sm font-medium">
       {{ $t('components.WorkspaceFolderSelector.label') }}
     </legend>
-    <p id="workspace-folder-help" class="text-xs text-muted-foreground">
+    <p :id="helpId" class="text-xs text-muted-foreground">
       {{ $t('components.WorkspaceFolderSelector.help') }}
     </p>
 
@@ -72,7 +72,7 @@
         :options="options"
         :name="radioName"
         :aria-labelledby="legendId"
-        aria-describedby="workspace-folder-help"
+        :aria-describedby="helpId"
         class="space-y-2"
         option-class="flex min-h-11 cursor-pointer flex-col gap-1 rounded-lg border border-border bg-muted/20 px-3 py-2 text-sm transition-colors focus-within:ring-2 focus-within:ring-ring motion-reduce:transition-none"
         selected-class="border-primary bg-primary/5 ring-1 ring-primary"
@@ -158,6 +158,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const legendId = useId()
+const helpId = useId()
 const radioName = useId()
 
 const folders = computed(() => props.capability?.folders ?? [])
@@ -199,7 +200,7 @@ const options = computed<RadioOption<string>[]>(() => {
     })
   }
   for (const folder of folders.value) {
-    const missing = folder.exists_on_disk === false
+    const missing = folder.exists_on_disk !== true
     const readOnlyBlocked = folder.read_only && !readOnlySupported.value
     const badges: string[] = []
     if (folder.is_default) badges.push(t('components.WorkspaceFolderSelector.default_badge'))

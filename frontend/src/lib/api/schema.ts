@@ -28170,7 +28170,7 @@ export interface components {
             /** Is Default */
             is_default: boolean;
             /** Exists On Disk */
-            exists_on_disk: boolean;
+            exists_on_disk?: boolean | null;
         };
         /**
          * WorkspaceRuleRepositorySource

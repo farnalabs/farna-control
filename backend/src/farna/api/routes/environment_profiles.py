@@ -405,7 +405,6 @@ async def create_profile(
         # FAR-1020: workspace_network validation failure is a user-input error.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except WorkspaceSelectionRefusedError as exc:
-        # Typed, path-free workspace-selection refusal (save-time validation).
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": exc.code, "detail": exc.detail},
@@ -705,8 +704,6 @@ async def _revalidate_profile_update(
     # when this update touches provider_type / config_json /
     # network_policy. A stored local row edited into an unsandboxed
     # state (or one requesting an unsupported control) is refused.
-    # Workspace selection is validated against the merged state with the same
-    # shared fail-closed rules used at create and dispatch.
     if not ("provider_type" in updates or "config_json" in updates or "network_policy" in updates):
         return
     current_local = await get_environment_profile(session, profile_id)
@@ -800,7 +797,6 @@ async def update_profile(
         # FAR-1020: workspace_network validation failure is a user-input error.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except WorkspaceSelectionRefusedError as exc:
-        # Typed, path-free workspace-selection refusal (save-time validation).
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": exc.code, "detail": exc.detail},

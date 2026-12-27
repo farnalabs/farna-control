@@ -377,9 +377,6 @@ const providerTypeOptions = computed(() => [
   { value: 'kubernetes', label: t('views.EnvironmentProfileForm.kubernetes_external') },
 ])
 
-// Host workspace selection is offered only for providers that can mount an
-// allowlisted folder (local and runner_docker). The capability is loaded
-// lazily from the operator-readable, path-free capability endpoint.
 const {
   capability: workspaceCapability,
   loading: workspaceCapabilityLoading,
@@ -437,9 +434,6 @@ function buildProfileConfigJson(): Record<string, unknown> | undefined {
     }
     return stored
   }
-  // Switching a previously workspace-bound profile to a provider that does not
-  // support host workspace selection must remove the stored selection, or the
-  // backend would refuse the save.
   if (hadWorkspaceKey) {
     delete stored.workspace_folder_id
     return stored
@@ -670,10 +664,6 @@ async function handleSubmit() {
     persistence_policy: form.persistence_policy,
     visibility: isUpdate ? loadedVisibility.value : 'org',
   }
-  // MERGE into the stored config_json so other stored keys (timeout_seconds,
-  // memory_mb, existing sandbox options) survive the save. For local profiles
-  // this also declares the required sandbox engine; for supported providers it
-  // persists/clears config_json.workspace_folder_id.
   const configJson = buildProfileConfigJson()
   if (configJson !== undefined) {
     payload.config_json = configJson
@@ -690,8 +680,6 @@ async function handleSubmit() {
     const code = getApiErrorCode(e)
     const key = code ? WORKSPACE_ERROR_KEYS[code] : undefined
     if (key) {
-      // Show only the actionable localized copy, not the raw backend detail
-      // the store captured alongside it.
       store.error = null
       formError.value = t(key)
     } else {

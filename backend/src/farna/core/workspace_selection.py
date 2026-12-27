@@ -299,11 +299,6 @@ async def _docker_host_path_for_selected(
 
 
 def _parse_workspace_selection(profile_config: Any, provider_type: str) -> uuid.UUID | None:
-    """Parse the profile's workspace selection, refusing unsupported shapes.
-
-    Shared by save-time validation and dispatch-time resolution so both apply
-    the same provider-support check, raw-path refusal and UUID validation.
-    """
     cfg = profile_config if isinstance(profile_config, dict) else {}
     reject_unsupported_workspace_selection(cfg, provider_type)
     if "workspace_path" in cfg:
@@ -335,11 +330,6 @@ async def _resolve_allowlisted_folder(
     folder_id: uuid.UUID,
     provider_type: str,
 ) -> Any:
-    """Resolve one allowlisted folder, revalidate it and apply provider rules.
-
-    Shared by save-time validation and dispatch-time resolution. Raises
-    :class:`WorkspaceSelectionRefusedError` with a path-free detail.
-    """
     from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
 
     try:
