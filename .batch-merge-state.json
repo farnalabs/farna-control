@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
-  "batch_head_sha": "8b4464d6ef758a51bc7155468cdea5ebc6e28f11",
+  "batch_head_sha": "160a1aee65caa98bc3cd1c7a845f581e3b543248",
   "batch_id": "1798399054-b97139c2",
   "branch": "batch/1798399054-b97139c2",
-  "checkpointed_at": "2026-12-27T19:17:54Z",
+  "checkpointed_at": "2026-12-27T19:17:58Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 4,
       "pr_number": 4813
+    },
+    {
+      "checkpointed_at": "2026-12-27T19:17:58Z",
+      "head_sha": "160a1aee65caa98bc3cd1c7a845f581e3b543248",
+      "included_count": 3,
+      "pending_count": 3,
+      "pr_number": 4819
     }
   ],
   "created_at": "2026-12-27T19:17:34Z",
@@ -70,13 +77,7 @@
       ],
       "number": 4813,
       "title": "fix(FAR-3625): require a human when autonomy state cannot be read"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2343-release-multiarch",
       "head_sha": "d421d1c6d4e86507bdba295f82867e04b92c200c",
@@ -90,7 +91,13 @@
       ],
       "number": 4819,
       "title": "feat(FAR-2343): build multi-arch versioned release images"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3558-isolate-runner-control-files",
       "head_sha": "294b92ab8ef70f50ed37c8d4be5cc4c2ae2176e3",
@@ -137,6 +144,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T19:17:54Z",
+  "updated_at": "2026-12-27T19:17:58Z",
   "version": 1
 }
