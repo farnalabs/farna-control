@@ -91,7 +91,9 @@ def _redacted_artifacts() -> tuple[list[dict[str, Any]], dict[str, Any], set[str
         "field_provenance": [
             {"field": "run_classification.delivered_pr_urls", "provenance_class": "reported", "author": "agent", "value": [_PR_URL]},
             {"field": "status", "provenance_class": "observed", "value": "complete"},
+            {"field": "custom_field", "value": "[REDACTED]"},
             {"field": 123, "value": "[REDACTED]"},
+            {"field": 456, "value": "ordinary"},
         ],
     }
     redacted_record, record_fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
@@ -570,6 +572,7 @@ def test_unredacted_vocabulary_field_fails_completeness() -> None:
     private_pem, public_pem = generate_keypair()
     events, record, redacted_fields, changed = _redacted_artifacts()
     events[0]["payload_json"]["raw_output"] = "still-secret"
+    record["field_provenance"].append({"field": "raw_output", "value": "plain-text"})
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
     exclusion_manifest = build_exclusion_manifest(
         redacted_fields=redacted_fields,
