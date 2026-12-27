@@ -75,13 +75,16 @@ NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-foun
 #: least six spaces (top-level records sit at six, NESTED children — e.g. the
 #: Runners page's route-per-tab children, FAR-591 — sit deeper); everything
 #: after the routes array (``scrollBehavior``, guards) is non-route and must
-#: not be parsed. A route is a page when its block carries a ``component:``
-#: and a pure alias when it only carries a ``redirect:``.
-_PATH_INDENT = r"^\s{6,}path: "
-_ROUTE_BLOCK_START = re.compile(_PATH_INDENT + r"'[^']*'", re.MULTILINE)
-_ROUTE_NAME = re.compile(r"^\s{6,}name: '([^']+)'", re.MULTILINE)
-_HAS_COMPONENT = re.compile(r"^\s{6,}component:", re.MULTILINE)
-_IS_REDIRECT = re.compile(r"^\s{6,}redirect:", re.MULTILINE)
+#: not be parsed. Route objects may be written one key per line or inline on a
+#: single line (``{ path: ..., name: ..., component: ... }``), so a member key
+#: starts either at line start or after a comma on the same line. A route is a
+#: page when its block carries a ``component:`` and a pure alias when it only
+#: carries a ``redirect:``.
+_ROUTE_MEMBER_PREFIX = r"(?:^\s*(?:\{[ \t]*)?|,[ \t]*)"
+_ROUTE_BLOCK_START = re.compile(r"^\s*(?:\{[ \t]*)?path: '[^']*'", re.MULTILINE)
+_ROUTE_NAME = re.compile(_ROUTE_MEMBER_PREFIX + r"name: '([^']+)'", re.MULTILINE)
+_HAS_COMPONENT = re.compile(_ROUTE_MEMBER_PREFIX + r"component:", re.MULTILINE)
+_IS_REDIRECT = re.compile(_ROUTE_MEMBER_PREFIX + r"redirect:", re.MULTILINE)
 _SPREAD_IMPORT = re.compile(r"import\s*\{\s*(\w+)\s*\}\s*from\s*'(\./[^']+)'")
 _ROUTE_SPREAD = re.compile(r"^[ \t]*\.\.\.(\w+),?[ \t]*$", re.MULTILINE)
 
