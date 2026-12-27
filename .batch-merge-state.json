@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "a41e78a3634209b6e5921cda33c2a4a8ee52b8b7",
   "batch_head_sha": "7a1b3ce3f833ca39a08f6fd60dde1d77873aa001",
   "batch_id": "1798339529-570f45e9",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-27T02:45:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "f5965cc7-c9b6-4931-babf-ffc30c874aac",
   "created_at": "2026-12-27T02:45:29Z",
-  "dispatched_at": "2026-12-27T03:39:31Z",
+  "dispatched_at": "2026-12-27T04:07:21Z",
   "excluded": [
     {
       "head_sha": "d070b88bd2d42a17716221b9cc699a4a1b5172f5",
@@ -52,47 +51,6 @@
       "title": "fix(FAR-3601): rolling 24h Branch Fixer retry window and canonical committer identity"
     }
   ],
-  "failed_at": "2026-12-27T03:59:24Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160944528599,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160944712522,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160950627421,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160944528599,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160944712522,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160950627421,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52051849795
-  },
   "included": [
     {
       "head_ref": "dist/far-3379-stack-proof-gate",
@@ -112,8 +70,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52051849795
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -136,34 +96,8 @@
     }
   ],
   "repair_commit": "7a1b3ce3f833ca39a08f6fd60dde1d77873aa001",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 2/6)"
-    ],
-    "run_id": 52051849795
-  },
-  "run_id": 52051849795,
-  "updated_at": "2026-12-27T04:07:18Z",
-  "validation_conclusion": "failure",
+  "run_id": 52054661502,
+  "updated_at": "2026-12-27T04:07:51Z",
   "validation_pr_number": 4794,
   "version": 1
 }
