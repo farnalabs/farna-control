@@ -274,11 +274,6 @@
       "count": 2
     }
   },
-  "src/__tests__/useAssistantStream.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
   "src/__tests__/useAssistantTabsStore.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1

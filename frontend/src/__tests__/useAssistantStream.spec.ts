@@ -4,11 +4,47 @@ import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useAssistantStore } from '../composables/useAssistantStore'
 import { useAssistantStream } from '../composables/useAssistantStream'
+import type { ChatSession } from '@/types/assistant'
+import type { components } from '@/lib/api/client'
 
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),
 }))
+
+type StreamRequestBody = components['schemas']['StreamRequest']
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === 'string'
+}
+
+function isStreamRequestBody(value: unknown): value is StreamRequestBody {
+  if (!isRecord(value)) return false
+  if (typeof value.content !== 'string') return false
+  if (typeof value.provider !== 'string') return false
+  if (typeof value.model !== 'string') return false
+  if (!isOptionalString(value.api_key)) return false
+  if (!isOptionalString(value.mcp_api_key)) return false
+  if (!isOptionalString(value.page_context)) return false
+  if (!isOptionalString(value.system_prompt)) return false
+  const contextWindowTokens = value.context_window_tokens
+  return contextWindowTokens === undefined || contextWindowTokens === null || typeof contextWindowTokens === 'number'
+}
+
+function parseStreamRequestBody(body: BodyInit | null | undefined): StreamRequestBody {
+  if (typeof body !== 'string') {
+    throw new Error('Expected the stream request body to be a JSON string')
+  }
+  const parsed: unknown = JSON.parse(body)
+  if (!isStreamRequestBody(parsed)) {
+    throw new Error('Stream request body does not match the API schema')
+  }
+  return parsed
+}
 
 function createMockSSEStream(events: Array<{ event: string; data: unknown }>): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder()
@@ -41,13 +77,15 @@ describe('useAssistantStream', () => {
         id: 'session-1',
         user_id: 'user-1',
         name: 'Test Session',
+        session_number: 1,
         provider: 'anthropic',
         model: 'claude-sonnet-4-20250514',
         context_window_tokens: 200000,
+        system_prompt_hash: null,
         message_count: 1,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      } as any,
+      } satisfies ChatSession,
     ]
     store.activeSessionId = 'session-1'
     store.messages = [
@@ -214,10 +252,10 @@ describe('useAssistantStream', () => {
   it('POST body sends page_context and no navigation flag', async () => {
     const store = setupStore()
     store.pageContext = { route: '/dashboard', params: { id: '1' }, entities: ['pipeline'] }
-    const bodies: any[] = []
-    global.fetch = vi.fn().mockImplementation((url: string, opts?: any) => {
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: RequestInit) => {
       if (url.includes('/stream')) {
-        bodies.push(JSON.parse(opts?.body || '{}'))
+        bodies.push(parseStreamRequestBody(opts?.body))
         return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
@@ -490,10 +528,10 @@ describe('useAssistantStream', () => {
     setupStore()
     const store = useAssistantStore()
     store.pageContext = { route: '', params: {}, entities: [] }
-    const bodies: any[] = []
-    global.fetch = vi.fn().mockImplementation((url: string, opts?: any) => {
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: RequestInit) => {
       if (url.includes('/stream')) {
-        bodies.push(JSON.parse(opts?.body || '{}'))
+        bodies.push(parseStreamRequestBody(opts?.body))
         return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm' } }]) })
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
