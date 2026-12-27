@@ -2372,9 +2372,15 @@ jobs:
           NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"
           if [ -n "${SIGNATURE:-}" ]; then
             ATTEMPT_ERR=$(mktemp)
-            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->" > /dev/null 2>"$ATTEMPT_ERR"; then
+            ATTEMPT_BODY="<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->"
+            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "$ATTEMPT_BODY" > /dev/null 2>"$ATTEMPT_ERR"; then
               ERR=$(head -c 300 "$ATTEMPT_ERR" 2>/dev/null | tr '\n' ' ' || true)
-              echo "::warning::Branch Fixer was dispatched, but the attempt marker for signature ${SIGNATURE} could not be posted${ERR:+: $ERR} — the per-signature retry budget may undercount."
+              echo "::warning::Branch Fixer was dispatched, but the attempt marker post failed; retrying once before failing closed${ERR:+: $ERR}"
+              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "$ATTEMPT_BODY" > /dev/null 2>"$ATTEMPT_ERR"; then
+                ERR=$(head -c 300 "$ATTEMPT_ERR" 2>/dev/null | tr '\n' ' ' || true)
+                echo "::error::Branch Fixer was dispatched but its attempt marker could not be durably recorded after retry; refusing a green trigger result so the missing retry state cannot be hidden${ERR:+: $ERR}"
+                exit 1
+              fi
             fi
           fi
           # Explicit success exit: the dispatch was accepted (202) or was a

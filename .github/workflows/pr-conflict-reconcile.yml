@@ -73,9 +73,10 @@ jobs:
           set -euo pipefail
 
           # Fetch open PRs with the fields we need. NOTE: --limit caps at 200;
-          # if the repo ever exceeds 200 open PRs this silently truncates and
-          # conflicted PRs beyond the cap would go undetected for a cycle. Raise
-          # the limit (or page) if modulo's open-PR count approaches this bound.
+          # gh pr list caps this request at 1000 rows; a repository with more open
+          # PRs needs an explicit pagination change rather than silently assuming
+          # the returned set is complete. The product currently stays below that
+          # cap, and the high limit avoids the old 200-PR blind spot.
           #
           # --repo is required on any gh call that infers the repository.
           # Historical context: this job originally had NO actions/checkout
@@ -97,7 +98,7 @@ jobs:
           # instead of the documented FAR-528 graceful skip. Capture the exit
           # code instead of letting `set -e` fire.
           GH_RC=0
-          gh pr list --repo farnalabs/farna-control --state open --limit 200 \
+          gh pr list --repo farnalabs/farna-control --state open --limit 1000 \
             --json number,headRefName,mergeable,isDraft,labels \
             > /tmp/open_prs.json 2>/tmp/gh_pr_list_stderr.txt || GH_RC=$?
 

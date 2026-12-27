@@ -72,8 +72,16 @@ if [ -n "${STUB_GH_FAIL_MATCH:-}" ]; then
   joined=" $* "
   case "$joined" in
     *"${STUB_GH_FAIL_MATCH}"*)
-      echo "simulated gh failure" >&2
-      exit 1
+      if [ -n "${STUB_GH_FAIL_ONCE:-}" ]; then
+        if [ ! -f "${STUB_DIR}/failed_once" ]; then
+          : > "${STUB_DIR}/failed_once"
+          echo "simulated gh failure" >&2
+          exit 1
+        fi
+      else
+        echo "simulated gh failure" >&2
+        exit 1
+      fi
       ;;
   esac
 fi
@@ -326,6 +334,7 @@ def _run_dispatch_step(
     signature: str,
     signature_next_attempt: str,
     fail_attempt_marker: bool = False,
+    fail_attempt_marker_once: bool = False,
 ) -> DispatchRun:
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
@@ -353,6 +362,9 @@ def _run_dispatch_step(
     env["STUB_DIR"] = str(stub_dir)
     if fail_attempt_marker:
         env["STUB_GH_FAIL_MATCH"] = "branch-fixer:attempt"
+    if fail_attempt_marker_once:
+        env["STUB_GH_FAIL_MATCH"] = "branch-fixer:attempt"
+        env["STUB_GH_FAIL_ONCE"] = "1"
 
     bash = shutil.which("bash") or "/bin/bash"
     completed = subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a test-written script path
@@ -867,11 +879,24 @@ def test_dispatch_skips_attempt_marker_without_a_signature(tmp_path: Path) -> No
     assert not result.comments, "no attempt marker may be posted when no signature was computed"
 
 
-def test_dispatch_attempt_marker_failure_warns_but_still_succeeds(tmp_path: Path) -> None:
+def test_dispatch_retries_attempt_marker_once_then_succeeds(tmp_path: Path) -> None:
+    signature = _expected_signature([FAILING_CHECK_RUN_NAME])
+
+    result = _run_dispatch_step(tmp_path, signature=signature, signature_next_attempt="1", fail_attempt_marker_once=True)
+
+    assert result.exit_code == 0, result.output
+    assert "::warning::Branch Fixer was dispatched, but the attempt marker post failed; retrying once" in result.output
+    assert "Branch Fixer dispatch delivered" in result.output, "a recovered marker retry must let the dispatch report success"
+    assert result.comments, "the retry must post the attempt marker"
+
+
+def test_dispatch_fails_closed_when_attempt_marker_cannot_be_recorded(tmp_path: Path) -> None:
     signature = _expected_signature([FAILING_CHECK_RUN_NAME])
 
     result = _run_dispatch_step(tmp_path, signature=signature, signature_next_attempt="1", fail_attempt_marker=True)
 
-    assert result.exit_code == 0, "a delivered dispatch must not fail because the attempt marker could not be posted"
-    assert "::warning::Branch Fixer was dispatched, but the attempt marker" in result.output
-    assert "simulated gh failure" in result.output, "the failed post's error detail must be surfaced in the warning"
+    assert result.exit_code == 1, "an unrecorded attempt marker must fail the job loudly, never report a green dispatch"
+    assert "::warning::Branch Fixer was dispatched, but the attempt marker post failed; retrying once" in result.output
+    assert "::error::Branch Fixer was dispatched but its attempt marker could not be durably recorded" in result.output
+    assert "simulated gh failure" in result.output, "the failed post's error detail must be surfaced"
+    assert "Branch Fixer dispatch delivered" not in result.output
