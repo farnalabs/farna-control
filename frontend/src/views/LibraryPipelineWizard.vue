@@ -315,8 +315,7 @@ function isUsableModelBackend(backend: ModelBackend): boolean {
 const usableModelBackends = computed(() => modelBackends.value.filter(isUsableModelBackend))
 
 const modelBackendOptions = computed(() => usableModelBackends.value.map(backend => ({
-  value: backend.id,
-  label: `${backend.display_name || backend.name} (${backend.provider})`,
+  value: backend.id, label: `${backend.display_name || backend.name} (${backend.provider})`,
 })))
 
 const showModelBackendSelect = computed(() => templateNeedsCompanionAgent.value && usableModelBackends.value.length > 1)
@@ -326,8 +325,10 @@ const createDisabled = computed(() => creating.value || (showModelBackendSelect.
 async function loadModelBackends(): Promise<void> {
   try {
     const { data, error: backendError } = await api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } })
+    if (backendError) console.warn('Failed to load model backends', backendError)
     modelBackends.value = backendError ? [] : (data as ModelBackendListResponse).items
-  } catch {
+  } catch (e) {
+    console.warn('Failed to load model backends', e)
     modelBackends.value = []
   }
 }
