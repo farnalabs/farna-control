@@ -1,5 +1,200 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-27T17:06:47Z",
+  "attempt": 0,
+  "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
+  "batch_head_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
+  "batch_id": "1798391310-047b788c",
+  "branch": "batch/1798391310-047b788c",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-27T17:08:30Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "39cd2b9b593dc5297b6d0b90bd7cbf440b8ef900",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "e397071c84a27a27e19e333cb3169dbad55ebde4",
+      "number": 4813,
+      "reason": "hold label: manual-delivery",
+      "title": "fix(FAR-3625): require a human when autonomy state cannot be read"
+    },
+    {
+      "head_sha": "6a0b29a0059f3c60bdaa2b23d1af728ec07f38c2",
+      "number": 4819,
+      "reason": "not approved",
+      "title": "feat(FAR-2343): build multi-arch versioned release images"
+    },
+    {
+      "head_sha": "688a1de5128049f353b6449f880b112fbf6ef4dd",
+      "number": 4820,
+      "reason": "not approved",
+      "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "slop/FAR-3175-planstore-spec",
+      "head_sha": "370574345317322a8406853d47a607330e2e2ff5",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4801,
+      "title": "test(FAR-3175) [partial]: type planStore.spec.ts"
+    },
+    {
+      "head_ref": "slop/FAR-3293-further",
+      "head_sha": "2cdf14fc6891413be1d8092847e4ea75f8c871d9",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4802,
+      "title": "refactor(FAR-3293) [partial]: extract toolbar popovers from PipelineEditorView"
+    },
+    {
+      "head_ref": "deliver/far-3612-snapshot-skills-mcp",
+      "head_sha": "41d45c6313accf3b28567bd6c751a8eb0ed90800",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4804,
+      "title": "feat(FAR-3612): record skills and MCP servers in the run binding snapshot"
+    },
+    {
+      "head_ref": "deliver/far-3614-child-resume-tests",
+      "head_sha": "dbe7079bb92bdc77d5173cf007699970a1fcc40e",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 4803,
+      "title": "test(FAR-3614): child runs and reruns are held to current policy"
+    },
+    {
+      "head_ref": "sonar/main-baseline-refresh",
+      "head_sha": "73103e589f251ef9146cc4f5d026f1978f08e85e",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4805,
+      "title": "ci(FAR-3583) [partial]: refresh SonarCloud main baseline after merge to main"
+    },
+    {
+      "head_ref": "deliver/far-1706-governance-posture",
+      "head_sha": "e8bb9e866d389f813ee1d84cf9f9db4a6aba9eac",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4808,
+      "title": "feat(FAR-1706): compose read-time per-run governance posture"
+    },
+    {
+      "head_ref": "feat/fast-prepush-gates",
+      "head_sha": "c36ce15638b418ced48bb3db5a42039291566a7b",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 4811,
+      "title": "feat(FAR-3615, FAR-3616, FAR-3617, FAR-3618): fast pre-push gates for contract ratchet, complexity, Sonar rules and test-style"
+    },
+    {
+      "head_ref": "improve-arch-1798378382",
+      "head_sha": "04c86af3f509cb1e8f1f98473ebfaab62572fe2f",
+      "labels": [
+        "improve_architecture",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4812,
+      "title": "improve: align registry v2 signed payload with pull and verify"
+    },
+    {
+      "head_ref": "deliver/far-3398-postmerge-fixes",
+      "head_sha": "b3684923eb6df07a2f9fe0e2828854e3206626fa",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 4815,
+      "title": "fix(FAR-3398): land post-merge conformance matrix CI fixes"
+    },
+    {
+      "head_ref": "deliver/far-1491-stale-refs",
+      "head_sha": "11f007ce233809a3b0a5d804ec302f7e41f97945",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4816,
+      "title": "docs(FAR-1491): update stale readiness-location references"
+    },
+    {
+      "head_ref": "deliver/far-3498-housekeeping-run-keys",
+      "head_sha": "73e4309eb4848d96ee0f0043be9b1620e15ce4e8",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4817,
+      "title": "fix(FAR-3498): exclude internal run-scoped keys from stale-key cleanup"
+    },
+    {
+      "head_ref": "deliver/far-3057-run-detail-check-blocked",
+      "head_sha": "be4e109a3cc4ebf7f73aced19fb3d83c2d3b5d12",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: frontend"
+      ],
+      "number": 4818,
+      "title": "fix(FAR-3057): recognise canonical check.blocked in run guardrail override"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-27T17:08:30Z",
   "version": 1
 }
