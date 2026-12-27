@@ -2881,53 +2881,30 @@ class _BindingTargetCollector(ast.NodeVisitor):
     def __init__(self) -> None:
         self.names: set[str] = set()
 
-    def visit_For(self, node: ast.For) -> None:
-        self.names.update(_target_names(node.target))
-        self.generic_visit(node)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self.names.update(_target_names(node.target))
-        self.generic_visit(node)
-
-    def visit_With(self, node: ast.With) -> None:
-        for item in node.items:
-            if item.optional_vars is not None:
-                self.names.update(_target_names(item.optional_vars))
-        self.generic_visit(node)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        for item in node.items:
-            if item.optional_vars is not None:
-                self.names.update(_target_names(item.optional_vars))
-        self.generic_visit(node)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name is not None:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.name is not None:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node: ast.MatchStar) -> None:
-        if node.name is not None:
-            self.names.add(node.name)
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        if node.rest is not None:
-            self.names.add(node.rest)
-        self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        return
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        return
+    def visit(self, node: ast.AST) -> None:
+        if isinstance(node, ast.For | ast.AsyncFor):
+            self.names.update(_target_names(node.target))
+            self.generic_visit(node)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    self.names.update(_target_names(item.optional_vars))
+            self.generic_visit(node)
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs):
+            if node.name is not None:
+                self.names.add(node.name)
+            self.generic_visit(node)
+        elif isinstance(node, ast.MatchStar):
+            if node.name is not None:
+                self.names.add(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest is not None:
+                self.names.add(node.rest)
+            self.generic_visit(node)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            return
+        else:
+            super().visit(node)
 
 
 def _apply_extra_binding_targets(
@@ -2944,15 +2921,10 @@ def _apply_extra_binding_targets(
 def _mutation_names_from_nodes(nodes: Sequence[ast.AST]) -> set[str]:  # NOSONAR python:S3776 - single static AST-analysis pass; behaviour pinned by backend/tests/unit/test_version_manifest.py
     names: set[str] = set()
     for node in nodes:
-        if isinstance(node, ast.Assign):
+        if isinstance(node, ast.Assign | ast.Delete):
             for target in node.targets:
                 names.update(_target_names(target))
-        elif isinstance(node, ast.AnnAssign | ast.AugAssign):
-            names.update(_target_names(node.target))
-        elif isinstance(node, ast.Delete):
-            for target in node.targets:
-                names.update(_target_names(target))
-        elif isinstance(node, ast.For | ast.AsyncFor):
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign | ast.For | ast.AsyncFor):
             names.update(_target_names(node.target))
         elif isinstance(node, ast.With | ast.AsyncWith):
             for item in node.items:
@@ -3214,20 +3186,22 @@ def _literal_strings(
     expr: ast.AST,
     aliases: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[str, ...]:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return (expr.value,)
-    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
-        values: list[str] = []
-        for element in expr.elts:
-            values.extend(_literal_strings(element, aliases))
-        return tuple(values)
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return _literal_strings(expr.left, aliases) + _literal_strings(expr.right, aliases)
-    if isinstance(expr, ast.Call) and len(expr.args) == 1 and not expr.keywords:
-        chain = _resolve_chain(expr.func, aliases or {})
-        if chain in {("pathlib", "Path"), ("pathlib", "PurePath"), ("pathlib", "PosixPath"), ("Path",), ("PurePath",), ("PosixPath",)}:
-            return _literal_strings(expr.args[0], aliases)
-    return ()
+    resolved_aliases = aliases or {}
+    values: list[str] = []
+    stack: list[ast.AST] = [expr]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.Constant) and isinstance(current.value, str):
+            values.append(current.value)
+        elif isinstance(current, ast.List | ast.Tuple | ast.Set):
+            stack.extend(reversed(current.elts))
+        elif isinstance(current, ast.BinOp) and isinstance(current.op, ast.Add):
+            stack.extend((current.right, current.left))
+        elif isinstance(current, ast.Call) and len(current.args) == 1 and not current.keywords:
+            chain = _resolve_chain(current.func, resolved_aliases)
+            if chain in {("pathlib", "Path"), ("pathlib", "PurePath"), ("pathlib", "PosixPath"), ("Path",), ("PurePath",), ("PosixPath",)}:
+                stack.append(current.args[0])
+    return tuple(values)
 
 
 def _conftest_ignore_rule(tree: ast.Module, directory: Path) -> _ConftestIgnoreRule | None:  # NOSONAR python:S3776 - single static AST-analysis pass; behaviour pinned by backend/tests/unit/test_version_manifest.py
@@ -3300,7 +3274,7 @@ def _parse_conftest_chain(
     for path in conftest_paths:
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        except (OSError, SyntaxError, ValueError):
             continue
         aliases = _import_aliases(tree)
         parsed.append((tree, aliases, _fixture_names(tree, aliases), path.parent))
@@ -3371,7 +3345,7 @@ def _module_e2e_functions(
 ) -> tuple[_TestFunctionInfo, ...]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+    except (OSError, SyntaxError, ValueError):
         return ()
     aliases = _import_aliases(tree)
     fixture_names = _fixture_names(tree, aliases)
