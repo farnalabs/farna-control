@@ -95,6 +95,37 @@ beforeEach(() => {
 })
 
 describe('RunAgentActivityView (RUN-02)', () => {
+  it('translates every closed provenance class and falls back for unknown values', async () => {
+    const provenances = ['observed', 'derived', 'reported', 'attested', 'mystery', null]
+    apiMocks.get.mockResolvedValue({
+      data: activity({
+        governance_events: provenances.map((provenance) => ({
+          capture_class: 'governance_event',
+          captured_at: '2026-12-15T09:00:00Z',
+          schema_version: '1',
+          capture_degraded: false,
+          provenance,
+          fields: {},
+        })),
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const badges = wrapper
+      .findAll('[data-testid="agent-activity-record-provenance"]')
+      .map((badge) => badge.text())
+    expect(badges[0]).toContain('Observed')
+    expect(badges[1]).toContain('Derived')
+    expect(badges[2]).toContain('Reported')
+    expect(badges[3]).toContain('Attested')
+    expect(badges[4]).toContain('Unknown provenance')
+    expect(badges[4]).not.toContain('mystery')
+    expect(badges[5]).toContain('Not recorded')
+  })
+
   it('renders only allowlisted metadata sections with provenance and capture-degraded state', async () => {
     apiMocks.get.mockResolvedValue({
       data: activity({
@@ -162,7 +193,7 @@ describe('RunAgentActivityView (RUN-02)', () => {
 
     const record = sections[0].get('[data-testid="agent-activity-record"]')
     expect(record.text()).toContain('Record 1')
-    expect(record.get('[data-testid="agent-activity-record-provenance"]').text()).toContain('observed')
+    expect(record.get('[data-testid="agent-activity-record-provenance"]').text()).toContain('Observed')
     expect(record.get('time').attributes('datetime')).toBe('2026-12-15T09:00:00Z')
     const fieldRows = record.findAll('[data-testid="agent-activity-record-field"]')
     expect(fieldRows).toHaveLength(8)
@@ -251,7 +282,7 @@ describe('RunAgentActivityView (RUN-02)', () => {
     expect(wrapper.findAll('[data-testid="agent-activity-section"]')).toHaveLength(6)
   })
 
-  it('announces loading until the request resolves', async () => {
+  it('announces loading through a persistent native output live region', async () => {
     let resolveRequest: (value: unknown) => void = () => {}
     apiMocks.get.mockImplementationOnce(() => new Promise((resolve) => { resolveRequest = resolve }))
 
@@ -259,13 +290,19 @@ describe('RunAgentActivityView (RUN-02)', () => {
     await flushPromises()
 
     const loading = wrapper.get('[data-testid="agent-activity-loading"]')
-    expect(loading.attributes('role')).toBe('status')
+    // Web:S6819: native <output> carries the implicit status role, so no
+    // explicit role="status" attribute is set.
+    expect(loading.element.tagName).toBe('OUTPUT')
+    expect(loading.attributes('role')).toBeUndefined()
+    expect(loading.attributes('aria-live')).toBe('polite')
     expect(loading.text()).toContain('Loading agent activity')
 
     resolveRequest({ data: activity(), error: undefined })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="agent-activity-loading"]').exists()).toBe(false)
+    const afterLoad = wrapper.get('[data-testid="agent-activity-loading"]')
+    expect(afterLoad.element.tagName).toBe('OUTPUT')
+    expect(afterLoad.text()).toBe('')
     expect(wrapper.find('[data-testid="agent-activity-empty"]').exists()).toBe(true)
   })
 
@@ -359,7 +396,7 @@ describe('RunAgentActivityView (RUN-02)', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="agent-activity-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="agent-activity-loading"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="agent-activity-loading"]').text()).toBe('')
     expect(wrapper.find('[data-testid="agent-activity-empty"]').exists()).toBe(true)
   })
 })

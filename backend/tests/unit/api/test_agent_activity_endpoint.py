@@ -326,6 +326,50 @@ async def test_load_binding_snapshot_rows_queries_snapshot_rows_for_the_run() ->
 
     assert rows == [snapshot]
     session.execute.assert_awaited_once()
+    statement = session.execute.await_args.args[0]
+    compiled = statement.compile()
+    sql = str(compiled)
+    assert _RUN_ID in compiled.params.values()
+    assert "run_binding_snapshots.run_id = " in sql
+    assert "ORDER BY run_binding_snapshots.slot ASC" in sql
+
+
+def test_agent_activity_scopes_both_reads_to_the_requested_run(client: TestClient) -> None:
+    load_run = AsyncMock(return_value=_make_run())
+    list_captures = AsyncMock(return_value=[])
+    snapshot_rows = AsyncMock(return_value=[])
+    with (
+        patch(f"{_MODULE}.load_run_in_scope", new=load_run),
+        patch(f"{_MODULE}.list_observation_captures", new=list_captures),
+        patch(f"{_MODULE}._load_binding_snapshot_rows", new=snapshot_rows),
+    ):
+        resp = client.get(_PATH)
+
+    assert resp.status_code == 200
+    assert load_run.await_args.args[2] == _RUN_ID
+    assert list_captures.await_args.kwargs == {"run_id": _RUN_ID}
+    assert snapshot_rows.await_args.args[1] == _RUN_ID
+
+
+def test_agent_activity_snapshot_read_failure_surfaces_unavailable(client: TestClient) -> None:
+    list_captures = AsyncMock(
+        return_value=[_capture_row("configuration_snapshot", _ALLOWED_PAYLOADS["configuration_snapshot"])],
+    )
+    failing_snapshot = AsyncMock(side_effect=RuntimeError("snapshot store unavailable"))
+    with (
+        patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=_make_run())),
+        patch(f"{_MODULE}.list_observation_captures", new=list_captures),
+        patch(f"{_MODULE}._load_binding_snapshot_rows", new=failing_snapshot),
+    ):
+        resp = client.get(_PATH)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capability_deltas_unavailable"] is True
+    assert not body["capability_deltas"]
+    assert body["capture_degraded"] is False
+    assert len(body["configuration_snapshots"]) == 1
+    failing_snapshot.assert_awaited_once()
 
 
 def test_agent_activity_malformed_snapshot_delta_surfaces_unavailable(client: TestClient) -> None:

@@ -94,9 +94,21 @@ const fieldEntries = computed<[string, unknown][]>(() =>
   Object.entries((props.record.fields ?? {}) as Record<string, unknown>),
 )
 
-const provenanceText = computed<string>(() =>
-  props.record.provenance || t('components.AgentActivityRecord.provenance_not_recorded'),
-)
+const PROVENANCE_LABEL_KEYS: Record<string, string> = {
+  observed: 'components.AgentActivityRecord.provenance_observed',
+  derived: 'components.AgentActivityRecord.provenance_derived',
+  reported: 'components.AgentActivityRecord.provenance_reported',
+  attested: 'components.AgentActivityRecord.provenance_attested',
+}
+
+function provenanceLabel(provenance: string | null | undefined): string {
+  if (!provenance) return t('components.AgentActivityRecord.provenance_not_recorded')
+  const key = PROVENANCE_LABEL_KEYS[provenance]
+  if (!key) return t('components.AgentActivityRecord.provenance_unknown')
+  return t(key)
+}
+
+const provenanceText = computed<string>(() => provenanceLabel(props.record.provenance))
 
 const formattedCapturedAt = computed<string>(() => formatDateShortWithTime(props.record.captured_at))
 
