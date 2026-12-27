@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "ad5170d03a81361c3e0ac95b9d729f8b2e8a2d27",
+  "batch_head_sha": "a2682daaf4b23f9d2aec33ec957e021e31dc8512",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -171,9 +171,18 @@
       "group_total": 5,
       "partial": false,
       "sha": "ad5170d03a81361c3e0ac95b9d729f8b2e8a2d27"
+    },
+    {
+      "attempt": 1,
+      "completed": false,
+      "group_index": 3,
+      "group_key": "job:Validation: frontend unit (shard 2/2)",
+      "group_total": 5,
+      "partial": true,
+      "sha": "a2682daaf4b23f9d2aec33ec957e021e31dc8512"
     }
   ],
-  "repair_commit": "ad5170d03a81361c3e0ac95b9d729f8b2e8a2d27",
+  "repair_commit": "a2682daaf4b23f9d2aec33ec957e021e31dc8512",
   "repair_progress": {
     "groups": [
       {
@@ -223,8 +232,26 @@
     ],
     "run_id": 52078150837
   },
+  "repair_retries": {
+    "52078150837::job:Validation: frontend unit (shard 2/2)": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "checkpointed": true,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "__/SettingsHitlReviewView.spec.ts:2596:  let wrapper: VueWrapper | null = null\\nfrontend/src/__tests__/SettingsHitlReviewView.spec.ts:2639:  let wrapper: VueWrapper | null = null\\nfrontend/src/__tests__/SettingsHitlReviewView.spec.ts:2674:  let wrapper: VueWrapper | null = null\\nfrontend/src/__tests__/HitlReviewCard.spec.ts:2:import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'\\nfrontend/src/__tests__/HitlReviewCard.spec.ts:33:  let wrapper: VueWrapper | null = null\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-if299ote/repo && grep -rn \\\"VueWrapper\\\" frontend/src/__tests__ | head -30\",\"time\":{\"start\":1798362345767,\"end\":1798362345806}},\"id\":\"prt_2b6bfb0aa00131T3hqudZfGJjk\",\"sessionID\":\"ses_d495b93a0ffegvsKAkrS87Wkm2\",\"messageID\":\"msg_2b6bf2de40016E0vJcX4g6PpCO\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798362345876,\"sessionID\":\"ses_d495b93a0ffegvsKAkrS87Wkm2\",\"part\":{\"id\":\"prt_2b6bfb173001Y8gDRqHuxKU9vI\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2b6bf2de40016E0vJcX4g6PpCO\",\"sessionID\":\"ses_d495b93a0ffegvsKAkrS87Wkm2\",\"type\":\"step-finish\",\"tokens\":{\"total\":407845,\"input\":1334,\"output\":70,\"reasoning\":3753,\"cache\":{\"write\":0,\"read\":402688}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: frontend unit (shard 2/2)",
+      "last_failure_at": "2026-12-27T09:05:58Z",
+      "last_reason": "repair_failed_agent_timeout",
+      "run_id": 52078150837,
+      "timed_out": true,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52078150837,
-  "updated_at": "2026-12-27T08:35:54Z",
+  "updated_at": "2026-12-27T09:05:58Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
