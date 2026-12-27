@@ -796,7 +796,9 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
         schema_id = _apply_agent_fields(node, agent)
         if schema_id is not None:
             parameter_schema_ids.add(schema_id)
-    return (agents, agents_by_id, parameter_schema_ids, pinned_versions, agent_version_by_node)
+    active_agents = [agent for agent in agents if getattr(agent, "deleted_at", None) is None]
+    active_agents_by_id = {agent.id: agent for agent in active_agents}
+    return (active_agents, active_agents_by_id, parameter_schema_ids, pinned_versions, agent_version_by_node)
 
 
 async def _load_parameter_schemas(session: AsyncSession, parameter_schema_ids: set[uuid.UUID]) -> dict[uuid.UUID, ParameterSchema]:

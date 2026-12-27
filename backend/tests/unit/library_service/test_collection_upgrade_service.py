@@ -674,6 +674,7 @@ class TestContentHelpers:
             {
                 "prompt_template": "p",
                 "description": "d",
+                "is_executable": False,
                 "connector_type_refs": ["c"],
                 "checks": ["e"],
                 "retry_policy": {"x": 1},
@@ -683,6 +684,7 @@ class TestContentHelpers:
             }
         )
         assert fields["prompt_template"] == "p"
+        assert fields["is_executable"] is False
         assert fields["input_schema_slug"] == "in"
         assert fields["output_schema_slug"] == "out"
 

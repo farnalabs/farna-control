@@ -643,9 +643,11 @@ async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: Async
         "node_type": "agent",
         "agent_id": str(executable_agent.id),
     }
-    await _materialize_agent_fields(session, [legacy_node], organisation_id=ORG_ID)
+    returned_agents, returned_agents_by_id, _schemas, _versions, _by_node = await _materialize_agent_fields(session, [legacy_node], organisation_id=ORG_ID)
     assert "prompt_template" not in legacy_node
     assert "agent_commands" not in legacy_node
+    assert not returned_agents
+    assert not returned_agents_by_id
 
 
 def _published_parent_ad(slug: str, server_id: uuid.UUID, second_server_id: uuid.UUID) -> dict[str, Any]:
