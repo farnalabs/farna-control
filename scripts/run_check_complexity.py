@@ -161,17 +161,19 @@ def _python_complexity(root: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
 def _python_qualified_names(tree: ast.Module) -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
     found: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
 
-    def walk(nodes: list[ast.stmt], prefix: str) -> None:
-        for node in nodes:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                qual = f"{prefix}.{node.name}" if prefix else node.name
-                found.append((qual, node))
-                walk(node.body, qual)
-            elif isinstance(node, ast.ClassDef):
-                qual = f"{prefix}.{node.name}" if prefix else node.name
-                walk(node.body, qual)
+    def walk(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                qual = f"{prefix}.{child.name}" if prefix else child.name
+                found.append((qual, child))
+                walk(child, qual)
+            elif isinstance(child, ast.ClassDef):
+                qual = f"{prefix}.{child.name}" if prefix else child.name
+                walk(child, qual)
+            else:
+                walk(child, prefix)
 
-    walk(tree.body, "")
+    walk(tree, "")
     return found
 
 

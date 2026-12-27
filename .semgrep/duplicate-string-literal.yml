@@ -15,6 +15,6 @@ rules:
     severity: ERROR
     paths:
       include:
-        - "**/backend/src/**/*.py"
-        - "**/scripts/**/*.py"
-        - "**/.github/scripts/**/*.py"
+        - "backend/src/**/*.py"
+        - "scripts/**/*.py"
+        - ".github/scripts/**/*.py"

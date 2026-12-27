@@ -148,6 +148,39 @@ def test_nested_arrow_decisions_are_not_charged_to_outer_function() -> None:
     assert outer.complexity == 2
 
 
+def test_nested_python_function_inside_control_flow_is_measured() -> None:
+    inner_body = "".join(f"            if y == {index}:\n                return {index}\n" for index in range(20))
+    source = f"def outer(x: int) -> int:\n    if x:\n        def inner(y: int) -> int:\n{inner_body}            return -1\n        return inner\n    return -1\n"
+
+    functions = mod.measure_python(source)
+    outer = next(item for item in functions if item.name == "outer")
+    inner = next(item for item in functions if item.name == "outer.inner")
+    findings = mod.findings_for_file(_PY_REL, source, None, [(inner.start_line, inner.end_line)], 15)
+
+    assert outer.complexity == 2
+    assert inner.complexity > 15
+    assert len(findings) == 1
+    assert "outer.inner" in findings[0]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected_name"),
+    [
+        ("const handler: Handler = async (x: number): Promise<number> => {", "handler"),
+        ("const handler = async (x: number) => {", "handler"),
+        ("const handler: Handler = (x: number): Promise<number> => {", "handler"),
+    ],
+)
+def test_named_arrow_keeps_its_name_including_async_and_typed_forms(declaration: str, expected_name: str) -> None:
+    source = f"{declaration}\n  if (x > 0) {{\n    return 1\n  }}\n  return 0\n}}\n"
+
+    functions = mod.measure_js(source)
+
+    named = [item for item in functions if item.name == expected_name]
+    assert len(named) == 1
+    assert named[0].complexity == 2
+
+
 def test_police_file_scope_excludes_tests_and_generated_schema() -> None:
     assert mod.is_police_file("backend/src/farna/example.py")
     assert mod.is_police_file("frontend/src/lib/example.ts")

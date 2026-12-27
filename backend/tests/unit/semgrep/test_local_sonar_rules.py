@@ -130,7 +130,11 @@ def test_rules_declare_expected_scope_and_messages() -> None:
     assert any("frontend/src" in pattern for pattern in super_rule["paths"]["include"])
     assert dup_rule["id"] == "python-duplicate-string-literal"
     assert "S1192" in dup_rule["message"]
-    assert any("scripts" in pattern for pattern in dup_rule["paths"]["include"])
+    assert set(dup_rule["paths"]["include"]) == {
+        "backend/src/**/*.py",
+        "scripts/**/*.py",
+        ".github/scripts/**/*.py",
+    }
 
 
 def test_select_files_partitions_frontend_and_python_sources() -> None:
