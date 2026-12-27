@@ -38,9 +38,9 @@ env:
   # Canonical Branch Fixer commit identity (FAR-3603) — must match ci.yml
   # (a test compares the two workflows so they cannot drift). New Branch Fixer
   # commits are authored as "Branch Fixer Bot". The legacy aliases below are
-  # TRANSITIONAL: they are kept ONLY so Branch Fixer commits authored under an
-  # old name that are still inside the rolling 24h retry window are counted,
-  # and are to be removed once every such commit has aged out of the window.
+  # TRANSITIONAL: they are kept ONLY so fixer commits authored under an old
+  # name are still recognised until such commits have aged out of the recent
+  # commit history these workflows read; remove them then.
   BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
   BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
@@ -215,10 +215,11 @@ jobs:
             # Dedup: check if the Branch Fixer was recently active on this PR.
             # The committer identity comes from the workflow-level env
             # (FAR-3603): the canonical "Branch Fixer Bot" plus the transitional
-            # legacy aliases, so fixer commits under an old name still inside
-            # the rolling 24h window are recognised. Fetch the PR's recent
-            # commits (paged so a long PR's newest commits are seen) and look
-            # for the most recent fixer-authored commit date. This mirrors the
+            # legacy aliases, so fixer commits under an old name are still
+            # recognised (this workflow checks only the latest fixer commit
+            # against its 30m recency guard). Fetch the PR's recent commits
+            # (paged so a long PR's newest commits are seen) and look for the
+            # most recent fixer-authored commit date. This mirrors the
             # committer-name signal used in ci.yml's notify-pr-failure retry
             # check. Backstop: the Branch Fixer labels unresolvable PRs
             # "cant-autofix", which this workflow excludes at the detect

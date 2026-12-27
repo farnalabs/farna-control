@@ -1901,11 +1901,13 @@ jobs:
     # the superseded-check guard unchanged. Same needs-aware pattern as
     # notify-main-failure below.
     #
-    # The consumers test `steps.retry-check.outputs.exhausted != 'true'`, not
-    # `== 'false'`: a skipped/empty output then reads as "not exhausted"
-    # rather than silently suppressing the dispatch. The retry-exhausted
-    # suppression is preserved — `exhausted=true` still blocks the dispatch,
-    # so there is no dispatch loop.
+    # The dispatch steps require `steps.retry-check.outcome == 'success'` AND
+    # `steps.retry-check.outputs.exhausted != 'true'`: the job-level `if`
+    # includes `cancelled()`, which disables the implicit `success()` guard, so
+    # an errored or skipped retry-check is blocked explicitly. `exhausted` is
+    # initialised to `true` at the top of the retry-check step and only the
+    # allow path sets it to `false`, so a missing output cannot read as
+    # "not exhausted".
     steps:
       - name: Skip if this run was superseded by a newer push
         id: superseded-check
@@ -2071,12 +2073,12 @@ jobs:
               | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
               | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length')
             if [ "$RECENT_PAUSE" = "0" ]; then
-              # FAR-1997: this job is dispatch-only — it has NO actions/checkout
-              # step — so `gh` cannot infer the repository from a git remote and
-              # an unqualified `gh pr comment` dies with "fatal: not a git
-              # repository" before reaching the API. Pass the repository
-              # explicitly. (Same fix, same class, as the dispatch-failure notice
-              # below.)
+              # FAR-1997: this job's checkout has not run at this point (and is
+              # skipped on the pause path), so `gh` cannot infer the repository
+              # from a git remote and an unqualified `gh pr comment` dies with
+              # "fatal: not a git repository" before reaching the API. Pass the
+              # repository explicitly. (Same fix, same class, as the
+              # dispatch-failure notice below.)
               if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
 
             The automated branch fixer is paused for this PR because $FIX_COUNT fixer commits occurred in the last 24 hours, reaching the rolling-window cap of 8.
@@ -2139,9 +2141,9 @@ jobs:
       # pipeline id 6bdf5fca-1b29-4ad2-a273-2b3684e97348 — via its
       # max_concurrent_runs and its webhook trigger's max_concurrent_runs
       # (follow-up tracked separately; FAR-1843). The dispatch guards that
-      # remain below — superseded-run, exhausted, manual-delivery — are
-      # unaffected and still suppress stale, duplicate and hand-managed
-      # dispatches.
+      # remain below — superseded-run, retry-check-success, exhausted,
+      # manual-delivery — are unaffected and still suppress stale, duplicate
+      # and hand-managed dispatches.
 
       # The dispatch policy is shared code (scripts/dispatch_with_retry.sh), so
       # this job needs a checkout of exactly that one file. It carries the SAME
