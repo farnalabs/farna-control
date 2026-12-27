@@ -146,6 +146,10 @@ class TestSetRelationCheckEngine:
             {"expected": [{"a": 1, "b": 2}], "actual": [{"b": 2, "a": 1}]},
             _make_check_def(_SUBSET_CONFIG),
         )
+        nested_array = engine.evaluate(
+            {"expected": [[1, "a"], {"k": [True]}], "actual": [[1, "a"], {"k": [True]}]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
 
         assert unsupported.outcome is JudgeOutcome.FAIL
         assert unsupported.score == 0.0
@@ -154,6 +158,7 @@ class TestSetRelationCheckEngine:
         assert non_json_number.outcome is JudgeOutcome.ERROR
         assert "non-JSON element" in non_json_number.detail
         assert reordered_object.outcome is JudgeOutcome.PASS
+        assert nested_array.outcome is JudgeOutcome.PASS
 
     def test_set_relation_block_gate_blocks_a_failing_relation(self) -> None:
         with pytest.raises(CheckBlockedError) as exc_info:
