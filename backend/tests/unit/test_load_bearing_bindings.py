@@ -41,6 +41,8 @@ from farna.ci_cell_matrix.local_model_gateway import MAX_INPUT_CHARS as TARGET_M
 from farna.ci_cell_matrix.local_model_gateway import MAX_PROMPT_CHARS as TARGET_MAX_PROMPT_CHARS
 from farna.composition_root import build_agent_runtime_adapter, build_model_endpoint_adapter
 
+pytestmark = pytest.mark.transport_allow_live_http
+
 
 def test_runtime_adapter_manifest_probe_and_capability_manifest() -> None:
     adapter = build_agent_runtime_adapter()
