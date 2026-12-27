@@ -35,6 +35,7 @@ __all__ = [
     "AgentProvenanceReported",
     "AgentReportedOutput",
     "RunAgentProvenance",
+    "agent_pins_malformed",
     "bootstrap_failure_for_error_code",
     "bootstrap_stage_for_error_code",
     "build_run_agent_provenance",
@@ -436,6 +437,29 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
             continue
         reported.append(AgentReportedOutput(node_id=node_id, status=status, summary=summary, pr_url=pr_url))
     return reported
+
+
+def agent_pins_malformed(snapshot: Any | None) -> bool:
+    raw_pins = getattr(snapshot, "agent_pins_json", None) if snapshot is not None else None
+    if raw_pins is None:
+        return False
+    if not isinstance(raw_pins, Mapping):
+        return True
+    nodes = raw_pins.get("nodes")
+    if nodes is None:
+        return False
+    if not isinstance(nodes, Mapping):
+        return True
+    for node_id, entry in nodes.items():
+        if not isinstance(node_id, str) or not node_id.strip():
+            return True
+        if not isinstance(entry, Mapping):
+            return True
+        agent_id = entry.get("agent_id")
+        agent_version_id = entry.get("agent_version_id")
+        if not isinstance(agent_id, str) or not agent_id.strip() or not isinstance(agent_version_id, str) or not agent_version_id.strip():
+            return True
+    return False
 
 
 def build_run_agent_provenance(

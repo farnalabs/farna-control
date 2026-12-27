@@ -295,6 +295,19 @@ def test_build_run_response_omits_governance_posture_on_non_historical_responses
     assert response.governance_posture is None
 
 
+def test_build_run_response_governance_posture_is_unverifiable_when_a_frozen_pin_is_malformed() -> None:
+    snapshot = _snapshot(pins={**_pins_nodes(), "bad-node": "corrupt-entry"})
+    run = _run(snapshot)
+    binding_snapshot = _governance_binding_snapshot(run)
+
+    response = runs_module._build_run_response(run, binding_snapshot=binding_snapshot, historical_read=True)
+
+    assert response.agent_provenance is not None
+    assert response.agent_provenance.pins
+    assert response.governance_posture is not None
+    assert response.governance_posture.launched_config_verification.value["verification_state"] == "unverifiable"
+
+
 def test_build_run_response_governance_posture_is_honest_without_binding_snapshot() -> None:
     snapshot = _snapshot(pins=_pins_nodes())
     run = _run(snapshot)

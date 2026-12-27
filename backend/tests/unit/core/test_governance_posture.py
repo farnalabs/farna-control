@@ -555,6 +555,27 @@ def test_launched_config_verification_is_unverifiable_when_a_pin_entry_is_malfor
     assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
+def test_launched_config_verification_is_unverifiable_when_pins_report_malformed_source() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(),
+        binding_snapshot=_binding_snapshot(),
+        agent_pins_malformed=True,
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_with_malformed_pins_and_no_snapshot() -> None:
+    posture = build_governance_posture(_run(), agent_pins_malformed=True)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
 def test_launched_config_verification_is_unverifiable_when_a_pin_lacks_agent_id() -> None:
     posture = build_governance_posture(
         _run(),
@@ -581,12 +602,11 @@ def test_launched_config_verification_with_malformed_binding_snapshot_shapes() -
     [
         ({"pins": []}, None),
         ({"pins": "not-a-list"}, None),
-        ({"pins": ["not-a-mapping"]}, None),
         ({"observed": {}}, None),
         ("not-a-mapping", None),
         (None, None),
     ],
-    ids=["empty-pins", "pins-not-list", "pin-not-mapping", "no-pins-key", "not-a-mapping", "none"],
+    ids=["empty-pins", "pins-not-list", "no-pins-key", "not-a-mapping", "none"],
 )
 def test_launched_config_verification_unavailable_without_any_record(agent_provenance: Any, binding_snapshot: Any) -> None:
     posture = build_governance_posture(_run(), agent_provenance=agent_provenance, binding_snapshot=binding_snapshot)
@@ -594,6 +614,14 @@ def test_launched_config_verification_unavailable_without_any_record(agent_prove
 
     assert record.provenance_class is ProvenanceClass.UNAVAILABLE
     assert record.reason == REASON_NO_LAUNCHED_CONFIG_SOURCE
+
+
+def test_launched_config_verification_is_unverifiable_with_malformed_pins_and_no_record() -> None:
+    posture = build_governance_posture(_run(), agent_provenance={"pins": ["not-a-mapping"]})
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
 def test_launched_config_verification_accepts_a_pydantic_agent_provenance_model() -> None:

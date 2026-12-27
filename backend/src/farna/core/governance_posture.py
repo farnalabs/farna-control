@@ -424,11 +424,13 @@ def _launched_config_verification_record(
     run: Any,
     agent_provenance: Mapping[str, Any] | None,
     parsed: _ParsedBindingSnapshot,
+    agent_pins_malformed: bool,
 ) -> ProvenanceRecord:
     pin_entries, pins_malformed = _pin_entries(agent_provenance)
+    pins_malformed = pins_malformed or agent_pins_malformed
     pins = [_pin_value(entry) for entry in pin_entries]
     identity = _snapshot_identity_value(parsed.raw)
-    if not pins and not parsed.snapshot_provided:
+    if not pins and not parsed.snapshot_provided and not pins_malformed:
         return _unavailable(FIELD_LAUNCHED_CONFIG_VERIFICATION, REASON_NO_LAUNCHED_CONFIG_SOURCE)
 
     run_matches = _run_id_matches_snapshot(run, identity)
@@ -526,6 +528,7 @@ def build_governance_posture(
     *,
     agent_provenance: Any = None,
     binding_snapshot: Any = None,
+    agent_pins_malformed: bool = False,
     source_unavailable_reason: str | None = None,
 ) -> RunGovernancePosture:
     """Compose one run's provenance-typed governance posture record.
@@ -533,6 +536,8 @@ def build_governance_posture(
     ``run`` is the Run row (or a stand-in exposing ``id``). ``agent_provenance``
     is the serialized ``RunAgentProvenance`` mapping (or the model itself);
     ``binding_snapshot`` is the rendered immutable binding snapshot mapping.
+    ``agent_pins_malformed`` marks a frozen pin list that carried entries the
+    serializer could not represent, so verification stays unverifiable.
     ``source_unavailable_reason`` marks a caller-side read failure or an
     unsupplied posture so the frozen-source fields stay unavailable with that
     reason instead of asserting the run has no records. Only frozen records are
@@ -556,7 +561,7 @@ def build_governance_posture(
         requested_target=_unavailable(FIELD_REQUESTED_TARGET, REASON_AUTHORIZED_TARGETS_ABSENT),
         credential_scope=_credential_scope_record(parsed),
         run_scope=_run_scope_record(parsed),
-        launched_config_verification=_launched_config_verification_record(run, provenance, parsed),
+        launched_config_verification=_launched_config_verification_record(run, provenance, parsed, agent_pins_malformed),
         egress_posture=_egress_posture_record(parsed),
         node_start_conformance_revalidation=_unavailable(FIELD_NODE_START_CONFORMANCE_REVALIDATION, REASON_CONFORMANCE_NOT_RECORDED),
     )
@@ -567,6 +572,7 @@ def serialize_governance_posture(
     *,
     agent_provenance: Any = None,
     binding_snapshot: Any = None,
+    agent_pins_malformed: bool = False,
     source_unavailable_reason: str | None = None,
 ) -> dict[str, Any]:
     """Serialise the posture record to JSON-safe fields for API and signed artefacts."""
@@ -574,5 +580,6 @@ def serialize_governance_posture(
         run,
         agent_provenance=agent_provenance,
         binding_snapshot=binding_snapshot,
+        agent_pins_malformed=agent_pins_malformed,
         source_unavailable_reason=source_unavailable_reason,
     ).model_dump(mode="json")

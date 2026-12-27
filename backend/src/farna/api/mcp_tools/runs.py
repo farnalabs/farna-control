@@ -92,7 +92,7 @@ from farna.core.governance_posture import (
     serialize_governance_posture,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
+from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
@@ -487,6 +487,7 @@ async def _load_governance_posture(s: AsyncSession, run: Run, org_id: uuid.UUID)
         run,
         agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
         binding_snapshot=binding_snapshot,
+        agent_pins_malformed=agent_pins_malformed(snapshot),
         source_unavailable_reason=REASON_POSTURE_READ_FAILED if read_failed else None,
     )
 
