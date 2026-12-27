@@ -566,11 +566,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
-        "path": "/api/v1/agents/{agent_id}",
-        "method": "get",
-        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
-    },
-    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -1513,6 +1508,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
     {
+        "path": "/api/v1/agents",
+        "method": "get",
+        "operation_id": "list_agents_endpoint_api_v1_agents_get",
+    },
+    {
         "path": "/api/v1/admin/orgs/{org_id}/license",
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
@@ -1691,6 +1691,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_tag_endpoint_api_v1_tags_post",
         "status": "201",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
 )
 
@@ -3925,13 +3950,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
-        "current_version_id": None,
-        "current_version_no": None,
-        "current_version_status": None,
-        "current_version_digest": None,
-        "current_version_parent_no": None,
-        "current_version_harness": None,
-        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",

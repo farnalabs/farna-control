@@ -29,5 +29,4 @@ async def list_agents_by_kind(
         page=page,
         page_size=page_size,
         cursor=cursor,
-        catalogue_only=catalogue_only,
     )
