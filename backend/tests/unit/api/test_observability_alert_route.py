@@ -1,11 +1,3 @@
-"""Route-level tests for observability alert webhook delivery (FAR-59).
-
-Proves the existing webhook route branches to the connector-authenticated
-observability-alert intake for an ``observability_alert`` trigger, starts a run
-for a valid delivery, answers 401 with no run for a bad signature, and leaves
-plain webhook triggers on the generic HMAC path.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -184,7 +176,6 @@ def test_observability_sentry_webhook_starts_run(setup_client: Any) -> None:
     handle.assert_awaited_once()
     assert handle.call_args.kwargs["provider"] == "sentry"
     assert handle.call_args.kwargs["pre_authenticated"] is True
-    # The observability branch runs BEFORE the generic HMAC path.
     verify_generic.assert_not_awaited()
 
 

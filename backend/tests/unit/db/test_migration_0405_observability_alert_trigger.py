@@ -1,5 +1,3 @@
-"""Unit checks for migration 0405 (observability alert trigger discriminator)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -33,7 +31,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
 
     assert module.revision == "0405_observability_alert_trigger"
-    assert module.down_revision == "0404_bundled_runner_capabilities"
+    assert module.down_revision == "0404_observation_capture_redaction"
     head = assert_single_linear_head(script_directory())
     assert head == "0405_observability_alert_trigger"
 

@@ -61,7 +61,6 @@ _DATADOG_SITE_ALIASES: dict[str, str] = {
 
 class ObservabilityAlertError(Exception):
     status_code: int = 400
-    validation_result: str = "validation_failed"
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -70,17 +69,14 @@ class ObservabilityAlertError(Exception):
 
 class ObservabilityAlertConfigError(ObservabilityAlertError):
     status_code = 400
-    validation_result = "validation_failed"
 
 
 class ObservabilityAlertSignatureError(ObservabilityAlertError):
     status_code = 401
-    validation_result = "hmac_failed"
 
 
 class ObservabilityAlertPayloadError(ObservabilityAlertError):
     status_code = 400
-    validation_result = "parse_failed"
 
 
 def _text_value(payload: dict[str, Any], *paths: str) -> str | None:

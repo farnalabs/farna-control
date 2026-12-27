@@ -1,16 +1,3 @@
-"""Unit tests for the observability alert trigger intake (FAR-59).
-
-Covers:
-* Sentry / Datadog alert payload mapping (error group, severity, stack trace
-  ref and supporting metadata).
-* Provider resolution from the trigger's connector instance.
-* Connector credential loading through the shared secrets-backend/ciphertext
-  path and signature authentication via the real connector helpers.
-* ``handle_observability_alert`` — accept, payload-mapping override, dedup,
-  pause, concurrency cap, rate limit, parse failure, signature failure and the
-  no-run guarantees on every refusal.
-"""
-
 from __future__ import annotations
 
 import json
@@ -102,11 +89,6 @@ def _result(value: Any) -> MagicMock:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Payload mapping
-# ---------------------------------------------------------------------------
-
-
 class TestPayloadMapping:
     def test_sentry_alert_maps_nested_event_fields(self) -> None:
         payload = {
@@ -181,11 +163,6 @@ class TestPayloadMapping:
             parse_alert_payload("pagerduty", {})
 
 
-# ---------------------------------------------------------------------------
-# Provider resolution from config + connector lookup
-# ---------------------------------------------------------------------------
-
-
 class TestProviderResolution:
     async def test_resolves_sentry_connector(self) -> None:
         session = AsyncMock()
@@ -238,11 +215,6 @@ class TestProviderResolution:
                 config={"connector_instance_id": str(_CONNECTOR)},
                 org_id=_ORG,
             )
-
-
-# ---------------------------------------------------------------------------
-# Credential loading + connector build + authentication
-# ---------------------------------------------------------------------------
 
 
 class TestCredentialLoading:
@@ -531,11 +503,6 @@ class TestConnectorBuildAndAuth:
             )
 
 
-# ---------------------------------------------------------------------------
-# handle_observability_alert
-# ---------------------------------------------------------------------------
-
-
 def _trigger(**overrides: Any) -> SimpleNamespace:
     base: dict[str, Any] = {
         "id": uuid.UUID("00000000-0000-0000-0000-0000000000aa"),
@@ -648,8 +615,6 @@ async def test_handle_sentry_alert_starts_run_with_mapped_fields(stubbed_snapsho
     assert event.id is not None
     assert any(entry.get("result") == "accepted" for entry in logged)
 
-    # The accepted TriggerEvent is logged under the stored trigger_type so it
-    # fits the frozen ck_trigger_events_trigger_type CHECK vocabulary.
     accepted = next(entry for entry in logged if entry.get("result") == "accepted")
     assert accepted["trigger_type"] == "webhook"
 

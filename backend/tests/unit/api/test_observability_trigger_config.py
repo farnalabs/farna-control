@@ -1,5 +1,3 @@
-"""Trigger create/update behaviour for the observability_alert type (FAR-59)."""
-
 from __future__ import annotations
 
 import uuid

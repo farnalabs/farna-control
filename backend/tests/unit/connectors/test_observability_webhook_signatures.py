@@ -1,5 +1,3 @@
-"""Webhook signature verification on the Sentry and Datadog connectors."""
-
 from __future__ import annotations
 
 import hashlib

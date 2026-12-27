@@ -1,16 +1,3 @@
-"""Live ASGI + Postgres tests for observability alert webhook delivery (FAR-59).
-
-Posts signed Sentry and Datadog alert deliveries through the REAL webhook route
-against the migrated testcontainers Postgres, with a seeded pipeline, connector
-instance and observability-alert trigger. Proves the acceptance contract:
-
-* a valid Sentry alert webhook starts a run whose input carries the mapped
-  alert fields (``error_group``, ``severity``, ``stack_trace_ref``);
-* a valid Datadog alert webhook starts a run with its mapped alert fields;
-* an invalid signature is rejected with 401, no run is created, and the
-  ``hmac_failed`` TriggerEvent is committed.
-"""
-
 from __future__ import annotations
 
 import hashlib
