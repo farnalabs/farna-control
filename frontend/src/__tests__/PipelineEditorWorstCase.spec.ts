@@ -11,6 +11,49 @@ import {
   setPipelineEditorRoute,
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { isPlainRecord, type EditorNode, type PipelineRecord } from '../views/pipelineEditorTypes'
+import type { WorstCase } from '../lib/worstCase'
+
+type PipelineFixture = Omit<Partial<PipelineRecord>, 'retry_policy' | 'node_timeout_seconds'> & {
+  retry_policy?: Record<string, unknown> | unknown[] | string | null
+  node_timeout_seconds?: number | null
+}
+
+type EditorNodeFixture = Omit<Partial<EditorNode>, 'timeout_seconds'> & {
+  id: string
+  timeout_seconds?: unknown
+}
+
+interface PipelineEditorWorstCaseVm {
+  pipeline: PipelineFixture | null | undefined
+  selectedNodeData: EditorNodeFixture | null
+  retryPolicyOpen: boolean
+  retryPolicyMode: 'all' | 'specific'
+  retryPolicyEvents: string[]
+  retryPolicyMaxRetries: number
+  storedPipelineRetryPolicy: Record<string, unknown> | null
+  worstCaseTimeoutSeconds: number | null
+  selectedNodeWorstCase: WorstCase | null
+}
+
+function isPipelineEditorWorstCaseVm(value: unknown): value is PipelineEditorWorstCaseVm {
+  return (
+    isPlainRecord(value) &&
+    'pipeline' in value &&
+    'selectedNodeData' in value &&
+    'storedPipelineRetryPolicy' in value &&
+    'worstCaseTimeoutSeconds' in value &&
+    'selectedNodeWorstCase' in value
+  )
+}
+
+function editorVm(wrapper: { vm: unknown }): PipelineEditorWorstCaseVm {
+  const vm = wrapper.vm
+  if (!isPipelineEditorWorstCaseVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
 
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
@@ -35,7 +78,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { max_retries: 2 }, node_timeout_seconds: 3300 }
     vm.retryPolicyOpen = true
@@ -67,7 +110,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { max_retries: 1 }, node_timeout_seconds: 600 }
     vm.retryPolicyOpen = false
@@ -97,7 +140,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: null, node_timeout_seconds: null }
     vm.retryPolicyOpen = false
@@ -123,7 +166,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     for (const retryPolicy of ['not-an-object', ['bad']]) {
       vm.pipeline = { retry_policy: retryPolicy, node_timeout_seconds: 3300 }
@@ -138,7 +181,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { max_retries: 2 }, node_timeout_seconds: null }
     vm.retryPolicyOpen = true
@@ -159,7 +202,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: null, node_timeout_seconds: 3300 }
     vm.retryPolicyOpen = true
@@ -180,7 +223,7 @@ describe('PipelineEditorView worst-case node time (FAR-2072)', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: null, node_timeout_seconds: null }
     vm.retryPolicyOpen = false
