@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
   "batch_head_sha": "6f4daee1610f1cba201457e2a86173346af24bcc",
   "batch_id": "1798408836-f67284db",
@@ -22,7 +22,6 @@
       "pr_number": 4832
     }
   ],
-  "continuation_run_id": "0905685b-dd5c-4abf-9920-0e9a496aa25b",
   "created_at": "2026-12-27T22:00:36Z",
   "deterministic_repair": {
     "at": "2026-12-27T23:07:47Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-27T22:37:29Z",
+  "dispatched_at": "2026-12-27T23:11:47Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -63,57 +62,6 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "failed_at": "2026-12-27T23:00:32Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161362542146,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161362542228,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161362542236,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161370755463,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161362542146,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161362542228,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161362542236,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161370755463,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52182308481
-  },
   "included": [
     {
       "head_ref": "dist/far-3411-capability-delta",
@@ -146,9 +94,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52177980046
+    52177980046,
+    52182308481
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -226,43 +175,8 @@
     }
   ],
   "repair_commit": "6f4daee1610f1cba201457e2a86173346af24bcc",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 5/6)",
-      "job:Validation: backend unit (shard 6/6)"
-    ],
-    "run_id": 52182308481
-  },
-  "run_id": 52182308481,
-  "updated_at": "2026-12-27T23:11:44Z",
-  "validation_conclusion": "failure",
+  "run_id": 52186282730,
+  "updated_at": "2026-12-27T23:12:18Z",
   "validation_pr_number": 4833,
   "version": 1
 }
