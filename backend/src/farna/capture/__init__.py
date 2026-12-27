@@ -6,6 +6,13 @@ tombstone. Only metadata and configuration classes are permitted; raw
 reasoning, memory and private runtime state are rejected at capture.
 """
 
+from farna.capture.activity import (
+    AGENT_ACTIVITY_CAPTURE_SCOPE,
+    AGENT_ACTIVITY_SCOPE_NOTE,
+    AgentActivityProjection,
+    project_capture_record,
+    project_capture_rows,
+)
 from farna.capture.contract import (
     CAPTURE_CLASSES,
     CAPTURE_SCHEMA_VERSION,
@@ -25,10 +32,13 @@ from farna.capture.redaction import (
 )
 
 __all__ = [
+    "AGENT_ACTIVITY_CAPTURE_SCOPE",
+    "AGENT_ACTIVITY_SCOPE_NOTE",
     "CAPTURE_CLASSES",
     "CAPTURE_SCHEMA_VERSION",
     "CAPTURE_TOMBSTONE_REASON",
     "FORBIDDEN_FIELD_CATEGORIES",
+    "AgentActivityProjection",
     "CaptureError",
     "CaptureForbiddenFieldError",
     "CaptureScrubError",
@@ -36,6 +46,8 @@ __all__ = [
     "UnknownCaptureClassError",
     "capture_allowlist_schema",
     "capture_tombstone_payload",
+    "project_capture_record",
+    "project_capture_rows",
     "scrub_capture_payload",
     "validate_capture_payload",
 ]

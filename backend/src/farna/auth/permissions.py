@@ -71,6 +71,7 @@ SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
 SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
+RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -95,6 +96,7 @@ PERMISSIONS: dict[str, str] = {
     "run.output": "runner",
     "run.checks": "runner",
     "run.status": "viewer",
+    "runs.agent_activity.read": "admin",
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
@@ -505,6 +507,7 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
         FERNET_ROTATION_PERMISSION,
         SENSITIVE_REVEAL_PERMISSION,
+        RUNS_AGENT_ACTIVITY_PERMISSION,
     }
 )
 # Credential lifecycle (api_key.*, oauth.client.*) and system administration

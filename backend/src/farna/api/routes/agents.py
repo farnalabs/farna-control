@@ -59,7 +59,7 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
-from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS
+from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS, agent_names_by_id
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
@@ -225,6 +225,8 @@ class AgentResponse(BaseModel):
     current_version_status: str | None = None
     current_version_digest: str | None = None
     current_version_parent_no: int | None = None
+    current_version_parent_agent_id: uuid.UUID | None = None
+    current_version_parent_agent_name: str | None = None
     current_version_harness: str | None = None
     used_by_count: int | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
@@ -249,11 +251,24 @@ class AgentResponse(BaseModel):
         "current_version_status",
         "current_version_digest",
         "current_version_harness",
+        "current_version_parent_agent_name",
         mode="before",
     )
     @classmethod
     def _coerce_str_version_metadata(cls, value: Any) -> str | None:
         return value if isinstance(value, str) else None
+
+    @field_validator("current_version_parent_agent_id", mode="before")
+    @classmethod
+    def _coerce_parent_agent_id(cls, value: Any) -> uuid.UUID | None:
+        if isinstance(value, uuid.UUID):
+            return value
+        if isinstance(value, str):
+            try:
+                return uuid.UUID(value)
+            except ValueError:
+                return None
+        return None
 
     @field_validator("catalogue_source", mode="before")
     @classmethod
@@ -628,16 +643,23 @@ async def _agent_versions_by_id(
     return {version.id: version for version in rows}
 
 
-async def _version_numbers_by_id(
+async def _parent_version_metadata_by_id(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     version_ids: set[uuid.UUID],
-) -> dict[uuid.UUID, int]:
+) -> dict[uuid.UUID, tuple[int, uuid.UUID]]:
     if not version_ids:
         return {}
-    rows = (await session.execute(select(AgentVersion.id, AgentVersion.version_no).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).all()
-    return {row[0]: row[1] for row in rows}
+    rows = (
+        await session.execute(
+            select(AgentVersion.id, AgentVersion.version_no, AgentVersion.agent_id).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.id.in_(version_ids),
+            )
+        )
+    ).all()
+    return {row[0]: (row[1], row[2]) for row in rows}
 
 
 def _parent_version_ids(versions_by_id: dict[uuid.UUID, AgentVersion]) -> set[uuid.UUID]:
@@ -652,7 +674,8 @@ def _agent_version_fields(
     agent: Agent,
     *,
     versions_by_id: dict[uuid.UUID, AgentVersion],
-    parent_nos: dict[uuid.UUID, int],
+    parent_metadata: dict[uuid.UUID, tuple[int, uuid.UUID]],
+    parent_agent_names: dict[uuid.UUID, str],
     usage: dict[uuid.UUID, int],
 ) -> dict[str, Any]:
     current_version_id = getattr(agent, "current_version_id", None)
@@ -663,15 +686,21 @@ def _agent_version_fields(
             "current_version_status": None,
             "current_version_digest": None,
             "current_version_parent_no": None,
+            "current_version_parent_agent_id": None,
+            "current_version_parent_agent_name": None,
             "current_version_harness": None,
             "used_by_count": usage.get(agent.id, 0),
         }
-    parent_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
+    parent_meta = parent_metadata.get(version.parent_version_id) if version.parent_version_id is not None else None
+    parent_no = parent_meta[0] if parent_meta is not None else None
+    parent_agent_id = parent_meta[1] if parent_meta is not None else None
     return {
         "current_version_no": version.version_no,
         "current_version_status": version.status,
         "current_version_digest": version.bundle_digest or version.resolved_digest,
         "current_version_parent_no": parent_no,
+        "current_version_parent_agent_id": parent_agent_id,
+        "current_version_parent_agent_name": parent_agent_names.get(parent_agent_id) if parent_agent_id is not None else None,
         "current_version_harness": version.harness,
         "used_by_count": usage.get(agent.id, 0),
     }
@@ -686,8 +715,18 @@ async def _agent_version_metadata(
     usage = await _agent_usage_counts(session, org_id=org_id)
     version_ids: set[uuid.UUID] = {current_version_id for agent in agents if (current_version_id := getattr(agent, "current_version_id", None)) is not None}
     versions_by_id = await _agent_versions_by_id(session, org_id=org_id, version_ids=version_ids)
-    parent_nos = await _version_numbers_by_id(session, org_id=org_id, version_ids=_parent_version_ids(versions_by_id))
-    return {agent.id: _agent_version_fields(agent, versions_by_id=versions_by_id, parent_nos=parent_nos, usage=usage) for agent in agents}
+    parent_metadata = await _parent_version_metadata_by_id(session, org_id=org_id, version_ids=_parent_version_ids(versions_by_id))
+    parent_agent_names = await agent_names_by_id(session, org_id=org_id, agent_ids={parent_agent_id for _, parent_agent_id in parent_metadata.values()})
+    return {
+        agent.id: _agent_version_fields(
+            agent,
+            versions_by_id=versions_by_id,
+            parent_metadata=parent_metadata,
+            parent_agent_names=parent_agent_names,
+            usage=usage,
+        )
+        for agent in agents
+    }
 
 
 @router.get("")
