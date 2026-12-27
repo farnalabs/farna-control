@@ -1148,7 +1148,7 @@ describe('AgentSnippetEditor branch coverage', () => {
         inherited: [],
       },
     })
-    expect(wrapper.text()).toContain('Has Slug')
+    expect(optionLabels(wrapper, 'agent-snippet-editor-picker').join(' ')).toContain('Has Slug')
     await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('no-slug')
