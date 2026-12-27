@@ -113,8 +113,8 @@
       "title": "test(FAR-3398): record live parity for runtime and gateway conformance seams"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T05:28:48Z",
+  "updated_at": "2026-12-27T05:28:51Z",
   "version": 1
 }
