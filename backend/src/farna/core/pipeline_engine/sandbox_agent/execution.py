@@ -174,15 +174,6 @@ def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> 
 
 
 def _sandbox_map_exec_environment(provider: Any, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
-    """Let a provider map its logical workspace paths in the command environment.
-
-    Providers that declare ``map_sandbox_env`` (the OS-sandboxed local runner)
-    rewrite logical path env VALUES to real host paths: on a host-backed
-    workspace ``/home/user/...`` maps to the private control directory and
-    ``/workspace/...`` to the selected host workspace folder (ephemeral
-    workspaces map ``/home/user/...`` to the workspace root). All other
-    providers receive the environment unchanged.
-    """
     mapper = getattr(provider, "map_sandbox_env", None)
     if callable(mapper):
         mapped: dict[str, str] = mapper(provider_ref, environment)
@@ -198,14 +189,6 @@ def _sandbox_command_argv_for_provider(
     raw_command: str,
     log_path: str,
 ) -> list[str]:
-    """Build the exec argv for the dispatch provider.
-
-    A provider that declares ``sandbox_shell_argv`` (the OS-sandboxed local
-    runner) owns both the host shell choice (Windows ``cmd.exe`` vs POSIX
-    ``bash``) and the log redirect into its mapped control directory (or the
-    workspace on an ephemeral run); every other provider keeps the historical
-    container-shaped ``bash -c`` wrap.
-    """
     builder = getattr(provider, "sandbox_shell_argv", None)
     if callable(builder):
         argv: list[str] = builder(provider_ref, raw_command, log_path=log_path)

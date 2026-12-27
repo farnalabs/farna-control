@@ -1000,12 +1000,10 @@ class LocalRuntimeProvider(RuntimeProvider):
         return mapped
 
     def map_agent_path(self, provider_ref: str, path: str) -> str:
-        """Map one logical path for text the agent reads directly."""
         workspace_dir = self._require_workspace(provider_ref)
         return _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
 
     def map_agent_text(self, provider_ref: str, text: str) -> str:
-        """Map logical path references in prompt text for a local sandboxed agent."""
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         workspace_path = str(Path(workspace_dir).resolve())
@@ -1013,7 +1011,6 @@ class LocalRuntimeProvider(RuntimeProvider):
         return _map_logical_paths_in_plain_text(text, roots, self._platform_name())
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
-        """Map a managed workspace-input destination to the run's code workspace."""
         self._require_workspace(provider_ref)
         if self._control_dirs.get(provider_ref) is None:
             return dest

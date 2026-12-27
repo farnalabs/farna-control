@@ -356,11 +356,9 @@ class WorkspaceSpec:
     # Empty keeps the provider's own ephemeral workspace. The dispatch layer
     # validates the selection against the allowlist before building the spec;
     # providers re-validate the path (defence in depth). Local uses the folder
-    # directly as the run workspace (never deleted on teardown) with a private
-    # per-run control directory for runner control artefacts;
-    # Docker bind-mounts ONLY this folder at container path /workspace (rw, or
-    # ro when ``host_workspace_read_only`` is true) and keeps /home/user as a
-    # private per-run control tmpfs.
+    # directly as the run workspace (never deleted on teardown); Docker bind-
+    # mounts ONLY this folder at container path /workspace (rw, or ro when
+    # ``host_workspace_read_only`` is true).
     host_workspace_path: str = ""
     host_workspace_read_only: bool = False
     # True when ``host_workspace_path`` is a Docker-daemon-visible host path

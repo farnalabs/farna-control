@@ -859,7 +859,6 @@ class _ProviderMediatedHandle:
         await self._provider.destroy_workspace(self.sandbox_id)
 
     def map_workspace_input_dest(self, dest: str) -> str:
-        """Map a managed workspace-input destination through the provider seam."""
         mapper = getattr(type(self._provider), "map_workspace_input_dest", None)
         if callable(mapper):
             return str(mapper(self._provider, self.sandbox_id, dest))
