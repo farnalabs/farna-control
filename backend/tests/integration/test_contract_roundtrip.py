@@ -385,8 +385,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "run_attempt",
     },
     {
-        # RUN-02: the metadata-only Agent activity view returns allowlisted
-        # capture records, frozen capability deltas and capture-degraded state.
         "path": "/api/v1/runs/{run_id}/agent-activity",
         "method": "get",
         "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
@@ -6378,8 +6376,6 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert not find_prevention_claims(json.dumps(body))
 
     if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
-        # RUN-02 SEMANTIC round-trip: only allowlisted metadata and
-        # configuration are returned, with provenance and degraded state.
         assert body["capture_scope"] == "metadata_and_configuration"
         assert body["capture_degraded"] is False
         assert body["capability_deltas_unavailable"] is False

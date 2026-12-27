@@ -10,18 +10,6 @@
  * a future regroup has to state its intent here before it can ship. The
  * expectations are one route path per line, ordered exactly as the sidebar
  * renders them, so a reviewer can diff the shape.
- *
- * The arithmetic the ratified shape rests on:
- *
- * - 44 rendered grouped rows: the 42-row sidebar shape plus the Workspace
- *   rules row in CONTROLS and the Agents row in CONFIGURATION,
- * - + 4 detail routes that must keep a `sidebar_group` so the manifest
- *   validators resolve (`/runs/:id`, `/runs/:id/activity`, `/admin/errors/:id`,
- *   `/variants/compare/:batchId`) — they are skipped from rendering by
- *   `type: detail_page`,
- * - = 48 routes carrying a `sidebar_group`,
- * - + 1 pinned route (`/`) = 49 accounted routes,
- * - of which 44 + 1 pinned = 45 are rendered rows.
  */
 import { describe, it, expect } from 'vitest'
 import manifest from '../manifest.yaml'
@@ -123,7 +111,6 @@ const EXPECTED_DETAIL_GROUP_ROUTES: Record<string, string[]> = {
   runs: ['/admin/errors/:id', '/runs/:id/activity', '/variants/compare/:batchId'],
 }
 
-/** Every route path carrying a `sidebar_group` — 44 rendered + 4 detail. */
 const EXPECTED_GROUPED_PATHS = Object.keys(EXPECTED_GROUPED_ROWS).reduce<string[]>(
   (paths, group) => paths.concat(EXPECTED_GROUPED_ROWS[group], EXPECTED_DETAIL_GROUP_ROUTES[group] ?? []),
   [],
@@ -180,8 +167,6 @@ describe('manifest nav membership (FAR-2605)', () => {
       .sort()
 
     expect(actual).toEqual([...EXPECTED_GROUPED_PATHS].sort())
-    // 44 rendered rows + 4 detail references = 48; a future regroup that drops
-    // a shipped page fails here rather than silently leaving the sidebar.
     expect(actual).toHaveLength(48)
     expect(EXPECTED_GROUPED_PATHS).toHaveLength(48)
   })
