@@ -936,6 +936,9 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/workspace/repo"
         assert provider.map_workspace_input_dest(ref, "/home/user") == "/workspace"
         assert provider.map_workspace_input_dest(ref, "/workspace/other") == "/workspace/other"
+        for unsafe in ("/home/user/", "/home/user/../escape"):
+            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+                provider.map_workspace_input_dest(ref, unsafe)
     finally:
         await provider.destroy_workspace(ref)
 

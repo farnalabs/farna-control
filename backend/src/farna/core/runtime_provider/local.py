@@ -1017,9 +1017,12 @@ class LocalRuntimeProvider(RuntimeProvider):
         normalized = dest.replace("\\", "/")
         if normalized == CONTROL_HOME:
             return WORKSPACE_MOUNT
-        if normalized.startswith(CONTROL_HOME + "/"):
-            return f"{WORKSPACE_MOUNT}/{normalized[len(CONTROL_HOME) + 1 :]}"
-        return dest
+        if not normalized.startswith(CONTROL_HOME + "/"):
+            return dest
+        relative = normalized[len(CONTROL_HOME) + 1 :]
+        if not relative or any(part in {"", ".", ".."} for part in relative.split("/")):
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
+        return f"{WORKSPACE_MOUNT}/{relative}"
 
     def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
         """Build the host-shell argv for *command*, optionally redirecting to a log.
