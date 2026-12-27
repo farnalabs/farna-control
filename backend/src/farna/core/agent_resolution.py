@@ -279,7 +279,7 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
             agent_ids.add(parsed_version_agent_id)
     if not agent_ids:
         return
-    agent_rows = (
+    agent_rows = list(
         (
             await session.execute(
                 include_soft_deleted(
@@ -289,9 +289,7 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
                     )
                 )
             )
-        )
-        .scalars()
-        .all()
+        ).scalars()
     )
     agents_by_id = {row.id: row for row in agent_rows}
     for node, _require_uuid in declared:
