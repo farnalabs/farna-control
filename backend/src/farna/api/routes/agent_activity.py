@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.routes.runs import _capability_delta_display_rows
@@ -46,7 +47,6 @@ router = APIRouter(prefix="/api/v1", tags=["agent-activity"])
 
 _log = logging.getLogger(__name__)
 _CODE_AGENT_ACTIVITY = "runs.agent_activity"
-_MSG_RUN_NOT_FOUND = "Run not found"
 
 
 class AgentActivityCaptureRecord(BaseModel):
@@ -88,7 +88,7 @@ async def _load_binding_snapshot_rows(session: AsyncSession, run_id: uuid.UUID) 
     return list(result.scalars().all())
 
 
-@router.get("/runs/{run_id}/agent-activity", response_model=AgentActivityResponse)
+@router.get("/runs/{run_id}/agent-activity")
 @handle_db_errors(_CODE_AGENT_ACTIVITY)
 async def get_run_agent_activity_endpoint(
     run_id: uuid.UUID,
@@ -110,7 +110,7 @@ async def get_run_agent_activity_endpoint(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
-            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
         rows = await list_observation_captures(session, run_id=run_id)
     projection = project_capture_rows(rows)
     capability_deltas: list[dict[str, str]] = []
