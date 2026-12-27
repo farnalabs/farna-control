@@ -559,6 +559,21 @@ def test_gateway_live_result_records_the_actual_conformance_kit_digest(live_resu
     assert gateway_result.conformance_kit_result_digest == kit_result.kit_result_digest
 
 
+def test_gateway_adapter_under_test_measures_live_external_writes() -> None:
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+    from farna.composition_root.model_endpoint import build_model_endpoint_adapter
+    from farna.core.conformance_kit import EdgeScenario
+
+    with LocalModelEndpointTarget() as target:
+        adapter = build_model_endpoint_adapter(target.base_url)
+        adapter_under_test = live_parity_module._gateway_adapter_under_test(adapter, adapter.manifest(), target)
+    assert adapter_under_test.edge_outcome(EdgeScenario.EMPTY_INPUT).external_writes == 0
+    assert adapter_under_test.edge_outcome(EdgeScenario.BOUNDARY_SIZE).external_writes == 1
+    assert adapter_under_test.edge_outcome(EdgeScenario.DUPLICATE_TRIGGER).external_writes == 1
+    assert adapter_under_test.edge_outcome(EdgeScenario.RETRY).external_writes == 1
+    assert adapter_under_test.edge_outcome(EdgeScenario.REPLAY).external_writes == 1
+
+
 def test_gateway_workload_output_executes_the_live_http_adapter() -> None:
     from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
     from farna.composition_root.model_endpoint import build_model_endpoint_adapter

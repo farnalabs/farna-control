@@ -36,6 +36,7 @@ from farna.connectors.base import (
     validate_code_source_number,
     validate_code_source_ref,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
 
@@ -375,11 +376,12 @@ class GitLabConnector(ConnectorBase):
       "pipeline_run"      — trigger a pipeline
     """
 
-    def __init__(self, token: str, base_url: str = _GITLAB_API) -> None:
+    def __init__(self, token: str, base_url: str = _GITLAB_API, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         if not token or not token.strip():
             raise ValueError("GitLabConnector requires a non-empty token")
         self._token = token
         self._base_url = base_url.rstrip("/")
+        self._transport = transport
         self._scope_cache: tuple[float, frozenset[str]] | None = None
         self._redactor = CredentialRedactor([token])
 
@@ -516,6 +518,13 @@ class GitLabConnector(ConnectorBase):
         }
 
     def _client(self) -> httpx.AsyncClient:
+        if self._transport is not None:
+            return injected_transport_client(
+                self._transport,
+                base_url=self._base_url,
+                headers=self._headers(),
+                timeout=30,
+            )
         # PINNED TRANSPORT (FAR-512): validate + resolve the base_url's host and
         # pin the validated IP onto the transport so the connection never
         # re-resolves at connect time (closes DNS-rebind). ``trust_env=False``

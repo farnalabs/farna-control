@@ -27,7 +27,6 @@ from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.linear import LinearConnector
-from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.core.conformance_kit import WireReplayResult
 from farna.reference_bindings import (
     BETA_RULES_PROJECTION_BINDING,
@@ -173,21 +172,6 @@ def _fixture_handler(
     return _handler
 
 
-def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.AsyncClient]:
-    def _factory(*_args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        raw_base_url = kwargs.pop("base_url", None)
-        headers = kwargs.pop("headers", None)
-        kwargs.pop("verify", None)
-        return injected_transport_client(
-            httpx.MockTransport(handler),
-            base_url=str(raw_base_url) if raw_base_url is not None else None,
-            headers=headers if isinstance(headers, Mapping) else None,
-            **kwargs,
-        )
-
-    return _factory
-
-
 def _run_async(coro: Any) -> Any:
     return asyncio.run(coro)
 
@@ -228,21 +212,15 @@ async def _dispatch_tracker_operation(adapter: Any, record: Mapping[str, Any]) -
 
 
 def _tracker_adapter(binding: str, handler: Callable[[httpx.Request], httpx.Response] | None = None) -> Any:
+    transport = httpx.MockTransport(handler) if handler is not None else None
     if binding == BETA_TRACKER_BINDING:
-        connector: Any = LinearConnector(token=_TRACKER_FIXTURE_TOKEN)
-        if handler is not None:
-            factory = _mock_client_factory(handler)
-            connector._client = lambda: factory(headers=connector._headers())
-        return build_tracker_adapter(connector)
+        return build_tracker_adapter(LinearConnector(token=_TRACKER_FIXTURE_TOKEN, transport=transport))
     if binding == JIRA_TRACKER_BINDING:
-        jira_connector: Any = JiraConnector(instance="fixture.atlassian.net", creds={"token": _JIRA_FIXTURE_TOKEN})
-        if handler is not None:
-            jira_factory = _mock_client_factory(handler)
-            jira_connector._client = lambda: jira_factory(
-                base_url=jira_connector._base_url,
-                headers=jira_connector._headers(),
-                auth=jira_connector._auth,
-            )
+        jira_connector = JiraConnector(
+            instance="fixture.atlassian.net",
+            creds={"token": _JIRA_FIXTURE_TOKEN},
+            transport=transport,
+        )
         return build_jira_tracker_adapter(jira_connector)
     raise WireReplayError(f"unknown tracker fixture binding {binding!r}")
 
@@ -330,23 +308,12 @@ async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any
 
 
 def _source_host_adapter(binding: str, handler: Callable[[httpx.Request], httpx.Response] | None = None) -> Any:
+    transport = httpx.MockTransport(handler) if handler is not None else None
     if binding == BETA_SOURCE_HOST_BINDING:
-        github_connector: Any = GitHubConnector(token=_SOURCE_HOST_FIXTURE_TOKEN)
-        if handler is not None:
-            github_factory = _mock_client_factory(handler)
-            github_connector._client = lambda: github_factory(
-                base_url=github_connector._base_url,
-                headers=github_connector._headers(),
-            )
+        github_connector = GitHubConnector(token=_SOURCE_HOST_FIXTURE_TOKEN, transport=transport)
         return build_source_host_adapter(github_connector)
     if binding == GITLAB_SOURCE_HOST_BINDING:
-        gitlab_connector: Any = GitLabConnector(token=_GITLAB_FIXTURE_TOKEN)
-        if handler is not None:
-            gitlab_factory = _mock_client_factory(handler)
-            gitlab_connector._client = lambda: gitlab_factory(
-                base_url=gitlab_connector._base_url,
-                headers=gitlab_connector._headers(),
-            )
+        gitlab_connector = GitLabConnector(token=_GITLAB_FIXTURE_TOKEN, transport=transport)
         return build_gitlab_source_host_adapter(gitlab_connector)
     raise WireReplayError(f"unknown source-host fixture binding {binding!r}")
 

@@ -1,10 +1,3 @@
-"""Client construction over a caller-injected transport seam.
-
-Recorded-wire replay injects an ``httpx.MockTransport`` into the real
-connectors so fixture exchanges execute without network egress. The client is
-built on the connector transport seam, never a raw pool.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping

@@ -25,6 +25,7 @@ from farna.composition_root.conformance_wire_replay import (
     replay_source_host_record,
     replay_tracker_record,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.core.conformance_kit import WireReplayResult
 
 
@@ -263,7 +264,7 @@ def test_replay_records_reject_non_mapping_adapter_results(monkeypatch: pytest.M
 
     class _NoneTracker:
         def __init__(self, handler: Any) -> None:
-            self._factory = replay_module._mock_client_factory(handler)
+            self._factory = lambda: injected_transport_client(httpx.MockTransport(handler))
 
         async def read_ticket(self, _issue_ref: str) -> Any:
             async with self._factory() as client:
@@ -276,7 +277,7 @@ def test_replay_records_reject_non_mapping_adapter_results(monkeypatch: pytest.M
 
     class _NoneSourceHost:
         def __init__(self, handler: Any) -> None:
-            self._factory = replay_module._mock_client_factory(handler)
+            self._factory = lambda: injected_transport_client(httpx.MockTransport(handler))
 
         async def read_repository(self, _repo: str) -> Any:
             async with self._factory() as client:
@@ -315,12 +316,15 @@ def test_canonical_request_and_client_factory_cover_body_and_header_branches() -
     def _handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True}, request=request)
 
-    factory = replay_module._mock_client_factory(_handler)
-    with_base = factory(base_url="http://example.test", headers={"Authorization": "token"})
-    without_base = factory(timeout=1)
+    with_base = injected_transport_client(
+        httpx.MockTransport(_handler),
+        base_url="http://example.test",
+        headers={"Authorization": "token"},
+    )
+    without_base = injected_transport_client(httpx.MockTransport(_handler), timeout=1)
     assert isinstance(with_base._transport, httpx.MockTransport)
     assert isinstance(without_base._transport, httpx.MockTransport)
-    response = replay_module._run_async(factory(base_url="http://example.test").get("http://example.test/path"))
+    response = replay_module._run_async(with_base.get("http://example.test/path"))
     assert response.status_code == 200
     assert response.json() == {"ok": True}
 
