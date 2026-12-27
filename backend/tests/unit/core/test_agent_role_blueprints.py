@@ -626,6 +626,14 @@ async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: Async
     with pytest.raises(AgentVersionBindingError) as plain_mint_exc:
         await _materialize_agent_fields(session, [plain_node], organisation_id=ORG_ID)
     assert plain_mint_exc.value.error_code == "agent_not_executable"
+    base_agent.deleted_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await session.flush()
+    with pytest.raises(AgentVersionBindingError) as soft_deleted_save_exc:
+        await validate_node_agent_version_bindings(session, [pinned_node], ORG_ID)
+    assert soft_deleted_save_exc.value.error_code == "agent_not_executable"
+    with pytest.raises(AgentVersionBindingError) as soft_deleted_mint_exc:
+        await _materialize_agent_fields(session, [pinned_node], organisation_id=ORG_ID)
+    assert soft_deleted_mint_exc.value.error_code == "agent_not_executable"
 
 
 def _published_parent_ad(slug: str, server_id: uuid.UUID, second_server_id: uuid.UUID) -> dict[str, Any]:
@@ -853,7 +861,7 @@ async def test_specialization_export_round_trips_child_operations(session: Async
 
 
 def test_agent_entity_fingerprint_tracks_is_executable() -> None:
-    from farna.core.library_service.install import agent_entity_fingerprint
+    from farna.core.library_service.install import agent_entity_fingerprint, legacy_agent_entity_fingerprint
 
     agent = SimpleNamespace(
         name="Agent",
@@ -870,8 +878,30 @@ def test_agent_entity_fingerprint_tracks_is_executable() -> None:
         output_schema_version=None,
     )
     executable_fingerprint = agent_entity_fingerprint(agent)
+    legacy_fingerprint = legacy_agent_entity_fingerprint(agent)
     agent.is_executable = False
     assert agent_entity_fingerprint(agent) != executable_fingerprint
+    assert legacy_agent_entity_fingerprint(agent) == legacy_fingerprint
+
+
+async def test_content_drift_accepts_legacy_agent_fingerprint(session: AsyncSession) -> None:
+    from farna.core.library_service.install import agent_entity_fingerprint, legacy_agent_entity_fingerprint
+    from farna.core.library_service.upgrade import _content_drifted
+    from tests.unit.api.farna_agents_db import seed_schema
+
+    agent = await seed_agent(session, name="Installed Agent", slug="installed-agent", kind="harness")
+    legacy_stored = legacy_agent_entity_fingerprint(agent)
+    agent.is_executable = False
+    await session.flush()
+    assert await _content_drifted(session, ORG_ID, "agent", str(agent.id), {str(agent.id): legacy_stored}) is False
+    current_stored = agent_entity_fingerprint(agent)
+    agent.prompt_template = "changed"
+    await session.flush()
+    assert await _content_drifted(session, ORG_ID, "agent", str(agent.id), {str(agent.id): current_stored}) is True
+    missing_id = str(uuid.uuid4())
+    assert await _content_drifted(session, ORG_ID, "agent", missing_id, {missing_id: "stored"}) is False
+    schema = await seed_schema(session, name="drift-schema")
+    assert await _content_drifted(session, ORG_ID, "schema", str(schema.id), {str(schema.id): "stale"}) is True
 
 
 async def test_preflight_reports_non_executable_blueprint_binding() -> None:

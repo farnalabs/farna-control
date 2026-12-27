@@ -59,7 +59,12 @@ from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
 from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
-from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
+from farna.core.workflow_import_export import (
+    BUNDLE_FORMAT_VERSION,
+    _non_executable_bundle_agent_binding_message,
+    materialize_import,
+    resolve_connector_type,
+)
 from farna.db.models.agent import Agent
 from farna.db.models.check import CHECK_TYPE_VALUES, Check
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
@@ -1490,19 +1495,9 @@ def _reject_non_executable_agent_bindings(
     graph_nodes: list[dict[str, Any]],
     agents: list[dict[str, Any]],
 ) -> None:
-    non_executable = {str(agent.get("id")): agent.get("name") or agent.get("slug") or str(agent.get("id")) for agent in agents if isinstance(agent, dict) and agent.get("is_executable") is False}
-    if not non_executable:
-        return
-    for node in graph_nodes:
-        if not isinstance(node, dict):
-            continue
-        agent_id = node.get("agent_id")
-        if agent_id is None:
-            continue
-        agent_key = str(agent_id)
-        if agent_key in non_executable:
-            label = node.get("label") or node.get("id") or "node"
-            raise CollectionInstallError(f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead")
+    message = _non_executable_bundle_agent_binding_message(graph_nodes, agents)
+    if message is not None:
+        raise CollectionInstallError(message)
 
 
 def _assemble_bundle(
@@ -2050,24 +2045,33 @@ def schema_entity_fingerprint(
     )
 
 
+def _agent_entity_fingerprint_payload(agent: Agent, *, include_is_executable: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "name": agent.name,
+        "description": agent.description,
+        "prompt_template": agent.prompt_template,
+        "connector_type_refs": agent.connector_type_refs,
+        "checks": agent.checks,
+        "retry_policy": agent.retry_policy,
+        "token_budget": agent.token_budget,
+        "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
+        "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
+        "input_schema_version": agent.input_schema_version,
+        "output_schema_version": agent.output_schema_version,
+    }
+    if include_is_executable:
+        payload["is_executable"] = bool(getattr(agent, "is_executable", True))
+    return payload
+
+
 def agent_entity_fingerprint(agent: Agent) -> str:
     """Content fingerprint of an installed agent entity."""
-    return _canonical_hash(
-        {
-            "name": agent.name,
-            "description": agent.description,
-            "prompt_template": agent.prompt_template,
-            "is_executable": bool(getattr(agent, "is_executable", True)),
-            "connector_type_refs": agent.connector_type_refs,
-            "checks": agent.checks,
-            "retry_policy": agent.retry_policy,
-            "token_budget": agent.token_budget,
-            "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
-            "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
-            "input_schema_version": agent.input_schema_version,
-            "output_schema_version": agent.output_schema_version,
-        }
-    )
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=True))
+
+
+def legacy_agent_entity_fingerprint(agent: Agent) -> str:
+    """Pre-is_executable content fingerprint for backward-compatible drift checks."""
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=False))
 
 
 def check_entity_fingerprint(check_row: Check) -> str:

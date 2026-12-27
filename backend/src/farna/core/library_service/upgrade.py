@@ -51,6 +51,7 @@ from farna.core.library_service.install import (
     check_pin_name,
     compute_entity_fingerprint,
     create_check_from_pin,
+    legacy_agent_entity_fingerprint,
 )
 from farna.core.secret_use import SecretUseActor, enforce_agent_row_secret_use
 from farna.db.crud.agent_version import append_published_version
@@ -493,7 +494,13 @@ async def _content_drifted(
     if not stored or etype not in ("schema", "agent", "check"):
         return False
     current = await compute_entity_fingerprint(session, org_id, etype, uuid.UUID(eid))
-    return current is not None and current != stored
+    if current is None or current == stored:
+        return False
+    if etype == "agent":
+        agent = await session.get(Agent, uuid.UUID(eid))
+        if agent is not None and legacy_agent_entity_fingerprint(agent) == stored:
+            return False
+    return True
 
 
 async def _classify_entity(

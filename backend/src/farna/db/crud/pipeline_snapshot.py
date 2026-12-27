@@ -71,6 +71,7 @@ from farna.db.models.snapshot_agent_pin import (
     validate_agent_version_shape_definition,
 )
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.soft_delete import include_soft_deleted
 from farna.db.sqlstates import is_row_lock_timeout, sqlstate_of
 from farna.db.url_utils import split_engine_sslmode
 from farna.settings import get_settings
@@ -747,7 +748,7 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
     pinned_agent_ids = {version.agent_id for version in versions_by_id.values() if getattr(version, "agent_id", None) is not None}
     pinned_agents_by_id: dict[uuid.UUID, Agent] = {}
     if pinned_agent_ids:
-        pinned_stmt = select(Agent).where(Agent.id.in_(pinned_agent_ids))
+        pinned_stmt = include_soft_deleted(select(Agent).where(Agent.id.in_(pinned_agent_ids)))
         if organisation_id is not None:
             pinned_stmt = pinned_stmt.where(Agent.organisation_id == organisation_id)
         pinned_agents_by_id = {row.id: row for row in (await session.execute(pinned_stmt)).scalars().all()}
@@ -756,7 +757,7 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
     agents: list[Agent] = []
     agents_by_id: dict[uuid.UUID, Agent] = {}
     if agent_ids:
-        agents = list((await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars())
+        agents = list((await session.execute(include_soft_deleted(select(Agent).where(Agent.id.in_(agent_ids))))).scalars())
         agents_by_id = {a.id: a for a in agents}
 
     parameter_schema_ids: set[uuid.UUID] = set()
@@ -790,6 +791,8 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
             continue
         if getattr(agent, "is_executable", True) is False:
             raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent.id}'")
+        if getattr(agent, "deleted_at", None) is not None:
+            continue
         schema_id = _apply_agent_fields(node, agent)
         if schema_id is not None:
             parameter_schema_ids.add(schema_id)

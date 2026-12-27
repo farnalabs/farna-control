@@ -42,6 +42,7 @@ from farna.db.models.snapshot_agent_pin import (
     NODE_AGENT_VERSION_INVALID,
     effective_model_class_for_version,
 )
+from farna.db.soft_delete import include_soft_deleted
 
 __all__ = [
     "AGENT_NOT_EXECUTABLE",
@@ -281,9 +282,11 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
     agent_rows = (
         (
             await session.execute(
-                select(Agent).where(
-                    Agent.organisation_id == org_id,
-                    Agent.id.in_(agent_ids),
+                include_soft_deleted(
+                    select(Agent).where(
+                        Agent.organisation_id == org_id,
+                        Agent.id.in_(agent_ids),
+                    )
                 )
             )
         )

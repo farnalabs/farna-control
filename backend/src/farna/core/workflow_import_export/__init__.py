@@ -1562,13 +1562,13 @@ def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _reject_non_executable_bundle_agent_bindings(
+def _non_executable_bundle_agent_binding_message(
     graph_nodes: list[dict[str, Any]],
     agents_data: list[dict[str, Any]],
-) -> None:
+) -> str | None:
     non_executable = {str(agent.get("id")): str(agent.get("name") or agent.get("id") or "agent") for agent in agents_data if isinstance(agent, dict) and agent.get("is_executable") is False}
     if not non_executable:
-        return
+        return None
     for node in graph_nodes:
         if not isinstance(node, dict):
             continue
@@ -1578,7 +1578,17 @@ def _reject_non_executable_bundle_agent_bindings(
         agent_key = str(agent_id)
         if agent_key in non_executable:
             label = node.get("label") or node.get("id") or "node"
-            raise ValueError(f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead")
+            return f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead"
+    return None
+
+
+def _reject_non_executable_bundle_agent_bindings(
+    graph_nodes: list[dict[str, Any]],
+    agents_data: list[dict[str, Any]],
+) -> None:
+    message = _non_executable_bundle_agent_binding_message(graph_nodes, agents_data)
+    if message is not None:
+        raise ValueError(message)
 
 
 async def materialize_import(
