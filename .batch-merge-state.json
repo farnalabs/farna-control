@@ -78,6 +78,57 @@
       "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
     }
   ],
+  "failed_at": "2026-12-27T18:10:30Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161250753540,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161250753623,
+      "name": "Validation: frontend unit (shard 2/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161250753678,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161259111525,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161250753540,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161250753623,
+        "name": "Validation: frontend unit (shard 2/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161250753678,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161259111525,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52147584870
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3175-planstore-spec",
@@ -230,10 +281,11 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52147584870,
-  "updated_at": "2026-12-27T17:49:06Z",
+  "updated_at": "2026-12-27T18:10:30Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4822,
   "version": 1
 }
