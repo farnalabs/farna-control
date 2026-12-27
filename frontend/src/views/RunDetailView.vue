@@ -177,41 +177,12 @@
 
       <BaseCard v-if="governancePosture" padding="lg" class="mb-6" data-testid="run-detail-governance-posture">
         <CardHeader heading-level="h2" :title="$t('components.RunGovernancePosture.title')" />
-        <div class="space-y-2" data-testid="run-governance-posture">
-          <p class="text-xs text-muted-foreground">{{ $t('components.RunGovernancePosture.hint') }}</p>
-          <dl class="space-y-2">
-            <div
-              v-for="row in governancePostureRows"
-              :key="row.key"
-              class="rounded-lg border bg-muted/30 px-3 py-2 text-sm"
-              data-testid="run-governance-posture-row"
-              :data-provenance-class="row.provenanceClass"
-            >
-              <dt class="font-mono text-xs break-all text-muted-foreground">
-                {{ row.fieldLabelKey ? $t(row.fieldLabelKey) : row.field }}
-              </dt>
-              <dd class="mt-1 space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span
-                    class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                    :class="row.badgeClass"
-                    data-testid="run-governance-posture-class"
-                  >{{ $t(row.labelKey) }}</span>
-                  <span
-                    v-if="row.qualifier"
-                    class="text-xs text-muted-foreground"
-                    data-testid="run-governance-posture-qualifier"
-                  >{{ $t(row.qualifier.labelKey) }}: {{ row.qualifier.value }}</span>
-                </div>
-                <pre
-                  v-if="row.valueText"
-                  class="whitespace-pre-wrap break-words font-mono text-xs text-foreground"
-                  data-testid="run-governance-posture-value"
-                >{{ row.valueText }}</pre>
-              </dd>
-            </div>
-          </dl>
-        </div>
+        <RunFieldProvenance
+          :rows="governancePostureRows"
+          test-id-prefix="run-governance-posture"
+          hint-key="components.RunGovernancePosture.hint"
+          multiline-value
+        />
       </BaseCard>
 
       <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">

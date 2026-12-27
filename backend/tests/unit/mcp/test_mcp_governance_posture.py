@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from farna.api.mcp_tools import runs as mcp_runs_module
-from farna.core.governance_posture import serialize_governance_posture
+from farna.core.governance_posture import REASON_POSTURE_READ_FAILED, serialize_governance_posture
 from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -242,3 +242,6 @@ def test_run_status_base_composes_an_honest_default_posture_when_not_supplied() 
     assert posture["schema_version"] == "1"
     assert posture["run_id"] == str(run.id)
     assert posture["requested_target"]["provenance_class"] == "unavailable"
+    assert posture["credential_scope"]["provenance_class"] == "unavailable"
+    assert posture["credential_scope"]["reason"] == REASON_POSTURE_READ_FAILED
+    assert posture["run_scope"]["reason"] == REASON_POSTURE_READ_FAILED

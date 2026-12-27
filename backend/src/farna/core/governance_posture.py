@@ -185,8 +185,6 @@ def _egress_missing_reason(code: str) -> str:
 
 def _surface_list(config: Mapping[str, Any], key: str) -> tuple[list[Mapping[str, Any]] | None, bool]:
     raw = config.get(key)
-    if raw is None:
-        return [], True
     if not isinstance(raw, list):
         return None, False
     if any(not isinstance(entry, Mapping) for entry in raw):
@@ -208,21 +206,28 @@ def _agent_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _allowed_operations_value(raw: Any) -> list[str] | str | None:
-    if isinstance(raw, list):
-        return [entry for entry in raw if isinstance(entry, str)]
+def _allowed_operations_value(raw: Any) -> tuple[list[str] | str | None, bool]:
     if isinstance(raw, str):
-        return raw
-    return None
+        return raw, True
+    if isinstance(raw, list):
+        if any(not isinstance(entry, str) for entry in raw):
+            return None, False
+        return list(raw), True
+    if raw is None:
+        return None, True
+    return None, False
 
 
-def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    allowed_operations, allowed_ok = _allowed_operations_value(entry.get("allowed_operations"))
+    if not allowed_ok:
+        return None
     return {
         "connector_instance_id": _str_or_none(entry.get("connector_instance_id")),
         "present": entry.get("present") is True,
         "status": _str_or_none(entry.get("status")),
         "connector_type_id": _str_or_none(entry.get("connector_type_id")),
-        "allowed_operations": _allowed_operations_value(entry.get("allowed_operations")),
+        "allowed_operations": allowed_operations,
     }
 
 
@@ -232,10 +237,13 @@ def _scope_surfaces(config: Mapping[str, Any]) -> tuple[list[dict[str, Any]], li
     if not agents_ok or not connectors_ok or agents_raw is None or connectors_raw is None:
         return None
     agents = sorted((_agent_scope_entry(entry) for entry in agents_raw), key=lambda item: (item["agent_id"] or "", item["present"]))
-    connectors = sorted(
-        (_connector_scope_entry(entry) for entry in connectors_raw),
-        key=lambda item: (item["connector_instance_id"] or "", item["connector_type_id"] or ""),
-    )
+    connectors: list[dict[str, Any]] = []
+    for entry in connectors_raw:
+        scoped = _connector_scope_entry(entry)
+        if scoped is None:
+            return None
+        connectors.append(scoped)
+    connectors.sort(key=lambda item: (item["connector_instance_id"] or "", item["connector_type_id"] or ""))
     return agents, connectors
 
 

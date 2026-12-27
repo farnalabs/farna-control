@@ -506,7 +506,7 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
-        "governance_posture": serialize_governance_posture(run) if governance_posture is None else governance_posture,
+        "governance_posture": (serialize_governance_posture(run, source_read_failed=True) if governance_posture is None else governance_posture),
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
         # decisions are computed from. Present on the BASE response (not only

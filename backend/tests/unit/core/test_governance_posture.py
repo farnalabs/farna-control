@@ -212,15 +212,26 @@ def test_credential_scope_derived_from_frozen_binding_snapshot() -> None:
     ]
 
 
-def test_credential_scope_accepts_absent_surface_lists_as_empty() -> None:
+def test_credential_scope_absent_surface_lists_are_unavailable() -> None:
     snapshot = _binding_snapshot()
     snapshot["slots"][1]["binding_config"].pop("conformance_agents")
     snapshot["slots"][1]["binding_config"].pop("conformance_connectors")
     posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    records = _by_field(posture)
 
-    value = _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value
-    assert not value["agents"]
-    assert not value["connectors"]
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
+def test_credential_scope_explicit_empty_surface_lists_are_empty() -> None:
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=[], connectors=[]))
+    record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert not record.value["agents"]
+    assert not record.value["connectors"]
 
 
 def test_credential_scope_malformed_connector_type_refs_grant_nothing() -> None:
@@ -343,11 +354,16 @@ def test_run_scope_omits_absent_connector_ids_and_absent_agents() -> None:
     assert not value["registry_gated_agent_ids"]
 
 
-def test_credential_scope_allowed_operations_drops_non_string_entries() -> None:
-    connectors = [_connector_surface(allowed_operations=["read", 7, None])]
+@pytest.mark.parametrize("raw_operations", [["read", 7, None], ["read", None], 7])
+def test_credential_scope_malformed_allowed_operations_is_unavailable(raw_operations: Any) -> None:
+    connectors = [_connector_surface(allowed_operations=raw_operations)]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(connectors=connectors))
+    records = _by_field(posture)
 
-    assert _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value["connectors"][0]["allowed_operations"] == ["read"]
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
 def test_launched_config_verification_is_consistent_when_pins_and_binding_agree() -> None:
