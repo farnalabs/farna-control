@@ -775,6 +775,7 @@ async def _sandbox_write_prompt_or_input(
     _resolved_provider: str,
     rendered_prompt: str,
     raw_input: Any,
+    workspace_inputs: list[Any] | tuple[Any, ...] = (),
 ) -> str:
     """Phase I (part): write ``prompt.md`` (llm) or ``input.json`` (script).
 
@@ -785,6 +786,7 @@ async def _sandbox_write_prompt_or_input(
     string the sandbox env carries.
     """
     _input_json = json.dumps(raw_input)
+    _provider_seams._register_workspace_input_dests_for_provider(dispatch_provider, sandbox_id, workspace_inputs)
     if sandbox_mode == "script":
         await asyncio.wait_for(
             _provider_seams._write_file_via_provider(
@@ -1051,6 +1053,7 @@ async def _sandbox_provision_and_materialise(
             _resolved_provider=_resolved_provider,
             rendered_prompt=rendered_prompt,
             raw_input=raw_input,
+            workspace_inputs=_resolved_workspace_inputs,
         )
         await _sandbox_provision_inputs_in_sandbox(
             sandbox,

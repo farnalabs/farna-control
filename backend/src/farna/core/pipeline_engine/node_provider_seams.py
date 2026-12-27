@@ -765,6 +765,16 @@ def _map_agent_path_for_provider(provider: "RuntimeProvider | None", provider_re
     return path
 
 
+def _register_workspace_input_dests_for_provider(provider: "RuntimeProvider | None", provider_ref: str, workspace_inputs: Any) -> None:
+    mapper = getattr(type(provider), "map_workspace_input_dest", None)
+    if not callable(mapper):
+        return
+    for inp in workspace_inputs:
+        dest = getattr(inp, "dest", None)
+        if isinstance(dest, str) and dest:
+            mapper(provider, provider_ref, dest)
+
+
 class _ProviderCommands:
     """``sandbox.commands`` stand-in on the FAR-1050 R4 dispatch path.
 

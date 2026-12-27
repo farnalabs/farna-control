@@ -939,6 +939,21 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         for unsafe in ("/home/user/", "/home/user/../escape"):
             with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
                 provider.map_workspace_input_dest(ref, unsafe)
+        from types import SimpleNamespace
+
+        from farna.core.pipeline_engine.node_provider_seams import _register_workspace_input_dests_for_provider
+
+        _register_workspace_input_dests_for_provider(None, ref, [SimpleNamespace(dest="/home/user/never")])
+        _register_workspace_input_dests_for_provider(
+            provider,
+            ref,
+            [SimpleNamespace(dest=None), SimpleNamespace(dest=""), SimpleNamespace(dest="/home/user/registered")],
+        )
+        assert provider.map_agent_text(ref, "read /home/user/registered/file.txt") == f"read {folder.resolve() / 'registered' / 'file.txt'}"
+        argv = provider.sandbox_shell_argv(ref, "cat /home/user/registered/file.txt")
+        joined = " ".join(argv)
+        assert str(folder.resolve() / "registered" / "file.txt") in joined
+        assert "/home/user" not in joined
     finally:
         await provider.destroy_workspace(ref)
 
@@ -1017,21 +1032,26 @@ async def test_provisioning_maps_agent_visible_prompt_paths(provider: LocalRunti
     folder.mkdir()
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     try:
+        from types import SimpleNamespace
+
         control_dir = Path(provider._control_dirs[ref])
         input_json = await _sandbox_write_prompt_or_input(
             sandbox_mode="llm",
             sandbox_id=ref,
             dispatch_provider=provider,
             _resolved_provider="local",
-            rendered_prompt="schema /home/user/schemas/n1/input.active.json workspace /workspace/src/app.py",
+            rendered_prompt="schema /home/user/schemas/n1/input.active.json workspace /workspace/src/app.py input /home/user/repo/file.txt",
             raw_input={"task": "x"},
+            workspace_inputs=[SimpleNamespace(dest="/home/user/repo")],
         )
         assert input_json == '{"task": "x"}'
         written = (await provider.read_file(ref, "/home/user/prompt.md")).decode("utf-8")
         assert str(control_dir / "schemas" / "n1" / "input.active.json") in written
         assert str(folder.resolve() / "src" / "app.py") in written
+        assert str(folder.resolve() / "repo" / "file.txt") in written
         assert "/home/user/schemas" not in written
         assert "/workspace/src" not in written
+        assert "/home/user/repo" not in written
     finally:
         await provider.destroy_workspace(ref)
 
@@ -1193,8 +1213,12 @@ async def test_host_backed_workspace_input_clones_into_selected_folder_and_survi
         assert drift[0].dest == "/home/user/managed"
         assert drift[0].final_sha == sha
         assert drift[0].drift_detected is False
+        argv = provider.sandbox_shell_argv(ref, "cat /home/user/managed/file.txt")
+        assert str(folder.resolve() / "managed" / "file.txt") in " ".join(argv)
+        assert ref in provider._workspace_input_roots
     finally:
         await provider.destroy_workspace(ref)
+    assert ref not in provider._workspace_input_roots
     assert (folder / "managed" / "file.txt").read_text(encoding="utf-8") == "managed"
     assert not await anyio.Path(control_dir).exists()
 

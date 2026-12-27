@@ -454,11 +454,18 @@ def _rewrite_logical_references(text: str, roots: tuple[tuple[str, str], ...], p
     return "".join(result)
 
 
-def _map_logical_paths_in_text(workspace_dir: str, text: str, *, platform: str | None = None, control_dir: str | None = None) -> str:
+def _map_logical_paths_in_text(
+    workspace_dir: str,
+    text: str,
+    *,
+    platform: str | None = None,
+    control_dir: str | None = None,
+    extra_roots: tuple[tuple[str, str], ...] = (),
+) -> str:
     workspace_path = str(Path(workspace_dir).resolve())
     roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
     target_platform = sys.platform if platform is None else platform
-    return _rewrite_logical_references(text, roots, target_platform)
+    return _rewrite_logical_references(text, roots + extra_roots, target_platform)
 
 
 def _map_logical_paths_in_plain_text(text: str, roots: tuple[tuple[str, str], ...], platform: str) -> str:
@@ -566,6 +573,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
         self._host_workspaces: set[str] = set()
         self._control_dirs: dict[str, str] = {}
+        self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
@@ -845,6 +853,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         """
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
+            self._workspace_input_roots.pop(provider_ref, None)
             control_dir = self._control_dirs.pop(provider_ref, None)
             self._configs.pop(provider_ref, None)
             self._active_runs.pop(provider_ref, None)
@@ -861,6 +870,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             except TimeoutError as exc:
                 raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
         host_backed = provider_ref in self._host_workspaces
+        self._workspace_input_roots.pop(provider_ref, None)
         control_dir = self._control_dirs.pop(provider_ref, None)
         self._workspaces.pop(provider_ref, None)
         self._configs.pop(provider_ref, None)
@@ -1007,11 +1017,12 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         workspace_path = str(Path(workspace_dir).resolve())
+        input_roots = tuple(self._workspace_input_roots.get(provider_ref, {}).items())
         roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
-        return _map_logical_paths_in_plain_text(text, roots, self._platform_name())
+        return _map_logical_paths_in_plain_text(text, roots + input_roots, self._platform_name())
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
-        self._require_workspace(provider_ref)
+        workspace_dir = self._require_workspace(provider_ref)
         if self._control_dirs.get(provider_ref) is None:
             return dest
         normalized = dest.replace("\\", "/")
@@ -1022,6 +1033,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         relative = normalized[len(CONTROL_HOME) + 1 :]
         if not relative or any(part in {"", ".", ".."} for part in relative.split("/")):
             raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
+        self._workspace_input_roots.setdefault(provider_ref, {})[normalized] = str(Path(workspace_dir).resolve() / relative)
         return f"{WORKSPACE_MOUNT}/{relative}"
 
     def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
@@ -1048,7 +1060,8 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         host_log = _resolve_workspace_path(workspace_dir, log_path, control_dir=control_dir) if log_path is not None else None
-        mapped_command = _map_logical_paths_in_text(workspace_dir, command, platform=platform, control_dir=control_dir)
+        extra_roots = tuple(self._workspace_input_roots.get(provider_ref, {}).items())
+        mapped_command = _map_logical_paths_in_text(workspace_dir, command, platform=platform, control_dir=control_dir, extra_roots=extra_roots)
         if platform == "win32":
             return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
         return _build_posix_shell_argv(mapped_command, host_log)
