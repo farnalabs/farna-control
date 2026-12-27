@@ -9135,6 +9135,87 @@ elements:
       - testid: agent-detail-read-only
         type: element
         dynamic_testid: false
+      - testid: agent-inheritance-summary
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-based-on
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-no-parent
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-parent
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-pinned-note
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-message
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-parent-newer
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-rebase
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-removed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-refresh
+        type: button
+        dynamic_testid: false
+      - testid: agent-resolved-preview-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-digests
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-resolved-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-bundle-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-permissions
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-role-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-guidance-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-files-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-mcp-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-secrets-list
+        type: element
+        dynamic_testid: false
     /agents/:id/versions:
       - testid: agent-versions-back-link
         type: link
@@ -9169,6 +9250,19 @@ elements:
       - testid: agent-versions-load-more-error
         type: element
         dynamic_testid: false
+      - {testid: agent-versions-compare-controls, type: element, dynamic_testid: false}
+      - {testid: agent-versions-compare-base, type: select, dynamic_testid: false}
+      - {testid: agent-versions-compare-target, type: select, dynamic_testid: false}
+      - {testid: agent-version-compare, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-version-compare-loading, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-error, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-base, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-target, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-added, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-removed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-changed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-no-changes, type: element, dynamic_testid: false}
     /agents/catalogue:
       - testid: agent-catalogue
         type: element
@@ -9348,6 +9442,94 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
       - testid: agent-editor-catalogue-source
         type: element
         dynamic_testid: false
@@ -9445,6 +9627,94 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
       - testid: agent-editor-catalogue-source
         type: element
         dynamic_testid: false
@@ -10167,13 +10437,14 @@ features:
         behaviours:
             - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes under /agents, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The four routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation); /agents/new and /agents/:id/edit stay live. FAR-3527 part A delivers the management UIs for /agents, /agents/:id and /agents/:id/versions; FAR-3526 delivers the snippet library at /agents/snippets"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
-            - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.update; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
+            - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.create; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
             - "[x] The /agents/snippets snippet library lists snippets with simple folder navigation and folder creation, debounced search and tag filter chips backed by URL query state, and reloads when the route query changes externally (back/forward or deep link) without duplicate requests for its own replace; a monotonic request token plus AbortController drops stale responses so an older filter response never overwrites a newer one (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/__tests__/AgentSnippetsView.spec.ts)"
             - "[x] The snippet viewer renders the latest version as escaped plain-text source with no v-html, and the editor creates and edits snippets with folder and comma-separated tag assignment, saving a new immutable version only when the body changed; the delete dialog warns that a snippet referenced by an agent version cannot be deleted and surfaces the server's usage conflict inside the dialog, while load, save, folder and delete failures each render in their own assertive error region and success renders in a polite live region with all visible copy translated under views.AgentSnippetsView; empty-library, empty-folder and no-match states plus loading and retry states are distinct, and static testids are registered in the product map (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/AgentSnippetsView.spec.ts, frontend/src/manifest.yaml)"
             - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
             - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
             - "Agent management UI part B (inheritance inherited/changed display, preview/diff and skills/MCP/secret/permission editors) is delivered by FAR-3528"
+            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
