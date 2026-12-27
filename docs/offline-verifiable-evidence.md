@@ -259,6 +259,37 @@ The offline verifier reads it onto `OfflineVerificationResult.redaction`, and
 includes the object in `--json` output. Its presence does not change the
 verification outcome.
 
+### The exclusion manifest
+
+A redacted pack is a **redacted-derived artefact**: it is signed over the
+redacted files and the chain re-derived from them. Its signed manifest also
+carries an `exclusion_manifest` object that enumerates every field the exporter
+redacted or excluded:
+
+    {
+      "version": "1",
+      "redacted_fields": ["actor_display_name", "config", "delivered_pr_urls",
+                           "error_detail", "exporter_identity", "raw_output", ...],
+      "excluded_fields": ["node_telemetry", "raw_node_outputs"],
+      "redacted_event_count": 3,
+      "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
+    }
+
+`redacted_fields` names fields whose value is the `[REDACTED]` sentinel in the
+pack; `excluded_fields` names fields deliberately not exported at all (the run
+record excludes raw node outputs and telemetry, which are large, potentially
+sensitive, and already represented in the run's audit events). The object is
+inside the signed manifest, so editing it breaks the Ed25519 signature.
+
+Both verifiers (the platform verifier and the single-file standalone verifier)
+validate the manifest signature and file digests, recompute the chain over the
+redacted events, and return the exclusion manifest on the result. The CLI prints
+an `exclusions:` line stating the signed completeness boundary next to the
+`redaction:` note, and `--json` includes `exclusion_manifest` when present. The
+manifest is a signed **inventory of what the exporter redacted or excluded**. It
+does not prove the source contained no other fields, and the verifier does not
+claim completeness beyond that manifest.
+
 ### The honest boundary
 
 A redacted pack proves **authorship** (the Ed25519 signature), **per-file
@@ -300,10 +331,12 @@ key, verification fails - so a pack cannot be silently re-keyed.
 ## Three routes to a pack
 
 There are three ways to obtain the same single-run pack, all keeping the same
-`audit.manage` gate (an org admin) and all on the Community tier. **None of them
-applies evidence redaction:** the pack is produced from the run's recorded
-events as-is. This is separate from the evidence dashboard's server-side
-field-redaction boundary.
+`audit.manage` gate (an org admin) and all on the Community tier. **By default
+none of them applies evidence redaction:** the pack is produced from the run's
+recorded events as-is. The API additionally accepts the opt-in `redact=true`
+flag described under "Redacted packs", which signs the pack over redacted-derived
+artefacts and adds the signed exclusion manifest. This is separate from the
+evidence dashboard's server-side field-redaction boundary.
 
 ### From the run detail page (UI)
 

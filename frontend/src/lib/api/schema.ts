@@ -7068,9 +7068,11 @@ export interface paths {
          *
          *     ``redact=true`` is an explicit opt-in: the event payloads and the
          *     run record are redacted BEFORE signing, the chain is recomputed over the
-         *     redacted events, and the signed manifest carries a ``redaction`` descriptor.
-         *     The pack still verifies VALID offline; it proves the integrity of the
-         *     redacted set, not linkage to the unredacted source. The default
+         *     redacted events, and the signed manifest carries a ``redaction`` descriptor
+         *     plus a signed ``exclusion_manifest`` enumerating every redacted and excluded
+         *     field. The pack is therefore signed over redacted-derived artefacts only and
+         *     still verifies VALID offline; it proves the integrity of the redacted set
+         *     and its chain, not linkage to the unredacted source. The default
          *     (``redact=false``) is the complete pack, unchanged.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
@@ -43454,7 +43456,7 @@ export interface operations {
             query: {
                 /** @description Run id whose signed evidence pack to export */
                 run_id: string;
-                /** @description Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction. */
+                /** @description Redact the evidence key vocabulary (sensitive_output/internal_metadata) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity before signing; the pack is signed over redacted artefacts with a signed exclusion manifest. */
                 redact?: boolean;
                 _fresh?: boolean;
             };

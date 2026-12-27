@@ -44,7 +44,7 @@ _PR_URL = "https://github.com/farnalabs/farna-control/pull/9"
 #: The COMPLETE run record the default path signs (unredacted stand-in).
 _RUN_RECORD_BYTES = b'{"record_version":"1","run_id":"00000000-0000-0000-0000-0000000000d3","error_detail":"SECRET-ERR"}\n'
 #: The REDACTED run record the redacted path signs.
-_RUN_RECORD_REDACTED_BYTES = b'{"record_version":"1","error_detail":"[REDACTED]","run_id":"00000000-0000-0000-0000-0000000000d3"}\n'
+_RUN_RECORD_REDACTED_BYTES = b'{"record_version":"1","error_detail":"[REDACTED]","run_classification":{"delivered_pr_urls":"[REDACTED]","value":"delivered"},"run_id":"00000000-0000-0000-0000-0000000000d3"}\n'
 
 
 def _principal() -> TenantPrincipal:
@@ -120,6 +120,11 @@ class TestRedactedPackRoute:
         assert "error_detail" in redaction["redacted_fields"]
         assert "delivered_pr_urls" in redaction["redacted_fields"]
         assert "exporter_identity" in redaction["redacted_fields"]
+        exclusion = pack["manifest"]["exclusion_manifest"]
+        assert exclusion["redacted_fields"] == redaction["redacted_fields"]
+        assert exclusion["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+        assert exclusion["redacted_event_count"] == 1
+        assert "completeness is limited" in exclusion["note"]
 
     async def test_event_payloads_are_redacted_before_signing(self) -> None:
         private_pem, public_pem = generate_keypair()
@@ -153,6 +158,7 @@ class TestCompletePackRouteUnchanged:
         pack = await _call_pack(key_pem=private_pem, redact=False)
 
         assert "redaction" not in pack["manifest"]
+        assert "exclusion_manifest" not in pack["manifest"]
         assert pack["manifest"]["exporter_identity"] == "route-test"
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True, result.errors

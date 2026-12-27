@@ -54,7 +54,9 @@ from farna.core.evidence_pack import (
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import (
+    PACK_EXCLUDED_FIELDS,
     PACK_REDACTION_CLASSES,
+    build_exclusion_manifest,
     build_redaction_descriptor,
     redact_event_payloads,
     redact_run_record,
@@ -578,7 +580,7 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
 # The pack is scoped to exactly one run's events. ``run_id`` is therefore
 # required: without it the route would export the whole org chain, which is the
 # multi-run estate the entitlement still gates.
-_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction."
+_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence key vocabulary (sensitive_output/internal_metadata) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity before signing; the pack is signed over redacted artefacts with a signed exclusion manifest."
 
 
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
@@ -599,9 +601,11 @@ async def evidence_pack_endpoint(
 
     ``redact=true`` is an explicit opt-in: the event payloads and the
     run record are redacted BEFORE signing, the chain is recomputed over the
-    redacted events, and the signed manifest carries a ``redaction`` descriptor.
-    The pack still verifies VALID offline; it proves the integrity of the
-    redacted set, not linkage to the unredacted source. The default
+    redacted events, and the signed manifest carries a ``redaction`` descriptor
+    plus a signed ``exclusion_manifest`` enumerating every redacted and excluded
+    field. The pack is therefore signed over redacted-derived artefacts only and
+    still verifies VALID offline; it proves the integrity of the redacted set
+    and its chain, not linkage to the unredacted source. The default
     (``redact=false``) is the complete pack, unchanged.
     """
     run_uuid = _parse_run_id(run_id)
@@ -617,6 +621,11 @@ async def evidence_pack_endpoint(
             events, redacted_event_count, event_fields = redact_event_payloads(raw_events, frozenset(PACK_REDACTION_CLASSES))
             redacted_fields = event_fields | record_fields | {"exporter_identity"}
             descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, redacted_event_count)
+            exclusion_manifest = build_exclusion_manifest(
+                redacted_fields=redacted_fields,
+                excluded_fields=set(PACK_EXCLUDED_FIELDS),
+                redacted_event_count=redacted_event_count,
+            )
             pack = build_evidence_pack(
                 organisation_id=str(principal.organisation_id),
                 events=events,
@@ -626,6 +635,7 @@ async def evidence_pack_endpoint(
                 truncated=truncation is not None,
                 truncation=truncation,
                 redaction=descriptor,
+                exclusion_manifest=exclusion_manifest,
                 scope="run",
             )
         else:

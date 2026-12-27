@@ -48,8 +48,10 @@ from farna.core.evidence_redaction import (
 from farna.credential_redaction import scrub_credentials
 
 __all__ = [
+    "PACK_EXCLUDED_FIELDS",
     "PACK_REDACTION_CLASSES",
     "PACK_STRUCTURAL_REDACTED_KEYS",
+    "build_exclusion_manifest",
     "build_redaction_descriptor",
     "redact_event_payloads",
     "redact_run_record",
@@ -66,6 +68,13 @@ PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_outpu
 #: ``delivered_pr_urls``. They travel through the same any-depth walk as the
 #: class keys, so a nested occurrence is replaced too.
 PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
+
+#: Fields the evidence pack deliberately does NOT export (disposition
+#: ``excluded`` in the signed exclusion manifest), as opposed to fields present
+#: and sentinel-replaced (``redacted``). The run record excludes raw node
+#: outputs and telemetry because they are large, potentially sensitive, and
+#: already represented in the run's audit events.
+PACK_EXCLUDED_FIELDS: tuple[str, ...] = ("raw_node_outputs", "node_telemetry")
 
 
 def _resolved_keys(classes: frozenset[str]) -> frozenset[str]:
@@ -221,4 +230,26 @@ def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redac
         "redacted_fields": sorted(redacted_fields),
         "redacted_event_count": int(redacted_event_count),
         "chain_recomputed_over_redacted": True,
+    }
+
+
+def build_exclusion_manifest(
+    *,
+    redacted_fields: set[str],
+    excluded_fields: set[str] | frozenset[str] = frozenset(),
+    redacted_event_count: int,
+) -> dict[str, Any]:
+    """Build the signed inventory of fields omitted or replaced in a pack.
+
+    This is deliberately a lower-bound statement: it enumerates the fields the
+    exporter actually redacted or excluded, without claiming that the source
+    contained no other fields. Keeping the two classes separate lets an offline
+    reader distinguish replacement by ``[REDACTED]`` from intentional omission.
+    """
+    return {
+        "version": "1",
+        "redacted_fields": sorted(redacted_fields),
+        "excluded_fields": sorted(excluded_fields),
+        "redacted_event_count": int(redacted_event_count),
+        "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest.",
     }

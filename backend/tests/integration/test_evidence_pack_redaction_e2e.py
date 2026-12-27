@@ -212,6 +212,8 @@ async def test_redacted_pack_verifies_offline_and_hides_secrets(
     # 1. The manifest declares the redaction and a redacted exporter identity.
     assert pack["manifest"]["redaction"]["applied"] is True
     assert pack["manifest"]["redaction"]["chain_recomputed_over_redacted"] is True
+    assert pack["manifest"]["exclusion_manifest"]["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+    assert pack["manifest"]["exclusion_manifest"]["redacted_fields"] == pack["manifest"]["redaction"]["redacted_fields"]
     assert pack["manifest"]["exporter_identity"] == REDACTED_SENTINEL
 
     # 2. Neither bundle file carries a secret; the sentinel does.
@@ -233,6 +235,8 @@ async def test_redacted_pack_verifies_offline_and_hides_secrets(
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert verified.stdout.splitlines()[0] == "VALID"
     assert "redaction:" in verified.stdout
+    assert "exclusions:" in verified.stdout
+    assert "completeness is limited to the signed exclusion manifest" in verified.stdout
 
     # 4. Tamper the redacted events file — the offline verifier must fail.
     tampered = json.loads(pack_path.read_text(encoding="utf-8"))

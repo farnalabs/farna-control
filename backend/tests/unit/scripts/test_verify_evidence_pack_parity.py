@@ -337,6 +337,85 @@ def _fixture_truncation_anchor_mismatch() -> tuple[str, str, dict[str, Any] | No
     return json.dumps(pack), public_pem, pack
 
 
+def _build_redacted_pack() -> tuple[str, str, dict[str, Any]]:
+    from farna.core.evidence_pack.redaction import (
+        PACK_EXCLUDED_FIELDS,
+        PACK_REDACTION_CLASSES,
+        build_exclusion_manifest,
+        build_redaction_descriptor,
+        redact_event_payloads,
+    )
+    from farna.core.evidence_redaction import REDACTED_SENTINEL
+
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    events: list[dict[str, Any]] = []
+    previous: str | None = None
+    for index, payload in enumerate(({"raw_output": "secret", "seq": 1}, {"status": "ok", "seq": 2})):
+        event = {
+            "id": f"00000000-0000-0000-0000-{index:012d}",
+            "event_type": f"run.event.{index}",
+            "actor_user_id": None,
+            "resource_type": "run",
+            "resource_id": "run-1",
+            "payload_json": payload,
+            "request_id": None,
+            "previous_hash": previous,
+            "created_at": f"2026-01-01T00:00:{index:02d}+00:00",
+        }
+        previous = api.compute_event_hash(
+            event["event_type"],
+            event["actor_user_id"],
+            event["resource_type"],
+            event["resource_id"],
+            event["payload_json"],
+            event["request_id"],
+            previous,
+            event["id"],
+            ORG,
+            event["created_at"],
+        )
+        events.append(event)
+    redacted_events, changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = api.build_evidence_pack(
+        organisation_id=ORG,
+        events=redacted_events,
+        run_ids=["run-1"],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    return private_pem, public_pem, pack
+
+
+def _fixture_redacted_pack() -> tuple[str, str, dict[str, Any] | None]:
+    _private_pem, public_pem, pack = _build_redacted_pack()
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_malformed_exclusion_manifest() -> tuple[str, str, dict[str, Any] | None]:
+    _private_pem, public_pem, pack = _build_redacted_pack()
+    pack["manifest"]["exclusion_manifest"] = "not-an-object"
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_tampered_exclusion_manifest() -> tuple[str, str, dict[str, Any] | None]:
+    api = _api()
+    private_pem, public_pem, pack = _build_redacted_pack()
+    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = []
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_wrong_supplied_key() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, _ = api.generate_keypair()
@@ -431,6 +510,9 @@ _CASES = [
     pytest.param(_fixture_gapped_run_chain, id="gapped-run-chain"),
     pytest.param(_fixture_truncated_pack, id="truncated-pack"),
     pytest.param(_fixture_truncation_anchor_mismatch, id="truncation-anchor-mismatch"),
+    pytest.param(_fixture_redacted_pack, id="redacted-pack"),
+    pytest.param(_fixture_redacted_malformed_exclusion_manifest, id="redacted-malformed-exclusion-manifest"),
+    pytest.param(_fixture_redacted_tampered_exclusion_manifest, id="redacted-tampered-exclusion-manifest"),
     pytest.param(_fixture_wrong_supplied_key, id="wrong-supplied-key"),
     pytest.param(_fixture_embedded_key_mismatch, id="embedded-key-mismatch"),
     pytest.param(_fixture_unsigned, id="unsigned"),

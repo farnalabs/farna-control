@@ -115,6 +115,8 @@ OUTCOME_TAMPERED = "tampered"
 OUTCOME_UNCHECKED = "unchecked"
 OUTCOME_UNSIGNED = "unsigned"
 OUTCOME_NOT_VERIFIED = "outcome_not_verified"
+EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
+_REDACTED_SENTINEL = "[REDACTED]"
 
 #: Exit codes for the outcome vocabulary, identical to the CLI.
 EXIT_VERIFIED = 0
@@ -441,9 +443,11 @@ class OfflineVerificationResult:
     chain_ok: bool
     errors: tuple[str, ...]
     outcome: str
+    redaction: Mapping[str, Any] | None = None
+    exclusion_manifest: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "valid": self.valid,
             "outcome": self.outcome,
             "manifest_ok": self.manifest_ok,
@@ -452,6 +456,11 @@ class OfflineVerificationResult:
             "chain_ok": self.chain_ok,
             "errors": list(self.errors),
         }
+        if self.redaction is not None:
+            payload["redaction"] = self.redaction
+        if self.exclusion_manifest is not None:
+            payload["exclusion_manifest"] = self.exclusion_manifest
+        return payload
 
 
 @dataclass(frozen=True)
@@ -508,6 +517,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
     files_check = _check_files(manifest, files, errors)
     chain_check = _check_chain(manifest, files, errors)
+    exclusion_check = _check_exclusion_manifest(manifest, files, errors)
     check_embedded_key(pack, public_key_pem, errors)
 
     outcome = _classify_outcome(
@@ -521,6 +531,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         authorship_ok=authorship_ok,
         files_check=files_check,
         chain_check=chain_check,
+        exclusion_check=exclusion_check,
         errors=errors,
     )
     return OfflineVerificationResult(
@@ -531,6 +542,8 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         chain_ok=chain_check.ok,
         errors=tuple(errors),
         outcome=outcome,
+        redaction=dict(manifest["redaction"]) if authorship_ok and isinstance(manifest.get("redaction"), Mapping) else None,
+        exclusion_manifest=dict(manifest["exclusion_manifest"]) if authorship_ok and isinstance(manifest.get("exclusion_manifest"), Mapping) else None,
     )
 
 
@@ -546,6 +559,7 @@ def _classify_outcome(
     authorship_ok: bool,
     files_check: _CheckOutcome,
     chain_check: _CheckOutcome,
+    exclusion_check: _CheckOutcome,
     errors: list[str],
 ) -> str:
     """Map the check results onto the outcome vocabulary (never over-claims).
@@ -565,11 +579,11 @@ def _classify_outcome(
         return OUTCOME_UNCHECKED
     if not manifest_ok or not envelope_version_ok:
         return OUTCOME_UNCHECKED
-    if not authorship_ok or files_check.tampered or chain_check.tampered:
+    if not authorship_ok or files_check.tampered or chain_check.tampered or exclusion_check.tampered:
         return OUTCOME_TAMPERED
-    if files_check.unavailable or chain_check.unavailable:
+    if files_check.unavailable or chain_check.unavailable or exclusion_check.unavailable:
         return OUTCOME_UNCHECKED
-    if files_check.ok and chain_check.ok and not errors:
+    if files_check.ok and chain_check.ok and exclusion_check.ok and not errors:
         return OUTCOME_VERIFIED if _chain_declares_valid(manifest) else OUTCOME_NOT_VERIFIED
     return OUTCOME_TAMPERED
 
@@ -619,6 +633,12 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         errors.append("manifest 'files' must be a list")
     if "audit_chain" in manifest and not isinstance(manifest.get("audit_chain"), Mapping):
         errors.append("manifest 'audit_chain' must be an object")
+    redaction = manifest.get("redaction")
+    if redaction is not None and not isinstance(redaction, Mapping):
+        errors.append("manifest 'redaction' must be an object")
+    exclusion = manifest.get("exclusion_manifest")
+    if exclusion is not None:
+        errors.extend(_exclusion_manifest_errors(exclusion))
     chain = manifest.get("audit_chain")
     if isinstance(chain, Mapping):
         required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {"scope", "gaps"})
@@ -628,6 +648,30 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     if isinstance(entries, list):
         errors.extend(_file_entry_errors(entries))
         errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
+    return errors
+
+
+def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
+    if not isinstance(exclusion, Mapping):
+        return ["manifest 'exclusion_manifest' must be an object"]
+    errors = [f"manifest 'exclusion_manifest' is missing {field!r}" for field in ("version", "redacted_fields", "excluded_fields", "redacted_event_count", "note") if field not in exclusion]
+    if exclusion.get("version") != "1":
+        errors.append("manifest 'exclusion_manifest.version' must be '1'")
+    for field in ("redacted_fields", "excluded_fields"):
+        value = exclusion.get(field)
+        if field in exclusion and (not isinstance(value, list) or any(not isinstance(item, str) for item in value)):
+            errors.append(f"manifest 'exclusion_manifest.{field}' must be a list of strings")
+    redacted = exclusion.get("redacted_fields")
+    excluded = exclusion.get("excluded_fields")
+    if isinstance(redacted, list) and isinstance(excluded, list):
+        overlap = sorted(set(redacted) & set(excluded))
+        if overlap:
+            errors.append("manifest 'exclusion_manifest' redacted and excluded fields overlap: " + ", ".join(overlap))
+    count = exclusion.get("redacted_event_count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        errors.append("manifest 'exclusion_manifest.redacted_event_count' must be a non-negative integer")
+    if exclusion.get("note") != EXCLUSION_MANIFEST_NOTE:
+        errors.append("manifest 'exclusion_manifest.note' does not state the completeness boundary")
     return errors
 
 
@@ -900,6 +944,111 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
         errors.extend(anchor_errors)
         return _CheckOutcome(ok=False, tampered=True, unavailable=False)
     return _CheckOutcome(ok=True, tampered=False, unavailable=False)
+
+
+def _collect_sentinel_fields(node: Any, fields: set[str]) -> None:
+    if isinstance(node, Mapping):
+        for key, item in node.items():
+            if key == "field_provenance" and isinstance(item, list):
+                for entry in item:
+                    if isinstance(entry, Mapping) and entry.get("value") == _REDACTED_SENTINEL:
+                        field_name = entry.get("field")
+                        if isinstance(field_name, str):
+                            fields.add(field_name.rsplit(".", 1)[-1])
+                continue
+            if item == _REDACTED_SENTINEL and isinstance(key, str):
+                fields.add(key)
+            else:
+                _collect_sentinel_fields(item, fields)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_sentinel_fields(item, fields)
+
+
+def _collect_keys(node: Any, keys: set[Any]) -> None:
+    if isinstance(node, Mapping):
+        for key, item in node.items():
+            keys.add(key)
+            _collect_keys(item, keys)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_keys(item, keys)
+
+
+def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
+    exclusion = manifest.get("exclusion_manifest")
+    if not isinstance(exclusion, Mapping):
+        return _CheckOutcome(ok=True, tampered=False, unavailable=False)
+    declared_redacted = exclusion.get("redacted_fields")
+    declared_excluded = exclusion.get("excluded_fields")
+    if not isinstance(declared_redacted, list) or not isinstance(declared_excluded, list):
+        return _CheckOutcome(ok=True, tampered=False, unavailable=False)
+    events_path = manifest.get("audit_events_file")
+    if not isinstance(events_path, str):
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+    content = _file_bytes(files, events_path)
+    if content is None:
+        errors.append("cannot check exclusion manifest completeness: the audit-events file is unavailable")
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+    try:
+        events = decode_ndjson(content)
+    except ValueError as exc:
+        errors.append(f"cannot check exclusion manifest completeness: audit-events file could not be decoded: {exc}")
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+    observed: set[str] = set()
+    present_keys: set[str] = set()
+    event_sentinel_count = 0
+    for event in events:
+        payload = event.get("payload_json")
+        _collect_keys(payload, present_keys)
+        event_fields: set[str] = set()
+        _collect_sentinel_fields(payload, event_fields)
+        if event_fields:
+            event_sentinel_count += 1
+        observed |= event_fields
+    run_record_file = manifest.get("run_record_file")
+    if isinstance(run_record_file, str):
+        record_content = _file_bytes(files, run_record_file)
+        if record_content is None:
+            errors.append("cannot check exclusion manifest completeness: the run record file is unavailable")
+            return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+        try:
+            record = json.loads(record_content)
+        except (ValueError, RecursionError) as exc:
+            errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
+            return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+        _collect_keys(record, present_keys)
+        _collect_sentinel_fields(record, observed)
+    if manifest.get("exporter_identity") == _REDACTED_SENTINEL:
+        observed.add("exporter_identity")
+    declared_redacted_set = {item for item in declared_redacted if isinstance(item, str)}
+    declared_excluded_set = {item for item in declared_excluded if isinstance(item, str)}
+    errors_found = False
+    missing = sorted(observed - declared_redacted_set)
+    if missing:
+        errors.append("exclusion manifest does not enumerate redacted field(s) present in the artefacts: " + ", ".join(missing))
+        errors_found = True
+    absent = sorted(declared_redacted_set - observed)
+    if absent:
+        errors.append("exclusion manifest enumerates redacted field(s) not found redacted in the artefacts: " + ", ".join(absent))
+        errors_found = True
+    leaked = sorted(declared_excluded_set & present_keys)
+    if leaked:
+        errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + ", ".join(leaked))
+        errors_found = True
+    count = exclusion.get("redacted_event_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count > event_sentinel_count:
+        errors.append(f"exclusion manifest 'redacted_event_count' ({count}) exceeds the {event_sentinel_count} event(s) containing redacted fields")
+        errors_found = True
+    redaction = manifest.get("redaction")
+    if isinstance(redaction, Mapping):
+        if redaction.get("redacted_fields") != exclusion.get("redacted_fields"):
+            errors.append("manifest 'exclusion_manifest.redacted_fields' disagrees with the signed redaction descriptor")
+            errors_found = True
+        if redaction.get("redacted_event_count") != exclusion.get("redacted_event_count"):
+            errors.append("manifest 'exclusion_manifest.redacted_event_count' disagrees with the signed redaction descriptor")
+            errors_found = True
+    return _CheckOutcome(ok=not errors_found, tampered=errors_found, unavailable=False)
 
 
 def _truncation_anchor_errors(manifest: Mapping[str, Any], events: list[dict[str, Any]]) -> list[str]:
@@ -1282,6 +1431,15 @@ def format_result(result: OfflineVerificationResult) -> str:
         f"  audit chain: {status[result.chain_ok]}",
         f"  manifest:    {status[result.manifest_ok]}",
     ]
+    if result.exclusion_manifest:
+        note = result.exclusion_manifest.get("note")
+        lines.append(f"  exclusions:   signed manifest present; {note}")
+    if result.redaction:
+        rule_set = result.redaction.get("rule_set")
+        rule_set_text = ", ".join(map(str, rule_set)) if isinstance(rule_set, (list, tuple)) else ""
+        event_count = result.redaction.get("redacted_event_count")
+        count = event_count if isinstance(event_count, int) and not isinstance(event_count, bool) else 0
+        lines.append(f"  redaction:   applied (rule set: {rule_set_text}; {count} event(s); chain re-derived over redacted events - proves integrity of the redacted set, not linkage to the unredacted source)")
     lines.extend(f"  error: {message}" for message in result.errors)
     return "\n".join(lines)
 

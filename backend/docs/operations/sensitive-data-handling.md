@@ -306,6 +306,7 @@ never persist or leak the unscrubbed value.
 | `hitl_claims.{context_json,gate_config_json,decision_payload}` (`core/hitl_manager/__init__.py::create_gate`, decision writer) and the checkpointed HITL briefing (`pipeline_engine/hitl_context.py`, `node_hitl.py`) | `scrub_credentials(..., sentinel="<redacted>", scrub_keys=True)` on structured gates/decisions/subject/parent/artifacts/condition value; `scrub_text_credentials` on reason strings | Idempotent on already-scrubbed briefings |
 | `error_events.{message,stacktrace,context_json}` (`core/error_tracking/__init__.py`, `db/crud/error_tracking.py`) | `scrub_text_credentials` on `message` / `stacktrace`, structured `scrub_credentials` on `context_json` | n/a |
 | Evidence-pack run record (`core/evidence_pack/run_record.py::build_run_record`) | `scrub_run_record_credentials` scrubs the record before it is canonicalised and signed | n/a |
+| Redacted evidence pack (`api/routes/audit.py::evidence_pack_endpoint` with `redact=true`, `core/evidence_pack/redaction.py`) | Event payloads and the run record are redacted before signing over the redacted-derived artefacts; the signed manifest carries a signed `exclusion_manifest` enumerating every redacted and excluded field, and offline verification cross-checks the manifest against the redacted artefacts and the recomputed chain without claiming completeness beyond the manifest (OBS-05) | The signed manifest states the completeness boundary; an unenumerated redacted field, a claimed-but-absent redacted field, an excluded field present in the artefacts, or a count/descriptor mismatch fails verification |
 
 ---
 
@@ -504,6 +505,7 @@ If sensitive data is discovered in an unmasked location:
 | Reveal endpoint | ✅ Complete | `sensitive_mask.py` |
 | Library export bundle (v1) credential stripping | ✅ Complete | `core/workflow_import_export.py` (`strip_graph_node_credentials`, import warning) |
 | Durable-write redaction and scrub-failure tombstones (OBS-02 / OBS-03) | ✅ Complete | `credential_redaction.py`, `capture/redaction.py`, `db/crud/observation_capture.py`, `db/crud/run.py`, `db/crud/run_node_outputs.py` (§8) |
+| Signed redacted-derived evidence pack with exclusion manifest and offline verification (OBS-05) | ✅ Complete | `core/evidence_pack/redaction.py`, `core/evidence_pack/verify.py`, `api/routes/audit.py`, `cli/evidence.py`, `scripts/verify_evidence_pack.py` (§8) |
 | BDD test coverage | ✅ Complete | `dom_sensitive_data.feature` |
 | Unit test coverage | ✅ Complete | `test_sensitive_mask.py`, `test_credential_redaction.py` |
 
