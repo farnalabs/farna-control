@@ -396,7 +396,7 @@ describe('RunnerSelectionStep defensive branches', () => {
       error: undefined,
     })
     postMock.mockResolvedValue({ data: readyPreflight({ profile_id: 'defaults' }), error: undefined })
-    const wrapper = mountStep()
+    mountStep()
     await settle()
 
     expect(postMock.mock.calls[0][1].body.profile_id).toBe('defaults')
