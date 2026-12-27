@@ -24502,6 +24502,25 @@ export interface components {
             /** Events */
             events: components["schemas"]["RunEventItem"][];
         };
+        /**
+         * RunGovernancePosture
+         * @description The per-field provenance-typed governance posture of one run.
+         */
+        RunGovernancePosture: {
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: string;
+            /** Run Id */
+            run_id?: string | null;
+            requested_target: components["schemas"]["ProvenanceRecord"];
+            credential_scope: components["schemas"]["ProvenanceRecord"];
+            run_scope: components["schemas"]["ProvenanceRecord"];
+            launched_config_verification: components["schemas"]["ProvenanceRecord"];
+            egress_posture: components["schemas"]["ProvenanceRecord"];
+            node_start_conformance_revalidation: components["schemas"]["ProvenanceRecord"];
+        };
         /** RunIOResponse */
         RunIOResponse: {
             /**
@@ -24701,6 +24720,7 @@ export interface components {
             /** Field Provenance */
             field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
             agent_provenance?: components["schemas"]["RunAgentProvenance"] | null;
+            governance_posture?: components["schemas"]["RunGovernancePosture"] | null;
             binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;

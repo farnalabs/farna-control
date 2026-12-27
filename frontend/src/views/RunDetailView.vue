@@ -170,6 +170,16 @@
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
 
+      <BaseCard v-if="governancePosture" padding="lg" class="mb-6" data-testid="run-detail-governance-posture">
+        <CardHeader heading-level="h2" :title="$t('components.RunGovernancePosture.title')" />
+        <RunFieldProvenance
+          :rows="governancePostureRows"
+          test-id-prefix="run-governance-posture"
+          hint-key="components.RunGovernancePosture.hint"
+          multiline-value
+        />
+      </BaseCard>
+
       <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
         <RunAgentProvenance
           :provenance="agentProvenance"
@@ -1084,6 +1094,7 @@ import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import { buildGovernancePostureRows, type GovernancePostureRow } from '../components/runs/governancePosture'
 import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
 import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
@@ -1258,6 +1269,8 @@ const guardrailBuckets = computed(() => {
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
+const governancePosture = computed(() => run.value?.governance_posture ?? null)
+const governancePostureRows = computed<GovernancePostureRow[]>(() => buildGovernancePostureRows(governancePosture.value))
 
 const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
 const runNodeLabels = computed<Record<string, string>>(() => {
