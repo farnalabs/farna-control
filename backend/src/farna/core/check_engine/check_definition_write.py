@@ -27,6 +27,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.check_engine.builtin_operators import (
+    BuiltinOperatorConfigError,
+    get_builtin_operator,
+)
 from farna.core.check_engine.policy_gate import (
     validate_binding,
 )
@@ -153,6 +157,36 @@ def validate_guardrail_request(
     _reject_invalid_detection_type(config_json)
     _reject_invalid_detection_envelope(config_json)
     _reject_destroy_without_pepper(config_json)
+
+
+def validate_builtin_operator_request(
+    *,
+    check_type: str,
+    config_json: dict[str, Any] | None,
+) -> None:
+    """Reject a malformed built-in operator ``function_config`` with HTTP 422.
+
+    Applies to ``custom_function`` checks that name a shipped built-in operator;
+    unknown function names are left untouched.
+
+    Raises :class:`fastapi.HTTPException` (422) on violation.
+    """
+    if check_type != "custom_function":
+        return
+    config = config_json if isinstance(config_json, dict) else {}
+    function_name = config.get("function")
+    if not isinstance(function_name, str):
+        return
+    operator = get_builtin_operator(function_name)
+    if operator is None:
+        return
+    try:
+        operator.validate(config.get("function_config", {}))
+    except BuiltinOperatorConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +491,8 @@ async def create_or_update_check(
         config_json=config_json,
         existing_check_id=existing_check_id,
     )
+
+    validate_builtin_operator_request(check_type=check_type, config_json=config_json)
 
     # --- Branch on check type BEFORE calling validate_binding ---
     pg_action = _resolve_pg_action(

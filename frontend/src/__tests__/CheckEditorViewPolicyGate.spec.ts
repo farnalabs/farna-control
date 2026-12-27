@@ -629,6 +629,24 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     expect(source).not.toMatch(/<span>\s*Block\s*<\/span>/)
   })
 
+  it('renders the weaken-reason label and placeholder from locale keys when a block gate switches to warn', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-action-warn"]').setValue(true)
+    await nextTick()
+
+    const reason = wrapper.find('[data-testid="policy-gate-reason"]')
+    expect(reason.exists()).toBe(true)
+    expect(reason.attributes('placeholder')).toBe('Reason for weakening this gate to warn')
+    expect(wrapper.find('label[for="policy-gate-reason"]').text()).toBe('Reason')
+  })
+
   // Finding 2: Focus returns to the delete button on cancel.
   it('returns focus to the delete button when cancel is clicked (finding 2)', async () => {
     checksList = [checkItem({ id: 'check-1' })]
