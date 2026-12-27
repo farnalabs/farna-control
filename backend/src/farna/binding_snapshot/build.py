@@ -822,10 +822,10 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
-        elif slot == Port.AGENT_RUNTIME.value:
-            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         elif slot == Port.RULES_PROJECTION.value:
             binding_config = {"compiled_artefact_digest": compiled_rules_digest}
+        else:  # agent_runtime: the only other slot that reaches the unbound path
+            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,

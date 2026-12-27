@@ -99,6 +99,18 @@ def test_missing_tools_hash_is_unavailable_not_reported() -> None:
     assert server["tool_definitions_provenance"]["provenance_class"] == "unavailable"
 
 
+@pytest.mark.parametrize("resolved_json", [None, {"files": [{"path": "command/run.md", "versionId": "v1"}]}])
+def test_bundle_content_is_recorded_without_resolved_metadata(resolved_json: dict[str, Any] | None) -> None:
+    version = _version()
+    version.resolved_json = resolved_json
+
+    node = _only_node(version)
+
+    assert not node["skills"][0]["declared_by_version_ids"]
+    assert node["skills"][0]["content_digest"] == _only_node(_version())["skills"][0]["content_digest"]
+    assert node["mcp_servers"][0]["tool_definitions_provenance"]["provenance_class"] == "unavailable"
+
+
 def test_unpinned_node_is_not_observed() -> None:
     node = _only_node(None, pinned=False)
 
