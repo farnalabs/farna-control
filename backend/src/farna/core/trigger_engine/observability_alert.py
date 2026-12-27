@@ -527,12 +527,14 @@ async def handle_observability_alert(
         mapping = cfg.get("payload_mapping") or {}
         if not isinstance(mapping, dict):
             raise_error = ObservabilityAlertConfigError("payload_mapping must be an object")
-            await record_observability_refusal(
+            await engine._log_event(
                 session,
                 trigger=trigger,
                 org_id=org_id,
-                raw_body=raw_body,
-                error=raise_error,
+                payload_hash=dedup_hash,
+                result="validation_failed",
+                error_detail=str(raise_error)[:200],
+                trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
             )
             raise raise_error
         alert_fields = await _map_or_record_payload(
