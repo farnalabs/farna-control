@@ -76,6 +76,8 @@ unit-tests:
   - backend/tests/unit/core/test_agent_activity_capture_scope.py
   - backend/tests/unit/api/test_agent_activity_endpoint.py
   - backend/tests/architecture/test_agent_activity_copy.py
+  - backend/tests/architecture/test_agent_activity_permission_matrix.py
+  - backend/tests/integration/test_observation_capture.py
   - frontend/src/__tests__/RunAgentActivityView.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
@@ -552,6 +554,8 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       <!-- behaviour: runs-32 | tests: backend/tests/unit/core/test_agent_activity_capture_scope.py::test_agent_activity_capture_scope_rejects_non_allowlisted_raw_fields, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_returns_only_allowlisted_metadata_and_configuration, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_permission_is_dedicated_admin_and_non_delegable -->
 - [x] The `/runs/:id/activity` route renders `RunAgentActivityView.vue` with a linked entry from run detail (`run-detail-agent-activity-link`, admin only): loading, error-with-retry and empty states, a metadata-and-configuration-only scope card, a capture-degraded warning naming affected capture classes, per-section record cards with provenance labels and allowlisted fields, withheld degraded records, and frozen capability deltas; interface copy never uses the excluded phrase "see every internals" or any equivalent raw-internals claim, enforced by the copy/architecture check
       <!-- behaviour: runs-33 | tests: backend/tests/architecture/test_agent_activity_copy.py::test_agent_activity_interface_copy_has_no_raw_internals_claim, backend/tests/architecture/test_agent_activity_copy.py::test_raw_internals_detector_flags_excluded_phrase_and_equivalents, frontend/src/__tests__/RunAgentActivityView.spec.ts::renders only allowlisted metadata sections with provenance and capture-degraded state -->
+- [x] The redacted operator view's dedicated permission key is enforced as a role and key matrix and every privileged view read is attributable (OBS-04): only the dedicated non-delegable `runs.agent_activity.read` key admits the view (the admin role passes; viewer, runner and operator are denied; no general read key or credential grant set implies it), the route declares that key as its only permission tag, the manifest route requires that permission with no general role fallback, a stored credential in an allowlisted capture field is withheld and the view marked capture-degraded so a seeded credential is absent from the rendered response, and every successful view read records a `run_agent_activity_viewed` audit event naming the acting account and the run
+      <!-- behaviour: runs-34 | tests: backend/tests/architecture/test_agent_activity_permission_matrix.py::test_role_matrix_allows_only_admin_for_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_agent_activity_route_is_gated_only_by_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_manifest_route_requires_only_the_dedicated_permission, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_access_is_attributed_to_the_actor_and_run, backend/tests/unit/core/test_agent_activity_capture_scope.py::test_agent_activity_projection_withholds_stored_credential_and_marks_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_agent_activity_view_shows_no_seeded_credentials -->
 
 ## Known Gaps
 

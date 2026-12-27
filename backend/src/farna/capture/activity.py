@@ -20,6 +20,7 @@ from farna.capture.contract import (
     CaptureError,
     validate_capture_payload,
 )
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 
 AGENT_ACTIVITY_CAPTURE_SCOPE: Final[str] = "metadata_and_configuration"
 AGENT_ACTIVITY_SCOPE_NOTE: Final[str] = "Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded."
@@ -75,9 +76,10 @@ def project_capture_record(row: Any) -> dict[str, Any] | None:
 
     A row whose class is outside the closed capture vocabulary is withheld
     entirely (``None``); the caller marks the view capture-degraded. A known
-    class is re-validated through the closed allowlist on read. A stored
-    capture-degraded row, or any payload that fails the allowlist (extra,
-    forbidden or malformed fields), yields a withheld record with empty fields.
+    class is re-validated through the closed allowlist on read, then checked
+    for credentials. A stored capture-degraded row, any payload that fails the
+    allowlist (extra, forbidden or malformed fields), or a payload whose scrub
+    check finds a credential yields a withheld record with empty fields.
     """
     capture_class = str(getattr(row, "capture_class", "") or "")
     if capture_class not in CAPTURE_CLASSES:
@@ -93,6 +95,12 @@ def project_capture_record(row: Any) -> dict[str, Any] | None:
     try:
         validated = validate_capture_payload(capture_class, cast(Mapping[str, Any], payload))
     except CaptureError:
+        return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
+    try:
+        _, contains_credentials = scrub_credentials(dict(validated), sentinel=REDACTED_VALUE, scrub_keys=True)
+    except Exception:
+        return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
+    if contains_credentials:
         return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
     return {
         "capture_class": capture_class,

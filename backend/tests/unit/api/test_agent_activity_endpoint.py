@@ -35,6 +35,7 @@ from farna.auth.permissions import (
     resolve_required,
 )
 from farna.capture.redaction import capture_tombstone_payload
+from farna.core.audit_coverage import audit_session
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -145,6 +146,7 @@ def _build_client(role: str = "admin", session: AsyncMock | None = None) -> Test
 
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[audit_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[_get_session_factory] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
@@ -241,6 +243,23 @@ def test_agent_activity_returns_only_allowlisted_metadata_and_configuration(clie
     assert "raw_reasoning" not in serialized
     assert "hidden" not in serialized
     assert "tombstone" not in serialized
+
+
+def test_agent_activity_access_is_attributed_to_the_actor_and_run(client: TestClient) -> None:
+    audit = AsyncMock()
+    with patch("farna.core.audit_coverage.append_audit_event_isolated", new=audit):
+        response = _get_with(client, rows=[])
+
+    assert response.status_code == 200
+    audit.assert_awaited_once()
+    _, principal = audit.await_args.args
+    assert principal.account_id == _USER_ID
+    assert principal.organisation_id == _ORG_ID
+    audit_kwargs = audit.await_args.kwargs
+    assert audit_kwargs["event_type"] == "run_agent_activity_viewed"
+    assert audit_kwargs["resource_type"] == "run"
+    assert audit_kwargs["resource_id"] == _RUN_ID
+    assert audit_kwargs["payload"]["outcome"] == "success"
 
 
 def test_agent_activity_empty_run_returns_empty_sections_without_degraded_state(client: TestClient) -> None:

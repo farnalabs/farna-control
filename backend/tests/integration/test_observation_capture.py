@@ -10,13 +10,14 @@ from __future__ import annotations
 import base64
 import json
 import uuid
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from langchain_core.messages import BaseMessage
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 import farna.core.pipeline_execution as pe
 import farna.db.crud.observation_capture as capture_crud
@@ -48,6 +49,7 @@ from farna.db.models.audit_event import AuditEvent
 from farna.db.models.base import Base
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.observation_capture import ObservationCapture
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -803,3 +805,166 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
             assert secret not in decoded_events
             assert secret not in record_text
         assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
+
+
+async def test_real_postgres_agent_activity_view_shows_no_seeded_credentials(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    db_url: str,
+) -> None:
+    """OBS-04: seeded credentials never surface in the redacted operator view.
+
+    Seeds a credential into the run input and into capture records (one via the
+    OBS-02 scrubbing write path, one raw stored row that bypasses it), then reads
+    the run through the real GET /api/v1/runs/{run_id}/agent-activity route as
+    an org admin. The response carries no seeded credential, the raw stored row
+    is withheld as capture-degraded, and the access leaves an attributable
+    audit event naming the acting account and the run.
+    """
+    from httpx import ASGITransport, AsyncClient
+
+    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+    from farna.api.main import app
+    from farna.auth.jwt import create_access_token
+    from farna.settings import Settings, get_settings
+
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    sealed = "sk-" + ("b" * 40)  # nosec - test-only value
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Organisation(id=org_id, name="Activity Scan Org", slug=f"actscan-{org_id.hex[:8]}"))
+        session.add(Account(id=account_id, email=f"actscan-{account_id.hex[:8]}@example.com", display_name="Activity Scan Admin"))
+        await session.flush()
+        session.add(OrgMembership(organisation_id=org_id, account_id=account_id, role="admin"))
+        await session.flush()
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Activity Scan Pipeline", account_id=account_id))
+        await session.flush()
+        session.add(
+            PipelineSnapshot(
+                id=snapshot_id,
+                organisation_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_version=1,
+                graph_json={"nodes": [], "edges": []},
+                connector_bindings_json=[],
+                schema_pins_json=[],
+                prompt_pins_json=[],
+                model_backend_pins_json=[],
+                config_json={},
+                run_context_defaults={},
+            )
+        )
+        await session.flush()
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                trigger_type="manual",
+                status="complete",
+                run_number=1,
+                input_hash="d" * 64,
+                input_payload={"api_key": sealed, "notes": f"use {sealed}"},
+                langgraph_thread_id=str(uuid.uuid4()),
+                created_at=_BASE_TIME,
+                started_at=_BASE_TIME,
+                completed_at=_BASE_TIME,
+            )
+        )
+        await session.flush()
+        capture_record(
+            session,
+            run_id=run_id,
+            record_class="governance_event",
+            payload={"event_id": "evt-secret", "event_type": "run.started", "resource_id": sealed, "sequence": 1},
+        )
+        capture_record(
+            session,
+            run_id=run_id,
+            record_class="model_call_metadata",
+            payload={"call_id": "call-scrubbed", "served_model_id": sealed, "requested_model_class": "builder", "total_tokens": 1},
+        )
+        session.add(
+            ObservationCapture(
+                run_id=run_id,
+                capture_class="tool_call_metadata",
+                schema_version=CAPTURE_SCHEMA_VERSION,
+                payload={"call_id": "call-raw", "tool_name": "read_file", "argument_keys": [sealed]},
+            )
+        )
+        await session.commit()
+
+    settings = Settings(
+        database_url=db_url,
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        csrf_enabled=False,
+        auth_rate_limit_enabled=False,
+        redis_url="",
+        admin_password="",
+    )
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        app_factory = async_sessionmaker(app_engine, expire_on_commit=False, autobegin=False)
+        async with app_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[_get_engine] = lambda: app_engine
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_plan_context] = lambda: None
+    try:
+        token = create_access_token(
+            subject=f"user-{account_id.hex[:8]}",
+            secret_key="a" * 32,
+            organisation_id=str(org_id),
+            account_id=str(account_id),
+            org_role="admin",
+            client_kind="browser",
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:
+            response = await client.get(
+                f"/api/v1/runs/{run_id}/agent-activity",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    body_text = response.text
+    assert sealed not in body_text
+    payload = response.json()
+    assert payload["capture_degraded"] is True
+    assert payload["tool_calls"]
+    assert payload["tool_calls"][0]["capture_degraded"] is True
+    assert not payload["tool_calls"][0]["fields"]
+    assert payload["governance_events"]
+    assert payload["governance_events"][0]["capture_degraded"] is False
+    assert payload["governance_events"][0]["fields"]["resource_id"] != sealed
+    assert payload["governance_events"][0]["fields"]["resource_id"]
+
+    async with factory() as session:
+        audit_rows = (
+            (
+                await session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.organisation_id == org_id,
+                        AuditEvent.event_type == "run_agent_activity_viewed",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(audit_rows) == 1
+        event = audit_rows[0]
+        assert event.account_id == account_id
+        assert event.resource_type == "run"
+        assert event.resource_id == run_id
+        assert event.payload_json["outcome"] == "success"
