@@ -25,6 +25,7 @@ from farna.core.governance_posture import (
     REASON_AUTHORIZED_TARGETS_ABSENT,
     REASON_CONFORMANCE_NOT_RECORDED,
     REASON_MALFORMED_CREDENTIAL_SURFACES,
+    REASON_MALFORMED_EGRESS_PROFILE,
     REASON_NO_EGRESS_PROFILE,
     REASON_NO_EXECUTION_CONFIG,
     REASON_NO_EXECUTION_CONFIG_FOR_EGRESS,
@@ -307,6 +308,19 @@ def test_malformed_credential_surface_list_is_unavailable(slot_key: str) -> None
     assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
+@pytest.mark.parametrize("slot_key", ["conformance_agents", "conformance_connectors"])
+def test_unrecognised_credential_surface_entry_is_unavailable(slot_key: str) -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"][slot_key] = [{"unexpected": "entry"}]
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
 def test_malformed_credential_surface_entry_is_unavailable() -> None:
     snapshot = _binding_snapshot()
     snapshot["slots"][1]["binding_config"]["conformance_agents"] = ["not-a-mapping"]
@@ -464,6 +478,29 @@ def test_launched_config_verification_is_unverifiable_with_non_mapping_frozen_ag
     assert _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION].value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
+def test_launched_config_verification_is_unverifiable_when_a_pin_entry_is_malformed() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(pins=[_pin_entry(), "corrupt-entry"]),
+        binding_snapshot=_binding_snapshot(),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_a_pin_lacks_agent_id() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(pins=[_pin_entry(), _pin_entry(agent_id=None)]),
+        binding_snapshot=_binding_snapshot(),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["checks"]["binding_snapshot_run_matches"] is True
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
 def test_launched_config_verification_with_malformed_binding_snapshot_shapes() -> None:
     snapshot = {"slots": "not-a-list"}
     posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
@@ -556,6 +593,16 @@ def test_egress_posture_kubernetes_declared_only_with_deployed_manifest(monkeypa
     assert declared_value["posture"] == "declared"
     assert declared_value["policy"] == "deny_all"
     assert declared_value["refusal"] is None
+
+
+@pytest.mark.parametrize("raw_policy", [123, None, "", "   ", ["none"]], ids=["int", "none", "empty", "blank", "list"])
+def test_egress_posture_malformed_network_policy_is_unavailable(raw_policy: Any) -> None:
+    snapshot = _binding_snapshot(profile={"provider_type": "e2b", "network_policy": raw_policy})
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_EGRESS_POSTURE]
+
+    assert record.provenance_class is ProvenanceClass.UNAVAILABLE
+    assert record.reason == REASON_MALFORMED_EGRESS_PROFILE
 
 
 def test_egress_posture_unknown_tier_is_refused_fail_closed() -> None:

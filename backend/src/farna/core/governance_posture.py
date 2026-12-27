@@ -76,6 +76,7 @@ REASON_NO_EXECUTION_CONFIG: Final[str] = "The run's binding snapshot carries no 
 REASON_MALFORMED_CREDENTIAL_SURFACES: Final[str] = "The run's binding snapshot carries a malformed credential surface list."
 REASON_NO_LAUNCHED_CONFIG_SOURCE: Final[str] = "No snapshot pins or minted binding snapshot were recorded for this run so the launched configuration cannot be verified."
 REASON_NO_EGRESS_PROFILE: Final[str] = "The run's binding snapshot carries no frozen environment profile for an egress posture."
+REASON_MALFORMED_EGRESS_PROFILE: Final[str] = "The run's binding snapshot carries a malformed frozen environment profile network policy for an egress posture."
 REASON_NO_SNAPSHOT_FOR_EGRESS: Final[str] = "No minted binding snapshot records the run's frozen environment profile for an egress posture."
 REASON_MALFORMED_SNAPSHOT_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable slot list for an egress posture."
 REASON_NO_EXECUTION_CONFIG_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable execution_environment binding configuration for an egress posture."
@@ -88,6 +89,8 @@ _SCOPE_SOURCE_BINDING_SNAPSHOT: Final[str] = "binding_snapshot.execution_environ
 _EGRESS_SCOPE: Final[str] = "frozen_environment_profile_default"
 
 _EXECUTION_ENVIRONMENT_SLOT: Final[str] = "execution_environment"
+_AGENT_SURFACE_KEYS: Final[frozenset[str]] = frozenset({"agent_id", "present", "registry_gated", "connector_type_refs"})
+_CONNECTOR_SURFACE_KEYS: Final[frozenset[str]] = frozenset({"connector_instance_id", "present", "status", "connector_type_id", "allowed_operations"})
 _SLOT_MISSING_NO_SNAPSHOT: Final[str] = "no_snapshot"
 _SLOT_MISSING_MALFORMED_SNAPSHOT: Final[str] = "malformed_snapshot"
 _SLOT_MISSING_NO_EXECUTION_CONFIG: Final[str] = "no_execution_config"
@@ -132,13 +135,15 @@ def _normalise_agent_provenance(value: Any) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 
 
-def _pin_entries(agent_provenance: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+def _pin_entries(agent_provenance: Mapping[str, Any] | None) -> tuple[list[Mapping[str, Any]], bool]:
     if agent_provenance is None:
-        return []
+        return [], False
     raw = agent_provenance.get("pins")
     if not isinstance(raw, list):
-        return []
-    return [entry for entry in raw if isinstance(entry, Mapping)]
+        return [], False
+    entries = [entry for entry in raw if isinstance(entry, Mapping)]
+    malformed = len(entries) != len(raw) or any(_str_or_none(entry.get("agent_id")) is None for entry in entries)
+    return entries, malformed
 
 
 def _pin_value(entry: Mapping[str, Any]) -> dict[str, Any]:
@@ -185,11 +190,15 @@ def _egress_missing_reason(code: str) -> str:
     return REASON_NO_EXECUTION_CONFIG_FOR_EGRESS
 
 
-def _raw_surface_entries(config: Mapping[str, Any], key: str) -> list[Mapping[str, Any]] | None:
+def _raw_surface_entries(
+    config: Mapping[str, Any],
+    key: str,
+    expected_keys: frozenset[str],
+) -> list[Mapping[str, Any]] | None:
     raw = config.get(key)
     if not isinstance(raw, list):
         return None
-    if any(not isinstance(entry, Mapping) for entry in raw):
+    if any(not isinstance(entry, Mapping) or not (expected_keys & entry.keys()) for entry in raw):
         return None
     return list(raw)
 
@@ -266,6 +275,7 @@ class _ParsedBindingSnapshot:
     profile: Mapping[str, Any] | None
     provider_type: str | None
     network_policy: str | None
+    egress_profile_malformed: bool
     runtime_tier: str | None
     agent_presence: dict[str, bool] | None
 
@@ -282,16 +292,18 @@ def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
             profile=None,
             provider_type=None,
             network_policy=None,
+            egress_profile_malformed=False,
             runtime_tier=None,
             agent_presence=None,
         )
-    agents_raw = _raw_surface_entries(config, "conformance_agents")
-    connectors_raw = _raw_surface_entries(config, "conformance_connectors")
+    agents_raw = _raw_surface_entries(config, "conformance_agents", _AGENT_SURFACE_KEYS)
+    connectors_raw = _raw_surface_entries(config, "conformance_connectors", _CONNECTOR_SURFACE_KEYS)
     surfaces = _normalised_surfaces(agents_raw, connectors_raw) if agents_raw is not None and connectors_raw is not None else None
     raw_profile = config.get("environment_profile")
     profile = raw_profile if isinstance(raw_profile, Mapping) else None
     provider_type = _str_or_none(profile.get("provider_type")) if profile is not None else None
-    network_policy = _str_or_none(profile.get("network_policy")) if profile is not None else None
+    raw_network_policy = profile.get("network_policy") if profile is not None else None
+    network_policy = raw_network_policy if isinstance(raw_network_policy, str) and raw_network_policy.strip() else None
     return _ParsedBindingSnapshot(
         raw=raw,
         config=config,
@@ -300,6 +312,7 @@ def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
         profile=profile,
         provider_type=provider_type,
         network_policy=network_policy,
+        egress_profile_malformed=profile is not None and network_policy is None,
         runtime_tier=_runtime_tier(provider_type),
         agent_presence=_agent_presence(agents_raw) if agents_raw is not None else None,
     )
@@ -380,7 +393,8 @@ def _launched_config_verification_record(
     agent_provenance: Mapping[str, Any] | None,
     parsed: _ParsedBindingSnapshot,
 ) -> ProvenanceRecord:
-    pins = [_pin_value(entry) for entry in _pin_entries(agent_provenance)]
+    pin_entries, pins_malformed = _pin_entries(agent_provenance)
+    pins = [_pin_value(entry) for entry in pin_entries]
     identity = _snapshot_identity_value(parsed.raw)
     if not pins and parsed.raw is None:
         return _unavailable(FIELD_LAUNCHED_CONFIG_VERIFICATION, REASON_NO_LAUNCHED_CONFIG_SOURCE)
@@ -393,7 +407,12 @@ def _launched_config_verification_record(
         "pinned_agents_in_frozen_surface": agent_checks,
         "every_pinned_agent_in_frozen_surface": every_agent_present,
     }
-    state = _verification_state(pins_present=bool(pins), binding_snapshot_present=parsed.raw is not None, checks=checks)
+    state = _verification_state(
+        pins_present=bool(pins),
+        pins_malformed=pins_malformed,
+        binding_snapshot_present=parsed.raw is not None,
+        checks=checks,
+    )
     value = {
         "verification_state": state,
         "snapshot_pins": pins,
@@ -403,8 +422,14 @@ def _launched_config_verification_record(
     return _derived(FIELD_LAUNCHED_CONFIG_VERIFICATION, value, METHOD_LAUNCHED_CONFIG_VERIFICATION)
 
 
-def _verification_state(*, pins_present: bool, binding_snapshot_present: bool, checks: Mapping[str, Any]) -> str:
-    if not pins_present or not binding_snapshot_present:
+def _verification_state(
+    *,
+    pins_present: bool,
+    pins_malformed: bool,
+    binding_snapshot_present: bool,
+    checks: Mapping[str, Any],
+) -> str:
+    if not pins_present or pins_malformed or not binding_snapshot_present:
         return VERIFICATION_STATE_UNVERIFIABLE
     run_matches = checks["binding_snapshot_run_matches"]
     every_agent_present = checks["every_pinned_agent_in_frozen_surface"]
@@ -429,6 +454,8 @@ def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
         return _unavailable(FIELD_EGRESS_POSTURE, _egress_missing_reason(parsed.missing_code))
     if parsed.profile is None:
         return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_EGRESS_PROFILE)
+    if parsed.egress_profile_malformed:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_PROFILE)
     provider_type = parsed.provider_type
     network_policy = parsed.network_policy
     tier = parsed.runtime_tier or "unknown"
