@@ -47,6 +47,7 @@ class ReferenceBindingError(ValueError):
 
 
 def low_risk_binding_identifiers() -> dict[str, tuple[str, ...]]:
+    """Return the named binding identifiers for every low-risk port."""
     return {port.value: named_binding_identifiers(port) for port in LOW_RISK_BINDING_PORTS}
 
 

@@ -1,3 +1,5 @@
+"""Composition-root assembly for the loopback HTTP model-endpoint binding."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -19,6 +21,7 @@ def build_model_endpoint_adapter(
     timeout_seconds: float | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> HttpModelEndpointAdapter:
+    """Assemble the named loopback HTTP model-endpoint adapter."""
     if timeout_seconds is None:
         return HttpModelEndpointAdapter(base_url, headers=headers)
     return HttpModelEndpointAdapter(base_url, timeout_seconds=timeout_seconds, headers=headers)

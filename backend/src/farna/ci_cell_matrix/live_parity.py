@@ -1,3 +1,10 @@
+"""Live parity execution and captured-wire evidence for the CI cell matrix.
+
+Defines the load-bearing runtime and gateway live parity results, the captured-wire
+fixture replay results for low-risk ports, evidence validation, and the
+deterministic markdown evidence block rendered into docs/ci-cell-matrix.md.
+"""
+
 from __future__ import annotations
 
 import re
@@ -98,11 +105,13 @@ _LIVE_TARGETS: Final[dict[str, str]] = {
 
 
 class LiveParityError(RuntimeError):
-    pass
+    """Live parity execution or evidence validation failure."""
 
 
 @dataclass(frozen=True, slots=True)
 class LiveParityResult:
+    """Observed live parity result for one load-bearing seam."""
+
     seam: str
     port: str
     reference_identifier: str
@@ -125,6 +134,8 @@ class LiveParityResult:
 
 @dataclass(frozen=True, slots=True)
 class CapturedWireResult:
+    """Observed captured-wire fixture replay result for one low-risk binding."""
+
     port: str
     binding: str
     fixture_file: str
@@ -524,6 +535,7 @@ def _execute_gateway_seam() -> LiveParityResult:
 
 
 def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult, ...]:
+    """Execute each declared live parity seam and return its observed result."""
     problems = live_parity_definition_problems(definition.live_parity)
     if problems:
         raise LiveParityError(problems[0])
@@ -570,6 +582,7 @@ def _expected_second_binding_kit_digest(port: str, identifier: str, adapter_dige
 
 
 def low_risk_captured_wire_results() -> tuple[CapturedWireResult, ...]:
+    """Replay every low-risk binding fixture set and return its recorded result."""
     from farna.composition_root.conformance_wire_replay import replay_low_risk_bindings
 
     results: list[CapturedWireResult] = []
@@ -697,6 +710,7 @@ def live_parity_problems(
     results: Sequence[LiveParityResult],
     definition: MatrixDefinition,
 ) -> list[str]:
+    """Return problems in recorded live parity results against the matrix definition."""
     problems = live_parity_definition_problems(definition.live_parity)
     declared = {(entry.seam, entry.port) for entry in definition.live_parity}
     seen: set[str] = set()
@@ -781,6 +795,7 @@ def _captured_wire_result_problems(result: CapturedWireResult) -> list[str]:
 
 
 def captured_wire_result_problems(results: Sequence[CapturedWireResult]) -> list[str]:
+    """Return problems in recorded captured-wire replay results."""
     problems: list[str] = []
     seen: set[tuple[str, str]] = set()
     for result in results:
@@ -803,6 +818,7 @@ def live_parity_evidence_problems(
     wire_results: Sequence[CapturedWireResult],
     definition: MatrixDefinition,
 ) -> list[str]:
+    """Return problems in both live parity and captured-wire evidence."""
     return [*live_parity_problems(live_results, definition), *captured_wire_result_problems(wire_results)]
 
 
@@ -853,6 +869,7 @@ def render_live_evidence_block(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> str:
+    """Render the deterministic live parity and captured-wire markdown evidence block."""
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
     lines.append("")
@@ -871,6 +888,7 @@ def render_live_evidence_block(
 
 
 def extract_live_evidence_block(docs_text: str) -> str:
+    """Return the marked live parity evidence block from the documentation text."""
     return extract_marked_block(docs_text, LIVE_PARITY_EVIDENCE_BEGIN, LIVE_PARITY_EVIDENCE_END, LiveParityError)
 
 
@@ -879,6 +897,7 @@ def live_evidence_block_problems(
     live_results: Sequence[LiveParityResult],
     wire_results: Sequence[CapturedWireResult],
 ) -> list[str]:
+    """Return drift problems between the documented evidence block and fresh render."""
     expected = render_live_evidence_block(live_results, wire_results)
     return marked_block_problems(
         docs_text,

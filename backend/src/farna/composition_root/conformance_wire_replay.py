@@ -1,3 +1,10 @@
+"""Captured-wire fixture replay through the real composition-root adapters.
+
+Replays committed synthetic reference wire fixtures for the low-risk rules
+projection, tracker and source-host bindings through the real adapters and
+connectors, recording deterministic results without a live provider call.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -52,11 +59,13 @@ _GITLAB_FIXTURE_TOKEN: Final[str] = "glpat_reference_wire_fixture"
 
 
 class WireReplayError(RuntimeError):
-    pass
+    """Invalid fixture set or failed wire replay."""
 
 
 @dataclass(frozen=True, slots=True)
 class FixtureReplayObservation:
+    """One recorded fixture exchange observation."""
+
     name: str
     request: Mapping[str, Any]
     response: Mapping[str, Any]
@@ -64,6 +73,8 @@ class FixtureReplayObservation:
 
 @dataclass(frozen=True, slots=True)
 class BindingFixtureReplay:
+    """Complete fixture replay result for one low-risk binding."""
+
     port: str
     binding: str
     fixture_file: str
@@ -77,6 +88,7 @@ class BindingFixtureReplay:
 
 
 def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
+    """Load and validate a committed synthetic reference fixture set."""
     path = resources.files(package).joinpath(filename)
     try:
         raw = path.read_text(encoding="utf-8")
@@ -258,6 +270,7 @@ def _replay_record(
 
 
 def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
+    """Replay one tracker fixture record through the real tracker adapter."""
     return _replay_record(
         record,
         label="tracker",
@@ -325,6 +338,7 @@ def _source_host_adapter(binding: str, handler: Callable[[httpx.Request], httpx.
 
 
 def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_SOURCE_HOST_BINDING) -> WireReplayResult:
+    """Replay one source-host fixture record through the real source-host adapter."""
     return _replay_record(
         record,
         label="source-host",
@@ -401,6 +415,7 @@ def _replay_rules_project(record: Mapping[str, Any], stack_tuple: str) -> WireRe
 
 
 def replay_rules_record(record: Mapping[str, Any]) -> WireReplayResult:
+    """Replay one rules-projection fixture record through the real adapter."""
     try:
         return _replay_rules_record(record)
     except WireReplayError:
@@ -488,6 +503,7 @@ def low_risk_fixture_spec(port: str, binding: str) -> tuple[str, str] | None:
 
 
 def replay_low_risk_bindings() -> tuple[BindingFixtureReplay, ...]:
+    """Replay every committed low-risk binding fixture set."""
     results: list[BindingFixtureReplay] = []
     for port, bindings in low_risk_binding_identifiers().items():
         for binding in bindings:

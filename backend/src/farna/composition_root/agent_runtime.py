@@ -1,3 +1,5 @@
+"""Composition-root assembly for the local-process agent-runtime binding."""
+
 from __future__ import annotations
 
 from farna.adapters.agent_runtime import (
@@ -14,6 +16,7 @@ AGENT_RUNTIME_MAX_TASK_CHARS = MAX_TASK_CHARS
 
 
 def build_agent_runtime_adapter(*, executable: str | None = None) -> LocalProcessAgentRuntimeAdapter:
+    """Assemble the named local-process agent-runtime adapter."""
     return LocalProcessAgentRuntimeAdapter(executable=executable)
 
 

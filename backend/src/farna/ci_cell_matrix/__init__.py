@@ -186,6 +186,7 @@ def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str]) ->
 
 
 def live_parity_definition_problems(entries: Sequence[LiveParityEntry]) -> list[str]:
+    """Return problems in the declared live parity entries; empty means valid."""
     if not entries:
         return ["matrix definition must declare live parity checks for the runtime and gateway seams"]
     problems: list[str] = []
