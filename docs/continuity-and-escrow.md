@@ -73,12 +73,13 @@ curl -s http://localhost/healthz/ready | python -m json.tool
 
 Notes:
 
-- Main-branch container images are published as multi-architecture manifest
-  indexes covering `linux/amd64` and `linux/arm64`; versioned container release
-  tags from the release pipeline remain `linux/amd64` only. The all-in-one
-  Dockerfile builds natively for both architectures, so a from-source build on
-  an arm64 host produces an arm64 image; add `--platform linux/amd64` to build
-  the amd64 image on that host (and run it under emulation).
+- Main-branch and versioned release container images are published as
+  multi-architecture manifest indexes covering `linux/amd64` and `linux/arm64`.
+  The release workflow builds each image architecture on a matching native
+  runner, smoke-tests each per-architecture digest, boot-tests the all-in-one
+  image, and combines the digests with `docker buildx imagetools create`; no
+  QEMU emulation is used. The all-in-one Dockerfile also builds natively for
+  both architectures from source, so an arm64 host produces an arm64 image.
 - The build is self-contained: it installs the pinned Python and Node
   dependencies from the repository's lock files. It does not need a Farnalabs
   registry credential, a Farnalabs signing key, or a Farnalabs build secret.
