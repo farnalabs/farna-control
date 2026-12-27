@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "78b215a8df64f35317ffa1de76dce7adb8c1f288",
+  "batch_head_sha": "57ecb88bf6a28ff46b2967829a2cec83081796e6",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "986ee417-83e2-4ebb-91eb-41c4c561e88a",
   "created_at": "2026-12-27T07:48:36Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-27T07:57:36Z",
   "excluded": [
     {
       "head_sha": "aefed993555c3e0ab6cd433151ee3ec540225368",
@@ -51,13 +51,7 @@
       ],
       "number": 4717,
       "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "5498c0cba75534edb5dfcfa83473365bbe109bbb",
@@ -81,8 +75,14 @@
       "title": "ci(FAR-3599) [partial]: run deploy-parity backend lint and Agents catalogue spec in the merge train"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-27T07:54:58Z",
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 52078150837,
+  "updated_at": "2026-12-27T07:58:07Z",
+  "validation_pr_number": 4800,
   "version": 1
 }
