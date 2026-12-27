@@ -225,3 +225,16 @@ def test_run_rule_command_uses_frozen_uv_and_rule_config(monkeypatch: pytest.Mon
     assert "--frozen" in captured[0]
     assert f"--config={wrapper.SUPER_LINEAR_RULE}" in captured[0]
     assert "frontend/src/a.ts" in captured[0]
+
+
+def test_run_rule_times_out_and_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def _timeout(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=list(cmd), timeout=180)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+
+    rc = wrapper._run_rule(Path(), wrapper.SUPER_LINEAR_RULE, ["frontend/src/a.ts"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "timed out" in captured.err

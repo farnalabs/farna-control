@@ -82,9 +82,12 @@ def _run_rule(repo_root: Path, rule: str, files: list[str]) -> int:
         *files,
     ]
     try:
-        completed = subprocess.run(cmd, cwd=str(repo_root), check=False)
+        completed = subprocess.run(cmd, cwd=str(repo_root), check=False, timeout=180)
     except FileNotFoundError:
         print(f"semgrep-local-rules: FAILED - uv/semgrep executable not found while running {rule}", file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired:
+        print(f"semgrep-local-rules: FAILED - semgrep timed out after 180s while running {rule}", file=sys.stderr)
         return 1
     if completed.returncode != 0:
         print(f"semgrep-local-rules: FAILED - {rule} reported findings or failed (exit {completed.returncode})", file=sys.stderr)
