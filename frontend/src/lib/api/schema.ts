@@ -28169,6 +28169,8 @@ export interface components {
             read_only: boolean;
             /** Is Default */
             is_default: boolean;
+            /** Exists On Disk */
+            exists_on_disk: boolean;
         };
         /**
          * WorkspaceRuleRepositorySource

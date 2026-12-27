@@ -1075,7 +1075,19 @@ export default {
       "save_changes": "Save Changes",
       "create_profile": "Create Profile",
       "cancel": "Cancel",
-      "save_failed": "Failed to save profile"
+      "save_failed": "Failed to save profile",
+      "workspace_error_loading": "Loading workspace folders…",
+      "workspace_error_unverified": "Could not verify the selected workspace folder. Retry loading workspace folders before saving.",
+      "workspace_error_stale": "The saved workspace folder is no longer in the allowlist. Choose another folder or clear the selection before saving.",
+      "workspace_error_missing": "The saved workspace folder is missing on disk. Choose another folder or clear the selection before saving.",
+      "workspace_error_read_only": "The Local Runner (OS sandbox) cannot enforce a read-only workspace folder; choose a read-write folder or use the Docker runner.",
+      "workspace_error_unsupported_provider": "This provider does not support host workspace selection. Clear the selected workspace folder or choose the Local Runner or Bundled Runner.",
+      "workspace_error_folder_not_allowlisted": "The selected workspace folder is no longer in the allowlist. Choose another folder in the workspace selector or clear the selection.",
+      "workspace_error_folder_unavailable": "The selected workspace folder is missing or no longer available on disk. Restore it or choose another folder.",
+      "workspace_error_folder_id_invalid": "The selected workspace folder is not valid. Choose a folder from the list.",
+      "workspace_error_read_only_unsupported": "The Local Runner (OS sandbox) cannot enforce a read-only workspace folder; choose a read-write folder or use the Docker runner.",
+      "workspace_error_allowlist_unavailable": "The workspace allowlist could not be checked. Retry loading workspace folders or contact an administrator.",
+      "workspace_error_path_not_allowed": "Host paths cannot be entered directly. Choose an allowlisted folder."
     },
     "SettingsNotificationLogView": {
       "error_detail": "Error Detail"
@@ -5755,6 +5767,34 @@ export default {
     }
   },
   "components": {
+    "WorkspaceFolderSelector": {
+      "label": "Workspace folder",
+      "help": "Choose an allowlisted host folder for this profile. Leave it unset to use the provider's default ephemeral workspace.",
+      "loading": "Loading workspace folders…",
+      "load_failed": "Could not load workspace folders.",
+      "provider_local": "Local Runner (OS sandbox)",
+      "provider_runner_docker": "Bundled Runner (Docker)",
+      "default_badge": "Default",
+      "custom_badge": "Custom",
+      "read_only_badge": "Read-only",
+      "read_write_badge": "Read-write",
+      "none_label": "No host folder (provider default)",
+      "none_description": "Runs use an ephemeral workspace that is not backed by a host folder.",
+      "stale_option_label": "Saved folder (no longer allowlisted)",
+      "stale_option_description": "Folder {id} is not in the current allowlist.",
+      "stale_badge": "Unavailable",
+      "stale_warning": "The saved workspace folder is no longer in the allowlist. Choose another folder or select no host folder before saving.",
+      "missing_warning": "The saved workspace folder is missing on disk. Restore it in Admin > Runners > Workspace folders or choose another folder before saving.",
+      "read_only_selected_warning": "The {provider} cannot enforce a read-only workspace folder. Choose a read-write folder or use a provider that supports read-only folders.",
+      "read_only_note": "Read-only folders cannot be selected with the {provider}; choose a read-write folder.",
+      "folder_missing_description": "Missing on disk — restore it or remove it from the allowlist.",
+      "folder_read_only_unsupported_description": "Read-only folders are not supported by the {provider}.",
+      "folder_read_only_description": "Runs mount this folder read-only.",
+      "selected_summary": "Selected: {name} — {scope} — {access}",
+      "empty_title": "No workspace folders are allowlisted",
+      "empty_description": "Add a host folder in Admin > Runners > Workspace folders, or leave this unset to use the provider's default workspace.",
+      "unverified_warning": "Workspace folders could not be verified. Retry loading them before saving this selection."
+    },
     "ModelBackendFormFields": {
       "show_api_key": "Show key",
       "hide_api_key": "Hide key",

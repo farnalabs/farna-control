@@ -599,8 +599,14 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/runners/profiles/new": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
-    "/admin/runners/profiles/:id/edit": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+    "/admin/runners/profiles/new": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
+    "/admin/runners/profiles/:id/edit": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
     "/admin/run-retention": (
         "frontend/src/views/AdminRunRetentionView.vue",
         "frontend/src/components/DbCapacityBanner.vue",
