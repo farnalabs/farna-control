@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
-  "batch_head_sha": "e428e4adba428001dbfa4992386dcce09d7dcfea",
+  "batch_head_sha": "9e13a1a53e6eb24c6720c28691a90cbe8522ada8",
   "batch_id": "1798391310-047b788c",
   "branch": "batch/1798391310-047b788c",
   "checkpointed_at": "2026-12-27T17:09:01Z",
@@ -46,7 +46,7 @@
   "continuation_run_id": "4a01814d-aa73-4429-b0f7-6b21f5e0043d",
   "created_at": "2026-12-27T17:08:30Z",
   "deterministic_repair": {
-    "at": "2026-12-27T18:18:51Z",
+    "at": "2026-12-27T18:26:54Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -295,26 +295,53 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
-  "repair_retries": {
-    "52147584870::job:Validation: backend non-unit suites": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ",\"cache\":{\"write\":0,\"read\":125952}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798395914330,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfe85500183hYQbP4P7IEp8\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798395916031,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfe858001PDI2CpTPTIMOyZ\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"text\",\"text\":\"No safe repair was made. The only failing condition requires adding `runs-34` to the forbidden `backend/tests/architecture/behaviour_bindings_baseline.json`; changing product-map content would hide intended FAR-1706 behavior.\",\"time\":{\"start\":1798395914328,\"end\":1798395915935}}}\n{\"type\":\"step_finish\",\"timestamp\":1798395916032,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfeea40016nMBxzARDFG2rA\",\"reason\":\"stop\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"step-finish\",\"tokens\":{\"total\":116572,\"input\":85465,\"output\":53,\"reasoning\":1537,\"cache\":{\"write\":0,\"read\":29517}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
       "group_key": "job:Validation: backend non-unit suites",
-      "last_failure_at": "2026-12-27T18:25:16Z",
-      "last_reason": "repair_failed_empty_diff",
-      "run_id": 52147584870,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
+      "group_total": 3,
+      "partial": false,
+      "sha": "9e13a1a53e6eb24c6720c28691a90cbe8522ada8"
     }
+  ],
+  "repair_commit": "9e13a1a53e6eb24c6720c28691a90cbe8522ada8",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 2/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 2/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit parity (4 workers)"
+        ],
+        "key": "job:Validation: frontend unit parity (4 workers)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 52147584870
   },
   "run_id": 52147584870,
-  "updated_at": "2026-12-27T18:25:18Z",
+  "updated_at": "2026-12-27T18:41:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4822,
   "version": 1
