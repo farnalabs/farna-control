@@ -878,7 +878,7 @@ def live_toolchain_unavailable_reason() -> str | None:
     the platform-safe wrapper (``resolve_tool_command``/``_process_command``),
     not merely by ``shutil.which``: on Windows a PATH resolve to ``pnpm.CMD`` is
     unlaunchable without the command interpreter, and the guard must report that
-    instead of letting the live proof fail. The pinned pnpm version (or an npm
+    instead of letting the proof fail. The pinned pnpm version (or an npm
     fallback able to install it) must also be reachable, mirroring
     ``_resolve_pnpm``.
     """
@@ -907,7 +907,7 @@ def live_toolchain_unavailable_reason() -> str | None:
     except StackProofError as exc:
         return str(exc)
     if actual_major != expected_major:
-        return f"the live proof requires Node {expected_major}; this host has Node {actual_major}"
+        return f"the proof requires Node {expected_major}; this host has Node {actual_major}"
     return _package_manager_unavailable_reason(pinned_pnpm)
 
 
