@@ -93,12 +93,14 @@ T2a adapter.
 ### Step 1 - create the cluster and fetch kubeconfig
 
 Create the cluster in the Control Panel or with `doctl`, then fetch its
-kubeconfig:
+kubeconfig. List the supported versions with
+`doctl kubernetes options versions` and substitute a pinned version slug if
+preferred.
 
 ```bash
 doctl kubernetes cluster create farna-doks \
   --region lon1 \
-  --version 1.36.0 \
+  --version latest \
   --node-pool "name=workers;size=s-4vcpu-8gb;count=2"
 doctl kubernetes cluster kubeconfig save farna-doks
 ```
