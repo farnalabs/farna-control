@@ -192,8 +192,60 @@
     ],
     "run_id": 52064087273
   },
+  "repair_retries": {
+    "52064087273::job:Validation: backend unit (shard 2/6)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "d49dccab5ffexaiD1Y13eiMJCx\",\"part\":{\"id\":\"prt_2b6244e3c001ng9aaZ9bv4Fc9f\",\"messageID\":\"msg_2b6243ff4001oZA13JKdQ29PbF\",\"sessionID\":\"ses_d49dccab5ffexaiD1Y13eiMJCx\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798352163801,\"sessionID\":\"ses_d49dccab5ffexaiD1Y13eiMJCx\",\"part\":{\"id\":\"prt_2b62451df001b05uvyVA0Q7pYc\",\"messageID\":\"msg_2b6243ff4001oZA13JKdQ29PbF\",\"sessionID\":\"ses_d49dccab5ffexaiD1Y13eiMJCx\",\"type\":\"text\",\"text\":\"Fixed the backend shard 2 failure in `backend/src/farna/api/routes/agents.py:687`: `_agent_version_metadata` now tolerates agent-like rows without `current_version_id` via `getattr(..., None)`, matching `_agent_version_fields` and `_build_agent_response` compatibility behavior. Diff is non-empty; `git diff --check` and `py_compile` pass.\",\"time\":{\"start\":1798352163295,\"end\":1798352163705}}}\n{\"type\":\"step_finish\",\"timestamp\":1798352163801,\"sessionID\":\"ses_d49dccab5ffexaiD1Y13eiMJCx\",\"part\":{\"id\":\"prt_2b6245380001tkmvkIxZ0W24rB\",\"reason\":\"stop\",\"messageID\":\"msg_2b6243ff4001oZA13JKdQ29PbF\",\"sessionID\":\"ses_d49dccab5ffexaiD1Y13eiMJCx\",\"type\":\"step-finish\",\"tokens\":{\"total\":49111,\"input\":1745,\"output\":89,\"reasoning\":173,\"cache\":{\"write\":0,\"read\":47104}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 2/6)",
+      "last_failure_at": "2026-12-27T06:16:04Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/api/routes/agents.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/src/farna/api/routes/agents.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 52064087273,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52064087273,
-  "updated_at": "2026-12-27T06:14:39Z",
+  "updated_at": "2026-12-27T06:16:04Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
