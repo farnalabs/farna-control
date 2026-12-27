@@ -291,13 +291,28 @@ async def test_validate_node_agent_version_bindings_accepts_published_versions()
         {"id": "22222222-2222-4222-8222-222222222222", "node_type": "agent", "agent_id": str(AGENT_ID), "agent_version_id": str(inline.id)},
     ]
     await validate_node_agent_version_bindings(session, nodes, ORG)
-    assert len(session.statements) == 1
+    assert len(session.statements) == 2
 
 
 async def test_validate_node_agent_version_bindings_no_declared_skips_query() -> None:
     session = _FakeSession(versions=[_version()])
     await validate_node_agent_version_bindings(session, [_node()], ORG)
     assert not session.statements
+
+
+async def test_validate_node_agent_version_bindings_handles_versions_without_agent_id() -> None:
+    valid = _version()
+    missing_agent = _version(id=uuid.uuid4(), agent_id=None)
+    session = _FakeSession(versions=[valid, missing_agent])
+    nodes = [
+        _node(agent_version_id=str(valid.id)),
+        _node(id="55555555-5555-4555-8555-555555555555", agent_version_id=str(missing_agent.id)),
+    ]
+    await validate_node_agent_version_bindings(session, nodes, ORG)
+    assert any("FROM agents" in sql for sql in session.statements)
+    only_missing = _FakeSession(versions=[missing_agent])
+    await validate_node_agent_version_bindings(only_missing, [_node(agent_version_id=str(missing_agent.id))], ORG)
+    assert not any("FROM agents" in sql for sql in only_missing.statements)
 
 
 @pytest.mark.parametrize(

@@ -42,6 +42,7 @@ from farna.core.agent_composition import (
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.secret_use import SecretUseActor, secret_reference_keys_in_text
 from farna.db.crud.agent_errors import AgentValidationError
+from farna.db.crud.agent_version import get_agent_version
 from farna.db.models.agent import _VALID_SCHEMA_PROFILES, Agent
 from farna.db.models.agent_version import (
     AGENT_VERSION_MCP_MODES,
@@ -73,6 +74,8 @@ _VERSIONED_KEYS: tuple[str, ...] = (
     "agent_version_id",
     "agent_version_source",
     "agent_version_status",
+    "parent_version_id",
+    "extends",
     "snippets",
     "snippet_refs",
     "files",
@@ -99,6 +102,7 @@ class AgentVersionImportPlan:
     file_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     mcp_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     secret_ref_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    is_executable: bool | None = None
 
 
 def is_versioned_agent_entry(ad: Mapping[str, Any]) -> bool:
@@ -156,6 +160,109 @@ def _schema_profile(value: Any, *, agent_name: str) -> str | None:
     if not isinstance(value, str) or value not in _VALID_SCHEMA_PROFILES:
         raise ValueError(f"Agent '{agent_name}' schema_profile is invalid")
     return value
+
+
+def _parse_is_executable(ad: Mapping[str, Any], agent_name: str) -> bool | None:
+    if "is_executable" not in ad:
+        return None
+    value = ad.get("is_executable")
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"Agent '{agent_name}' is_executable must be a boolean")
+    return value
+
+
+def _parse_parent_version_id(value: Any, agent_name: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        raise ValueError(f"Agent '{agent_name}' parent_version_id must be a UUID") from None
+
+
+async def _parent_version_id_from_extends(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    raw_extends: Any,
+) -> uuid.UUID:
+    if not isinstance(raw_extends, Mapping):
+        raise ValueError(f"Agent '{agent_name}' extends must be an object with agent and version")
+    unknown = set(raw_extends) - {"agent", "version"}
+    if unknown:
+        raise ValueError(f"Agent '{agent_name}' extends has unsupported keys: {sorted(unknown)}")
+    parent_slug = raw_extends.get("agent")
+    if not isinstance(parent_slug, str) or not parent_slug:
+        raise ValueError(f"Agent '{agent_name}' extends requires a parent agent slug")
+    try:
+        parent_slug = validate_identifier(parent_slug, "extends agent")
+    except AgentCompositionError as exc:
+        raise ValueError(f"Agent '{agent_name}' extends parent slug is invalid: {exc.detail}") from None
+    parent_version_no = _positive_int(raw_extends.get("version"), field_name="extends version", agent_name=agent_name)
+    parent_agent_id = (
+        await session.execute(
+            select(Agent.id).where(
+                Agent.organisation_id == org_id,
+                Agent.slug == parent_slug,
+                Agent.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if parent_agent_id is None:
+        raise ValueError(f"Agent '{agent_name}' extends parent agent '{parent_slug}' version {parent_version_no}, which was not found in this organisation")
+    parent_row = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.agent_id == parent_agent_id,
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.version_no == parent_version_no,
+            )
+        )
+    ).scalar_one_or_none()
+    if parent_row is None:
+        raise ValueError(f"Agent '{agent_name}' extends parent agent '{parent_slug}' version {parent_version_no}, which was not found in this organisation")
+    return parent_row.id
+
+
+async def _resolve_parent_version_id(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    ad: Mapping[str, Any],
+    *,
+    kind: str,
+) -> uuid.UUID | None:
+    raw_extends = ad.get("extends")
+    raw_parent = ad.get("parent_version_id")
+    if raw_extends is not None:
+        parent_id = await _parent_version_id_from_extends(session, org_id, agent_name, raw_extends)
+    elif raw_parent is not None:
+        parent_id = _parse_parent_version_id(raw_parent, agent_name)
+    else:
+        return None
+    return await avs._validate_parent_chain(
+        session,
+        org_id=org_id,
+        parent_version_id=parent_id,
+        kind=kind,
+        current_version_id=None,
+    )
+
+
+async def _effective_parent_model_fields(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    parent_version_id: uuid.UUID | None,
+) -> tuple[str | None, str | None]:
+    if parent_version_id is None:
+        return None, None
+    parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
+    if parent_row is None:
+        raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
+    chain = await avs._load_chain_rows(session, org_id=org_id, version=parent_row)
+    harness = next((row.harness for row in chain if isinstance(row.harness, str) and row.harness), None)
+    model_class = next((row.model_class for row in chain if isinstance(row.model_class, str) and row.model_class), None)
+    return harness, model_class
 
 
 def _version_kind(ad: Mapping[str, Any], agent_name: str) -> str:
@@ -825,6 +932,8 @@ def _validation_version_input(
     file_rows: list[dict[str, Any]],
     mcp_ops: list[McpOperation],
     secret_rows: list[dict[str, Any]],
+    *,
+    parent_version_id: uuid.UUID | None = None,
 ) -> AgentVersionInput:
     return AgentVersionInput(
         id=str(uuid.uuid4()),
@@ -833,6 +942,7 @@ def _validation_version_input(
         version_no=version_no,
         status="published",
         kind="harness",
+        parent_version_id=str(parent_version_id) if parent_version_id is not None else None,
         harness=str(fields["harness"]) if fields.get("harness") is not None else HARNESS_TARGETS[0],
         model_class=str(fields["model_class"]) if fields.get("model_class") is not None else "builder",
         snippets=_composition_snippet_ops(snippet_rows),
@@ -842,6 +952,26 @@ def _validation_version_input(
         permissions=_field_permissions(fields),
         required_environment_capabilities=tuple(str(item) for item in fields.get("required_environment_capabilities") or ()),
     )
+
+
+async def _parent_composition_context(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    parent_version_id: uuid.UUID | None,
+) -> tuple[dict[str, AgentVersionInput], dict[str, SnippetVersionInput]]:
+    if parent_version_id is None:
+        return {}, {}
+    parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
+    if parent_row is None:
+        raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
+    parent_input, parent_ancestors, parent_snippets, _servers = await avs._build_resolver_inputs(
+        session,
+        org_id=org_id,
+        version=parent_row,
+        strict=False,
+    )
+    ancestors = {**parent_ancestors, parent_input.id: parent_input}
+    return ancestors, parent_snippets
 
 
 async def _validate_composition_contract(
@@ -860,6 +990,9 @@ async def _validate_composition_contract(
     snippet_inputs = _composition_snippet_inputs(agent_name, snippet_rows, snippet_state)
     servers = await _load_mcp_servers_for_validation(session, org_id, agent_name, mcp_rows)
     mcp_ops = _composition_mcp_operations(mcp_rows, servers)
+    parent_version_id = fields.get("parent_version_id")
+    parent_id = parent_version_id if isinstance(parent_version_id, uuid.UUID) else None
+    ancestors, parent_snippets = await _parent_composition_context(session, org_id, parent_id)
     validation_version = _validation_version_input(
         org_id,
         version_no,
@@ -868,9 +1001,10 @@ async def _validate_composition_contract(
         file_rows,
         mcp_ops,
         secret_rows,
+        parent_version_id=parent_id,
     )
     try:
-        resolve_composition(validation_version, {}, snippets=snippet_inputs)
+        resolve_composition(validation_version, ancestors, snippets={**parent_snippets, **snippet_inputs})
     except AgentCompositionError as exc:
         raise ValueError(f"Agent '{agent_name}' composition is invalid: {exc.code}: {exc.detail}") from None
 
@@ -978,7 +1112,16 @@ async def plan_agent_version_import(
         raise ValueError(f"Agent '{agent_name}' declares an invalid agent_version_source")
     publish = _plan_publish_flag(ad, kind, agent_name)
     fields = _validated_version_fields(ad, agent_name=agent_name, kind=kind, resolved_agent_fields=resolved_agent_fields)
-    _validate_published_model(agent_name, publish, fields)
+    parent_version_id = await _resolve_parent_version_id(session, org_id, agent_name, ad, kind=kind)
+    fields["parent_version_id"] = parent_version_id
+    inherited_harness, inherited_model_class = await _effective_parent_model_fields(session, org_id, parent_version_id)
+    effective_fields = {
+        "harness": fields.get("harness") if fields.get("harness") is not None else inherited_harness,
+        "model_class": fields.get("model_class") if fields.get("model_class") is not None else inherited_model_class,
+        "parent_version_id": parent_version_id,
+    }
+    _validate_published_model(agent_name, publish, effective_fields)
+    is_executable = _parse_is_executable(ad, agent_name)
     _normalise_plan_schema_ids(agent_name, fields)
     await _validate_plan_schema_refs(session, org_id, fields)
     _validate_content_pins(agent_name, fields.get("prompt_template"), ad.get("agent_commands", fields.get("agent_commands")))
@@ -990,12 +1133,17 @@ async def plan_agent_version_import(
     if publish:
         await _ensure_mcp_servers_approved(session, org_id, agent_name, mcp_rows)
     secret_rows = await _validate_secret_ref_rows(session, org_id, agent_name, ad.get("secret_refs"))
+    composition_fields = {
+        **fields,
+        "harness": effective_fields["harness"],
+        "model_class": effective_fields["model_class"],
+    }
     await _validate_composition_contract(
         session,
         org_id,
         agent_name,
         version_no,
-        fields,
+        composition_fields,
         snippet_state,
         snippet_rows,
         file_rows,
@@ -1014,6 +1162,7 @@ async def plan_agent_version_import(
         file_rows=tuple(file_rows),
         mcp_rows=tuple(mcp_rows),
         secret_ref_rows=tuple(secret_rows),
+        is_executable=is_executable,
     )
 
 
@@ -1114,6 +1263,8 @@ async def apply_agent_version_plan(
         session.add(AgentVersionMcpServer(organisation_id=org_id, agent_version_id=version.id, **row))
     for row in plan.secret_ref_rows:
         session.add(AgentVersionSecretRef(organisation_id=org_id, agent_version_id=version.id, **row))
+    if plan.is_executable is not None:
+        agent.is_executable = plan.is_executable
     await session.flush()
     if plan.publish:
         await ensure_imported_agent_slug(session, org_id, agent, ad.get("slug"))
@@ -1192,21 +1343,7 @@ async def _export_resolved_snippets(
         parsed = _schema_id(entry.get("snippetVersionId"))
         if parsed is not None:
             version_ids.add(parsed)
-    rows_by_id: dict[uuid.UUID, tuple[SnippetVersion, Snippet]] = {}
-    if version_ids:
-        rows = (
-            await session.execute(
-                select(SnippetVersion, Snippet)
-                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
-                .where(
-                    SnippetVersion.id.in_(version_ids),
-                    SnippetVersion.organisation_id == org_id,
-                    Snippet.organisation_id == org_id,
-                    Snippet.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        rows_by_id = {sv.id: (sv, snippet) for sv, snippet in rows}
+    rows_by_id = await _load_export_snippet_versions(session, org_id, version_ids)
     definitions: dict[uuid.UUID, dict[str, Any]] = {}
     refs: list[dict[str, Any]] = []
     for ordinal, entry in enumerate(entries):
@@ -1214,17 +1351,7 @@ async def _export_resolved_snippets(
         if parsed is None or parsed not in rows_by_id:
             continue
         sv, snippet = rows_by_id[parsed]
-        definitions[parsed] = {
-            "snippet_version_id": str(sv.id),
-            "id": str(snippet.id),
-            "slug": snippet.slug,
-            "kind": snippet.kind,
-            "version": sv.version_no,
-            "body": sv.body,
-            "body_sha256": sv.body_sha256,
-            "config_json": dict(sv.config_json or {}),
-            "name": snippet.name,
-        }
+        definitions[parsed] = _export_snippet_definition(sv, snippet)
         refs.append(
             {
                 "snippet_version_id": str(sv.id),
@@ -1286,6 +1413,97 @@ def _export_direct_snippets(refs: list[Any], snippets: list[dict[str, Any]]) -> 
     return list(defs_by_version.values()), exported_refs
 
 
+def _export_snippet_definition(sv: SnippetVersion, snippet: Snippet) -> dict[str, Any]:
+    return {
+        "snippet_version_id": str(sv.id),
+        "id": str(snippet.id),
+        "slug": snippet.slug,
+        "kind": snippet.kind,
+        "version": sv.version_no,
+        "body": sv.body,
+        "body_sha256": sv.body_sha256,
+        "config_json": dict(sv.config_json or {}),
+        "name": snippet.name,
+    }
+
+
+async def _load_export_snippet_versions(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, tuple[SnippetVersion, Snippet]]:
+    if not version_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(SnippetVersion, Snippet)
+            .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+            .where(
+                SnippetVersion.id.in_(version_ids),
+                SnippetVersion.organisation_id == org_id,
+                Snippet.organisation_id == org_id,
+                Snippet.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    return {sv.id: (sv, snippet) for sv, snippet in rows}
+
+
+async def _export_child_snippets(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    rows = (
+        (
+            await session.execute(
+                select(AgentVersionSnippet)
+                .where(
+                    AgentVersionSnippet.organisation_id == org_id,
+                    AgentVersionSnippet.agent_version_id == version.id,
+                )
+                .order_by(AgentVersionSnippet.ordinal, AgentVersionSnippet.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    rows_by_id = await _load_export_snippet_versions(session, org_id, {row.snippet_version_id for row in rows})
+    definitions: dict[uuid.UUID, dict[str, Any]] = {}
+    refs: list[dict[str, Any]] = []
+    for row in rows:
+        pair = rows_by_id.get(row.snippet_version_id)
+        if pair is None:
+            continue
+        sv, snippet = pair
+        definitions[sv.id] = _export_snippet_definition(sv, snippet)
+        refs.append(
+            {
+                "snippet_version_id": str(sv.id),
+                "slug": snippet.slug,
+                "kind": snippet.kind,
+                "version": sv.version_no,
+                "mode": row.mode or "include",
+                "target_key": row.target_key,
+                "ordinal": row.ordinal,
+            }
+        )
+    return list(definitions.values()), refs
+
+
+async def _db_files(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    rows = (await session.execute(select(AgentVersionFile).where(AgentVersionFile.organisation_id == org_id, AgentVersionFile.agent_version_id == version.id).order_by(AgentVersionFile.path))).scalars().all()
+    return [
+        {
+            "path": row.path,
+            "mode": row.mode or "include",
+            "content": row.content,
+            "sha256": row.sha256,
+        }
+        for row in rows
+    ]
+
+
 async def _export_files(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion, resolved_json: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     resolved_files = resolved_json.get("files") if isinstance(resolved_json, dict) else None
     if isinstance(resolved_files, list):
@@ -1299,16 +1517,7 @@ async def _export_files(session: AsyncSession, org_id: uuid.UUID, version: Agent
             sha = item.get("sha256") if isinstance(item.get("sha256"), str) else _sha256_text(content)
             files.append({"path": str(item.get("path") or ""), "mode": "include", "content": content, "sha256": sha})
         return files
-    rows = (await session.execute(select(AgentVersionFile).where(AgentVersionFile.organisation_id == org_id, AgentVersionFile.agent_version_id == version.id).order_by(AgentVersionFile.path))).scalars().all()
-    return [
-        {
-            "path": row.path,
-            "mode": row.mode or "include",
-            "content": row.content,
-            "sha256": row.sha256,
-        }
-        for row in rows
-    ]
+    return await _db_files(session, org_id, version)
 
 
 def _resolved_mcp_rows(resolved_mcp: list[Any]) -> list[dict[str, Any]]:
@@ -1363,6 +1572,13 @@ def _attach_mcp_server_names(raw_rows: list[dict[str, Any]], names: Mapping[uuid
             row["mcp_server_name"] = names[parsed]
 
 
+async def _db_export_mcp_servers(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    raw_rows = await _db_mcp_rows(session, org_id, version)
+    names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
+    _attach_mcp_server_names(raw_rows, names)
+    return raw_rows
+
+
 async def _export_mcp_servers(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1372,11 +1588,23 @@ async def _export_mcp_servers(
     resolved_mcp = resolved_json.get("mcpServers") if isinstance(resolved_json, dict) else None
     if isinstance(resolved_mcp, list):
         raw_rows = _resolved_mcp_rows(resolved_mcp)
-    else:
-        raw_rows = await _db_mcp_rows(session, org_id, version)
-    names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
-    _attach_mcp_server_names(raw_rows, names)
-    return raw_rows
+        names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
+        _attach_mcp_server_names(raw_rows, names)
+        return raw_rows
+    return await _db_export_mcp_servers(session, org_id, version)
+
+
+async def _db_secret_refs(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    rows_db = (await session.execute(select(AgentVersionSecretRef).where(AgentVersionSecretRef.organisation_id == org_id, AgentVersionSecretRef.agent_version_id == version.id).order_by(AgentVersionSecretRef.env_var))).scalars().all()
+    return [
+        {
+            "env_var": row.env_var,
+            "mode": row.mode or "include",
+            "secret_key": row.secret_key,
+            "purpose": row.purpose,
+        }
+        for row in rows_db
+    ]
 
 
 async def _export_secret_refs(
@@ -1401,16 +1629,7 @@ async def _export_secret_refs(
                 }
             )
         return rows
-    rows_db = (await session.execute(select(AgentVersionSecretRef).where(AgentVersionSecretRef.organisation_id == org_id, AgentVersionSecretRef.agent_version_id == version.id).order_by(AgentVersionSecretRef.env_var))).scalars().all()
-    return [
-        {
-            "env_var": row.env_var,
-            "mode": row.mode or "include",
-            "secret_key": row.secret_key,
-            "purpose": row.purpose,
-        }
-        for row in rows_db
-    ]
+    return await _db_secret_refs(session, org_id, version)
 
 
 def _export_resolved_overrides(
@@ -1438,6 +1657,29 @@ def _export_resolved_overrides(
     return model_class, harness, permissions, capabilities
 
 
+async def _export_parent_extends(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> dict[str, Any] | None:
+    if version.parent_version_id is None:
+        return None
+    parent = await get_agent_version(session, version.parent_version_id, org_id=org_id)
+    if parent is None:
+        raise ValueError(f"Agent version '{version.id}' parent '{version.parent_version_id}' cannot be exported because it is missing")
+    parent_agent = (
+        await session.execute(
+            select(Agent).where(
+                Agent.id == parent.agent_id,
+                Agent.organisation_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if parent_agent is None or not isinstance(parent_agent.slug, str) or not parent_agent.slug:
+        raise ValueError(f"Agent version '{version.id}' parent agent cannot be exported because it is missing or has no slug")
+    return {"agent": parent_agent.slug, "version": parent.version_no}
+
+
 async def export_agent_version_fields(
     session: AsyncSession,
     agent: Agent,
@@ -1448,28 +1690,44 @@ async def export_agent_version_fields(
     """Project a published/archived agent version into portable bundle fields."""
     org_id = agent.organisation_id
     resolved_json = version.resolved_json if isinstance(version.resolved_json, Mapping) else None
-    if resolved_json is not None:
-        snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
+    if version.parent_version_id is not None:
+        snippet_defs, snippet_refs = await _export_child_snippets(session, org_id, version)
+        files = await _db_files(session, org_id, version)
+        mcp_servers = await _db_export_mcp_servers(session, org_id, version)
+        secret_refs = await _db_secret_refs(session, org_id, version)
+        model_class = version.model_class
+        harness = version.harness
+        permissions = dict(version.permissions_json or {})
+        capabilities = list(version.required_environment_capabilities or [])
+        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
+        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
+        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
     else:
-        snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
-    files = await _export_files(session, org_id, version, resolved_json)
-    mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
-    secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
-    model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
-    prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
-    token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
-    return {
+        if resolved_json is not None:
+            snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
+        else:
+            snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
+        files = await _export_files(session, org_id, version, resolved_json)
+        mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
+        secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
+        model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
+        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
+        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
+        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
+    fields: dict[str, Any] = {
         "kind": version.kind,
         "agent_version_id": str(version.id),
         "agent_version": version.version_no,
         "agent_version_source": version.source,
         "agent_version_status": version.status,
         "slug": getattr(agent, "slug", None),
+        "is_executable": bool(getattr(agent, "is_executable", True)),
+        "parent_version_id": str(version.parent_version_id) if version.parent_version_id is not None else None,
         "harness": harness,
         "model_class": model_class,
         "prompt_template": prompt_template,
         "token_budget": token_budget,
-        "agent_commands": version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None),
+        "agent_commands": agent_commands,
         "schema_profile": version.schema_profile,
         "required_environment_capabilities": capabilities,
         "permissions_json": permissions,
@@ -1479,3 +1737,7 @@ async def export_agent_version_fields(
         "mcp_servers": mcp_servers,
         "secret_refs": secret_refs,
     }
+    parent_extends = await _export_parent_extends(session, org_id, version)
+    if parent_extends is not None:
+        fields["extends"] = parent_extends
+    return fields
