@@ -39,7 +39,7 @@
         <AppSelect
           :aria-label="$t('components.onboarding.RunnerSelectionStep.select_label')"
           input-id="first-run-wizard-runner-profile"
-          :model-value="selectedProfileId ?? ''"
+          :model-value="selectedProfileId"
           :options="profileOptions"
           option-label="label"
           option-value="value"
@@ -177,7 +177,7 @@ const { t } = useI18n()
 const profiles = ref<EnvironmentProfile[]>([])
 const loadingProfiles = ref(false)
 const profilesError = ref<string | null>(null)
-const selectedProfileId = ref<string | null>(null)
+const selectedProfileId = ref('')
 const preflight = ref<PreflightResponse | null>(null)
 const preflightLoading = ref(false)
 const preflightError = ref<string | null>(null)
@@ -216,34 +216,35 @@ const REFUSAL_KEYS: Record<string, string> = {
 }
 
 const refusedDetail = computed(() => {
-  const code = preflight.value?.error_code ?? ''
+  const current = preflight.value as PreflightResponse
+  const code = current.error_code ?? ''
   const key = REFUSAL_KEYS[code]
   const base = key ? t(key) : t('components.onboarding.RunnerSelectionStep.error_refused')
-  const detail = preflight.value?.detail ?? ''
+  const detail = current.detail ?? ''
   return detail ? `${base} ${detail}` : base
 })
 
 const sourceSummary = computed(() => {
-  const refValue = preflight.value?.source?.ref ?? props.sourceRef
-  const sha = preflight.value?.source?.sha ?? props.sourceSha
+  const source = (preflight.value as PreflightResponse).source ?? {}
+  const refValue = source.ref ?? props.sourceRef
+  const sha = source.sha ?? props.sourceSha
   if (!refValue && !sha) return t('components.onboarding.RunnerSelectionStep.source_unresolved')
   return [refValue, sha].filter(Boolean).join(' @ ')
 })
 
 const modelSummary = computed(() => {
-  const model = preflight.value?.model
-  if (!model?.id) return t('components.onboarding.RunnerSelectionStep.model_unresolved')
+  const model = (preflight.value as PreflightResponse).model ?? {}
+  if (!model.id) return t('components.onboarding.RunnerSelectionStep.model_unresolved')
   return [model.id, model.provider, model.status].filter(Boolean).join(' · ')
 })
 
 const runnerSummary = computed(() => {
-  const current = preflight.value
-  if (!current) return ''
+  const current = preflight.value as PreflightResponse
   return `${current.runner} (${current.provider_type})`
 })
 
 const workspaceSummary = computed(() => {
-  const workspace = preflight.value?.workspace ?? {}
+  const workspace = (preflight.value as PreflightResponse).workspace ?? {}
   if (workspace.selected !== true) return t('components.onboarding.RunnerSelectionStep.workspace_ephemeral')
   const name = workspace.name ?? workspace.folder_id ?? t('components.onboarding.RunnerSelectionStep.workspace_unknown')
   const mode = workspace.read_only === true
@@ -253,7 +254,7 @@ const workspaceSummary = computed(() => {
 })
 
 function chooseProfile(value: unknown): void {
-  selectedProfileId.value = String(value)
+  selectedProfileId.value = value == null ? '' : String(value)
   preflight.value = null
   preflightError.value = null
   void runPreflight()
@@ -312,7 +313,7 @@ async function loadProfiles(): Promise<void> {
     }
     profiles.value = (data?.items ?? []) as EnvironmentProfile[]
     const preferred = activeProfiles.value[0] ?? null
-    selectedProfileId.value = preferred?.id ?? null
+    selectedProfileId.value = preferred?.id ?? ''
     if (preferred) void runPreflight()
   } catch (err: unknown) {
     if (token !== profilesRequestToken) return
@@ -335,4 +336,6 @@ onBeforeUnmount(() => {
   profilesRequestToken += 1
   preflightRequestToken += 1
 })
+
+defineExpose({ loadProfiles, runPreflight, chooseProfile })
 </script>

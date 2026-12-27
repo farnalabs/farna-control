@@ -448,6 +448,30 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(allRunCalls[2][1]?.headers?.['Idempotency-Key']).not.toBe(firstKey)
   })
 
+  it('falls back to a generated key when crypto.randomUUID is unavailable', async () => {
+    vi.stubGlobal('crypto', undefined)
+    try {
+      const firstRun = useFirstRun()
+      await firstRun.startFirstRun('Add a greet function')
+      const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
+      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toMatch(/^onboarding-/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('falls back to a generated key when crypto lacks randomUUID', async () => {
+    vi.stubGlobal('crypto', {})
+    try {
+      const firstRun = useFirstRun()
+      await firstRun.startFirstRun('Add a greet function')
+      const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
+      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toMatch(/^onboarding-/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reset clears the record back to idle', async () => {
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')

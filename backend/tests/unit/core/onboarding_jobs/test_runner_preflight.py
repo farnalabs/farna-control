@@ -408,6 +408,18 @@ async def test_preflight_refuses_requested_read_only_for_local_read_write_folder
     assert response.error_code == "workspace_read_only_unsupported"
 
 
+async def test_preflight_allows_requested_read_only_for_local_ephemeral_workspace(engine: AsyncEngine) -> None:
+    response = await _run_preflight(
+        engine,
+        provider_type="local",
+        configured_providers=(),
+        local_state="available",
+        request=RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, read_only=True),
+    )
+    assert response.state == "ready"
+    assert response.workspace == {"selected": False, "mode": "ephemeral"}
+
+
 async def test_preflight_refuses_unavailable_local_runner(engine: AsyncEngine) -> None:
     response = await _run_preflight(
         engine,

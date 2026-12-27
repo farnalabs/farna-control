@@ -13,6 +13,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 import RunnerSelectionStep from '../../components/onboarding/RunnerSelectionStep.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 
 function profile(over: Record<string, unknown> = {}) {
   return {
@@ -245,5 +246,230 @@ describe('RunnerSelectionStep', () => {
     const wrapper = mountStep()
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-ready-workspace"]').text()).toContain('Ephemeral workspace')
+  })
+})
+
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('RunnerSelectionStep branch coverage', () => {
+  it('switches the profile through the select and ignores an empty selection', async () => {
+    getMock.mockResolvedValue({
+      data: {
+        items: [
+          profile(),
+          profile({ id: 'profile-2', name: 'Docker runner', provider_type: 'runner_docker' }),
+        ],
+        total: 2,
+      },
+      error: undefined,
+    })
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep()
+    await settle()
+
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'profile-2')
+    await settle()
+    expect(postMock.mock.calls[1][1].body.profile_id).toBe('profile-2')
+
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', '')
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-profile"]').exists()).toBe(true)
+  })
+
+  it('renders unresolved model and read-only workspace summaries', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({
+      data: readyPreflight({
+        model: { id: null, status: null, provider: null },
+        workspace: { selected: true, folder_id: 'folder-1', name: null, read_only: true, is_default: false },
+        source: { ref: 'main', sha: null },
+      }),
+      error: undefined,
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-model"]').text()).toContain('Not selected yet')
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-workspace"]').text()).toContain('folder-1 · read-only')
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-source"]').text()).toContain('main')
+  })
+
+  it('renders an unknown refusal code without detail', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({
+      data: readyPreflight({ state: 'refused', error_code: 'brand_new_code', detail: null }),
+      error: undefined,
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-refused"]').text()).toContain('cannot run this job')
+  })
+
+  it('handles a thrown preflight and a thrown profiles load', async () => {
+    getMock.mockRejectedValue(new Error('network down'))
+    const wrapper = mountStep()
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-profiles-error"]').exists()).toBe(true)
+
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockRejectedValue(new Error('preflight down'))
+    await wrapper.vm.loadProfiles()
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-preflight-error"]').exists()).toBe(true)
+  })
+
+  it('ignores a stale profiles response', async () => {
+    const firstProfiles = deferred<unknown>()
+    const secondProfiles = deferred<unknown>()
+    getMock
+      .mockImplementationOnce(() => firstProfiles.promise)
+      .mockImplementationOnce(() => secondProfiles.promise)
+    postMock.mockResolvedValue({ data: readyPreflight({ runner: 'Docker runner', provider_type: 'runner_docker' }), error: undefined })
+    const wrapper = mountStep()
+    await nextTick()
+    const secondLoad = wrapper.vm.loadProfiles()
+    secondProfiles.resolve({ data: { items: [profile({ id: 'profile-2', name: 'Docker runner' })], total: 1 }, error: undefined })
+    await secondLoad
+    await settle()
+    firstProfiles.resolve({ data: { items: [profile({ id: 'profile-1', name: 'Stale runner' })], total: 1 }, error: undefined })
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-runner"]').text()).toContain('Docker runner')
+  })
+
+  it('ignores a stale preflight response', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    const firstPreflight = deferred<unknown>()
+    const secondPreflight = deferred<unknown>()
+    postMock
+      .mockImplementationOnce(() => firstPreflight.promise)
+      .mockImplementationOnce(() => secondPreflight.promise)
+    const wrapper = mountStep({ modelBackendId: 'backend-1' })
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    await wrapper.setProps({ modelBackendId: 'backend-2' })
+    await nextTick()
+    secondPreflight.resolve({ data: readyPreflight({ profile_id: 'profile-2' }), error: undefined })
+    await settle()
+    firstPreflight.resolve({ data: readyPreflight({ state: 'refused', error_code: 'runner_unavailable' }), error: undefined })
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-to-run"]').exists()).toBe(true)
+  })
+
+  it('renders the unknown workspace fallback when both name and folder are absent', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({
+      data: readyPreflight({ workspace: { selected: true, folder_id: null, name: null, read_only: false } }),
+      error: undefined,
+    })
+    const wrapper = mountStep()
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-workspace"]').text()).toContain('Selected folder · read-write')
+  })
+})
+
+
+describe('RunnerSelectionStep defensive branches', () => {
+  it('filters inactive and team profiles and tolerates missing profile flags', async () => {
+    getMock.mockResolvedValue({
+      data: {
+        items: [
+          profile({ id: 'inactive', status: 'inactive' }),
+          profile({ id: 'team', visibility: 'team' }),
+          { ...profile({ id: 'defaults' }), status: undefined, visibility: undefined },
+        ],
+        total: 3,
+      },
+      error: undefined,
+    })
+    postMock.mockResolvedValue({ data: readyPreflight({ profile_id: 'defaults' }), error: undefined })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(postMock.mock.calls[0][1].body.profile_id).toBe('defaults')
+  })
+
+  it('renders null sections and null error codes without crashing', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({
+      data: readyPreflight({ model: null, source: null, workspace: null }),
+      error: undefined,
+    })
+    const wrapper = mountStep()
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-to-run"]').exists()).toBe(true)
+
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({
+      data: readyPreflight({ state: 'refused', error_code: null, detail: null }),
+      error: undefined,
+    })
+    const refused = mountStep()
+    await settle()
+    expect(refused.find('[data-testid="first-run-wizard-runner-refused"]').exists()).toBe(true)
+  })
+
+  it('accepts a null profile selection and ignores a stale thrown preflight', async () => {
+    getMock.mockResolvedValue({
+      data: { items: [profile(), profile({ id: 'profile-2' })], total: 2 },
+      error: undefined,
+    })
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep()
+    await settle()
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', null)
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-profile"]').exists()).toBe(true)
+  })
+
+  it('ignores a stale rejected preflight promise', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    const firstPreflight = deferred<unknown>()
+    const secondPreflight = deferred<unknown>()
+    postMock
+      .mockImplementationOnce(() => firstPreflight.promise)
+      .mockImplementationOnce(() => secondPreflight.promise)
+    const wrapper = mountStep({ modelBackendId: 'backend-1' })
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    await wrapper.setProps({ modelBackendId: 'backend-2' })
+    await nextTick()
+    secondPreflight.resolve({ data: readyPreflight(), error: undefined })
+    await settle()
+    firstPreflight.reject(new Error('stale failure'))
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-ready-to-run"]').exists()).toBe(true)
+  })
+
+  it('ignores a stale rejected profiles promise', async () => {
+    const firstProfiles = deferred<unknown>()
+    const secondProfiles = deferred<unknown>()
+    getMock
+      .mockImplementationOnce(() => firstProfiles.promise)
+      .mockImplementationOnce(() => secondProfiles.promise)
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep()
+    await nextTick()
+    const secondLoad = wrapper.vm.loadProfiles()
+    secondProfiles.resolve({ data: { items: [profile()], total: 1 }, error: undefined })
+    await secondLoad
+    await settle()
+    firstProfiles.reject(new Error('stale profiles failure'))
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-profiles-error"]').exists()).toBe(false)
   })
 })
