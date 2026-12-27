@@ -42,8 +42,9 @@ no adapter** for either supported path.
   per-second CPU ($0.044/vCPU-hour), memory ($0.0095/GB-hour), storage and
   egress pricing. Persistent workspaces are a public preview with per-team
   opt-in. The sandbox list response exposes only `sandbox_id`, `template`,
-  `state`, `size_slug`, `created_at`, `expires_at`, `workspace_id`,
-  `ingress_ports`, `restored_from_snapshot_id` and `agent`. There is no
+  `state`, `size_slug`, `created_at`, `expires_at`, `max_timeout_seconds`,
+  `workspace_id`, `ingress_ports`, `restored_from_snapshot_id` and `agent`.
+  There is no
   name, tag or deployment-identity field, so the identity- and org-scoped orphan
   enumeration required by ADR 040 and ADR 051 is not directly available without
   a new design. No DigitalOcean account or credential exists in this workspace,
