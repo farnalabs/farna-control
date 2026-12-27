@@ -1,5 +1,3 @@
-"""Logical workspace/control path contract shared by host-backed runner providers."""
-
 from __future__ import annotations
 
 CONTROL_HOME = "/home/user"

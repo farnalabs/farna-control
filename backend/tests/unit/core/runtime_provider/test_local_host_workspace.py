@@ -323,8 +323,6 @@ async def test_pending_selection_resolving_none_creates_ephemeral_workspace(
 
 
 class TestHostBackedControlIsolation:
-    """Host-backed runs separate control artefacts from the code workspace."""
-
     async def test_control_artefacts_stay_private_and_workspace_stays_clean(
         self,
         provider: LocalRuntimeProvider,

@@ -1,11 +1,3 @@
-"""Docker-marked: host-backed workspace control isolation against a real engine.
-
-Proves the shared workspace/control contract on a real Docker engine: the
-selected host folder is bind-mounted at /workspace while /home/user is a
-private per-run 0700 control tmpfs, so control artefacts never land in the
-selected host folder and teardown leaves the host folder untouched.
-"""
-
 from __future__ import annotations
 
 import uuid
