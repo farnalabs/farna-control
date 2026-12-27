@@ -255,12 +255,17 @@ when `emails` is explicitly unassigned.
   `name.givenName`), a multi-valued attribute with a value filter (for example
   `members[value eq "<user-id>"]`), or the exact enterprise extension schema
   URN for the whole extension object. Schema URN prefixes are parsed.
-- An operation may omit `path` and carry a value object.
+- An operation may omit `path` and carry a value object. In an `add` or
+  `replace` value object, an `id` equal to the target resource's own id (Okta
+  sends it on group updates) is ignored; a different `id`, or `id` as an
+  explicit `path`, returns `400` with `scimType: mutability`.
+- A `display` on a `members` entry in a PATCH is accepted and ignored.
 - Unknown paths return `400` with `scimType: invalidPath`; read-only or required
   attributes targeted by PATCH remove return `400` with `scimType: mutability`.
   An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
-  `scimType: invalidValue`. No path is silently ignored.
+  `scimType: invalidValue`. No path is silently ignored, apart from the
+  echoed `id` described above.
 - PATCH remove of a writable optional User attribute unassigns it: top-level
   `displayName`, `name`, `emails` and `active` are omitted from the response and
   later reads (a removed `name` sub-attribute renders as `null` within the
@@ -315,7 +320,7 @@ Group attributes:
 
 - `displayName` (required, server-unique within the organisation).
 - `members`: `value` (required), `$ref` and `type` are returned; `display` is
-  not returned.
+  accepted on writes but neither stored nor returned.
 - `externalId` and `meta`.
 
 ### `externalId` idempotency

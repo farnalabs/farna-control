@@ -2135,6 +2135,7 @@ async def patch_user(
                 USER_SCHEMA,
                 req.Operations,
                 extensions=(ENTERPRISE_USER_SCHEMA,),
+                resource_id=user_id,
             )
             pending_attributes = scim_user_attributes_from_account(account)
             if outcome.deactivate_requested:
@@ -2841,6 +2842,7 @@ async def patch_group(
                 ),
                 GROUP_SCHEMA,
                 req.Operations,
+                resource_id=group_id,
             )
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)

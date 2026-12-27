@@ -14,6 +14,10 @@ An unknown, read-only or not-implemented path is rejected with the RFC 7644
 error envelope (``invalidPath`` or ``mutability``); an invalid value is rejected
 with ``invalidValue``. No path is ever silently ignored.
 
+Two values that identity providers echo back are accepted and discarded: the
+``display`` of a ``members`` entry, and, in a path-less add or replace, an
+``id`` equal to the target resource's own id.
+
 The engine is split in two: :func:`parse_patch_operations` parses and validates
 every operation against a schema without touching a resource, and the resource
 appliers (:func:`apply_user_patch_operations`,
@@ -66,6 +70,7 @@ _LIT_EXTERNAL_ID: Final = "externalId"
 _LIT_FAMILY_NAME: Final = "familyName"
 _LIT_FORMATTED: Final = "formatted"
 _LIT_GIVEN_NAME: Final = "givenName"
+_LIT_MEMBERS: Final = "members"
 _LIT_MIDDLE_NAME: Final = "middleName"
 _LIT_PRIMARY: Final = "primary"
 _LIT_REMOVE: Final = "remove"
@@ -250,13 +255,16 @@ def parse_patch_operations(
     operations: Sequence[PatchOperationLike],
     *,
     extensions: Sequence[ScimSchema] = (),
+    resource_id: uuid.UUID | None = None,
 ) -> list[ParsedOperation]:
     """Parse and validate every operation against *schema* and *extensions*.
 
     A no-path operation's value object is expanded into one operation per
     attribute key, so the resource applier only ever sees addressed paths. A
     path may carry the schema URN prefix (core or an extension schema) and an
-    extension attribute may also be addressed bare by name.
+    extension attribute may also be addressed bare by name. *resource_id* is the
+    target resource's id: a no-path add or replace may echo it, and it is
+    dropped; any other ``id`` value is refused as ``mutability``.
     """
     if not operations:
         raise patch_error("A PatchOp request requires at least one operation", SCIM_TYPE_INVALID_VALUE)
@@ -264,7 +272,7 @@ def parse_patch_operations(
     for operation in operations:
         verb = _parse_verb(operation.op)
         if operation.path is None:
-            parsed.extend(_parse_no_path_operation(schema, verb, operation.value, extensions))
+            parsed.extend(_parse_no_path_operation(schema, verb, operation.value, extensions, resource_id))
             continue
         extension_operations = _parse_extension_root_operations(schema, verb, operation.path, operation.value, extensions)
         if extension_operations is not None:
@@ -362,6 +370,7 @@ def apply_user_patch_operations(
     operations: Sequence[PatchOperationLike],
     *,
     extensions: Sequence[ScimSchema] = (),
+    resource_id: uuid.UUID | None = None,
 ) -> UserPatchOutcome:
     """Apply validated User PATCH operations to *account*.
 
@@ -372,7 +381,7 @@ def apply_user_patch_operations(
     ``scim_*`` members and persisted by the route.
     """
     state = _UserPatchState()
-    for operation in parse_patch_operations(schema, operations, extensions=extensions):
+    for operation in parse_patch_operations(schema, operations, extensions=extensions, resource_id=resource_id):
         _apply_user_operation(account, state, operation)
     return UserPatchOutcome(
         deactivate_requested=state.deactivate_requested,
@@ -435,13 +444,15 @@ async def apply_group_patch_operations(
     target: GroupPatchTarget,
     schema: ScimSchema,
     operations: Sequence[PatchOperationLike],
+    *,
+    resource_id: uuid.UUID | None = None,
 ) -> None:
     """Apply validated Group PATCH operations through *target*."""
-    for operation in parse_patch_operations(schema, operations):
+    for operation in parse_patch_operations(schema, operations, resource_id=resource_id):
         attribute_name = operation.path.attribute.name
         if attribute_name == "displayName":
             await target.rename(str(operation.value))
-        elif attribute_name == "members":
+        elif attribute_name == _LIT_MEMBERS:
             await _apply_group_members(target, operation)
         elif attribute_name == _LIT_EXTERNAL_ID:
             await _apply_group_external_id(target, operation)
@@ -487,6 +498,7 @@ def _parse_no_path_operation(
     verb: str,
     value: Any,
     extensions: Sequence[ScimSchema],
+    resource_id: uuid.UUID | None,
 ) -> list[ParsedOperation]:
     if not isinstance(value, Mapping):
         raise patch_error("A PATCH operation without a path requires a value object", SCIM_TYPE_INVALID_VALUE)
@@ -498,7 +510,9 @@ def _parse_no_path_operation(
             raise patch_error(_PATCH_PATH_MUST_BE_STRINGS, SCIM_TYPE_INVALID_VALUE)
         nested = _nested_schema_for_urn(schema, extensions, raw_path)
         if nested is not None:
-            parsed.extend(_expand_nested_schema_object(schema, extensions, verb, nested, raw_value))
+            parsed.extend(_expand_nested_schema_object(schema, extensions, verb, nested, raw_value, resource_id))
+            continue
+        if _is_echoed_resource_id(schema, verb, raw_path, raw_value, resource_id):
             continue
         path = _parse_path(schema, raw_path, extensions)
         parsed.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, raw_value)))
@@ -511,6 +525,7 @@ def _expand_nested_schema_object(
     verb: str,
     nested_schema: ScimSchema,
     raw_value: Any,
+    resource_id: uuid.UUID | None,
 ) -> list[ParsedOperation]:
     """Expand a value object keyed by a schema URN (core or extension)."""
     if not isinstance(raw_value, Mapping):
@@ -522,9 +537,26 @@ def _expand_nested_schema_object(
     for attribute_name, attribute_value in raw_value.items():
         if not isinstance(attribute_name, str):
             raise patch_error(_PATCH_PATH_MUST_BE_STRINGS, SCIM_TYPE_INVALID_VALUE)
-        path = _parse_path(schema, f"{nested_schema.urn}:{attribute_name}", extensions)
+        qualified = f"{nested_schema.urn}:{attribute_name}"
+        if _is_echoed_resource_id(schema, verb, qualified, attribute_value, resource_id):
+            continue
+        path = _parse_path(schema, qualified, extensions)
         parsed.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, attribute_value)))
     return parsed
+
+
+def _is_echoed_resource_id(
+    schema: ScimSchema,
+    verb: str,
+    raw_key: str,
+    raw_value: Any,
+    resource_id: uuid.UUID | None,
+) -> bool:
+    if verb == _LIT_REMOVE or resource_id is None:
+        return False
+    stripped = strip_schema_urn_prefix((schema,), raw_key)
+    name = raw_key.strip() if stripped is None else stripped[1]
+    return name.lower() == "id" and raw_value == str(resource_id)
 
 
 def _nested_schema_for_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> ScimSchema | None:
@@ -647,7 +679,7 @@ def _validate_remove_value(path: PatchPath, raw_value: Any) -> Any:
         if raw_value is not None:
             raise patch_error(f"Removing {_quoted(path.raw)} must not carry a value", SCIM_TYPE_INVALID_VALUE)
         return None
-    if path.attribute.name == "members" and path.sub_attribute is None:
+    if path.attribute.name == _LIT_MEMBERS and path.sub_attribute is None:
         if raw_value is None:
             return None
         return _coerce_multi_complex(path.attribute, raw_value, path.raw)
@@ -682,6 +714,8 @@ def _coerce_complex(attribute: ScimAttribute, value: Any, field: str) -> dict[st
             sub_attribute = attribute.find_sub_attribute(raw_name)
         except KeyError:
             raise patch_error(f"Invalid attribute path '{sub_path}'", SCIM_TYPE_INVALID_PATH) from None
+        if attribute.name == _LIT_MEMBERS and sub_attribute.name == "display":
+            continue
         coerced[sub_attribute.name] = _coerce_path_target_value(sub_attribute, raw_value, sub_path)
     for sub_attribute in attribute.sub_attributes:
         if sub_attribute.required and sub_attribute.implemented and sub_attribute.name not in coerced:
