@@ -3184,7 +3184,7 @@ async def _materialise_template_agent(
         prompt_template=prompt_template,
         agent_commands=agent_commands,
         content=content,
-        model_backend_id=model_backend_id,
+        model_backend_id=selected_model_backend_id,
         secret_use_allowed=secret_use_allowed,
         secret_use_actor=secret_use_actor,
     )

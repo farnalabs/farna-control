@@ -40,7 +40,7 @@ from farna.core.agent_composition import (
     validate_identifier,
 )
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.secret_use import SecretUseActor
+from farna.core.secret_use import SecretUseActor, secret_reference_keys_in_text
 from farna.db.crud.agent_errors import AgentValidationError
 from farna.db.models.agent import _VALID_SCHEMA_PROFILES, Agent
 from farna.db.models.agent_version import (
@@ -875,8 +875,22 @@ async def _validate_composition_contract(
         raise ValueError(f"Agent '{agent_name}' composition is invalid: {exc.code}: {exc.detail}") from None
 
 
+def _snippet_definitions_have_secret_refs(raw_definitions: Any) -> bool:
+    if not isinstance(raw_definitions, list):
+        return False
+    for definition in raw_definitions:
+        if not isinstance(definition, Mapping):
+            continue
+        body = definition.get("body")
+        if isinstance(body, str) and secret_reference_keys_in_text(body):
+            return True
+    return False
+
+
 def _enforce_plan_secret_use(ad: Mapping[str, Any], secret_use_allowed: bool) -> None:
-    if ad.get("secret_refs") and not secret_use_allowed:
+    if secret_use_allowed:
+        return
+    if ad.get("secret_refs") or _snippet_definitions_have_secret_refs(ad.get("snippets")):
         raise PermissionDenied(
             permission=SECRET_USE_PERMISSION,
             required_role=resolve_required(SECRET_USE_PERMISSION),

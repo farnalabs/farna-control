@@ -643,6 +643,18 @@ async def _prepare_children(
     return prepared
 
 
+def _payload_secret_envs(entries: Any) -> tuple[set[str], set[str]]:
+    included: set[str] = set()
+    removed: set[str] = set()
+    for entry in entries:
+        target = str(entry["env_var"])
+        if entry.get("mode") == "remove":
+            removed.add(target)
+        else:
+            included.add(target)
+    return included, removed
+
+
 def _clears_existing_secret_refs(
     payload: Mapping[str, Any],
     existing_children: AgentVersionChildren | None,
@@ -656,8 +668,8 @@ def _clears_existing_secret_refs(
     entries = payload.get("secret_refs")
     if not entries:
         return True
-    removed = {entry.get("env_var") for entry in entries if isinstance(entry, Mapping) and entry.get("mode") == "remove"}
-    return bool(removed & existing_envs)
+    included, removed = _payload_secret_envs(entries)
+    return bool((removed | (existing_envs - included)) & existing_envs)
 
 
 def _children_digest_snapshot(

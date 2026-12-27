@@ -1477,6 +1477,18 @@ async def test_plan_requires_secret_use_permission_for_secret_refs(session: Asyn
     )
 
 
+async def test_plan_requires_secret_use_for_snippet_body_secret_refs(session: AsyncSession) -> None:
+    await seed_secret(session, "API_KEY")
+    ad = _minimal_ad(
+        snippets=[{"slug": "secret-role", "kind": "role", "version": 1, "body": "Use {{ secrets.API_KEY }}.\n"}],
+        snippet_refs=[],
+    )
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await plan_agent_version_import(session, ORG_ID, "Snippet Secret", ad, created_by=ACCOUNT_ID)
+    allowed = await plan_agent_version_import(session, ORG_ID, "Snippet Secret", ad, created_by=ACCOUNT_ID, secret_use_allowed=True)
+    assert allowed is not None
+
+
 def test_export_direct_snippets_accepts_mapping_refs() -> None:
     from farna.core.agent_version_transfer import _export_direct_snippets
 

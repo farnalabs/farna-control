@@ -2323,3 +2323,28 @@ async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEn
             )
         assert cleared_denied.value.reason == "clearing_requires_secret_use"
         assert "secret_use_required" in cleared_denied.value.detail
+
+        await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=empty_draft.id,
+            payload={
+                "secret_refs": [
+                    {"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"},
+                    {"env_var": "OTHER_KEY", "secret_key": "secretref://OTHER_KEY"},
+                ]
+            },
+        )
+        with pytest.raises(SecretUseDenied) as narrowed_denied:
+            await update_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                version_id=empty_draft.id,
+                payload={"secret_refs": [{"env_var": "OTHER_KEY", "secret_key": "secretref://OTHER_KEY"}]},
+                secret_use_actor=no_secret_use,
+            )
+        assert narrowed_denied.value.reason == "clearing_requires_secret_use"
