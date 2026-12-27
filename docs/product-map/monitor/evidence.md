@@ -181,10 +181,12 @@ compatibility alias to the same view.
       redacted fields, claimed-but-absent redacted fields,
       redaction-vocabulary fields left unredacted, an unenumerated excluded
       inventory field, a declared excluded field present at the top level of the
-      run record, a never-exported data field in any audit-event payload or in
-      the run record outside its `binding_snapshot` user-config subtree,
-      event-count mismatches and disagreement with the signed redaction
-      descriptor), fails on tamper, surfaces the redaction note and the
+      run record, a never-exported data field outside the `binding_snapshot`
+      user-configuration subtree (in any audit-event payload or in the run
+      record; that subtree is exempt from the any-depth scan because its
+      `binding_config` carries user-supplied model parameters), event-count
+      mismatches and disagreement with the signed redaction descriptor), fails
+      on tamper, surfaces the redaction note and the
       exclusion boundary in human and JSON output, and never claims completeness
       beyond the manifest. The standalone verifier implements the same checks
       and output.
