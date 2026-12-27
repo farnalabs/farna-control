@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "076d31843135a99070ae889529f4a4383ad3a887",
-  "batch_head_sha": "076d31843135a99070ae889529f4a4383ad3a887",
+  "batch_head_sha": "198f7635c305137000cd4fae7845eb162061fb38",
   "batch_id": "1798402770-ba706c33",
   "branch": "batch/1798402770-ba706c33",
   "checkpointed_at": "2026-12-27T20:19:43Z",
@@ -47,12 +47,7 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3429-break-glass",
       "head_sha": "3e2140a194bd50c02d475086804d28efad31b196",
@@ -67,8 +62,13 @@
       "title": "test(FAR-3429): guard Beta absence of raw observation store and break-glass contract"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T20:19:48Z",
+  "updated_at": "2026-12-27T20:24:08Z",
   "version": 1
 }
