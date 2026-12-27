@@ -1,9 +1,4 @@
 {
-  "src/__tests__/AdminAssistantView-branches.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 7
-    }
-  },
   "src/__tests__/AdminAssistantView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 11

@@ -10,6 +10,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import type { components } from '../lib/api/schema'
+import AppSelect from '../components/shared/AppSelect.vue'
 
 // The fixture and mount host live in ./helpers/adminAssistantViewHarness; the
 // API doubles live in ./helpers/adminAssistantViewApi, so this spec shares them
@@ -23,13 +25,121 @@ import {
   type MountAssistantOverrides,
 } from './helpers/adminAssistantViewHarness'
 
+type Schemas = components['schemas']
+
+type ProblemDetail = Schemas['ProblemDetail']
+type AssistantConfigResponse = Schemas['AssistantConfigResponse']
+type AssistantConfigUpdate = Schemas['AssistantConfigUpdate']
+type AvailableProviderInfo = Schemas['AvailableProviderInfo']
+type ContextSourceModeUpdate = Schemas['ContextSourceModeUpdate']
+type SkillResponse = Schemas['SkillResponse']
+type SkillUpdate = Schemas['SkillUpdate']
+type ModelBackendResponse = Schemas['ModelBackendResponse']
+type UserListItem = Schemas['UserListItem']
+type AdminTeamItem = Schemas['AdminTeamItem']
+
+interface AvailableProvidersFixture {
+  native: AvailableProviderInfo[]
+  customTypes: AvailableProviderInfo[]
+}
+
+type ContextSourcesFixture = { [key: string]: unknown }
+
+type SkillFixture = Pick<SkillResponse, 'id' | 'name'> & Partial<SkillResponse>
+
+type ModelBackendFixture = Partial<ModelBackendResponse>
+
+interface ModelBackendListFixture {
+  items: ModelBackendFixture[]
+}
+
+interface UserListFixture {
+  items: Array<Partial<UserListItem>>
+}
+
+interface TeamListFixture {
+  items: Array<Partial<AdminTeamItem>>
+}
+
+type ApiResponseData =
+  | AssistantConfigResponse
+  | AvailableProvidersFixture
+  | ContextSourcesFixture
+  | SkillFixture[]
+  | ModelBackendListFixture
+  | UserListFixture
+  | TeamListFixture
+  | null
+
+interface ApiSuccessFixture {
+  data: ApiResponseData
+  error?: undefined
+}
+
+interface ApiErrorFixture {
+  data?: null
+  error: ProblemDetail
+}
+
+type ApiResponseFixture = ApiSuccessFixture | ApiErrorFixture
+
+type ApiGetMock = (path: string) => Promise<ApiResponseFixture>
+
+interface ApiPutCall {
+  params?: { path?: { source_key?: string; skill_id?: string } }
+  body?: AssistantConfigUpdate | ContextSourceModeUpdate | SkillUpdate
+}
+
+type ApiPutMock = (path: string, init: ApiPutCall) => Promise<ApiResponseFixture>
+
+type ApiPostMock = (path: string) => Promise<ApiResponseFixture>
+
+function apiErrorResponse(detail: string): ApiResponseFixture {
+  const problem: ProblemDetail = {
+    type: 'urn:problem:modulo:error',
+    title: 'Error',
+    status: 400,
+    detail,
+  }
+  return { data: null, error: problem }
+}
+
+const { apiGetMock, apiPutMock, apiPostMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn<ApiGetMock>(),
+  apiPutMock: vi.fn<ApiPutMock>(),
+  apiPostMock: vi.fn<ApiPostMock>(),
+}))
+
+function adoptDefault(mock: { getMockImplementation(): ApiGetMock | undefined }): ApiGetMock {
+  const implementation = mock.getMockImplementation()
+  if (!implementation) {
+    throw new Error('adminAssistantViewApi mock is missing its default implementation')
+  }
+  return implementation
+}
+
+interface AdminAssistantViewState {
+  configSaving: boolean
+}
+
+function isAdminAssistantViewState(value: object): value is AdminAssistantViewState {
+  return 'configSaving' in value
+}
+
 vi.mock('../components/FeatureGate.vue', () => ({
   default: { template: '<div><slot /></div>' },
 }))
 
 // This spec exercises the custom-backend table, so its module-level default
 // carries a custom provider type; the main spec pins the empty state.
-vi.mock('../lib/api/client', async () => (await import('./helpers/adminAssistantViewApi')).adminAssistantApiMockWithCustom())
+vi.mock('../lib/api/client', async () => {
+  const { adminAssistantApiMockWithCustom } = await import('./helpers/adminAssistantViewApi')
+  const { api } = adminAssistantApiMockWithCustom()
+  apiGetMock.mockImplementation(adoptDefault(api.GET))
+  apiPutMock.mockImplementation(adoptDefault(api.PUT))
+  apiPostMock.mockImplementation(adoptDefault(api.POST))
+  return { api: { GET: apiGetMock, PUT: apiPutMock, POST: apiPostMock } }
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -69,8 +179,7 @@ describe('AdminAssistantView branches — providerTooltip', () => {
 describe('AdminAssistantView branches — custom providers', () => {
   it('shows empty message when customProviderStatus is empty', async () => {
     // Override available-providers to have no customTypes
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -112,9 +221,8 @@ describe('AdminAssistantView branches — custom providers', () => {
 // ── providersLoading in custom backends section ─────────────────────────
 describe('AdminAssistantView branches — providersLoading', () => {
   it('shows loading in the configured providers section while providers load', async () => {
-    const { api } = await import('../lib/api/client')
     // Mock all endpoints except model-backends (which provides provider data)
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -131,7 +239,7 @@ describe('AdminAssistantView branches — providersLoading', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       if (path === '/api/v1/model-backends') {
-        return new Promise(() => {}) // never resolves — providersLoading stays true
+        return new Promise<ApiResponseFixture>(() => {})
       }
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -207,8 +315,7 @@ describe('AdminAssistantView branches — context source display', () => {
 // ── save error catch blocks ─────────────────────────────────────────────
 describe('AdminAssistantView branches — save error catch blocks', () => {
   it('shows accessError when saveAccessList catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant()
 
     const access = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Access List'))!
@@ -221,8 +328,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows modelError when saveModelConfig catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant()
 
     const model = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Default Model'))!
@@ -235,8 +341,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows promptError when saveSystemPrompt catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant()
 
     const prompt = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('System Prompt'))!
@@ -249,8 +354,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows guidanceError when saveGuidance catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant()
 
     const guidance = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Additional Guidance'))!
@@ -263,8 +367,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows skillError when toggleSkillActive catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant({
       skills: [{ id: 's1', name: 'Test', description: 'd', triggers: ['t'], active: true }],
     })
@@ -277,8 +380,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows contextError when saveContextSource catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant({
       contextSources: { product_primer: 'always_on' },
     })
@@ -286,8 +388,8 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
     // Trigger a context source save by emitting update:modelValue on its select
     const knowledge = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Knowledge Sources'))!
     const rows = knowledge.findAll('tbody tr')
-    const select = rows[0].findComponent({ name: 'Select' })
-    await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'tool')
+    const select = rows[0].findComponent(AppSelect)
+    await select.vm.$emit('update:modelValue', 'tool')
     await flushPromises()
 
     expect(wrapper.text()).toContain('Failed to save source')
@@ -295,8 +397,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
   })
 
   it('shows contextError when saveSkillSourceMode catches', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockRejectedValue(new Error('network'))
+    apiPutMock.mockRejectedValue(new Error('network'))
     const wrapper = await mountAssistant({
       skills: [{ id: 's1', name: 'Test', description: 'd', triggers: ['t'], active: true }],
     })
@@ -305,8 +406,8 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
     const skillsAsKnowledge = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Skills as Knowledge'))
     expect(skillsAsKnowledge).toBeDefined()
     if (skillsAsKnowledge) {
-      const select = skillsAsKnowledge.findAllComponents({ name: 'Select' })[0]
-      await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'off')
+      const select = skillsAsKnowledge.findAllComponents(AppSelect)[0]
+      await select.vm.$emit('update:modelValue', 'off')
       await flushPromises()
       expect(wrapper.text()).toContain('Failed to save skill source mode')
     }
@@ -317,8 +418,7 @@ describe('AdminAssistantView branches — save error catch blocks', () => {
 // ── save error response (non-throw) paths ───────────────────────────────
 describe('AdminAssistantView branches — save error response paths', () => {
   it('shows modelError from API error response', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'model_err' } } as any)
+    apiPutMock.mockResolvedValue(apiErrorResponse('model_err'))
     const wrapper = await mountAssistant()
 
     const model = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Default Model'))!
@@ -332,8 +432,7 @@ describe('AdminAssistantView branches — save error response paths', () => {
   })
 
   it('shows promptError from API error response', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'prompt_err' } } as any)
+    apiPutMock.mockResolvedValue(apiErrorResponse('prompt_err'))
     const wrapper = await mountAssistant()
 
     const prompt = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('System Prompt'))!
@@ -346,8 +445,7 @@ describe('AdminAssistantView branches — save error response paths', () => {
   })
 
   it('shows guidanceError from API error response', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'guidance_err' } } as any)
+    apiPutMock.mockResolvedValue(apiErrorResponse('guidance_err'))
     const wrapper = await mountAssistant()
 
     const guidance = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Additional Guidance'))!
@@ -366,11 +464,10 @@ describe('AdminAssistantView branches — save error response paths', () => {
 // POST to the dead route is ever issued.
 describe('AdminAssistantView branches — primer-regenerate control removed', () => {
   it('never POSTs to the dead primer/regenerate route', async () => {
-    const { api } = await import('../lib/api/client')
     const wrapper = await mountAssistant()
     await flushPromises()
 
-    const posts = vi.mocked(api.POST).mock.calls.map((c) => c[0])
+    const posts = apiPostMock.mock.calls.map((c) => c[0])
     expect(posts).not.toContain('/api/v1/admin/assistant/primer/regenerate')
     wrapper.unmount()
   })
@@ -379,8 +476,7 @@ describe('AdminAssistantView branches — primer-regenerate control removed', ()
 // ── loadProviders error response branch ─────────────────────────────────
 describe('AdminAssistantView branches — loadProviders error', () => {
   it('clears providerStatus and customProviderStatus on API error', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -397,7 +493,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       if (path === '/api/v1/model-backends') {
-        return Promise.resolve({ data: null, error: { detail: 'providers error' } } as any)
+        return Promise.resolve(apiErrorResponse('providers error'))
       }
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -415,8 +511,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
   })
 
   it('clears providers on catch block (network failure)', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -475,16 +570,15 @@ describe('AdminAssistantView branches — config hydration with missing fields',
 // ── saveContextSource API error (non-throw) ─────────────────────────────
 describe('AdminAssistantView branches — saveContextSource API error', () => {
   it('shows contextError on API error response', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'context_err' } } as any)
+    apiPutMock.mockResolvedValue(apiErrorResponse('context_err'))
     const wrapper = await mountAssistant({
       contextSources: { product_primer: 'always_on' },
     })
 
     const knowledge = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Knowledge Sources'))!
     const rows = knowledge.findAll('tbody tr')
-    const select = rows[0].findComponent({ name: 'Select' })
-    await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'tool')
+    const select = rows[0].findComponent(AppSelect)
+    await select.vm.$emit('update:modelValue', 'tool')
     await flushPromises()
 
     expect(wrapper.text()).toContain('Failed to save source')
@@ -495,8 +589,7 @@ describe('AdminAssistantView branches — saveContextSource API error', () => {
 // ── saveSkillSourceMode API error (non-throw) ───────────────────────────
 describe('AdminAssistantView branches — saveSkillSourceMode API error', () => {
   it('shows contextError on skill source mode API error', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.PUT).mockResolvedValue({ data: null, error: { detail: 'skill_mode_err' } } as any)
+    apiPutMock.mockResolvedValue(apiErrorResponse('skill_mode_err'))
     const wrapper = await mountAssistant({
       skills: [{ id: 's1', name: 'Test', description: 'd', triggers: ['t'], active: true }],
     })
@@ -504,8 +597,8 @@ describe('AdminAssistantView branches — saveSkillSourceMode API error', () => 
     const skillsAsKnowledge = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Skills as Knowledge'))
     expect(skillsAsKnowledge).toBeDefined()
     if (skillsAsKnowledge) {
-      const select = skillsAsKnowledge.findAllComponents({ name: 'Select' })[0]
-      await (select.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'off')
+      const select = skillsAsKnowledge.findAllComponents(AppSelect)[0]
+      await select.vm.$emit('update:modelValue', 'off')
       await flushPromises()
       expect(wrapper.text()).toContain('Failed to save skill source mode')
     }
@@ -517,11 +610,11 @@ describe('AdminAssistantView branches — saveSkillSourceMode API error', () => 
 describe('AdminAssistantView branches — configSaving guard', () => {
   it('returns early from saveAccessList when configSaving is true', async () => {
     const wrapper = await mountAssistant()
-    // configSaving is a ref but exposed through the proxy as a plain boolean
-    // on the component instance. Use the component's internal access.
-    const vm = wrapper.vm as unknown as Record<string, unknown>
-    // Set configSaving directly — it's a ref on the instance
-    ;(vm as any).configSaving = true
+    const vm = wrapper.vm
+    if (!isAdminAssistantViewState(vm)) {
+      throw new Error('AdminAssistantView instance does not expose configSaving')
+    }
+    vm.configSaving = true
     await flushPromises()
 
     const access = wrapper.findAll('.card').find((c) => c.find('h2')?.text().includes('Access List'))!
@@ -530,8 +623,7 @@ describe('AdminAssistantView branches — configSaving guard', () => {
     await flushPromises()
 
     // PUT should not have been called because configSaving was true
-    const { api } = await import('../lib/api/client')
-    expect(api.PUT).not.toHaveBeenCalled()
+    expect(apiPutMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })
@@ -554,8 +646,7 @@ describe('AdminAssistantView branches — inactive skill toggle', () => {
 // ── model-backends payload branches ─────────────────────────────────────
 describe('AdminAssistantView branches — model-backends payload shape', () => {
   it('treats a missing model-backends payload as an empty backend list', async () => {
-    const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -580,7 +671,9 @@ describe('AdminAssistantView branches — model-backends payload shape', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="assistant-providers"]').exists()).toBe(true)
-    const backendSelect = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    const backendSelect = wrapper
+      .findAllComponents(AppSelect)
+      .find((c) => c.find('[data-testid="assistant-model-backend"]').exists())
     expect(backendSelect?.props('options')).toEqual([{ value: '', label: 'Use the first configured model backend' }])
     wrapper.unmount()
   })
@@ -590,7 +683,9 @@ describe('AdminAssistantView branches — model-backends payload shape', () => {
       backends: [{ id: 'backend-id-only', provider: 'anthropic', has_credentials: true }],
     })
 
-    const select = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    const select = wrapper
+      .findAllComponents(AppSelect)
+      .find((c) => c.find('[data-testid="assistant-model-backend"]').exists())
     expect(select?.props('options')).toContainEqual({ value: 'backend-id-only', label: 'backend-id-only' })
     wrapper.unmount()
   })
