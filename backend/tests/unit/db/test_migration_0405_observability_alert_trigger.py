@@ -197,7 +197,7 @@ def test_model_setter_rejects_logical_observability_alert_value() -> None:
         account_id=uuid.uuid4(),
     )
 
-    with pytest.raises(ValueError, match="observability_alert triggers are stored"):
+    with pytest.raises(ValueError, match="observability_alert triggers use stored trigger_type webhook"):
         trigger.trigger_type = "observability_alert"
 
 
@@ -215,7 +215,7 @@ def test_run_setter_rejects_the_logical_alert_type() -> None:
         langgraph_thread_id="thread",
     )
 
-    with pytest.raises(ValueError, match="observability_alert runs are stored"):
+    with pytest.raises(ValueError, match="observability_alert runs use stored trigger_type webhook"):
         run.trigger_type = "observability_alert"
 
 

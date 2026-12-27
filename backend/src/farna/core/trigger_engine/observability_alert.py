@@ -32,6 +32,7 @@ from farna.core.trigger_engine import (
     _WebhookDelivery,
     sha256_hex,
 )
+from farna.core.wire_keys import DATADOG_PROVIDER, SENTRY_PROVIDER
 from farna.db.crud.run import WorkItemRefsRequiredError, create_run
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
@@ -125,7 +126,7 @@ def parse_sentry_alert(payload: dict[str, Any]) -> dict[str, Any]:
     if error_group is None:
         raise ObservabilityAlertPayloadError("Sentry alert payload is missing an error group")
     return _normalised_alert(
-        provider="sentry",
+        provider=SENTRY_PROVIDER,
         error_group=error_group,
         severity=severity or "unknown",
         stack_trace_ref=event_id or url or error_group,
@@ -147,7 +148,7 @@ def parse_datadog_alert(payload: dict[str, Any]) -> dict[str, Any]:
     if error_group is None:
         raise ObservabilityAlertPayloadError("Datadog alert payload is missing an alert identifier")
     return _normalised_alert(
-        provider="datadog",
+        provider=DATADOG_PROVIDER,
         error_group=error_group,
         severity=severity or "unknown",
         stack_trace_ref=stack or url or error_group,
@@ -159,9 +160,9 @@ def parse_datadog_alert(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def parse_alert_payload(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
-    if provider == "sentry":
+    if provider == SENTRY_PROVIDER:
         return parse_sentry_alert(payload)
-    if provider == "datadog":
+    if provider == DATADOG_PROVIDER:
         return parse_datadog_alert(payload)
     raise ObservabilityAlertConfigError(f"unsupported observability alert provider: {provider!r}")
 
@@ -227,7 +228,7 @@ def _build_alert_connector(
     config: dict[str, Any],
 ) -> SentryConnector | DatadogConnector:
     signing_secret = _require_credential(credentials, "webhook_signing_secret")
-    if provider == "sentry":
+    if provider == SENTRY_PROVIDER:
         organization = config.get("organization") or config.get("organization_slug") or ""
         base_url = config.get("base_url") or "https://sentry.io"
         return SentryConnector(

@@ -402,7 +402,7 @@ class Run(OrgScoped):
     @trigger_type.inplace.setter
     def _trigger_type_setter(self, value: str) -> None:
         if value == OBSERVABILITY_ALERT_TRIGGER_TYPE:
-            raise ValueError("observability_alert runs are stored as trigger_type='webhook' with alert_provider set; create one through create_run with alert_provider")
+            raise ValueError("observability_alert runs use stored trigger_type webhook with alert_provider set; create one through create_run with alert_provider")
         self.stored_trigger_type = value
 
     @trigger_type.inplace.expression

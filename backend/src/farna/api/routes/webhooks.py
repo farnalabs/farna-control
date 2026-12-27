@@ -106,6 +106,7 @@ from farna.core.trigger_engine.observability_alert import (
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
 from farna.core.trigger_engine.tracker_intake import TrackerIntakeError, TrackerPayloadError
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
+from farna.core.wire_keys import ALERT_PROVIDER_KEY, PAUSED, RUN_ID_KEY, SIGNATURE_VERIFIED, STATUS_KEY
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE, Trigger
@@ -699,7 +700,7 @@ async def _replay_paused_path(
         organisation_id=org_id,
         trigger_id=trigger.id,
         trigger_type="webhook",
-        alert_provider=getattr(trigger, "alert_provider", None),
+        alert_provider=getattr(trigger, ALERT_PROVIDER_KEY, None),
         raw_payload_hash=orig.raw_payload_hash,
         validation_result="paused",
     )
@@ -1100,7 +1101,7 @@ async def _receive_observability_alert_intake(
         )
         state.observability_refusal = exc
         return
-    bind_audit_actor_source(request, "signature_verified")
+    bind_audit_actor_source(request, SIGNATURE_VERIFIED)
     try:
         state.run, _event, _payload = await handle_observability_alert(
             session,
@@ -1121,7 +1122,7 @@ async def _receive_observability_alert_intake(
             org_id=org_id,
             raw_body=raw_body,
         )
-        state.paused_ack = {"run_id": None, "status": "paused"}
+        state.paused_ack = {RUN_ID_KEY: None, STATUS_KEY: PAUSED}
     except DuplicateWebhookError:
         state.observability_duplicate = True
     except GuardrailBlockedAtIntakeError as exc:
@@ -1330,7 +1331,7 @@ async def _raise_receive_refusal(
             org_id=state.org_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
-            alert_provider=getattr(state.trigger, "alert_provider", None),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1356,7 +1357,7 @@ async def _raise_receive_refusal(
             raw_body=raw_body,
             raw_payload=raw_payload,
             reason=exc.reason,
-            alert_provider=getattr(state.trigger, "alert_provider", None),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1380,7 +1381,7 @@ async def _raise_receive_refusal(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
-        alert_provider=getattr(state.trigger, "alert_provider", None),
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1416,7 +1417,7 @@ async def _raise_replay_refusal(
             trigger_id=trigger_id,
             org_id=state.org_id,
             source_event_id=event_id,
-            alert_provider=getattr(state.trigger, "alert_provider", None),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1442,7 +1443,7 @@ async def _raise_replay_refusal(
         trigger_id=trigger_id,
         org_id=state.org_id,
         source_event_id=event_id,
-        alert_provider=getattr(state.trigger, "alert_provider", None),
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1479,7 +1480,7 @@ async def _receive_busy_ack(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
-        alert_provider=getattr(state.trigger, "alert_provider", None),
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     if recorded:
         return {"run_id": None, "status": "queued", "detail": BUSY_ACK_DETAIL}
@@ -1618,7 +1619,7 @@ async def _raise_unexpected_delivery_error(
             raw_body=raw_body,
             raw_payload=raw_payload,
             source_event_id=source_event_id,
-            alert_provider=getattr(state.trigger, "alert_provider", None),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise
     if isinstance(exc, (ProgrammingError, SQLAlchemyError)):
@@ -2021,7 +2022,7 @@ async def _receive_tracker_intake(
             trigger_type="webhook",
             log_scope=_CODE_TRACKER_RECEIVE,
         )
-        state.paused_ack = {"run_id": None, "status": "paused"}
+        state.paused_ack = {RUN_ID_KEY: None, STATUS_KEY: PAUSED}
     except DuplicateWebhookError:
         # The engine wrote the ``deduplicated`` event in this transaction;
         # catching here commits it, then the route answers ``duplicate``.

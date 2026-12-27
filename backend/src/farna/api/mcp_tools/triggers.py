@@ -71,6 +71,7 @@ from farna.api.middleware.sensitive_mask import mask_config_json, merge_masked_c
 from farna.api.routes.triggers import _encrypt_trigger_config_secrets, _validate_connector_instance_team_scope, _validate_trigger_config_keys
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+from farna.core.wire_keys import DETAIL_KEY, VALIDATION_ERROR
 from farna.db.models.trigger import OBSERVABILITY_ALERT_STORED_TYPE, OBSERVABILITY_ALERT_TRIGGER_TYPE
 
 
@@ -551,7 +552,7 @@ async def _create_trigger_impl(
             try:
                 alert_provider = await resolve_alert_provider_from_config(s, config=config_json, org_id=org_id)
             except ObservabilityAlertConfigError as exc:
-                return {"error": "validation", "detail": exc.reason}
+                return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}
             stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE
         trigger, build_err = _build_trigger_record(
             org_id,
@@ -930,13 +931,13 @@ async def _validate_trigger_update_config(
     try:
         _validate_trigger_config_keys(merged_config, context="merged config_json")
     except FastAPIHTTPException as exc:
-        return {"error": "validation", "detail": exc.detail}, None
+        return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.detail}, None
     alert_provider: str | None = None
-    if getattr(trigger, "trigger_type", None) == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
         try:
             alert_provider = await resolve_alert_provider_from_config(s, config=merged_config, org_id=org_id)
         except ObservabilityAlertConfigError as exc:
-            return {"error": "validation", "detail": exc.reason}, None
+            return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}, None
     # FAR-1595: a NEW connector reference written through the general update
     # path is team-validated too — same shared gate REST's PUT calls, so MCP is
     # not a bypass around it. Judged on the MERGED config and against the
@@ -953,7 +954,7 @@ async def _validate_trigger_update_config(
     except FastAPIHTTPException as exc:
         from farna.core.team_visibility import CONNECTOR_TEAM_MISMATCH
 
-        return {"error": CONNECTOR_TEAM_MISMATCH, "detail": str(exc.detail)}, None
+        return {"error": CONNECTOR_TEAM_MISMATCH, DETAIL_KEY: str(exc.detail)}, None
     return None, alert_provider
 
 

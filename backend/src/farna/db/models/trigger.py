@@ -132,7 +132,7 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     @trigger_type.inplace.setter
     def _trigger_type_setter(self, value: str) -> None:
         if value == OBSERVABILITY_ALERT_TRIGGER_TYPE:
-            raise ValueError("observability_alert triggers are stored as trigger_type='webhook' with alert_provider set; build one with stored_trigger_type='webhook' and alert_provider")
+            raise ValueError("observability_alert triggers use stored trigger_type webhook with alert_provider set; build one with stored_trigger_type webhook and alert_provider")
         self.stored_trigger_type = value
 
     @trigger_type.inplace.expression

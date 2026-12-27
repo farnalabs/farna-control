@@ -502,7 +502,7 @@ async def record_run_facts(session: AsyncSession, run: Run) -> None:
             "pipeline_id": run.pipeline_id,
             "pipeline_name": pipeline_name,
             "folder_id": folder_id,
-            "trigger_type": getattr(run, "stored_trigger_type", None) or run.trigger_type,
+            "trigger_type": getattr(run, Run.stored_trigger_type.key, None) or run.trigger_type,
             Run.alert_provider.key: getattr(run, Run.alert_provider.key, None),
             # FAR-1141: run-level execution origin copied from the run so the
             # analytics read path never joins ``runs`` (ADR 020) and the
