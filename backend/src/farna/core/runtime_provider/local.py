@@ -37,6 +37,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -70,7 +71,13 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
-from farna.core.runtime_provider.workspace_layout import CONTROL_HOME, WORKSPACE_DIR_ENV, WORKSPACE_MOUNT
+from farna.core.runtime_provider.workspace_layout import (
+    CONTROL_HOME,
+    WORKSPACE_DIR_ENV,
+    WORKSPACE_MOUNT,
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+)
 from farna.core.workspace_labels import NODE_ID, RUN_ID
 from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.settings import effective_local_concurrency
@@ -293,17 +300,28 @@ def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
     return bool(host_backed and (value == WORKSPACE_MOUNT or value.startswith(WORKSPACE_MOUNT + "/")))
 
 
-def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
-    normalized = value.replace("\\", "/")
-    for logical_root, host_root in sorted(input_roots.items(), key=lambda entry: len(entry[0]), reverse=True):
-        if normalized != logical_root and not normalized.startswith(logical_root + "/"):
-            continue
-        workspace = Path(workspace_dir).resolve()
-        host_relative = Path(host_root).resolve().relative_to(workspace)
-        suffix = normalized[len(logical_root) :].lstrip("/")
-        relative = host_relative / suffix if suffix else host_relative
-        return _resolve_relative_within_root(workspace, relative, value, label="sandbox workspace")
+def _normalise_logical_path(value: str) -> str:
+    return posixpath.normpath(value.replace("\\", "/"))
+
+
+def _select_logical_root(normalized: str, roots: tuple[tuple[str, str], ...]) -> tuple[str, str] | None:
+    for logical_root, host_root in sorted(roots, key=lambda entry: len(entry[0]), reverse=True):
+        if normalized == logical_root or normalized.startswith(logical_root + "/"):
+            return logical_root, host_root
     return None
+
+
+def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
+    normalized = _normalise_logical_path(value)
+    matched = _select_logical_root(normalized, tuple(input_roots.items()))
+    if matched is None:
+        return None
+    logical_root, host_root = matched
+    workspace = Path(workspace_dir).resolve()
+    host_relative = Path(host_root).resolve().relative_to(workspace)
+    suffix = normalized[len(logical_root) :].lstrip("/")
+    relative = host_relative / suffix if suffix else host_relative
+    return _resolve_relative_within_root(workspace, relative, value, label="sandbox workspace")
 
 
 def _require_control_root(control_dir: str) -> Path:
@@ -414,21 +432,39 @@ def _advance_quote_state(text: str, index: int, quote: str | None, platform: str
     return _advance_posix_quote_state(text, index, quote)
 
 
+def _mapped_logical_token(
+    text: str,
+    index: int,
+    logical_root: str,
+    token_end: int,
+    roots: tuple[tuple[str, str], ...],
+    platform: str,
+) -> str | None:
+    raw_suffix = text[index + len(logical_root) : token_end]
+    normalized = posixpath.normpath(logical_root + raw_suffix.replace("\\", "/"))
+    matched = _select_logical_root(normalized, roots)
+    if matched is None:
+        return None
+    selected_root, host_root = matched
+    return _mapped_home_path(host_root, normalized[len(selected_root) :], platform)
+
+
 def _replace_logical_reference(
     text: str,
     index: int,
     logical_root: str,
-    host_root: str,
+    roots: tuple[tuple[str, str], ...],
     platform: str,
     quote: str | None,
 ) -> tuple[str, int]:
     suffix_start = index + len(logical_root)
+    delimiters = _WINDOWS_TOKEN_DELIMITERS if platform == "win32" else _POSIX_TOKEN_DELIMITERS
+    token_end = _home_token_end(text, suffix_start, delimiters)
+    mapped = _mapped_logical_token(text, index, logical_root, token_end, roots, platform)
+    if mapped is None:
+        return text[index:token_end], token_end
     if platform == "win32":
-        token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
-        mapped = _mapped_home_path(host_root, text[suffix_start:token_end], platform)
         return (mapped if quote == '"' else f'"{mapped}"'), token_end
-    token_end = _home_token_end(text, suffix_start, _POSIX_TOKEN_DELIMITERS)
-    mapped = _mapped_home_path(host_root, text[suffix_start:token_end], platform)
     if quote == '"':
         replaced = _escape_posix_double_quoted(mapped)
     elif quote == "'":
@@ -454,12 +490,11 @@ def _rewrite_logical_references(text: str, roots: tuple[tuple[str, str], ...], p
             index = new_index
             continue
         matched = next(
-            ((logical_root, host_root) for logical_root, host_root in ordered_roots if text.startswith(logical_root, index) and _reference_boundary_ok(text, index, logical_root)),
+            (logical_root for logical_root, _host_root in ordered_roots if text.startswith(logical_root, index) and _reference_boundary_ok(text, index, logical_root)),
             None,
         )
         if matched is not None:
-            logical_root, host_root = matched
-            replaced, index = _replace_logical_reference(text, index, logical_root, host_root, platform, quote)
+            replaced, index = _replace_logical_reference(text, index, matched, ordered_roots, platform, quote)
             result.append(replaced)
             continue
         result.append(text[index])
@@ -483,18 +518,21 @@ def _map_logical_paths_in_text(
 
 def _map_logical_paths_in_plain_text(text: str, roots: tuple[tuple[str, str], ...], platform: str) -> str:
     ordered_roots = tuple(sorted(roots, key=lambda entry: len(entry[0]), reverse=True))
-    roots_by_literal = dict(ordered_roots)
-    pattern = re.compile(r"(?<![\w/.-])(" + "|".join(re.escape(root) for root, _ in ordered_roots) + r")(?![\w-])((?:/[A-Za-z0-9._@+-]*)?)")
-    return pattern.sub(lambda match: _mapped_plain_reference(match, roots_by_literal, platform), text)
+    pattern = re.compile(r"(?<![\w/.-])(" + "|".join(re.escape(root) for root, _ in ordered_roots) + r")(?![\w-])((?:/[A-Za-z0-9._@+-]*)*)")
+    return pattern.sub(lambda match: _mapped_plain_reference(match, ordered_roots, platform), text)
 
 
-def _mapped_plain_reference(match: re.Match[str], roots_by_literal: dict[str, str], platform: str) -> str:
+def _mapped_plain_reference(match: re.Match[str], roots: tuple[tuple[str, str], ...], platform: str) -> str:
     root = match.group(1)
     suffix = str(match.group(2))
     trimmed = suffix.rstrip(".")
-    if not trimmed or trimmed.endswith("/"):
-        return _mapped_home_path(roots_by_literal[root], suffix, platform)
-    return _mapped_home_path(roots_by_literal[root], trimmed, platform) + suffix[len(trimmed) :]
+    trailing = suffix[len(trimmed) :]
+    normalized = posixpath.normpath(root + trimmed.replace("\\", "/"))
+    matched = _select_logical_root(normalized, roots)
+    if matched is None:
+        return match.group(0)
+    selected_root, host_root = matched
+    return _mapped_home_path(host_root, normalized[len(selected_root) :], platform) + trailing
 
 
 def _create_private_control_dir(profile_id: str, workspace_dir: str) -> str:
@@ -563,6 +601,14 @@ def _workspace_output_exists(workspace_dir: str) -> bool:
     return (Path(workspace_dir).resolve() / "output.json").exists()
 
 
+def _workspace_output_preexists_best_effort(workspace_dir: str) -> bool:
+    try:
+        return _workspace_output_exists(workspace_dir)
+    except Exception:
+        _log.warning("local.host_workspace_output_preexist_check_failed", exc_info=True)
+        return True
+
+
 def _harvest_workspace_output(workspace_dir: str, control_dir: str, preexisting: bool) -> None:
     if preexisting:
         return
@@ -575,6 +621,13 @@ def _harvest_workspace_output(workspace_dir: str, control_dir: str, preexisting:
     if source.is_symlink() or not source.is_file():
         return
     shutil.move(str(source), str(target))
+
+
+async def _harvest_workspace_output_best_effort(workspace_dir: str, control_dir: str, preexisting: bool) -> None:
+    try:
+        await asyncio.to_thread(_harvest_workspace_output, workspace_dir, control_dir, preexisting)
+    except Exception:
+        _log.warning("local.host_workspace_output_harvest_failed", exc_info=True)
 
 
 class LocalRuntimeProvider(RuntimeProvider):
@@ -756,7 +809,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         if workspace_dir is None:
             raise ValueError(f"Unknown workspace: {provider_ref}")
         control_dir = self._control_dirs.get(provider_ref)
-        preexisting_output = control_dir is not None and _workspace_output_exists(workspace_dir)
+        preexisting_output = control_dir is not None and _workspace_output_preexists_best_effort(workspace_dir)
         abort, finished = self._register_active_run(provider_ref)
         try:
             result = await self._run_in_sandbox(
@@ -768,7 +821,7 @@ class LocalRuntimeProvider(RuntimeProvider):
                 control_dir=control_dir,
             )
             if control_dir is not None:
-                await asyncio.to_thread(_harvest_workspace_output, workspace_dir, control_dir, preexisting_output)
+                await _harvest_workspace_output_best_effort(workspace_dir, control_dir, preexisting_output)
             return result
         finally:
             finished.set()
@@ -806,7 +859,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         channels: asyncio.Queue[ExecStreamChunk | None] = asyncio.Queue()
         abort, finished = self._register_active_run(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
-        preexisting_output = control_dir is not None and _workspace_output_exists(workspace_dir)
+        preexisting_output = control_dir is not None and _workspace_output_preexists_best_effort(workspace_dir)
 
         async def _kill() -> None:
             """Abort the streaming command and wait for its process tree to exit."""
@@ -819,7 +872,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             try:
                 result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort, control_dir=control_dir)
                 if control_dir is not None:
-                    await asyncio.to_thread(_harvest_workspace_output, workspace_dir, control_dir, preexisting_output)
+                    await _harvest_workspace_output_best_effort(workspace_dir, control_dir, preexisting_output)
             except RuntimeProviderError as exc:
                 process.error = str(exc)
             except Exception as exc:
@@ -1023,8 +1076,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         mapped: dict[str, str] = {}
         for key, value in env.items():
             if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
-                input_mapped = _map_registered_input_value(value, workspace_dir, input_roots)
-                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, value, control_dir=control_dir)
+                normalized_value = _normalise_logical_path(value)
+                input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
+                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
             else:
                 mapped[key] = value
         if control_dir is not None:
@@ -1062,19 +1116,21 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
-        if self._control_dirs.get(provider_ref) is None:
+        normalized_mount = dest.strip().replace("\\", "/")
+        if normalized_mount == WORKSPACE_MOUNT or normalized_mount.startswith(WORKSPACE_MOUNT + "/"):
             return dest
-        normalized = dest.replace("\\", "/")
-        if normalized == CONTROL_HOME:
-            return WORKSPACE_MOUNT
-        if not normalized.startswith(CONTROL_HOME + "/"):
-            return dest
-        relative = normalized[len(CONTROL_HOME) + 1 :]
-        if not relative or any(part in {"", ".", ".."} or _WINDOWS_DRIVE_RE.match(part) for part in relative.split("/")):
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+        relative = canonical[len(CONTROL_HOME) + 1 :]
+        if any(_WINDOWS_DRIVE_RE.match(part) for part in relative.split("/")):
             raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
+        if self._control_dirs.get(provider_ref) is None:
+            return canonical
         workspace = Path(workspace_dir).resolve()
         target = _resolve_relative_within_root(workspace, Path(relative), dest, label="sandbox workspace")
-        self._workspace_input_roots.setdefault(provider_ref, {})[normalized] = target
+        self._workspace_input_roots.setdefault(provider_ref, {})[canonical] = target
         return f"{WORKSPACE_MOUNT}/{relative}"
 
     def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:

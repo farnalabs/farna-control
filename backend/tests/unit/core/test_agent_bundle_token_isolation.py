@@ -128,6 +128,62 @@ async def test_sandbox_exec_command_runs_isolated_fetch_and_clean_harness_env(
     assert _TOKEN not in harness_env.values()
 
 
+async def test_sandbox_exec_command_maps_bootstrap_fetch_env_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _PrefixMappingProvider(_RecordingProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.map_calls: list[dict[str, str]] = []
+
+        def map_sandbox_env(self, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
+            self.map_calls.append(dict(environment))
+            mapped: dict[str, str] = {}
+            for key, value in environment.items():
+                if value == "/home/user":
+                    mapped[key] = "/workspace/host-home"
+                elif value.startswith("/home/user/"):
+                    mapped[key] = "/workspace/host-home" + value[len("/home/user") :]
+                elif value.startswith("/workspace/"):
+                    mapped[key] = "/workspace/host-home" + value[len("/workspace") :]
+                else:
+                    mapped[key] = value
+            return mapped
+
+    provider = _PrefixMappingProvider()
+    bootstrap = _bootstrap()
+    state = SimpleNamespace(dispatch_provider=provider, sandbox_id="sbx-prefix", agent_bundle_bootstrap=bootstrap)
+    prepared = _SandboxPreparedCommand(
+        sandbox_envs={"FARNA_CONTROL_RUN_ID": "run-1", AGENT_BUNDLE_PATH_ENV: bootstrap.bundle_path},
+        wrapped_command="(echo hi) > /home/user/agent.log 2>&1",
+        raw_command="echo hi",
+    )
+    runtime = SimpleNamespace(
+        watchdog=MagicMock(),
+        stall_timeout=30,
+        stall=SimpleNamespace(last_activity=MagicMock(return_value=0.0)),
+    )
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.sandbox_agent.execution._wait_command_with_exec_process",
+        AsyncMock(return_value=("done", None)),
+    )
+    monkeypatch.setattr("farna.core.pipeline_engine.sandbox_agent.execution._emit_script_span_event", lambda *_a, **_k: None)
+    outcome = await nr._sandbox_exec_command(
+        state,
+        prepared,
+        runtime,
+        node_id="n-prefix",
+        run_id="run-1",
+        sandbox_mode="llm",
+        rendered_agent_command="echo hi",
+        sandbox_timeout=60,
+    )
+    assert outcome == ("done", None)
+    assert len(provider.map_calls) == 1
+    fetch_env = provider.calls[0][2]
+    expected = "/workspace/host-home/.farna/agent-bundle.json"
+    assert fetch_env[AGENT_BUNDLE_PATH_ENV] == expected
+    assert bootstrap.fetch_env[AGENT_BUNDLE_PATH_ENV] == expected
+
+
 async def test_runner_env_resolution_never_puts_fetch_token_in_harness_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

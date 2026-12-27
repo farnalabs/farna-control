@@ -932,9 +932,8 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(control_dir / "prompt.md")
         assert provider.map_agent_path(ref, "/workspace/src/app.py") == str(folder.resolve() / "src" / "app.py")
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/workspace/repo"
-        assert provider.map_workspace_input_dest(ref, "/home/user") == "/workspace"
         assert provider.map_workspace_input_dest(ref, "/workspace/other") == "/workspace/other"
-        for unsafe in ("/home/user/", "/home/user/../escape"):
+        for unsafe in ("/home/user", "/home/user/", "/home/user/../escape"):
             with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
                 provider.map_workspace_input_dest(ref, unsafe)
         from types import SimpleNamespace
@@ -989,6 +988,111 @@ async def test_map_agent_text_trims_trailing_sentence_punctuation(provider: Loca
         await provider.destroy_workspace(ref)
 
 
+async def test_map_workspace_input_dest_canonicalises_validated_destinations(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        for dest in ("repo", "/home/user/repo/", "/home/user/./repo", " /home/user/repo ", "/home/user/a/../repo"):
+            assert provider.map_workspace_input_dest(ref, dest) == "/workspace/repo"
+        assert provider.map_agent_text(ref, "read /home/user/repo/file.txt") == f"read {folder.resolve() / 'repo' / 'file.txt'}"
+        argv = provider.sandbox_shell_argv(ref, "cat /home/user/repo/../other.txt")
+        assert str(control_dir / "other.txt") in " ".join(argv)
+        assert str(folder.resolve() / "repo" / "other.txt") not in " ".join(argv)
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_registered_input_root_dotdot_normalises_to_control_or_registered_root(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        assert provider.map_workspace_input_dest(ref, "repo") == "/workspace/repo"
+        mapped_env = provider.map_sandbox_env(
+            ref,
+            {
+                "ESCAPE": "/home/user/repo/../other.txt",
+                "NESTED": "/home/user/repo/sub/../file.txt",
+            },
+        )
+        assert mapped_env["ESCAPE"] == str(control_dir / "other.txt")
+        assert mapped_env["NESTED"] == str(folder.resolve() / "repo" / "file.txt")
+        text = provider.map_agent_text(ref, "read /home/user/repo/../other.txt and /home/user/repo/sub/../file.txt")
+        assert str(control_dir / "other.txt") in text
+        assert str(folder.resolve() / "repo" / "file.txt") in text
+        argv = provider.sandbox_shell_argv(ref, "cat /home/user/repo/../other.txt")
+        assert str(control_dir / "other.txt") in " ".join(argv)
+        assert str(folder.resolve() / "repo" / "other.txt") not in " ".join(argv)
+        assert "/home/user/../escape" in provider.map_agent_text(ref, "see /home/user/../escape")
+        assert "/home/user/../escape" in " ".join(provider.sandbox_shell_argv(ref, "cat /home/user/../escape"))
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_register_workspace_input_dests_rejects_invalid_destination(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from farna.core.pipeline_engine.node_provider_seams import _register_workspace_input_dests_for_provider
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            _register_workspace_input_dests_for_provider(provider, ref, [SimpleNamespace(dest="/home/user/../escape")])
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_local_harvest_failure_preserves_command_result(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            raise OSError("harvest failed")
+
+        monkeypatch.setattr(local_mod, "_harvest_workspace_output", _fail)
+        with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+            result = await provider.exec_command(ref, ["printf", "ok"])
+        assert result.exit_code == 0
+        assert result.stdout == "ok"
+        assert "host_workspace_output_harvest_failed" in caplog.text
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+            process = await provider.exec_command_stream(ref, ["printf", "stream-ok"])
+            chunks = [chunk async for chunk in process.chunks]
+        assert process.error is None
+        assert process.exit_code == 0
+        assert "".join(chunk.data for chunk in chunks) == "stream-ok"
+        assert "host_workspace_output_harvest_failed" in caplog.text
+        caplog.clear()
+        monkeypatch.undo()
+
+        def _fail_preexist(*_args: object, **_kwargs: object) -> bool:
+            raise OSError("preexist failed")
+
+        monkeypatch.setattr(local_mod, "_workspace_output_exists", _fail_preexist)
+        with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+            pre_result = await provider.exec_command(ref, ["printf", "preexist-ok"])
+        assert pre_result.exit_code == 0
+        assert pre_result.stdout == "preexist-ok"
+        assert "host_workspace_output_preexist_check_failed" in caplog.text
+    finally:
+        await provider.destroy_workspace(ref)
+
+
 async def test_map_workspace_input_dest_rejects_drive_segments_and_escaping_links(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
     folder = tmp_path / "host-workspace"
     folder.mkdir()
@@ -1017,6 +1121,7 @@ async def test_map_agent_text_and_workspace_input_dest_on_ephemeral_workspace(pr
         assert provider.map_agent_text(ref, "read /home/user/schemas/x and /workspace/other") == f"read {workspace_dir / 'schemas' / 'x'} and /workspace/other"
         assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(workspace_dir / "prompt.md")
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/home/user/repo"
+        assert provider.map_workspace_input_dest(ref, "repo") == "/home/user/repo"
         mapped_env = provider.map_sandbox_env(ref, {"PROMPT": "/home/user/prompt.md", "WORKSPACE": "/workspace/other", "PLAIN": "/home/userish/x"})
         assert mapped_env["PROMPT"] == str(workspace_dir / "prompt.md")
         assert mapped_env["WORKSPACE"] == "/workspace/other"

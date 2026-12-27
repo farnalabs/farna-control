@@ -607,6 +607,9 @@ class DockerRuntimeProvider(RuntimeProvider):
             duration_ms=duration,
         )
 
+    async def _run_file_io_command(self, provider_ref: str, command: list[str], *, cmd_timeout: int) -> ExecResult:
+        return await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+
     async def _workspace_output_preexists(self, provider_ref: str) -> bool:
         try:
             result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_PREEXISTS_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)

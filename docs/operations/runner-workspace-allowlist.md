@@ -167,11 +167,18 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   loop-intercept bridge and runner-bundle command files) and the command
   environment carry the mapped host paths, and an `output.json` written either
   at the mapped absolute control path or relative to the workspace cwd is read
-  from (and claimed into) the private control directory. Managed workspace
-  inputs configured under `/home/user/...` are cloned under
+  from (and claimed into) the private control directory; the output harvest is
+  best-effort, logging a failure without discarding the command result.
+  Managed workspace-input destinations are canonicalised with the save-time
+  rules (whitespace trimmed, relative destinations resolved under
+  `/home/user`, dot segments normalised) before mapping, so a relative or
+  non-canonical destination still clones and registers under the same logical
+  key. Inputs configured under `/home/user/...` are cloned under
   `/workspace/...` in the selected host folder and survive teardown there;
-  environment values referencing a registered input destination map to that
-  selected-folder subdirectory.
+  environment values and command or prompt references to a registered input
+  destination map to that selected-folder subdirectory, after normalising the
+  logical path (so `/home/user/repo/../x` maps like `/home/user/x`, matching
+  the Docker layout).
   Writes to the workspace are live on the host folder (no copy-back; nothing
   is lost). Teardown removes only the private control directory and **never
   deletes** the host folder.
@@ -193,9 +200,13 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   host root or sibling folder is mounted; `/home/user` is the container's
   private per-run control tmpfs, never a bind mount. A cwd-relative
   `output.json` newly written under `/workspace` is moved into
-  `/home/user/output.json` before the output is read (a pre-existing file and
+  `/home/user/output.json` after a command execution (a pre-existing file and
   a symlink are left untouched), matching the local runner's output contract
-  so the control artefact never lingers in the selected host folder.
+  so the control artefact never lingers in the selected host folder. The
+  harvest runs only around agent/command executions: internal file primitives
+  (`read_file`, `write_file`, `list_files`, `get_info`) execute through a path
+  that neither probes for nor harvests `output.json`, so watchdog log reads
+  cannot claim an in-progress output file.
 
 ### Platform notes
 

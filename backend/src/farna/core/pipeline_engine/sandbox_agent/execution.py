@@ -2397,7 +2397,6 @@ async def _sandbox_exec_command(
     if _bundle_bootstrap is not None:
         from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
 
-        _bundle_bootstrap.fetch_env.update(_sandbox_map_exec_environment(_dispatch_provider, _state.sandbox_id or "", _bundle_bootstrap.fetch_env))
         await run_agent_bundle_bootstrap_fetch(
             _dispatch_provider,
             _state.sandbox_id or "",

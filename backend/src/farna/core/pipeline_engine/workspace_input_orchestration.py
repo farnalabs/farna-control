@@ -611,10 +611,20 @@ async def resolve_managed_inputs_host_side(
 
 
 def _runtime_input_dest(sandbox: Any, dest: str) -> str:
+    from farna.core.runtime_provider.workspace_layout import InvalidManagedInputDestError, canonicalise_managed_input_dest
+
+    try:
+        canonical = canonicalise_managed_input_dest(dest)
+    except InvalidManagedInputDestError as exc:
+        raise ProvisioningError(
+            f"workspace_input dest={dest!r} is invalid: {exc.detail}",
+            error_code=_CODE_INPUT_RESOLUTION_FAILED,
+            retryable=False,
+        ) from None
     mapper = getattr(type(sandbox), "map_workspace_input_dest", None)
     if callable(mapper):
-        return str(mapper(sandbox, dest))
-    return dest
+        return str(mapper(sandbox, canonical))
+    return canonical
 
 
 async def provision_workspace_inputs_in_sandbox(

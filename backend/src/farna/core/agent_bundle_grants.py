@@ -991,6 +991,8 @@ async def run_agent_bundle_bootstrap_fetch(
     mapper = getattr(provider, "map_sandbox_env", None)
     if callable(mapper):
         fetch_env = mapper(provider_ref, fetch_env)
+        bootstrap.fetch_env.clear()
+        bootstrap.fetch_env.update(fetch_env)
     try:
         process = await provider.exec_command_stream(
             provider_ref,

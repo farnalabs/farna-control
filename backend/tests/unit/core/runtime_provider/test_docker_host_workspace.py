@@ -460,6 +460,36 @@ async def test_host_backed_harvest_exception_logs_and_keeps_result(
     assert "host_workspace_output_harvest_failed" in caplog.text
 
 
+async def test_host_backed_file_primitives_do_not_probe_or_harvest(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer(
+        [
+            _FakeExecInstance([]),
+            _FakeExecInstance([(1, b"aGVsbG8=")]),
+            _FakeExecInstance([(1, b"a\nb\n")]),
+            _FakeExecInstance([(1, b"regular file\t5\n")]),
+        ]
+    )
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    await provider.write_file(ref, "/home/user/prompt.md", b"hi")
+    content = await provider.read_file(ref, "/home/user/prompt.md")
+    listed = await provider.list_files(ref, "/home/user")
+    info = await provider.get_info(ref, "/home/user/a.bin")
+
+    assert content == b"hello"
+    assert listed == ["/home/user/a", "/home/user/b"]
+    assert info.size == 5
+    assert info.is_dir is False
+    assert len(container.exec_calls) == 4
+    assert all("if [ -e /workspace/output.json ]" not in command[2] for command in container.exec_calls)
+    assert all("mv /workspace/output.json /home/user/output.json" not in command[2] for command in container.exec_calls)
+    assert "host_workspace_output" not in caplog.text
+    await provider.destroy_workspace(ref)
+
+
 async def test_host_backed_stream_command_harvests_relative_output(tmp_path: Path) -> None:
     folder = tmp_path / "host"
     folder.mkdir()

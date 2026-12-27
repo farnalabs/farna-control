@@ -599,11 +599,14 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   of the control artefacts (prompt, input, output.json, agent.log, schemas,
   bridge/config or bootstrap files), which stay in the private control
   directory and are removed at teardown — the host folder is never deleted or
-  recursively cleaned. Managed workspace inputs configured under `/home/user/...`
-  are cloned under `/workspace/...` in the selected host folder and survive
-  teardown there. A file created before the grant (for example the node's
-  `prompt.md`) is readable inside the sandbox — proven against the real
-  executor (FAR-3279).
+  recursively cleaned. Managed workspace-input destinations are canonicalised
+  with the save-time rules (whitespace trimmed, relative destinations resolved
+  under `/home/user`, dot segments normalised) before mapping, and references
+  to a registered destination resolve after normalising the logical path.
+  Inputs configured under `/home/user/...` are cloned under `/workspace/...`
+  in the selected host folder and survive teardown there. A file created
+  before the grant (for example the node's `prompt.md`) is readable inside
+  the sandbox — proven against the real executor (FAR-3279).
 - **Network:** **denied by default** via capability-based controls (an empty
   `processContainer.capabilities`, so no `internetClient`). A profile must set
   `network_policy: outbound` as an **explicit opt-in** to allow egress; a
@@ -628,8 +631,11 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   relative to the workspace cwd lands in the private control directory and is
   read back from there. On a Docker host-backed run a cwd-relative
   `output.json` newly written under `/workspace` is likewise moved into
-  `/home/user/output.json` before the output is read, leaving a pre-existing
-  file or symlink untouched. The command runs in a shell the
+  `/home/user/output.json` after a command execution, leaving a pre-existing
+  file or symlink untouched; the Docker file primitives (`read_file`,
+  `write_file`, `list_files`, `get_info`) use a container-exec path that does
+  not probe for or harvest `output.json`, so watchdog log reads cannot claim
+  an in-progress output file. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point
