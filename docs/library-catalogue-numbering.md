@@ -10,7 +10,7 @@ At the time of this pass the built-in set in
 `backend/src/farna/core/library_service/_seed_data.py` is:
 
 - **12 `library_collection` entries** (the Collections tab);
-- **57 built-in primitives in total** across every primitive type.
+- **61 built-in primitives in total** across every primitive type.
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
