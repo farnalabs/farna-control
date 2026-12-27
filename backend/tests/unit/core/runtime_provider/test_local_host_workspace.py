@@ -811,3 +811,113 @@ async def test_destroy_host_backed_without_control_dir_preserves_host_folder(
     assert marker.read_text(encoding="utf-8") == "host data"
     assert "legacy-ref" not in provider._workspaces
     assert "legacy-ref" not in provider._host_workspaces
+
+
+async def test_replaced_control_root_link_is_refused_and_never_writes_host_folder(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    control_dir = Path(provider._control_dirs[ref])
+    shutil.rmtree(control_dir)
+    await asyncio.to_thread(control_dir.symlink_to, folder, target_is_directory=True)
+    try:
+        with pytest.raises(RuntimeProviderError, match="not a real directory"):
+            await provider.write_file(ref, "/home/user/probe.txt", b"x")
+        assert not (folder / "probe.txt").exists()
+        with pytest.raises(RuntimeProviderError, match="not a real directory"):
+            provider.sandbox_shell_argv(ref, "echo /home/user/probe.txt")
+        with pytest.raises(RuntimeProviderError, match="not a real directory"):
+            await provider.read_log_tail(ref, max_bytes=10)
+    finally:
+        await provider.destroy_workspace(ref)
+    assert folder.is_dir()
+    assert not await anyio.Path(control_dir).exists()
+    assert not await anyio.Path(control_dir).is_symlink()
+
+
+async def test_control_root_lstat_failure_is_refused(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+
+        def _deny_lstat(_path: object) -> object:
+            raise OSError("lstat denied")
+
+        monkeypatch.setattr(local_mod.os, "lstat", _deny_lstat)
+        with pytest.raises(RuntimeProviderError, match="Private control directory is unavailable"):
+            await provider.read_file(ref, "/home/user/prompt.md")
+    finally:
+        monkeypatch.undo()
+        await provider.destroy_workspace(ref)
+
+
+async def test_remove_private_control_dir_handles_windows_junction_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+    from farna.core.runtime_provider.local import _remove_private_control_dir
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    junction = tmp_path / "control-junction"
+    junction.mkdir()
+    monkeypatch.setattr(local_mod.Path, "is_junction", lambda _self: True)
+    _remove_private_control_dir(str(junction), str(workspace))
+    assert not await anyio.Path(junction).exists()
+
+    junction.mkdir()
+
+    def _deny_rmdir(self: Path) -> None:
+        del self
+        raise OSError("rmdir denied")
+
+    monkeypatch.setattr(local_mod.Path, "rmdir", _deny_rmdir)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(junction), str(workspace))
+    assert "junction cleanup failed" in caplog.text
+    assert await anyio.Path(junction).is_dir()
+
+
+async def test_cancelled_creation_removes_private_control_dir(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    created: list[Path] = []
+    real_mkdtemp = local_mod.tempfile.mkdtemp
+
+    def _record(*args: object, **kwargs: object) -> str:
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(Path(path))
+        return path
+
+    async def _cancel_clone(*_args: object, **_kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(local_mod.tempfile, "mkdtemp", _record)
+    monkeypatch.setattr(provider, "_clone_repo_if_requested", _cancel_clone)
+    with pytest.raises(asyncio.CancelledError):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder), repo_url="https://example.invalid/repo.git"))
+    assert len(created) == 1
+    assert not await anyio.Path(created[0]).exists()
+    assert not provider._workspaces
+    assert not provider._control_dirs

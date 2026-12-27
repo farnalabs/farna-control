@@ -296,6 +296,24 @@ def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
     return bool(host_backed and (value == WORKSPACE_MOUNT or value.startswith(WORKSPACE_MOUNT + "/")))
 
 
+def _require_control_root(control_dir: str) -> Path:
+    """Return the private control root, refusing a replaced link/junction.
+
+    The control directory is created as a real private directory; the
+    sandboxed command has read-write access to it. Re-checking the root on
+    every operation prevents a replaced symlink/junction from redirecting the
+    logical ``/home/user`` root into the selected host workspace or elsewhere.
+    """
+    path = Path(control_dir)
+    try:
+        status = os.lstat(path)
+    except OSError as exc:
+        raise RuntimeProviderError("Private control directory is unavailable") from exc
+    if stat.S_ISLNK(status.st_mode) or path.is_junction() or not stat.S_ISDIR(status.st_mode):
+        raise RuntimeProviderError("Private control directory is not a real directory")
+    return path
+
+
 def _resolve_relative_within_root(root: Path, relative: Path, original_path: str, *, label: str) -> str:
     """Resolve *relative* under *root*, rejecting traversal and escaping links."""
     candidate = root / relative
@@ -341,7 +359,7 @@ def _resolve_workspace_path(workspace_dir: str, path: str, *, control_dir: str |
     normalized = path.replace("\\", "/")
     workspace = Path(workspace_dir).resolve()
     if control_dir is not None:
-        control = Path(control_dir).resolve()
+        control = _require_control_root(control_dir)
         if normalized == CONTROL_HOME:
             return _resolve_relative_within_root(control, Path(), path, label="control directory")
         if normalized.startswith(CONTROL_HOME + "/"):
@@ -492,7 +510,7 @@ def _map_logical_paths_in_text(workspace_dir: str, text: str, *, platform: str |
     non-ASCII) survive intact.
     """
     workspace_path = str(Path(workspace_dir).resolve())
-    roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(Path(control_dir).resolve())), (WORKSPACE_MOUNT, workspace_path))
+    roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
     target_platform = sys.platform if platform is None else platform
     return _rewrite_logical_references(text, roots, target_platform)
 
@@ -541,6 +559,12 @@ def _remove_private_control_dir(control_dir: str, workspace_dir: str) -> None:
             path.unlink()
         except OSError:
             _log.warning("Private control directory link cleanup failed; leaving it in place")
+        return
+    if path.is_junction():
+        try:
+            path.rmdir()
+        except OSError:
+            _log.warning("Private control directory junction cleanup failed; leaving it in place")
         return
     try:
         resolved_control = path.resolve()
@@ -676,9 +700,11 @@ class LocalRuntimeProvider(RuntimeProvider):
             if host_backed:
                 self._host_workspaces.add(ref)
                 self._control_dirs[ref] = cast(str, control_dir)
-        except Exception:
+        except BaseException as exc:
             if control_dir is not None:
-                await asyncio.to_thread(_remove_private_control_dir, control_dir, workspace_dir)
+                _remove_private_control_dir(control_dir, workspace_dir)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             await _audit_selected_workspace(
                 pending,
                 selected,
@@ -1055,6 +1081,8 @@ class LocalRuntimeProvider(RuntimeProvider):
         control_dir: str | None = None,
     ) -> ExecResult:
         effective_timeout = cmd_timeout if cmd_timeout is not None else config.timeout_seconds
+        if control_dir is not None:
+            _require_control_root(control_dir)
         policy = SandboxPolicy(
             workspace_dir=workspace_dir,
             control_dir=control_dir,
