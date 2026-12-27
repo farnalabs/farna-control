@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -82,8 +83,8 @@ async def require_agent_bundle_grant(
 @handle_db_errors("agent_bundles.fetch")
 async def get_agent_version_bundle(
     version_id: uuid.UUID,
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    factory: async_sessionmaker[AsyncSession] = Depends(get_shared_session_factory),
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_shared_session_factory)],
 ) -> Response:
     """Return the exact stored canonical bundle bytes for the grant's version."""
     token = credentials.credentials if credentials is not None else ""
