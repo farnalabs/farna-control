@@ -149,11 +149,6 @@
       "count": 1
     }
   },
-  "src/__tests__/PipelineEditorViewRoleGates.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 10
-    }
-  },
   "src/__tests__/PipelineEditorWorstCase.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 7

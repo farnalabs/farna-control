@@ -11,10 +11,53 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { VueFlow } from '@vue-flow/core'
+import type { components } from '../lib/api/schema'
+import type { CanvasFlowEdge } from '../types/pipeline-graph-projection'
+import type {
+  CanvasEdgeClickEvent,
+  CanvasNodeClickEvent,
+  EditorEdge,
+  EditorNode,
+} from '../views/pipelineEditorTypes'
+
+type GraphNode = components['schemas']['PipelineGraphNode']
+type GraphEdge = components['schemas']['PipelineGraphEdge']
+type GraphUpdate = components['schemas']['PipelineGraphUpdate']
+
+interface GraphNodeFixture {
+  id: string
+  node_type: GraphNode['node_type']
+  agent_id: null
+  label: string
+  description: string
+  position: GraphNode['position']
+}
+
+interface GraphEdgeHitlGate {
+  label: string
+  human_only: boolean
+}
+
+interface GraphEdgeFixture {
+  id: string
+  source_node_id: GraphEdge['source_node_id']
+  target_node_id: GraphEdge['target_node_id']
+  edge_type: GraphEdge['edge_type']
+  condition_expression: GraphEdge['condition_expression']
+  hitl_review_config: GraphEdgeHitlGate | null
+}
+
+interface ApiResponseFixture {
+  data?: unknown
+  error?: { status: number; detail: string }
+}
+
+type UseApiGet = (path: string, options?: unknown) => Promise<unknown>
+type UseApiPost = (path: string, body?: unknown, options?: unknown) => Promise<unknown>
 
 const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(async () => []),
-  post: vi.fn(async () => ({})),
+  get: vi.fn<UseApiGet>(async () => []),
+  post: vi.fn<UseApiPost>(async () => ({})),
 }))
 
 const state = vi.hoisted(() => ({
@@ -26,7 +69,7 @@ const state = vi.hoisted(() => ({
 }))
 
 const graph = vi.hoisted(() => {
-  const node = (id: string, x: number, y: number) => ({
+  const node = (id: string, x: number, y: number): GraphNodeFixture => ({
     id,
     node_type: id === 'review' ? 'hitl' : 'agent',
     agent_id: null,
@@ -34,7 +77,12 @@ const graph = vi.hoisted(() => {
     description: '',
     position: { x, y },
   })
-  const edge = (id: string, source: string, target: string, edgeType = 'normal') => ({
+  const edge = (
+    id: string,
+    source: string,
+    target: string,
+    edgeType: GraphEdge['edge_type'] = 'normal',
+  ): GraphEdgeFixture => ({
     id,
     source_node_id: source,
     target_node_id: target,
@@ -57,7 +105,7 @@ vi.mock('../composables/useApi', () => ({
 }))
 
 vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
+  const get = (url: string): Promise<ApiResponseFixture> => {
     if (state.refused.includes(url)) {
       return Promise.resolve({ data: undefined, error: { status: 403, detail: 'refused-by-server' } })
     }
@@ -73,7 +121,7 @@ vi.mock('../lib/api/client', () => {
     }
     return Promise.resolve({ data: { items: [] }, error: undefined })
   }
-  const ok = () => Promise.resolve({ data: { run_id: 'run-1' }, error: undefined })
+  const ok = (): Promise<ApiResponseFixture> => Promise.resolve({ data: { run_id: 'run-1' }, error: undefined })
   return {
     api: { GET: vi.fn(get), POST: vi.fn(ok), PATCH: vi.fn(ok), PUT: vi.fn(ok), DELETE: vi.fn(ok) },
     getAccessToken: vi.fn(() => `h.${btoa(JSON.stringify({ org_role: state.role }))}.s`),
@@ -91,24 +139,134 @@ const router = createRouter({
   ],
 })
 
+function resizeEntry(target: Element): ResizeObserverEntry {
+  const size: ResizeObserverSize = { inlineSize: 200, blockSize: 80 }
+  const contentRect: DOMRectReadOnly = {
+    x: 0,
+    y: 0,
+    width: 200,
+    height: 80,
+    top: 0,
+    right: 200,
+    bottom: 80,
+    left: 0,
+    toJSON: () => ({ x: 0, y: 0, width: 200, height: 80, top: 0, right: 200, bottom: 80, left: 0 }),
+  }
+  return {
+    target,
+    contentRect,
+    borderBoxSize: [size],
+    contentBoxSize: [size],
+    devicePixelContentBoxSize: [size],
+  }
+}
+
 /** jsdom has no layout: report a size for everything and fire resize callbacks,
  *  which is what makes Vue Flow treat the nodes as measured. */
 function fakeLayout() {
-  class MeasuringResizeObserver {
+  class MeasuringResizeObserver implements ResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
     observe(target: Element): void {
       queueMicrotask(() => {
-        const entry = { target, contentRect: { width: 200, height: 80 } } as unknown as ResizeObserverEntry
-        this.callback([entry], this as unknown as ResizeObserver)
+        this.callback([resizeEntry(target)], this)
       })
     }
-    unobserve(): void {}
+    unobserve(_target: Element): void {}
     disconnect(): void {}
   }
   vi.stubGlobal('ResizeObserver', MeasuringResizeObserver)
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200)
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(80)
+}
+
+type RawEdgeFixture = EditorEdge & { id: string }
+
+type NoArgHandler =
+  | 'updateMaxDuration'
+  | 'updateCircuitBreakerThreshold'
+  | 'updateHitlReviewWindow'
+  | 'updateQueueTimeout'
+  | 'saveRetryPolicy'
+  | 'handleRename'
+  | 'handleArchive'
+  | 'handleUnarchive'
+  | 'handlePause'
+  | 'handleResume'
+  | 'handleDelete'
+  | 'resetCircuitBreaker'
+
+interface PipelineEditorVm {
+  rawNodes: EditorNode[]
+  rawEdges: RawEdgeFixture[]
+  flowEdges: CanvasFlowEdge[]
+  keyboardConnectSourceId: string | null
+  runPrompt: string
+  renameName: string
+  maxDurationInput: number | undefined
+  hitlReviewWindowInput: string | number
+  queueTimeoutInput: string | number
+  circuitBreakerInput: string | number
+  onNodeClick: (event: CanvasNodeClickEvent) => void
+  onEdgeClick: (event: CanvasEdgeClickEvent) => void
+  addNode: (nodeType?: 'agent' | 'router' | 'hitl' | 'connector') => void
+  connectNodes: (sourceId: string, targetId: string) => void
+  saveGraph: () => Promise<void>
+  triggerRun: () => Promise<void>
+  updateMaxDuration: () => Promise<void>
+  updateCircuitBreakerThreshold: () => Promise<void>
+  updateHitlReviewWindow: () => Promise<void>
+  updateQueueTimeout: () => Promise<void>
+  saveRetryPolicy: () => Promise<void>
+  handleRename: () => Promise<void>
+  handleArchive: () => Promise<void>
+  handleUnarchive: () => Promise<void>
+  handlePause: () => Promise<void>
+  handleResume: () => Promise<void>
+  handleDelete: () => Promise<void>
+  resetCircuitBreaker: () => Promise<void>
+  updateMaxAutonomyLevel: (selected: unknown) => Promise<void>
+  updateOwnerTeam: (selected: unknown) => Promise<void>
+  updateEnvironmentProfile: (selected: unknown) => Promise<void>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isPipelineEditorVm(value: unknown): value is PipelineEditorVm {
+  return (
+    isRecord(value) &&
+    'rawNodes' in value &&
+    'rawEdges' in value &&
+    'flowEdges' in value &&
+    typeof Reflect.get(value, 'addNode') === 'function' &&
+    typeof Reflect.get(value, 'saveGraph') === 'function'
+  )
+}
+
+function editorVm(target: { vm: unknown }): PipelineEditorVm {
+  const vm = target.vm
+  if (!isPipelineEditorVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
+
+function lastOf<T>(items: readonly T[]): T {
+  const item = items.at(-1)
+  if (item === undefined) throw new Error('expected a non-empty list')
+  return item
+}
+
+function isPipelineGraphUpdate(value: unknown): value is GraphUpdate {
+  return isRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
+}
+
+function graphUpdateBody(init: unknown): GraphUpdate {
+  const body = isRecord(init) ? init.body : undefined
+  if (!isPipelineGraphUpdate(body)) throw new Error('recorded PUT carried no graph update body')
+  return body
 }
 
 let wrapper: VueWrapper | undefined
@@ -130,7 +288,8 @@ async function mountEditor(role: string) {
   return { wrapper, root: wrapper.element as HTMLElement }
 }
 
-const byTestId = (id: string) => wrapper!.find(`[data-testid="pipeline-editor-${id}"]`)
+const byTestId = <T extends Element = Element>(id: string) =>
+  wrapper!.find<T>(`[data-testid="pipeline-editor-${id}"]`)
 const present = (ids: string[]) => ids.filter((id) => byTestId(id).exists())
 const flowProps = () => wrapper!.findComponent(VueFlow).props() as Record<string, unknown>
 
@@ -149,13 +308,24 @@ const GOVERNANCE_SURFACES = [
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const WRITE_CONTROLS = [...EDIT_CONTROLS, ...SETTINGS_CONTROLS, 'save-as-template', 'run']
 const READ_CONTROLS = ['version-timeline', 'fit-view', 'canvas']
+const NO_ARG_HANDLERS: readonly NoArgHandler[] = [
+  'updateMaxDuration',
+  'updateCircuitBreakerThreshold',
+  'updateHitlReviewWindow',
+  'updateQueueTimeout',
+  'saveRetryPolicy',
+  'handleRename',
+  'handleArchive',
+  'handleUnarchive',
+  'handlePause',
+  'handleResume',
+  'handleDelete',
+  'resetCircuitBreaker',
+]
 
 beforeEach(async () => {
   const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => {
-    params: Record<string, string>
-    query: Record<string, string>
-  })()
+  const route = useRoute()
   route.params = { id: 'test-pipeline-id' }
   route.query = {}
   state.empty = false
@@ -195,12 +365,12 @@ describe('PipelineEditorView - edge attachment (FAR-2855)', () => {
     wrapper.findComponent(VueFlow).vm.$emit('connect', { source: 'risk', target: 'open_pr' })
     await nextTick()
 
-    const vm = wrapper.vm as any
-    const added = vm.rawEdges.at(-1)
+    const vm = editorVm(wrapper)
+    const added = lastOf(vm.rawEdges)
     expect([added.source_node_id, added.target_node_id]).toStrictEqual(['risk', 'open_pr'])
     // One canvas edge, sharing the backend edge's id: without that the click
     // cannot find the edge to inspect.
-    expect(vm.flowEdges.map((edge: any) => edge.id)).toStrictEqual(['risk-review', 'review-open', added.id])
+    expect(vm.flowEdges.map((edge) => edge.id)).toStrictEqual(['risk-review', 'review-open', added.id])
     vm.onEdgeClick({ edge: { id: added.id } })
     await nextTick()
     expect(byTestId('edge-props-close').exists()).toBe(true)
@@ -238,7 +408,7 @@ describe('PipelineEditorView - role gates (FAR-2855)', () => {
   it("starts a runner's run without saving the graph", async () => {
     const { wrapper } = await mountEditor('runner')
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.runPrompt = 'go'
     await vm.triggerRun()
 
@@ -249,7 +419,7 @@ describe('PipelineEditorView - role gates (FAR-2855)', () => {
   it("saves the graph before an operator's run", async () => {
     const { wrapper } = await mountEditor('operator')
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.runPrompt = 'go'
     await vm.triggerRun()
 
@@ -267,7 +437,7 @@ describe('PipelineEditorView - role gates (FAR-2855)', () => {
     await canvas.trigger('keydown', { key: 'k', ctrlKey: true })
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.rawNodes).toHaveLength(graph.nodes.length)
     expect(vm.keyboardConnectSourceId).toBeNull()
     const offered = wrapper
@@ -278,7 +448,7 @@ describe('PipelineEditorView - role gates (FAR-2855)', () => {
 
   it('opens node and edge details read-only for a viewer', async () => {
     const { wrapper } = await mountEditor('viewer')
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.onNodeClick({ node: { id: 'risk' } })
     await nextTick()
@@ -296,7 +466,7 @@ describe('PipelineEditorView - role gates (FAR-2855)', () => {
   it('offers an operator Save Edge on the same gated edge', async () => {
     const { wrapper } = await mountEditor('operator')
 
-    ;(wrapper.vm as any).onEdgeClick({ edge: { id: 'risk-review' } })
+    editorVm(wrapper).onEdgeClick({ edge: { id: 'risk-review' } })
     await nextTick()
 
     expect(byTestId('save-edge').exists()).toBe(true)
@@ -324,18 +494,22 @@ describe('PipelineEditorView - client-generated ids (FAR-2855)', () => {
   // and with it every later save and every run that saves first.
   it('sends UUIDs for an added node and for edges connected to it', async () => {
     const { wrapper } = await mountEditor('operator')
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.addNode('agent')
-    const addedNode = vm.rawNodes.at(-1).id
+    const addedNode = lastOf(vm.rawNodes).id
     wrapper.findComponent(VueFlow).vm.$emit('connect', { source: 'review', target: addedNode })
     vm.connectNodes('risk', 'open_pr')
     await vm.saveGraph()
 
-    const [url, options] = vi.mocked(api.PUT).mock.calls.at(-1) as unknown as [string, { body: any }]
+    const putCalls: readonly (readonly unknown[])[] = vi.mocked(api.PUT).mock.calls
+    const putCall = putCalls.at(-1)
+    if (!putCall) throw new Error('expected the editor to PUT the graph')
+    const [url, init] = putCall
     expect(url).toBe('/api/v1/pipelines/{pipeline_id}/graph')
-    const newNodes = options.body.nodes.slice(graph.nodes.length)
-    const newEdges = options.body.edges.slice(graph.edges.length)
+    const body = graphUpdateBody(init)
+    const newNodes = body.nodes.slice(graph.nodes.length)
+    const newEdges = body.edges.slice(graph.edges.length)
     expect(newNodes).toHaveLength(1)
     expect(newEdges).toHaveLength(2)
     for (const { id } of [...newNodes, ...newEdges]) expect(id).toMatch(UUID)
@@ -350,7 +524,7 @@ describe('PipelineEditorView - governance stays readable (FAR-2855)', () => {
 
     expect(present(GOVERNANCE_SURFACES)).toStrictEqual(GOVERNANCE_SURFACES)
     for (const id of SETTING_FIELDS) expect(byTestId(id).attributes('disabled'), id).toBeDefined()
-    expect((byTestId('max-duration').element as HTMLInputElement).value).toBe('900')
+    expect(byTestId<HTMLInputElement>('max-duration').element.value).toBe('900')
     for (const id of SETTING_SELECTS) expect(byTestId(id).classes(), id).toContain('p-disabled')
   })
 
@@ -401,7 +575,7 @@ describe('PipelineEditorView - governance stays readable (FAR-2855)', () => {
 
   it('fires no write from any settings handler for a viewer', async () => {
     const { wrapper } = await mountEditor('viewer')
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     for (const id of SETTING_FIELDS) {
       await byTestId(id).trigger('change')
@@ -412,7 +586,7 @@ describe('PipelineEditorView - governance stays readable (FAR-2855)', () => {
     vm.queueTimeoutInput = 120
     vm.circuitBreakerInput = '5'
     vm.renameName = 'renamed'
-    for (const handler of ['updateMaxDuration', 'updateCircuitBreakerThreshold', 'updateHitlReviewWindow', 'updateQueueTimeout', 'saveRetryPolicy', 'handleRename', 'handleArchive', 'handleUnarchive', 'handlePause', 'handleResume', 'handleDelete', 'resetCircuitBreaker']) {
+    for (const handler of NO_ARG_HANDLERS) {
       await vm[handler]()
     }
     await vm.updateMaxAutonomyLevel('fully_autonomous')
