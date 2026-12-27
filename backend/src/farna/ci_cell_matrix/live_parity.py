@@ -56,6 +56,7 @@ from farna.core.conformance_kit.workloads import (
     LOCAL_GATEWAY_MODEL,
     RUNTIME_SEAM,
     canonical_digest,
+    gateway_workload_output,
     reference_output_digest,
     reference_workload_output,
     workload_digest,
@@ -279,15 +280,7 @@ def _runtime_workload_output(adapter: Any) -> dict[str, Any]:
 
 
 def _gateway_workload_output(adapter: Any) -> dict[str, Any]:
-    inputs = workload_input(GATEWAY_SEAM)
-    prompt = str(inputs["prompt"])
-    model = str(inputs["model"])
-    return {
-        "workload": str(inputs["workload_id"]),
-        "completion": adapter.complete(prompt, model=model),
-        "health": adapter.health(),
-        "models": adapter.models(),
-    }
+    return gateway_workload_output(adapter)
 
 
 def _gateway_parity_workload(target: LocalModelEndpointTarget) -> dict[str, Any]:
