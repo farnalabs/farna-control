@@ -110,6 +110,7 @@ from farna.core.lifecycle_map.validation import LifecycleMapContentError, Lifecy
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUsePolicy,
     actor_from_principal,
     enforce_graph_secret_use,
     enforce_library_primitive_secret_use,
@@ -3333,8 +3334,7 @@ async def create_pipeline_from_template_endpoint(
                 stored_nodes=None,
                 operation="library.create_pipeline_from_template",
                 resource_type="pipeline",
-                is_new_resource=True,
-                copy_or_import=True,
+                policy=SecretUsePolicy(is_new_resource=True, copy_or_import=True),
                 audit_context={"primitive_id": str(primitive_id)},
             )
             await _validate_node_agent_version_bindings(

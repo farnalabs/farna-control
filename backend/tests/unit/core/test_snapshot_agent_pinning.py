@@ -509,6 +509,7 @@ async def test_materialize_agent_fields_dedupes_pinned_versions() -> None:
 
 def test_build_agent_pin_entries_extracts_frozen_metadata() -> None:
     harness_version = _version(parent_version_id=uuid.uuid4())
+    harness_version.resolved_json["agent"] = {"displayName": "PR Reviewer"}
     inline_version = _version(
         id=uuid.uuid4(),
         kind="inline_llm",
@@ -541,6 +542,7 @@ def test_build_agent_pin_entries_extracts_frozen_metadata() -> None:
     entries = _build_agent_pin_entries(source)
     harness_entry = entries[NODE_ID]
     assert harness_entry["agent_id"] == str(AGENT_ID)
+    assert harness_entry["agent_name"] == "PR Reviewer"
     assert harness_entry["agent_version_id"] == str(harness_version.id)
     assert harness_entry["agent_version_no"] == 2
     assert harness_entry["resolved_digest"] == "d" * 64
@@ -558,9 +560,39 @@ def test_build_agent_pin_entries_extracts_frozen_metadata() -> None:
     assert harness_entry["mcp_servers"][0]["toolsHash"] == "c" * 64
     assert harness_entry["node_addendum_hash"] == hashlib.sha256(b"addendum").hexdigest()
     inline_entry = entries[inline_node["id"]]
+    assert inline_entry["agent_name"] is None
     assert inline_entry["model_id"] == "backend-model"
     assert inline_entry["bootstrap_version_requirement"] is None
     assert inline_entry["node_addendum_hash"] is None
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    [
+        {"agent": "not-a-mapping"},
+        {"agent": {"displayName": ""}},
+        {"agent": {"displayName": 7}},
+        {},
+    ],
+)
+def test_version_agent_name_ignores_malformed_resolved_identity(resolved: dict[str, Any]) -> None:
+    version = _version(resolved_json=resolved)
+    node = _node(agent_version_id=str(version.id))
+    source = _SnapshotSource(
+        pipeline=_pipeline(),
+        nodes=[node],
+        edge_dicts=[],
+        composite_bindings=[],
+        agents=[],
+        parameter_bindings={},
+        connectors_by_id={},
+        schema_models_by_id={},
+        backends_by_id={},
+        agent_versions=[version],
+        agent_version_by_node={NODE_ID: version},
+    )
+    entries = _build_agent_pin_entries(source)
+    assert entries[NODE_ID]["agent_name"] is None
 
 
 def test_build_agent_pin_entries_handles_missing_resolved_json_and_empty_addendum() -> None:
@@ -580,6 +612,7 @@ def test_build_agent_pin_entries_handles_missing_resolved_json_and_empty_addendu
         agent_version_by_node={NODE_ID: version},
     )
     entries = _build_agent_pin_entries(source)
+    assert entries[NODE_ID]["agent_name"] is None
     assert entries[NODE_ID]["capabilities"] == ["gpu"]
     assert not entries[NODE_ID]["snippets"]
     assert not entries[NODE_ID]["files"]

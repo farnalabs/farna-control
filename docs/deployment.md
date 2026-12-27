@@ -14,6 +14,12 @@ runtime, per-user install root). The native path's requirements and
 limitations are in [system-requirements.md](./system-requirements.md) and
 the launcher command surface starts at `farna-control start`.
 
+> **Deployment topology scope.** The Beta proven shape is Linux amd64, Docker
+> Engine, Compose v2, one host, one runner. Higher-availability and multi-host
+> topologies are deferred design work (PKG-10) and are not a Beta or v1
+> supported topology or claim; see
+> [Deferred topologies](./product-map/infra/deferred-topologies.md).
+
 ---
 
 ## Running from source (development only)
@@ -399,11 +405,13 @@ worker roles are the same whether they run under one container's `supervisord`
   supervisord beside the unchanged single `saq-system` program.
 
 Helm's `saqRunner.replicaCount` default and Fly's single machine stay at **1**.
-A Helm install can run two runner replicas explicitly against one shared Docker
-endpoint; that two-pod topology is live-proven in kind across two distinct
-nodes behind a filtered socket proxy or a TLS-only remote Docker engine, with
-injected and crash-induced orphan reclamation (see *What is proved today*). A
-second live proof runs two releases (the primary release plus a
+A Helm install can be configured with two runner pods against one shared Docker
+endpoint — deferred topology design evidence (PKG-10), not a Beta or v1
+supported topology. Its kind rehearsal across two distinct nodes behind a
+filtered socket proxy or a TLS-only remote Docker engine, with injected and
+crash-induced orphan reclamation, is recorded as design evidence only (see
+*What has been exercised today*). A
+second rehearsal runs two releases (the primary release plus a
 `saqRunnerOnly: true` runner-only release) on two distinct kind nodes against
 two distinct Docker engines while sharing Postgres, Redis, one `runs` queue and
 one `FARNA_CONTROL_RUNNER_MACHINE_ID`; a harness for two releases on two
@@ -459,7 +467,7 @@ skipped in favour of the next source (runtime override, environment, Settings,
 default 2); the admin runtime-config route rejects non-integers and values
 below 1.
 
-**What is proved today.**
+**What has been exercised today.**
 
 - **Two real runner workers, one queue, one engine, one cap**, end to end
   (FAR-3278; `backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
@@ -484,7 +492,7 @@ below 1.
     `saq:runs:stats` and both stamped on job payloads).
 
   It runs in the reusable Runner CI harness workflow as the `two-worker-capacity`
-  job: on the weekly backstop schedule, and whenever a change touches the proof's
+  job: on the weekly backstop schedule, and whenever a change touches the test's
   own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
@@ -499,7 +507,7 @@ below 1.
   Settings default 2; children `saq-runs` and `saq-runs-2`), and each worker
   gets the deployment-wide local concurrency total (default 2) split by
   `effective_local_concurrency` into an effective per-worker semaphore of 1,
-  host total 2. The proof asserts that topology and split from runtime product
+  host total 2. The test asserts that topology and split from runtime product
   records (`farna-control status --json` reports both workers alive with
   distinct pids; each worker's `/proc/<pid>/environ` carries
   `SAQ_RUNS_WORKER_COUNT=2` and its own `SAQ_RUNS_WORKER_INDEX` 0/1 with no
@@ -594,7 +602,7 @@ below 1.
   Redis, and a test-only privileged Docker-in-Docker engine paired with the
   digest-pinned filtered `docker-socket-proxy` in the same pod. The engine
   listens only on a Unix socket; the proxy runs the compose allowlist
-  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the proof's
+  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the rehearsal's
   container-create observer with no other widening, under the supported
   `docker-socket-proxy:2375` name, with no insecure-endpoint allowance on the
   chart workloads. Four runs are queued behind an org cap of 2. Observed on
@@ -623,7 +631,7 @@ below 1.
   with `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`
   (allow for the five-minute reconciler tick; socket-proxy mode also runs the
   crash-induced orphan proof described below).
-- **TLS-only remote Docker endpoint inside the Helm two-replica kind topology**
+- **TLS-only remote Docker endpoint inside the Helm runner-replica kind rehearsal**
   (`scripts/helm-runner-replicas-test.sh --mode tls`, the `runner-tls` job in
   `.github/workflows/helm-runner-replicas.yml`). Observed on dev-1
   2026-12-23: a throwaway three-node kind cluster (control-plane plus two
@@ -665,7 +673,7 @@ below 1.
   foreign-machine-id container survived, and zero proof containers remained
   after cleanup. In the same run the injected-orphan proof also passed
   (destroyed 198.5s after injection, foreign container survived, zero left).
-- **Two Helm runner replicas reaching distinct Docker engines**
+- **Two Helm runner pods reaching distinct Docker engines**
   (`python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines`,
   the `runner-distinct-engines` job in
   `.github/workflows/helm-runner-replicas.yml`; `.sh` wrapper takes the same
@@ -758,7 +766,7 @@ known_hosts entries for both hosts, rejecting marker lines). It validates
 inputs before any SSH use and
 has no remote cluster-deletion step; the harness owns teardown. It has not been
 run. Manual run instructions are in the Helm chart README section "Runner
-replica proof (kind)".
+replica rehearsal (kind)".
 
 **What is not yet proved (deferred).**
 
@@ -794,20 +802,22 @@ different Helm releases and two distinct Docker engines sharing one queue are
 A replica count spanning physical machines or one release spanning engines is
 not - see "One Docker endpoint per deployment" below.
 
-**Why `saq-system` runs two replicas (FAR-3338).** `saq-system` owns the
-system cron schedule, the dispatcher reconcile and the cross-org sweeps. The
-Helm chart runs two replicas with `maxSurge 1` / `maxUnavailable 0` so a rollout
-or a crash leaves a system worker serving. The single-writer guarantees are
-structural: every system cron is `unique=True` (SAQ dedupes on the fleet-wide
-`cron:<function>` key), `dispatcher_reconcile` takes a Redis single-flight
-lease (including the alternate nudge invoker), and startup cron reconciliation
-skips active/queued jobs atomically (FAR-3338). The per-loop safety table,
-evidence and the two-replica concurrency proof are in
+**Why the chart defaults `saq-system` to two pods (FAR-3338).** `saq-system`
+owns the system cron schedule, the dispatcher reconcile and the cross-org
+sweeps. The Helm chart renders two `saq-system` pods by default with `maxSurge 1`
+/ `maxUnavailable 0` — deferred topology design evidence (PKG-10), not a Beta or
+v1 supported topology. The single-writer guarantees are structural: every system
+cron is `unique=True` (SAQ dedupes on the fleet-wide `cron:<function>` key),
+`dispatcher_reconcile` takes a Redis single-flight lease (including the
+alternate nudge invoker), and startup cron reconciliation skips active/queued
+jobs atomically (FAR-3338). The per-loop safety table, evidence and the
+concurrency tests are in
 [`docs/operations/topology.md`](operations/topology.md). Do not add a
 non-unique system cron; the unit suite pins the unique-key invariant. The
 non-Helm (Compose all-in-one) stack still runs one `saq-system` process inside
-its supervisord container; a second system worker adds hot standby, not
-capacity for pipeline runs (scale `saq-runs` for that).
+its supervisord container; a second system worker is deferred design work
+(PKG-10) and not a Beta or v1 supported topology — it adds scheduler
+redundancy, not capacity for pipeline runs (scale `saq-runs` for that).
 
 **One Docker endpoint per deployment.** A deployment provisions workspaces
 against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOST`
@@ -818,7 +828,7 @@ Docker engines inside ONE release is **not** a supported model: it would split
 the orphan reconciler across engines that cannot see each other. To reach a
 second engine, install a second, runner-only release (`saqRunnerOnly: true`) in
 its own namespace against the same Postgres, Redis and `runs` queue and the same
-`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology proved by
+`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology exercised by
 `--mode distinct-engines`. Keep one `saq-system` per shared queue: the orphan
 reconciler of a release only lists and destroys on its own configured endpoint,
 so a second engine's abandoned workspaces need a reconciler configured for that
@@ -892,9 +902,11 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 
 ## Deployment Modes
 
-The deployment modes are Docker Compose (server and production), Kubernetes
-(multi-replica), and the native install on a Linux workstation. All of them run
-on PostgreSQL 16, 17 or 18, the only supported runtime database engine.
+The deployment modes are Docker Compose (server and production on the single-host
+Beta shape), the Kubernetes Helm chart (replica scaling is deferred design work
+under PKG-10 and not a Beta or v1 supported topology), and the native install
+on a Linux workstation. All of them run on PostgreSQL 16, 17 or 18, the only
+supported runtime database engine.
 
 ### SQLite is not a supported deployment
 
@@ -1176,7 +1188,7 @@ supervisord programs inside the `farna-control` container
 worker (`saq-system`). That is what keeps the deployment
 "all-in-one": one artifact, one environment, no duplicated credentials block.
 They run the same commands the root `docker-compose.yml` uses for its separate
-`saq-runner` (two replicas by default since FAR-3543) / `saq-system` services. On an existing deployment
+`saq-runner` (two worker processes by default since FAR-3543) / `saq-system` services. On an existing deployment
 whose `.env` predates this, add the now-required variables before upgrading
 (`FARNA_CONTROL_DB_PASSWORD`, `SAQ_AUTH_USERNAME`, `SAQ_AUTH_PASSWORD`) - a database
 already initialized on the old `changeme` default keeps that value until you
@@ -1206,21 +1218,29 @@ It is idempotent (it re-applies the roles/grants from the URLs in the
 container's environment), after which the system crons pass and readiness
 reports `dispatcher_reconcile: ok`.
 
-### Kubernetes (production, multi-replica)
+### Kubernetes (Helm chart; replica scaling is deferred design work)
+
+The Helm chart ships, but a higher-availability or multi-host topology is
+deferred design work (PKG-10) and is not a Beta or v1 supported shape; the Beta
+proven shape remains Linux amd64, Docker Engine, Compose v2, one host, one
+runner. The chart's multi-replica defaults are design evidence, not a support
+claim.
 
 A maintained, vendor-neutral Helm chart ships in this repository at
 `deploy/helm/farna-control/`. It deploys the **Farna Control stack** - backend API, SAQ
 runner and system workers, frontend, and an optional in-cluster Redis, against
 an external PostgreSQL - and includes ResourceQuota, LimitRange, optional HPA,
 ingress and namespace templates. `deploy/helm/farna-control/values.eks.example.yaml`
-is a validated EKS example (RDS, ElastiCache, ALB). The chart was first proven
-end-to-end on a real EKS cluster on 2026-09-23 (FAR-1052) and re-validated
-end-to-end on 2026-11-26 (FAR-2770, below); see
-`deploy/helm/farna-control/README.md` §Validation Status for exactly what was proven
-and which follow-ups remain open.
+is a validated EKS example (RDS, ElastiCache, ALB). The chart was first deployed
+and exercised end-to-end on an EKS cluster on 2026-09-23 (FAR-1052) and
+re-validated end-to-end on 2026-11-26 (FAR-2770, below); that exercise is
+deferred topology design evidence (PKG-10), not a Beta or v1 supported
+topology. See `deploy/helm/farna-control/README.md` §Validation Status for what
+was observed and which follow-ups remain open.
 
-**The chart was proven end to end on a real EKS cluster on 2026-11-26**
-(FAR-2770). Cluster shape: eksctl in `us-east-1` (AWS account 365370368472),
+**The chart was deployed and exercised end to end on a real EKS cluster on
+2026-11-26** (FAR-2770) — deferred topology design evidence (PKG-10), not a
+Beta or v1 supported topology. Cluster shape: eksctl in `us-east-1` (AWS account 365370368472),
 cluster `farna-control-validation`, EKS 1.34 (Kubernetes `v1.34.12-eks-9adbfea`),
 2 x `m7i-flex.large` managed nodes, chart `farna-control-0.3.330`, embedded Redis
 (`redis.embedded=true` with a password), Postgres `postgres:16` in the sibling
@@ -1308,7 +1328,13 @@ path. Farna Control's own managed deployment runs on Fly.io.
 
 ## Scaling
 
-### Horizontal scaling (multiple backend replicas)
+### Horizontal scaling (design evidence; deferred design work)
+
+Horizontal scaling across multiple backend replicas is deferred design work
+(PKG-10) and is not a Beta or v1 supported topology; the Beta proven shape is
+one host and one runner. The measurements and coordination notes below are
+design evidence, not a support claim. See
+[Deferred topologies](./product-map/infra/deferred-topologies.md).
 
 **Redis is mandatory, and since `REDIS_URL` must always be set (the API refuses to boot without it), a shared Redis is required even for a single replica.** As replicas grow, that shared Redis is what coordinates them. Here's why:
 
@@ -1320,7 +1346,7 @@ path. Farna Control's own managed deployment runs on Fly.io.
 | Rate limiting | Redis sliding window | Redis sliding window | All replicas share one sliding-window counter in Redis instead of each counting independently. |
 | Lock coordination | PG advisory locks | PG advisory locks | These work across replicas via PostgreSQL – no Redis needed for locks. |
 
-**The pattern:** every replica connects to the same Redis. SAQ runs the system worker that owns the triggers and queue; the Helm chart runs two `saq-system` replicas (hot standby, safe because every system cron is `unique=True`, `dispatcher_reconcile` holds a Redis single-flight lease, and startup reconcile preserves active/queued/due/retry registrations and atomically refreshes stale schedules — see [`docs/operations/topology.md`](operations/topology.md)), while the Compose all-in-one install runs one. Because the queue lives in shared Redis, each run and trigger executes exactly once no matter how many replicas are running.
+**The pattern:** every replica connects to the same Redis. SAQ runs the system worker that owns the triggers and queue; the Helm chart runs two `saq-system` replicas as deferred design work (not a Beta or v1 supported topology), which is safe because every system cron is `unique=True`, `dispatcher_reconcile` holds a Redis single-flight lease, and startup reconcile preserves active/queued/due/retry registrations and atomically refreshes stale schedules — see [`docs/operations/topology.md`](operations/topology.md) — while the Compose all-in-one install runs one. Because the queue lives in shared Redis, each run and trigger executes exactly once no matter how many replicas are running.
 
 **The one exception** is PG advisory locks – they coordinate across any number of replicas via PostgreSQL itself, so locking patterns work regardless of replica count.
 
@@ -1340,9 +1366,11 @@ the single uvicorn process per replica saturates (~1 core) and uvicorn's
 `--limit-concurrency 100` starts returning 503s. That gives roughly **10 req/s
 of planning capacity per replica**.
 
-Run at least **two backend replicas** behind a load balancer when continuous
-service through a lost replica or rolling deploy is required; the Helm chart
-defaults to two. Adding a third replica requires raising PostgreSQL
+A deployment that keeps serving through a lost replica or rolling deploy is a
+higher-availability topology and is deferred design work (PKG-10), not a Beta
+or v1 supported shape; the Helm chart's default replica count is deferred
+topology design evidence only, not a Beta or v1 supported topology. A third
+replica would require raising PostgreSQL
 `max_connections` (or adding a pooler): two replicas already reached 82 of the
 stock 100 connections under high concurrency. Full numbers, limiting-factor
 evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
@@ -1351,7 +1379,7 @@ evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
 ### Configuration
 
 ```env
-# Single replica – no dedicated multi-replica coordination needed.
+# Single replica – no cross-replica coordination needed.
 # REDIS_URL defaults to redis://localhost:6379/0; do not set it empty (startup aborts).
 REDIS_URL=redis://localhost:6379/0
 

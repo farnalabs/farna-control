@@ -19,7 +19,7 @@ import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextvars import Token
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.params import Depends as DependsParameter
@@ -41,6 +41,7 @@ from farna.auth.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     get_current_user,
+    get_current_user_or_api_key,
 )
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal, decode_principal
 from farna.auth.permissions import (
@@ -451,6 +452,21 @@ def require_permission_any_credential(permission: str) -> Any:
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
 
 
+def _deny_non_system_admin(permission: str) -> NoReturn:
+    logger.warning(
+        _CODE_PERMISSION_DENIED,
+        extra={
+            "permission": permission,
+            "required": "system_admin",
+            "actual": "org_role_only",
+        },
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Permission '{permission}' requires system admin role",
+    )
+
+
 def require_system_permission(permission: str) -> DependsParameter:
     """FastAPI dependency factory — strict ``is_system_admin`` only.
 
@@ -468,19 +484,31 @@ def require_system_permission(permission: str) -> DependsParameter:
         current_user: AuthenticatedPrincipal = Depends(get_current_user),
     ) -> AuthenticatedPrincipal:
         if not current_user.is_system_admin:
-            logger.warning(
-                _CODE_PERMISSION_DENIED,
-                extra={
-                    "permission": permission,
-                    "required": "system_admin",
-                    "actual": "org_role_only",
-                },
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission '{permission}' requires system admin role",
-            )
+            _deny_non_system_admin(permission)
         return current_user
+
+    return _tagged_dep(Depends(_check), permission=permission, permission_kind="system")
+
+
+def require_system_permission_any_credential(permission: str) -> DependsParameter:
+    """FastAPI dependency factory — strict ``is_system_admin``, JWT or ``mk_`` API key.
+
+    Same ``is_system_admin`` floor and org-claim handling as
+    :func:`require_system_permission`; the credential shape also resolves an
+    org API key (which is never a system admin and is therefore refused 403).
+
+    .. code-block:: python
+
+       principal: AuthenticatedPrincipal = Depends(require_system_permission_any_credential("system.org.manage"))
+    """
+    resolve_required(permission)
+
+    def _check(
+        principal: AuthenticatedPrincipal = Depends(get_current_user_or_api_key),
+    ) -> AuthenticatedPrincipal:
+        if not principal.is_system_admin:
+            _deny_non_system_admin(permission)
+        return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="system")
 

@@ -32,8 +32,9 @@ missing) and projects the compiled documents into workspace files. The Beta
 binding `python-workspace-rules` supports the Python stack tuple
 `python-uv-pytest` only and is recorded in the pinned version manifest with its
 closed capability manifest and conformance proof. The TypeScript stack
-projection is not claimed in Beta; it ships with its supported stack in v1 with
-its own fixture and single-seam swap cell.
+projection is not claimed yet: its own fixture and single-seam swap cell remain
+a separate v1 acceptance item, so the supported TypeScript stack tuple's proof
+cell does not claim rules projection.
 
 Projected rule files are reported, detection-only data. Every projected file
 carries reported provenance naming the binding as author and the canonical

@@ -276,7 +276,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-variants** - Variant comparison and batch runs - routes: `/variants/compare`, `/variants/compare/:batchId`
 
 ### Configure
-- **feat-agents** - Farna Agents management, versioned agent definitions and the reusable guidance snippet library - routes: `/agents`, `/agents/snippets`, `/agents/new`, `/agents/:id`, `/agents/:id/edit`, `/agents/:id/versions`
+- **feat-agents** - Farna Agents management, versioned agent definitions and the reusable guidance snippet library - routes: `/agents`, `/agents/snippets`, `/agents/new`, `/agents/:id`, `/agents/:id/edit`, `/agents/:id/versions`, `/agents/:id/version`
 - **feat-schemas** - Typed JSON schemas, schema editor, inference, and parameter schemas - routes: `/schemas`, `/schemas/editor/:id`, `/schemas/infer`, `/admin/parameter-schemas`
 - **feat-model-backends** - Model backend management and setup - routes: `/admin/model-backends`, `/setup/model-backend/:id`
 - **feat-assistant** - Farna Control assistant configuration and skills - routes: `/admin/assistant`, `/settings/assistant`, `/assistant`
@@ -1579,6 +1579,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-apt-distribution](infra/apt-distribution.md) => PRD N/A
 - [feat-backup-restore](infra/backup-restore.md) => PRD N/A
 - [feat-container-deployment](infra/container-deployment.md) => PRD N/A
+- [feat-deferred-topologies](infra/deferred-topologies.md) => PRD 7.10
 - [feat-deployment-drain](infra/deployment-drain.md) => PRD N/A
 - [feat-homebrew-cask](infra/homebrew-cask.md) => PRD N/A
 - [feat-infra-health](infra/health-checks.md) => PRD N/A
