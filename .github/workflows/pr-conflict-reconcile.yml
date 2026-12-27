@@ -191,15 +191,17 @@ jobs:
             BRANCH=$(jq -r ".[$i].headRefName" /tmp/dispatch_prs.json)
 
             # Dedup: check if the Branch Fixer was recently active on this PR.
-            # The fixer commits as "modulo-branch-fixer" — fetch the PR's recent
-            # commits and look for the most recent fixer-authored commit date.
-            # This mirrors the committer-name signal used in ci.yml's
+            # The fixer commits under the canonical committer names "Branch
+            # Fixer Bot" (live prompt), "modulo-branch-fixer" and "Branch
+            # Fixer" (historic runs) — fetch the PR's recent commits and look
+            # for the most recent fixer-authored commit date matching any of
+            # the three. This mirrors the committer-name signal used in ci.yml's
             # notify-pr-failure FIX_COUNT calculation.
             # Backstop: the Branch Fixer labels unresolvable PRs
             # "cant-autofix", which this workflow excludes at the detect
             # step, so re-dispatch is bounded even if the recency check misses.
             FIXER_DATE=$(gh api "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" \
-              --jq '[.[] | select(.commit.committer.name == "modulo-branch-fixer")] | last | .commit.committer.date // empty' \
+              --jq '[.[] | select(.commit.committer.name == "Branch Fixer Bot" or .commit.committer.name == "modulo-branch-fixer" or .commit.committer.name == "Branch Fixer")] | last | .commit.committer.date // empty' \
               2>/dev/null || echo "")
             if [ -n "$FIXER_DATE" ]; then
               FIXER_EPOCH=$(date -d "$FIXER_DATE" +%s 2>/dev/null || echo "0")
