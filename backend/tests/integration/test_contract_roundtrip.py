@@ -74,6 +74,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
@@ -382,6 +383,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
         "seed": "run_attempt",
+    },
+    {
+        # RUN-02: the metadata-only Agent activity view returns allowlisted
+        # capture records, frozen capability deltas and capture-degraded state.
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
     },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
@@ -2735,6 +2744,56 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
     },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
@@ -5973,7 +6032,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run", "run_attempt"}:
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -5988,6 +6047,35 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
                 )
         if seed == "run_attempt":
             from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -6287,6 +6375,19 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert item["author"] == "harness-runner"
         assert item["source_kind"] == "in_harness_hook"
         assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        # RUN-02 SEMANTIC round-trip: only allowlisted metadata and
+        # configuration are returned, with provenance and degraded state.
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(

@@ -667,6 +667,10 @@ OWNED_PAGES = {
         "frontend/src/components/shared/FilterBar.vue",
     ),
     "/agents/:id/version": "frontend/src/views/AgentVersionView.vue",
+    "/runs/:id/activity": (
+        "frontend/src/views/RunAgentActivityView.vue",
+        "frontend/src/components/runs/AgentActivityRecord.vue",
+    ),
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",

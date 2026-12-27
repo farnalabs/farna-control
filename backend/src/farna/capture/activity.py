@@ -1,0 +1,139 @@
+"""Metadata-only Agent activity projection (RUN-02).
+
+The Agent activity view is a redacted operator view of allowlisted capture
+metadata and configuration. Each stored capture row is re-validated through the
+closed capture allowlist on read, so a rogue or legacy row that carries a
+non-allowlisted or forbidden field is withheld and surfaced as capture-degraded
+instead of being emitted. Nothing outside the allowlist is ever projected.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final, cast
+
+from farna.capture.contract import (
+    CAPTURE_CLASSES,
+    CAPTURE_SCHEMA_VERSION,
+    CaptureError,
+    validate_capture_payload,
+)
+
+AGENT_ACTIVITY_CAPTURE_SCOPE: Final[str] = "metadata_and_configuration"
+AGENT_ACTIVITY_SCOPE_NOTE: Final[str] = "Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded."
+
+#: ``(capture_class, response section field)`` in display order.
+AGENT_ACTIVITY_SECTIONS: Final[tuple[tuple[str, str], ...]] = (
+    ("configuration_snapshot", "configuration_snapshots"),
+    ("governance_event", "governance_events"),
+    ("tool_call_metadata", "tool_calls"),
+    ("model_call_metadata", "model_calls"),
+    ("approval", "approvals"),
+    ("policy_decision", "policy_decisions"),
+)
+
+_SECTION_BY_CLASS: Final[Mapping[str, str]] = dict(AGENT_ACTIVITY_SECTIONS)
+
+
+@dataclass(frozen=True)
+class AgentActivityProjection:
+    """Allowlisted capture records grouped by their display section."""
+
+    sections: dict[str, list[dict[str, Any]]]
+    capture_degraded: bool
+    degraded_capture_count: int
+    degraded_capture_classes: tuple[str, ...]
+
+
+def _provenance_value(validated: Mapping[str, Any]) -> str | None:
+    for key in ("provenance", "model_identity_provenance"):
+        value = validated.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _degraded_record(
+    *,
+    capture_class: str,
+    captured_at: Any,
+    schema_version: str,
+) -> dict[str, Any]:
+    return {
+        "capture_class": capture_class,
+        "captured_at": captured_at if isinstance(captured_at, datetime) else None,
+        "schema_version": schema_version,
+        "capture_degraded": True,
+        "provenance": None,
+        "fields": {},
+    }
+
+
+def project_capture_record(row: Any) -> dict[str, Any] | None:
+    """Project one stored capture row to allowlisted fields, or ``None`` if unclassified.
+
+    A row whose class is outside the closed capture vocabulary is withheld
+    entirely (``None``); the caller marks the view capture-degraded. A known
+    class is re-validated through the closed allowlist on read. A stored
+    capture-degraded row, or any payload that fails the allowlist (extra,
+    forbidden or malformed fields), yields a withheld record with empty fields.
+    """
+    capture_class = str(getattr(row, "capture_class", "") or "")
+    if capture_class not in CAPTURE_CLASSES:
+        return None
+    captured_at = getattr(row, "captured_at", None)
+    raw_schema_version = getattr(row, "schema_version", None)
+    schema_version = str(raw_schema_version or CAPTURE_SCHEMA_VERSION)
+    if bool(getattr(row, "capture_degraded", False)):
+        return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
+    payload = getattr(row, "payload", None)
+    if not isinstance(payload, Mapping):
+        return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
+    try:
+        validated = validate_capture_payload(capture_class, cast(Mapping[str, Any], payload))
+    except CaptureError:
+        return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
+    return {
+        "capture_class": capture_class,
+        "captured_at": captured_at if isinstance(captured_at, datetime) else None,
+        "schema_version": schema_version,
+        "capture_degraded": False,
+        "provenance": _provenance_value(validated),
+        "fields": validated,
+    }
+
+
+def project_capture_rows(rows: Iterable[Any]) -> AgentActivityProjection:
+    """Group capture rows into allowlisted display sections and degraded state."""
+    sections: dict[str, list[dict[str, Any]]] = {field: [] for _, field in AGENT_ACTIVITY_SECTIONS}
+    degraded_classes: set[str] = set()
+    degraded_count = 0
+    for row in rows:
+        record = project_capture_record(row)
+        if record is None:
+            degraded_classes.add("unknown")
+            degraded_count += 1
+            continue
+        section = _SECTION_BY_CLASS[record["capture_class"]]
+        sections[section].append(record)
+        if record["capture_degraded"]:
+            degraded_classes.add(record["capture_class"])
+            degraded_count += 1
+    return AgentActivityProjection(
+        sections=sections,
+        capture_degraded=degraded_count > 0,
+        degraded_capture_count=degraded_count,
+        degraded_capture_classes=tuple(sorted(degraded_classes)),
+    )
+
+
+__all__ = [
+    "AGENT_ACTIVITY_CAPTURE_SCOPE",
+    "AGENT_ACTIVITY_SCOPE_NOTE",
+    "AGENT_ACTIVITY_SECTIONS",
+    "AgentActivityProjection",
+    "project_capture_record",
+    "project_capture_rows",
+]

@@ -22,7 +22,7 @@ from farna.capture.contract import (
 )
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
-from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload, list_observation_captures
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -243,6 +243,29 @@ async def test_capture_record_persists_allowlisted_metadata_for_every_class(sess
         assert row.schema_version == CAPTURE_SCHEMA_VERSION
         assert validate_capture_payload(row.capture_class, row.payload) == row.payload
         assert _all_keys(row.payload) <= _allowed_keys(row.capture_class)
+
+
+async def test_list_observation_captures_returns_only_the_runs_records_in_order(session: AsyncSession) -> None:
+    run = await _ready_run(session)
+    capture_record(
+        session,
+        run_id=run.id,
+        record_class="approval",
+        payload={"approval_id": "ap-1", "decision": "approved", "actor_id": "actor-1"},
+    )
+    capture_record(
+        session,
+        run_id=run.id,
+        record_class="governance_event",
+        payload={"event_id": "evt-1", "event_type": "run.started", "sequence": 1},
+    )
+    await session.flush()
+
+    rows = await list_observation_captures(session, run_id=run.id)
+
+    assert len(rows) == 3
+    assert all(row.run_id == run.id for row in rows)
+    assert {row.capture_class for row in rows} == {"configuration_snapshot", "approval", "governance_event"}
 
 
 def test_configuration_snapshot_payload_covers_optional_fields_and_graph_shapes() -> None:
