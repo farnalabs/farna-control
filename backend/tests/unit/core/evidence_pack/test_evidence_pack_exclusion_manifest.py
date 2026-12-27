@@ -721,7 +721,7 @@ def test_event_payload_field_provenance_is_scanned_generically() -> None:
     private_pem, public_pem = generate_keypair()
     payload = {
         "status": "ok",
-        "field_provenance": [{"field": "raw_output", "value": "ordinary-text"}],
+        "field_provenance": [{"field": "custom_field", "value": "ordinary-text"}],
     }
     event = {
         "id": "evt-fp",
@@ -937,3 +937,88 @@ def test_nested_user_config_key_matching_an_excluded_name_is_not_a_leak() -> Non
     result = verify_evidence_pack(pack, public_key_pem=public_pem)
 
     assert result.valid is True, result.errors
+
+
+def test_unredacted_event_payload_field_provenance_fails_completeness() -> None:
+    """A vocabulary field value inside an event payload's field_provenance is a leak."""
+    private_pem, public_pem = generate_keypair()
+    payload = {
+        "status": "ok",
+        "field_provenance": [{"field": "raw_output", "value": "PLAINTEXT-EVENT-VALUE"}],
+    }
+    event = {
+        "id": "evt-fp-leak",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": _RUN_ID,
+        "payload_json": payload,
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(PACK_EXCLUDED_FIELDS), redacted_event_count=0)
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=[event],
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("sensitive field(s) present unredacted in the artefacts" in message and "raw_output" in message for message in result.errors)
+
+
+def test_event_payload_field_provenance_value_is_redacted_and_verified() -> None:
+    private_pem, public_pem = generate_keypair()
+    payload = {
+        "status": "ok",
+        "field_provenance": [{"field": "config", "provenance_class": "observed", "value": "SECRET-EVENT-CONFIG"}],
+    }
+    event = {
+        "id": "evt-fp-redacted",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": _RUN_ID,
+        "payload_json": payload,
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    redacted_events, changed, redacted_fields = redact_event_payloads([event], frozenset(PACK_REDACTION_CLASSES))
+    assert redacted_events[0]["payload_json"]["field_provenance"][0]["value"] == REDACTED_SENTINEL
+    assert redacted_fields == {"config"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=redacted_events,
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+    decoded = base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]).decode("utf-8")
+
+    assert result.valid is True, result.errors
+    assert "SECRET-EVENT-CONFIG" not in decoded
+    assert REDACTED_SENTINEL in decoded

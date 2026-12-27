@@ -121,6 +121,27 @@ class TestRedactEventPayloads:
         assert changed == 0
         assert not fields
 
+    def test_redacts_field_provenance_values_at_any_depth(self) -> None:
+        events = [
+            _event(
+                {
+                    "status": "ok",
+                    "field_provenance": [{"field": "config", "value": _SECRET}],
+                    "nested": {"field_provenance": [{"field": "run_classification.delivered_pr_urls", "value": [_PR_URL]}]},
+                }
+            )
+        ]
+        snapshot = copy.deepcopy(events)
+
+        redacted, changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+
+        payload = redacted[0]["payload_json"]
+        assert payload["field_provenance"][0]["value"] == REDACTED_SENTINEL
+        assert payload["nested"]["field_provenance"][0]["value"] == REDACTED_SENTINEL
+        assert changed == 1
+        assert fields == {"config", "delivered_pr_urls"}
+        assert events == snapshot
+
     def test_redacts_a_list_payload(self) -> None:
         """A non-dict payload is walked, not skipped — a list must not fail open."""
         event = _event({}, event_id="evt-1")

@@ -714,10 +714,10 @@ def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = 
             if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
             else:
-                _collect_sentinel_fields(item, fields, provenance=False)
+                _collect_sentinel_fields(item, fields, provenance=provenance)
     elif isinstance(node, list):
         for item in node:
-            _collect_sentinel_fields(item, fields, provenance=False)
+            _collect_sentinel_fields(item, fields, provenance=provenance)
 
 
 def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
@@ -737,10 +737,10 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
                 if item != _REDACTED_SENTINEL:
                     fields.add(key)
                 continue
-            _collect_unredacted_fields(item, fields, provenance=False)
+            _collect_unredacted_fields(item, fields, provenance=provenance)
     elif isinstance(node, list):
         for item in node:
-            _collect_unredacted_fields(item, fields, provenance=False)
+            _collect_unredacted_fields(item, fields, provenance=provenance)
 
 
 def _collect_keys(node: Any, keys: set[Any]) -> None:
@@ -813,8 +813,8 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         payload = event.get("payload_json")
         _collect_keys(payload, artefact_keys)
         event_fields: set[str] = set()
-        _collect_sentinel_fields(payload, event_fields)
-        _collect_unredacted_fields(payload, unredacted)
+        _collect_sentinel_fields(payload, event_fields, provenance=True)
+        _collect_unredacted_fields(payload, unredacted, provenance=True)
         if event_fields:
             event_sentinel_count += 1
         observed |= event_fields

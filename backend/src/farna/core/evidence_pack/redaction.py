@@ -118,7 +118,8 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
       redacted field (including a field already holding a masked sentinel), so
       the offline verifier can reconcile the signed count against the redacted
       artefacts.
-    * ``redacted_fields`` — the union of field names replaced across payloads.
+    * ``redacted_fields`` — the union of field names replaced across payloads
+      (including values duplicated inside a ``field_provenance`` array).
 
     The input events are never mutated. ``payload_json`` is walked for ANY shape
     — a list or scalar payload is redacted (or returned unchanged) rather than
@@ -132,7 +133,8 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
         cloned = dict(event)
         payload = cloned.get("payload_json")
         redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-        event_fields = _collect_replaced_keys(payload, resolved)
+        redacted_payload, provenance_fields = _redact_field_provenance_values(redacted_payload, resolved)
+        event_fields = _collect_replaced_keys(payload, resolved) | provenance_fields
         if event_fields:
             changed += 1
         fields |= event_fields
@@ -141,19 +143,7 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
     return redacted_events, changed, fields
 
 
-def _redact_field_provenance_values(redacted: dict[str, Any], redacted_keys: frozenset[str]) -> set[str]:
-    """Replace duplicated values inside ``field_provenance`` without collapsing classes.
-
-    A provenance record names its source field (for example
-    ``run_classification.delivered_pr_urls``). When that field's key is in the
-    redaction set, the record keeps ``field``, ``provenance_class``, ``method``,
-    ``author`` and ``reason`` intact but its ``value`` is replaced with the
-    sentinel so the signed artefact cannot leak the redacted value through its
-    provenance copy. Returns the field keys whose values were replaced.
-    """
-    entries = redacted.get("field_provenance")
-    if not isinstance(entries, list):
-        return set()
+def _redact_provenance_entries(entries: list[Any], redacted_keys: frozenset[str]) -> tuple[list[Any], set[str]]:
     touched: set[str] = set()
     rebuilt: list[Any] = []
     for entry in entries:
@@ -167,8 +157,42 @@ def _redact_field_provenance_values(redacted: dict[str, Any], redacted_keys: fro
             clone["value"] = REDACTED_SENTINEL
             touched.add(key)
         rebuilt.append(clone)
-    redacted["field_provenance"] = rebuilt
-    return touched
+    return rebuilt, touched
+
+
+def _redact_field_provenance_values(node: Any, redacted_keys: frozenset[str]) -> tuple[Any, set[str]]:
+    """Replace duplicated values inside any ``field_provenance`` list, at any depth.
+
+    A provenance record names its source field (for example
+    ``run_classification.delivered_pr_urls``). When that field's key is in the
+    redaction set, the record keeps ``field``, ``provenance_class``, ``method``,
+    ``author`` and ``reason`` intact but its ``value`` is replaced with the
+    sentinel so the signed artefact cannot leak the redacted value through its
+    provenance copy - whether the table rides the run record or an event payload.
+    Returns the rebuilt value and the field keys whose values were replaced.
+    """
+    if isinstance(node, dict):
+        rebuilt: dict[str, Any] = {}
+        touched: set[str] = set()
+        for key, item in node.items():
+            if key == "field_provenance" and isinstance(item, list):
+                entries, entry_touched = _redact_provenance_entries(item, redacted_keys)
+                rebuilt[key] = entries
+                touched |= entry_touched
+                continue
+            new_item, item_touched = _redact_field_provenance_values(item, redacted_keys)
+            rebuilt[key] = new_item
+            touched |= item_touched
+        return rebuilt, touched
+    if isinstance(node, list):
+        items: list[Any] = []
+        touched_items: set[str] = set()
+        for item in node:
+            new_item, item_touched = _redact_field_provenance_values(item, redacted_keys)
+            items.append(new_item)
+            touched_items |= item_touched
+        return items, touched_items
+    return node, set()
 
 
 def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[dict[str, Any], set[str]]:
@@ -183,8 +207,8 @@ def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[
     """
     resolved = _resolved_keys(classes)
     redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-    fields = _collect_replaced_keys(record, resolved)
-    fields |= _redact_field_provenance_values(redacted, resolved)
+    redacted, provenance_fields = _redact_field_provenance_values(redacted, resolved)
+    fields = _collect_replaced_keys(record, resolved) | provenance_fields
     _reseal_binding_snapshot(redacted)
     return redacted, fields
 
