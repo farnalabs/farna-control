@@ -31,6 +31,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import Table, func, select
@@ -355,6 +356,7 @@ class TestPipelineNotRunnableStateHelper:
 
 async def test_create_run_rejects_a_capability_ineligible_bound_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared create_run mint gate runs capability validation, not only provider lookup."""
+    from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
     from farna.core.runtime_provider.hub import RuntimeProviderHub
     from farna.ports import REFUSAL_PROBE_FAILED, BindingRefusedError
 
@@ -364,6 +366,7 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
     hub = RuntimeProviderHub()
     hub.register("local", _NoCapabilityProvider())
     monkeypatch.setattr("farna.core.runtime_provider.build_hub", lambda max_local_concurrency=2: hub)
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", AsyncMock(return_value=True))
     await _seed_org(session)
     await _seed_pipeline(session)
 
@@ -371,4 +374,6 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
         await _create(session)
 
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
     assert await _run_count(session) == 0

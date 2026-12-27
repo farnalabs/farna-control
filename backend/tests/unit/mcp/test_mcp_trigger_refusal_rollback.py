@@ -191,6 +191,10 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
                 stack.enter_context(patcher)
             result = await trigger_pipeline(pipeline_id=str(pipeline_id))
         assert result["error"] == expected_error
+        if expected_error == "binding_refused":
+            assert "execution_environment" in result["detail"]
+            assert "adapter" in result["detail"]
+            assert "workspace.exec" in result["detail"]
 
         snapshots, pins = await _committed_row_counts(sqlite_factory)
         assert snapshots == 0

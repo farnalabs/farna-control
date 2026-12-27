@@ -1028,7 +1028,10 @@ class TestInstallationBindingRefusals:
         with pytest.raises(HTTPException) as exc_info:
             await _run(fail())
         assert exc_info.value.status_code == status.HTTP_409_CONFLICT
-        assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."
+        assert exc_info.value.detail == ("This execution environment binding (port 'execution_environment', adapter 'test-adapter') does not provide required capabilities: workspace.exec.")
+        assert "test-adapter" in exc_info.value.detail
+        assert "execution_environment" in exc_info.value.detail
+        assert "workspace.exec" in exc_info.value.detail
 
     async def test_catalogue_bundle_refusal_keeps_its_named_detail(self) -> None:
         from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError

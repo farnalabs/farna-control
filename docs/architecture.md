@@ -1267,8 +1267,10 @@ only when that default provider is not configured or the hub cannot be built; a
 non-UUID profile id, a missing profile row, or a provider the hub cannot resolve
 fails closed with `UnboundSlotError` naming the slot and requirement, and an
 ineligible capability binding fails closed with
-`BindingRefusedError` naming the refusal and missing capabilities; REST surfaces
-map both to 409 via `mint_refusal_http`. The validation module is
+`BindingRefusedError` naming the refusal, port, bound adapter and missing
+capabilities; REST maps both to 409 via `mint_refusal_http` and the MCP
+`binding_refused` detail uses the same named message, so both surfaced
+contracts identify the refused port, missing capability and adapter. The validation module is
 adapter-free so the DB seam can invoke the composition root without making
 `farna.core` transitively import `farna.adapters`; the structural
 manifest/probe view is shared with the execution-environment adapter through
@@ -1483,11 +1485,17 @@ unbound slot state. An absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
 capability, optional requirement, reason, effect and snapshot reference) using
 the decision's computed reason and the declared degraded-mode reason and effect
-when one is declared. Required-capability mint refusals append the named
-``run.binding_capability_refused`` audit event in a separate transaction with a
-bounded row-lock wait, carrying the pipeline resource, attempted snapshot id,
-port, adapter and missing capability names but no credentials; the typed refusal
-still fails closed if the audit append is unavailable. The run detail response
+when one is declared. Required-capability mint refusals record the named
+``run.binding_capability_refused`` audit event (pipeline resource, attempted
+snapshot id, port, adapter and missing capability names, no credentials). The
+event is queued on the caller session and written from a fresh session only
+after the caller's outermost transaction ends (commit or rollback), so an
+earlier caller-side audit write that holds the organisation's audit-chain row
+lock (for example ``guardrail.skipped``) can never block or drop the refusal
+event; the rollback removes the caller's writes but not the deferred refusal
+audit. Each append attempt keeps a bounded row-lock wait (5s) and retries up to
+three times with backoff, and a persistent failure is logged at ERROR. The
+typed refusal still fails closed if the audit append is unavailable. The run detail response
 exposes ``capability_deltas`` display rows and the run detail page renders a
 Binding capability deltas section labelling port, adapter, capability,
 requirement, reason, effect and snapshot reference. Components view rendering is

@@ -11,7 +11,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import Table, delete, select
+from sqlalchemy import Table, delete, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
@@ -38,6 +38,10 @@ from farna.catalogue_bundle_requirements import (
     CatalogueBundleUnknownError,
     CatalogueCapabilityRequirement,
     get_catalogue_bundle_requirements,
+)
+from farna.composition_root.binding_validation import (
+    CAPABILITY_BINDING_REFUSAL_AUDIT_LOCK_TIMEOUT_MS,
+    drain_pending_capability_refusal_audits,
 )
 from farna.core.agent_catalogue import (
     AgentCatalogueBundle,
@@ -375,6 +379,12 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
             input_payload={},
             connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
         )
+    # The refusal audit is deferred until the caller transaction ends, so no
+    # fresh-session append is attempted while the caller can still hold the
+    # organisation's audit-chain row lock.
+    append_audit.assert_not_awaited()
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
     append_audit.assert_awaited_once()
     call_kwargs = append_audit.await_args.kwargs
     assert call_kwargs["org_id"] == _ORG
@@ -392,7 +402,7 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
         "missing_required_capabilities": [CAPABILITY_TICKET_READ],
     }
     assert call_kwargs["log_key"] == "run.binding_capability_refused.audit_append_failed"
-    assert call_kwargs["lock_timeout_ms"] == 1000
+    assert call_kwargs["lock_timeout_ms"] == CAPABILITY_BINDING_REFUSAL_AUDIT_LOCK_TIMEOUT_MS
 
 
 async def test_create_run_refusal_audit_survives_rolled_back_transaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -429,6 +439,7 @@ async def test_create_run_refusal_audit_survives_rolled_back_transaction(tmp_pat
                     input_payload={},
                 )
             await session.rollback()
+            await drain_pending_capability_refusal_audits()
         async with maker() as verify:
             audits = list((await verify.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
             runs = list((await verify.execute(select(Run).where(Run.pipeline_id == _PIPELINE))).scalars().all())
@@ -470,7 +481,96 @@ async def test_create_run_refusal_survives_audit_append_failure(
             input_payload={},
             connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
         )
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
     assert "run.binding_capability_refused.audit_append_failed" in caplog.text
+
+
+async def test_create_run_refusal_audit_survives_guardrail_skip_contention_on_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller audit write (guardrail.skipped) holds the audit-chain row lock.
+
+    The refusal audit must still be persisted after the caller rolls back its
+    transaction (which also discards guardrail.skipped) — never dropped by a
+    lock-timeout while the caller transaction is still open.
+    """
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'audit-contention.db'}", echo=False)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _disable_pysqlite_implicit_transactions(dbapi_connection: Any, connection_record: Any) -> None:
+        del connection_record
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine.sync_engine, "begin")
+    def _emit_explicit_begin(connection: Any) -> None:
+        connection.exec_driver_sql("BEGIN")
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_TABLES))
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        audit_maker = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr("farna.db.session.AsyncSessionLocal", audit_maker)
+        monkeypatch.setattr("farna.core.guardrails.notify_guardrail_event", AsyncMock())
+        async with maker() as session:
+            await _seed(session)
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+            assert snapshot is not None
+            snapshot.guardrail_pins_json = [
+                {
+                    "id": str(uuid.uuid4()),
+                    "org_id": str(_ORG),
+                    "pipeline_id": str(_PIPELINE),
+                    "node_id": None,
+                    "name": "ghost-block",
+                    "check_type": "guardrail",
+                    "config_json": {
+                        "action": "observe",
+                        "interception_point": "input",
+                        "type": "regex",
+                        "field": "body",
+                        "pattern": r"GHOST_MARKER_\d{4}",
+                    },
+                    "failure_behaviour": "warn",
+                    "pass_threshold": None,
+                    "suite_id": None,
+                    "is_muted": False,
+                }
+            ]
+            snapshot.guardrail_pins_fingerprint = None
+            await session.commit()
+            payload = reference_binding_payload(Port.TRACKER)
+            payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+            with pytest.raises(BindingRefusedError, match=r"ticket\.read"):
+                await create_run(
+                    session,
+                    org_id=_ORG,
+                    pipeline_id=_PIPELINE,
+                    snapshot_id=_SNAPSHOT,
+                    trigger_type="manual",
+                    input_payload={"body": "clean"},
+                    is_replay=True,
+                    connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
+                )
+            uncommitted_audits = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all()
+            assert [event.event_type for event in uncommitted_audits] == ["guardrail.skipped"]
+            await session.rollback()
+            await drain_pending_capability_refusal_audits()
+        async with maker() as verify:
+            audits = list((await verify.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
+            runs = list((await verify.execute(select(Run).where(Run.pipeline_id == _PIPELINE))).scalars().all())
+        assert not runs
+        assert len(audits) == 1
+        assert audits[0].event_type == "run.binding_capability_refused"
+        assert audits[0].payload_json["port"] == Port.TRACKER.value
+        assert audits[0].payload_json["adapter_identifier"] == "linear"
+        assert audits[0].payload_json["missing_required_capabilities"] == [CAPABILITY_TICKET_READ]
+        assert audits[0].resource_type == "pipeline"
+        assert audits[0].resource_id == _PIPELINE
+    finally:
+        await engine.dispose()
 
 
 async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
@@ -624,6 +724,8 @@ async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capab
         )
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
     assert exc_info.value.adapter_identity == "linear"
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
     rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
     assert not rows
 
@@ -1292,6 +1394,7 @@ async def test_catalogue_unsupported_run_stack_fails_mint_with_named_error(
     await _seed(session)
     await _seed_catalogue_agent(session, "runtime-repository")
     monkeypatch.setattr(catalogue_requirements, "current_run_stack_tuple", lambda: "typescript-pnpm-vitest")
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", AsyncMock(return_value=True))
     with pytest.raises(CatalogueBundleStackMismatchError) as excinfo:
         await create_run(
             session,
@@ -1306,11 +1409,17 @@ async def test_catalogue_unsupported_run_stack_fails_mint_with_named_error(
     assert "runtime-repository" in str(error)
     assert "python-uv-pytest" in str(error)
     assert "typescript-pnpm-vitest" in str(error)
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
 
 
-async def test_catalogue_absent_required_capability_fails_mint_with_named_error(session: AsyncSession) -> None:
+async def test_catalogue_absent_required_capability_fails_mint_with_named_error(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     await _seed(session)
     await _seed_catalogue_agent(session, "persona-pull-request-reviewer")
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", AsyncMock(return_value=True))
     with pytest.raises(CatalogueBundleCapabilityMissingError) as excinfo:
         await create_run(
             session,
@@ -1325,15 +1434,21 @@ async def test_catalogue_absent_required_capability_fails_mint_with_named_error(
     assert error.requirement_port == "source_host"
     assert error.capability == "pull_request.read"
     assert error.adapter_identifier == "unbound:source_host"
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
 
 
-async def test_catalogue_malformed_provenance_fails_mint_with_named_error(session: AsyncSession) -> None:
+async def test_catalogue_malformed_provenance_fails_mint_with_named_error(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     await _seed(session)
     agent_id = await _seed_catalogue_agent(session, "runtime-repository")
     agent = await session.get(Agent, agent_id)
     assert agent is not None
     agent.catalogue_source = ["not", "a", "mapping"]
     await session.flush()
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", AsyncMock(return_value=True))
     with pytest.raises(CatalogueBundleUnknownError) as excinfo:
         await create_run(
             session,
@@ -1346,6 +1461,8 @@ async def test_catalogue_malformed_provenance_fails_mint_with_named_error(sessio
     error = excinfo.value
     assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_UNKNOWN_CODE
     assert "<missing>" in str(error)
+    await session.rollback()
+    await drain_pending_capability_refusal_audits()
 
 
 def _register_new_current_version(monkeypatch: pytest.MonkeyPatch) -> tuple[AgentCatalogueBundle, str]:

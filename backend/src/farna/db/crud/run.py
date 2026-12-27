@@ -2522,9 +2522,10 @@ async def create_run(
             trigger_type=trigger_type,
         )
     except BindingRefusedError as exc:
-        from farna.composition_root.binding_validation import record_capability_binding_refusal_audit
+        from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
 
-        await record_capability_binding_refusal_audit(
+        defer_capability_binding_refusal_audit(
+            session,
             org_id=org_id,
             pipeline_id=pipeline_id,
             snapshot_id=snapshot_id,
@@ -2621,9 +2622,10 @@ async def create_run(
             connector_binding_resolver=opts.connector_binding_resolver,
         )
     except BindingRefusedError as exc:
-        from farna.composition_root.binding_validation import record_capability_binding_refusal_audit
+        from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
 
-        await record_capability_binding_refusal_audit(
+        defer_capability_binding_refusal_audit(
+            session,
             org_id=org_id,
             pipeline_id=pipeline_id,
             snapshot_id=snapshot_id,
