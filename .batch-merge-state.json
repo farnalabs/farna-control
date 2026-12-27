@@ -68,8 +68,8 @@
       "title": "feat(FAR-3379): gate supported stacks on full tuple proof and end-to-end tests"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T02:45:41Z",
+  "updated_at": "2026-12-27T02:45:45Z",
   "version": 1
 }
