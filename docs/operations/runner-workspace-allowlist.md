@@ -206,7 +206,12 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   harvest runs only around agent/command executions: internal file primitives
   (`read_file`, `write_file`, `list_files`, `get_info`) execute through a path
   that neither probes for nor harvests `output.json`, so watchdog log reads
-  cannot claim an in-progress output file.
+  cannot claim an in-progress output file. On a host-backed run managed
+  workspace-input destinations under `/home/user/...` are canonicalised and
+  cloned under `/workspace/...` in the selected host folder (surviving
+  teardown there), and references to those registered destinations in the
+  prompt, environment and command text map to the matching `/workspace/...`
+  path; ephemeral containers keep `/home/user/...` as the workspace root.
 
 ### Platform notes
 

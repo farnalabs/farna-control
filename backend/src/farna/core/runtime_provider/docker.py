@@ -27,7 +27,21 @@ from farna.core.runtime_provider import (
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
-from farna.core.runtime_provider.workspace_layout import CONTROL_HOME, WORKSPACE_DIR_ENV, WORKSPACE_MOUNT
+from farna.core.runtime_provider.workspace_layout import (
+    CONTROL_HOME,
+    WORKSPACE_DIR_ENV,
+    WORKSPACE_MOUNT,
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    map_logical_paths_in_plain_text,
+    map_logical_value,
+    mapped_path,
+    normalise_logical_path,
+    rewrite_logical_references,
+    select_logical_root,
+)
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
@@ -220,6 +234,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
         self._host_workspaces: set[str] = set()
+        self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
     # ------------------------------------------------------------------
     # Hub integration
@@ -798,6 +813,60 @@ class DockerRuntimeProvider(RuntimeProvider):
         process._kill = _kill
         return process
 
+    def _workspace_input_roots_for(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return tuple(self._workspace_input_roots.get(provider_ref, {}).items())
+
+    def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
+        self._get_container_id(provider_ref)
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+        if provider_ref not in self._host_workspaces:
+            return canonical
+        relative = canonical[len(CONTROL_HOME) + 1 :]
+        target = f"{WORKSPACE_MOUNT}/{relative}"
+        self._workspace_input_roots.setdefault(provider_ref, {})[canonical] = target
+        return target
+
+    def map_agent_text(self, provider_ref: str, text: str) -> str:
+        roots = self._workspace_input_roots_for(provider_ref)
+        if not roots:
+            return text
+        return map_logical_paths_in_plain_text(text, roots, "linux")
+
+    def map_agent_command(self, provider_ref: str, text: str) -> str:
+        roots = self._workspace_input_roots_for(provider_ref)
+        if not roots:
+            return text
+        return rewrite_logical_references(text, roots, "linux")
+
+    def map_agent_path(self, provider_ref: str, path: str) -> str:
+        roots = self._workspace_input_roots_for(provider_ref)
+        if not roots:
+            return path
+        normalized = normalise_logical_path(path)
+        matched = select_logical_root(normalized, roots)
+        if matched is None:
+            return path
+        logical_root, target_root = matched
+        return mapped_path(target_root, normalized[len(logical_root) :], "linux")
+
+    def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
+        roots = self._workspace_input_roots_for(provider_ref)
+        if not roots:
+            return dict(env)
+        mapped: dict[str, str] = {}
+        for key, value in env.items():
+            if isinstance(value, str):
+                target = map_logical_value(value, roots, "linux")
+                mapped[key] = target if target is not None else value
+            else:
+                mapped[key] = value
+        return mapped
+
     async def destroy_workspace(self, provider_ref: str) -> None:
         """Stop and remove the workspace container.
 
@@ -812,6 +881,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         ``AutoRemove``) the error is logged and swallowed.
         """
         self._host_workspaces.discard(provider_ref)
+        self._workspace_input_roots.pop(provider_ref, None)
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return

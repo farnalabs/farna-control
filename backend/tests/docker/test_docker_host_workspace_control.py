@@ -53,6 +53,36 @@ async def test_host_workspace_separates_control_tmpfs_from_code_bind(
     assert not (folder / "prompt.md").exists()
 
 
+async def test_host_workspace_managed_input_clones_into_selected_folder_and_survives_teardown(
+    runner_image: str,
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    folder.chmod(0o777)
+    provider = DockerRuntimeProvider(default_image=runner_image)
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref=runner_image,
+        egress_policy="none",
+        host_workspace_path=str(folder),
+        host_workspace_read_only=False,
+    )
+    ref = await provider.create_workspace(spec)
+    try:
+        mapped = provider.map_workspace_input_dest(ref, "repo")
+        assert mapped == "/workspace/repo"
+        assert provider.map_agent_text(ref, "see /home/user/repo/file.txt") == "see /workspace/repo/file.txt"
+        result = await provider.exec_command(ref, ["sh", "-c", "mkdir -p /workspace/repo && printf managed > /workspace/repo/file.txt"], cmd_timeout=30)
+        assert result.exit_code == 0, result.stderr
+    finally:
+        await provider.destroy_workspace(ref)
+        await provider.close()
+
+    assert (folder / "repo" / "file.txt").read_text(encoding="utf-8") == "managed"
+
+
 async def test_host_workspace_relative_output_is_harvested_into_control_tmpfs(
     runner_image: str,
     tmp_path: Path,

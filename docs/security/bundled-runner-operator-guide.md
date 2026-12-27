@@ -635,7 +635,12 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   file or symlink untouched; the Docker file primitives (`read_file`,
   `write_file`, `list_files`, `get_info`) use a container-exec path that does
   not probe for or harvest `output.json`, so watchdog log reads cannot claim
-  an in-progress output file. The command runs in a shell the
+  an in-progress output file. On a host-backed run managed workspace-input
+  destinations under `/home/user/...` are canonicalised and cloned under
+  `/workspace/...` in the selected host folder (surviving teardown there), and
+  references to those registered destinations in the prompt, environment and
+  command text map to the matching `/workspace/...` path; ephemeral containers
+  keep `/home/user/...` as the workspace root. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point

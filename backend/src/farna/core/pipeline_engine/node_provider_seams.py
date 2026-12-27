@@ -831,7 +831,11 @@ class _ProviderCommands:
         # dash (no ``pipefail``), which aborted every ``agent_commands`` script
         # that started with ``set -euo pipefail``. bash is a superset of sh for
         # the POSIX helper scripts routed through here.
-        argv = shell_builder(self._provider_ref, command, log_path=None) if callable(shell_builder) else ["bash", "-c", command]
+        if callable(shell_builder):
+            argv = shell_builder(self._provider_ref, command, log_path=None)
+        else:
+            mapped_command = _map_agent_command_for_provider(self._provider, self._provider_ref, command)
+            argv = ["bash", "-c", mapped_command]
         result = await self._provider.exec_command(
             self._provider_ref,
             argv,

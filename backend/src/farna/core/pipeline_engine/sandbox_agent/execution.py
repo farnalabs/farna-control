@@ -193,7 +193,8 @@ def _sandbox_command_argv_for_provider(
     if callable(builder):
         argv: list[str] = builder(provider_ref, raw_command, log_path=log_path)
         return argv
-    return ["bash", "-c", wrapped_command]
+    mapped = _provider_seams._map_agent_command_for_provider(provider, provider_ref, wrapped_command)
+    return ["bash", "-c", mapped]
 
 
 # FAR-296 Phase 3b-3: platform-side resource-cap killer cadence. The killer

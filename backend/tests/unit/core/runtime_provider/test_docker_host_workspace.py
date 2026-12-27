@@ -490,6 +490,63 @@ async def test_host_backed_file_primitives_do_not_probe_or_harvest(tmp_path: Pat
     await provider.destroy_workspace(ref)
 
 
+async def test_host_backed_workspace_input_dest_maps_into_selected_workspace_and_rewrites_references(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+    try:
+        assert provider.map_agent_text(ref, "see /home/user/repo/file.txt") == "see /home/user/repo/file.txt"
+        assert provider.map_agent_command(ref, "cat /home/user/repo/file.txt") == "cat /home/user/repo/file.txt"
+        assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == "/home/user/repo/file.txt"
+        assert provider.map_sandbox_env(ref, {"INPUT": "/home/user/repo/file.txt"}) == {"INPUT": "/home/user/repo/file.txt"}
+        assert provider.map_workspace_input_dest(ref, "repo") == "/workspace/repo"
+        assert provider.map_workspace_input_dest(ref, " /home/user/repo/ ") == "/workspace/repo"
+        assert provider.map_workspace_input_dest(ref, "/home/user/a/../repo") == "/workspace/repo"
+        assert provider.map_agent_text(ref, "see /home/user/repo/file.txt and /home/user/prompt.md") == "see /workspace/repo/file.txt and /home/user/prompt.md"
+        assert provider.map_agent_command(ref, "cat /home/user/repo/file.txt") == "cat /workspace/repo/file.txt"
+        assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == "/workspace/repo/file.txt"
+        assert provider.map_agent_path(ref, "/home/user/prompt.md") == "/home/user/prompt.md"
+        mapped_env = provider.map_sandbox_env(
+            ref,
+            {
+                "INPUT": "/home/user/repo/file.txt",
+                "ROOT": "/home/user/repo",
+                "CONTROL": "/home/user/prompt.md",
+                "ESCAPE": "/home/user/repo/../other.txt",
+                "PLAIN": "plain",
+                "NONE": None,
+            },
+        )
+        assert mapped_env["INPUT"] == "/workspace/repo/file.txt"
+        assert mapped_env["ROOT"] == "/workspace/repo"
+        assert mapped_env["CONTROL"] == "/home/user/prompt.md"
+        assert mapped_env["ESCAPE"] == "/home/user/repo/../other.txt"
+        assert mapped_env["PLAIN"] == "plain"
+        assert mapped_env["NONE"] is None
+        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            provider.map_workspace_input_dest(ref, "/home/user/../escape")
+    finally:
+        await provider.destroy_workspace(ref)
+    assert ref not in provider._workspace_input_roots
+
+
+async def test_ephemeral_workspace_input_dest_stays_at_container_home() -> None:
+    container = _FakeHarvestContainer([])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(WorkspaceSpec(environment_profile_id=uuid.uuid4(), organisation_id=uuid.uuid4(), image_ref="runner:latest"))
+    try:
+        assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/home/user/repo"
+        assert provider.map_workspace_input_dest(ref, "repo") == "/home/user/repo"
+        assert provider.map_agent_text(ref, "see /home/user/repo") == "see /home/user/repo"
+        assert provider.map_agent_command(ref, "cat /home/user/repo") == "cat /home/user/repo"
+        assert provider.map_agent_path(ref, "/home/user/repo") == "/home/user/repo"
+        assert provider.map_sandbox_env(ref, {"ROOT": "/home/user/repo"}) == {"ROOT": "/home/user/repo"}
+    finally:
+        await provider.destroy_workspace(ref)
+
+
 async def test_host_backed_stream_command_harvests_relative_output(tmp_path: Path) -> None:
     folder = tmp_path / "host"
     folder.mkdir()
