@@ -870,6 +870,28 @@ async def _write_receive_paused_event(
     )
 
 
+def _require_authenticated_push_mode(
+    *,
+    trigger: Trigger,
+    principal: TenantPrincipal | None,
+    trigger_id: uuid.UUID,
+    push_mode: PushMode | None,
+) -> None:
+    """Reject a ``push_mode`` request on an unauthenticated webhook delivery."""
+    if push_mode is None:
+        return
+    hmac_configured = bool((trigger.config_json or {}).get("hmac_secret"))
+    if not hmac_configured and principal is None:
+        _log.info(
+            "webhooks.receive_webhook.push_mode_unauthenticated trigger=%s",
+            trigger_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="push_mode requires an authenticated webhook delivery",
+        )
+
+
 async def _receive_webhook_intake(
     *,
     session: AsyncSession,
@@ -935,17 +957,12 @@ async def _receive_webhook_intake(
     # authenticated delivery. An HMAC-less trigger accepts public deliveries by
     # design; a signed-in caller is authenticated too. Anything else must not be
     # allowed to decide whether the fixer writes to a branch under review.
-    if push_mode is not None:
-        hmac_configured = bool((trigger.config_json or {}).get("hmac_secret"))
-        if not hmac_configured and principal is None:
-            _log.info(
-                "webhooks.receive_webhook.push_mode_unauthenticated trigger=%s",
-                trigger_id,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="push_mode requires an authenticated webhook delivery",
-            )
+    _require_authenticated_push_mode(
+        trigger=trigger,
+        principal=principal,
+        trigger_id=trigger_id,
+        push_mode=push_mode,
+    )
 
     try:
         # Pause pre-check BEFORE the snapshot and dedup work — a paused

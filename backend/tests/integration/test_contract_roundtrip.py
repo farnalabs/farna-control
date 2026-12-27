@@ -699,6 +699,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "trigger_run_api_v1_runs_post",
     },
     {
+        # FAR-59 added the observability_alert trigger type to ``create_trigger``
+        # (provider resolution + stored webhook type). A live create needs a
+        # seeded pipeline + connector, so pin the response wire shape
+        # deterministically against the inline trigger detail object.
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "post",
+        "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",
+    },
+    {
         "path": "/api/v1/triggers/{trigger_id}/test",
         "method": "post",
         "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
@@ -2232,6 +2241,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+    },
+    "/api/v1/pipelines/{pipeline_id}/triggers": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "name": "obs-alerts",
+        "trigger_type": "observability_alert",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "cron_expression": None,
+        "cron_timezone": None,
+        "last_fired_at": None,
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
+        },
+        "input_template": None,
     },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",

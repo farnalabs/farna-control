@@ -1482,6 +1482,24 @@ async def _apply_trigger_rename(session: AsyncSession, trigger: Trigger, name: s
         trigger.name = name
 
 
+async def _apply_trigger_config_update(
+    session: AsyncSession,
+    settings: Settings,
+    trigger: Trigger,
+    config_json: dict[str, Any],
+) -> None:
+    """Merge, validate, resolve provider and encrypt a trigger config update."""
+    merged = _merge_trigger_config(trigger.config_json, config_json)
+    _validate_trigger_config_keys(merged, context="merged config_json")
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        trigger.alert_provider = await _resolve_observability_provider(
+            session,
+            org_id=trigger.organisation_id,
+            config=merged,
+        )
+    trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
+
+
 async def _apply_trigger_update(
     session: AsyncSession,
     settings: Settings,
@@ -1515,15 +1533,7 @@ async def _apply_trigger_update(
     if "daily_spend_limit" in req.model_fields_set:
         trigger.daily_spend_limit = req.daily_spend_limit
     if req.config_json is not None:
-        merged = _merge_trigger_config(trigger.config_json, req.config_json)
-        _validate_trigger_config_keys(merged, context="merged config_json")
-        if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
-            trigger.alert_provider = await _resolve_observability_provider(
-                session,
-                org_id=trigger.organisation_id,
-                config=merged,
-            )
-        trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
+        await _apply_trigger_config_update(session, settings, trigger, req.config_json)
     if req.cron_expression is not None:
         trigger.cron_expression = req.cron_expression
     if req.cron_timezone is not None:
@@ -1833,6 +1843,12 @@ class TestTriggerRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+def _event_trigger_type(trigger: Trigger) -> str:
+    """Return the trigger's stored type when present, else its effective type."""
+    stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
+    return stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type
+
+
 async def _record_manual_test_run(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -1911,8 +1927,7 @@ async def test_trigger(
             raw_body = json.dumps(req.payload, sort_keys=True).encode()
             payload_hash = hashlib.sha256(raw_body).hexdigest()
 
-            stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
-            event_trigger_type = stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type
+            event_trigger_type = _event_trigger_type(trigger)
             event = TriggerEvent(
                 organisation_id=principal.organisation_id,
                 trigger_id=trigger.id,
