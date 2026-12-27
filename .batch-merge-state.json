@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "80b713d972c2a0f61dc546ae0105873538fdf8e0",
-  "batch_head_sha": "009d1b47cd823ae6ade1dd33d5ecde26ef7ef10b",
+  "batch_head_sha": "a4d1d51fe5d5a0749a3e1eaabea7d37175274e97",
   "batch_id": "1798380038-fd0fd6a4",
   "branch": "batch/1798380038-fd0fd6a4",
   "checkpointed_at": "2026-12-27T14:00:51Z",
@@ -140,13 +140,7 @@
       ],
       "number": 4804,
       "title": "feat(FAR-3612): record skills and MCP servers in the run binding snapshot"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3426-agent-activity",
       "head_sha": "e7beb3bd410708b58084ea7c5ad7bfae81f23d4e",
@@ -161,7 +155,13 @@
       ],
       "number": 4806,
       "title": "feat(FAR-3426): add metadata-only Agent activity view"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3557-workspace-folder-selector",
       "head_sha": "b54054641e31be8b6872aa6a1c663b581f50e297",
@@ -191,6 +191,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:52:20Z",
+  "updated_at": "2026-12-27T14:56:45Z",
   "version": 1
 }
