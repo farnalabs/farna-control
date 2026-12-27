@@ -198,11 +198,8 @@ jobs:
               fi
               CE_REASON=""
               if [ -n "$TASK_ID" ]; then
-                if CE_JSON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null)"; then
-                  if ! CE_REASON="$(printf '%s' "$CE_JSON" | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null)"; then
-                    CE_REASON=""
-                  fi
-                fi
+                CE_JSON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null || true)"
+                CE_REASON="$(printf '%s' "$CE_JSON" | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
                 echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
               fi
               if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
