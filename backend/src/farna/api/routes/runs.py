@@ -72,6 +72,7 @@ from farna.core.exceptions import (
     SnapshotLockNotAvailableError,
     TriggersPausedError,
 )
+from farna.core.governance_posture import RunGovernancePosture, build_governance_posture
 from farna.core.guardrails import GuardrailSummary
 from farna.core.guardrails.coverage import SeamCoverageStatement, parse_seam_coverage
 from farna.core.line_diff import iter_line_diffs
@@ -1472,6 +1473,9 @@ class RunResponse(BaseModel):
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
     agent_provenance: RunAgentProvenance | None = None
+    # Read-time per-field governance posture from the frozen snapshot pins and
+    # binding snapshot; null on non-historical responses (like binding_snapshot).
+    governance_posture: RunGovernancePosture | None = None
     # SNAP-02: the immutable mint-time binding snapshot rendered for this
     # historical read (slot adapter identity/capabilities, model identity with
     # provenance, frozen binding configuration). Read ONLY from the run's
@@ -1728,6 +1732,7 @@ def _build_run_response(
     outputs_json: dict[str, Any] | None = None,
     telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
+    historical_read: bool = False,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1764,6 +1769,8 @@ def _build_run_response(
 
     snapshot_id, snapshot_version = _resolve_snapshot_display(run)
     input_payload = _resolve_masked_input_payload(run)
+    agent_provenance = build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json)
+    governance_posture = build_governance_posture(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot) if historical_read else None
 
     return RunResponse(
         run_id=run.id,
@@ -1808,7 +1815,8 @@ def _build_run_response(
         # own copy or drift from the others.
         **run_provenance_fields(run),
         field_provenance=build_run_field_provenance(run),
-        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
+        agent_provenance=agent_provenance,
+        governance_posture=governance_posture,
         binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
@@ -2339,6 +2347,7 @@ async def get_run_status(
         outputs_json=outputs_json,
         telemetry=telemetry,
         binding_snapshot=binding_snapshot,
+        historical_read=True,
     )
 
 

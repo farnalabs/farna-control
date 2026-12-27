@@ -174,12 +174,6 @@ def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> 
 
 
 def _sandbox_map_exec_environment(provider: Any, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
-    """Let a provider map its logical workspace paths in the command environment.
-
-    Providers that declare ``map_sandbox_env`` (the OS-sandboxed local runner)
-    rewrite ``/home/user/...`` env VALUES to real host workspace paths; all
-    other providers receive the environment unchanged.
-    """
     mapper = getattr(provider, "map_sandbox_env", None)
     if callable(mapper):
         mapped: dict[str, str] = mapper(provider_ref, environment)
@@ -195,18 +189,12 @@ def _sandbox_command_argv_for_provider(
     raw_command: str,
     log_path: str,
 ) -> list[str]:
-    """Build the exec argv for the dispatch provider.
-
-    A provider that declares ``sandbox_shell_argv`` (the OS-sandboxed local
-    runner) owns both the host shell choice (Windows ``cmd.exe`` vs POSIX
-    ``bash``) and the log redirect into its mapped workspace; every other
-    provider keeps the historical container-shaped ``bash -c`` wrap.
-    """
     builder = getattr(provider, "sandbox_shell_argv", None)
     if callable(builder):
         argv: list[str] = builder(provider_ref, raw_command, log_path=log_path)
         return argv
-    return ["bash", "-c", wrapped_command]
+    mapped = _provider_seams._map_agent_command_for_provider(provider, provider_ref, wrapped_command)
+    return ["bash", "-c", mapped]
 
 
 # FAR-296 Phase 3b-3: platform-side resource-cap killer cadence. The killer
@@ -1956,8 +1944,10 @@ async def _sandbox_prepare_exec_environment(
         _state.agent_bundle_bootstrap = bootstrap
         if bootstrap is not None:
             from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV
+            from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
 
             sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
+            sandbox_envs["FARNA_BOOTSTRAP_ERROR_PATH"] = ERROR_FILE
         assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
@@ -2065,11 +2055,16 @@ async def _sandbox_wrap_command_with_bridge(
                     # post-``--`` argv and runs it as a shell command, so
                     # interception semantics are unchanged. Uniform for
                     # single-line and multi-line commands (one code path).
+                    mapped_bridge_command = _provider_seams._map_agent_command_for_provider(
+                        _dispatch_provider,
+                        _sandbox_id or "",
+                        rendered_agent_command,
+                    )
                     await asyncio.wait_for(
                         _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/.modulo_bridge_cmd.sh",
-                            rendered_agent_command,
+                            mapped_bridge_command,
                             provider_type=_resolved_provider,
                             borrowed_provider=_dispatch_provider,
                         ),
@@ -2138,7 +2133,7 @@ async def _maybe_wrap_agent_bundle_command(
         harness=_bootstrap_grant.agent_harness or "opencodev1",
         persona=_bootstrap_grant.agent_persona or "default",
         model=_bootstrap_grant.model_id or "default",
-        prompt_path="/home/user/prompt.md",
+        prompt_path=_provider_seams._map_agent_path_for_provider(_state.dispatch_provider, _state.sandbox_id or "", "/home/user/prompt.md"),
         source="farna-control",
     )
     await asyncio.wait_for(
@@ -2151,11 +2146,16 @@ async def _maybe_wrap_agent_bundle_command(
         ),
         timeout=_SANDBOX_IO_TIMEOUT,
     )
+    mapped_command = _provider_seams._map_agent_command_for_provider(
+        _state.dispatch_provider,
+        _state.sandbox_id or "",
+        rendered_command,
+    )
     await asyncio.wait_for(
         _provider_seams._write_file_via_provider(
             _state.sandbox_id,
             RUNNER_COMMAND_PATH,
-            rendered_command,
+            mapped_command,
             provider_type=_resolved_provider,
             borrowed_provider=_state.dispatch_provider,
         ),

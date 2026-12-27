@@ -86,10 +86,10 @@ LIVE_PARITY_EVIDENCE_BEGIN: Final[str] = "<!-- ci-cell-matrix-live-parity:begin 
 LIVE_PARITY_EVIDENCE_END: Final[str] = "<!-- ci-cell-matrix-live-parity:end -->"
 _RUNTIME_FIXTURE_NAME: Final[str] = "runtime-session-execute"
 _GATEWAY_FIXTURE_NAME: Final[str] = "gateway-chat-completion"
-_DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
-_RETRY_PROMPT: Final[str] = "retry prompt"
 _SLOW_TARGET_DELAY_MS: Final[int] = 200
 _SLOW_TARGET_TIMEOUT_SECONDS: Final[float] = 0.02
+_DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
+_RETRY_PROMPT: Final[str] = "retry prompt"
 _RUNTIME_TIMEOUT_SECONDS: Final[float] = 0.000_001
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMITATIONS: Final[dict[str, str]] = {
@@ -293,6 +293,30 @@ def _gateway_parity_workload(target: LocalModelEndpointTarget) -> dict[str, Any]
     return second
 
 
+def _adapter_under_test(
+    *,
+    adapter: Any,
+    manifest: CapabilityManifest,
+    observed: frozenset[str],
+    fixture_name: str,
+    first_fixture: WireReplayResult,
+    fault_outcomes: Mapping[FaultScenario, FaultOutcome],
+    edge_outcomes: Mapping[EdgeScenario, EdgeOutcome],
+) -> AdapterUnderTest:
+    return AdapterUnderTest(
+        manifest=manifest,
+        exercised_capabilities=tuple(sorted(observed)),
+        governance_envelope=_governance_envelope(manifest),
+        provenance_table=_provenance_table(manifest, observed),
+        fault_outcomes=fault_outcomes,
+        edge_outcomes=edge_outcomes,
+        wire_fixtures=(WireFixture(name=fixture_name, request=dict(first_fixture.request), response=dict(first_fixture.response)),),
+        wire_replays=_LiveWireReplayMapping({fixture_name: adapter.replay_wire_fixture}),
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=tuple(f"capability.{capability}" for capability in sorted(observed)),
+    )
+
+
 def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> AdapterUnderTest:
     observed = adapter.exercise_capabilities()
     first_fixture = adapter.replay_wire_fixture()
@@ -352,17 +376,14 @@ def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
             detail="live replay of the parity workload was deterministic",
         ),
     }
-    return AdapterUnderTest(
+    return _adapter_under_test(
+        adapter=adapter,
         manifest=manifest,
-        exercised_capabilities=tuple(sorted(observed)),
-        governance_envelope=_governance_envelope(manifest),
-        provenance_table=_provenance_table(manifest, observed),
+        observed=observed,
+        fixture_name=_RUNTIME_FIXTURE_NAME,
+        first_fixture=first_fixture,
         fault_outcomes=fault_outcomes,
         edge_outcomes=edge_outcomes,
-        wire_fixtures=(WireFixture(name=_RUNTIME_FIXTURE_NAME, request=dict(first_fixture.request), response=dict(first_fixture.response)),),
-        wire_replays=_LiveWireReplayMapping({_RUNTIME_FIXTURE_NAME: adapter.replay_wire_fixture}),
-        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
-        observed_fields=tuple(f"capability.{capability}" for capability in sorted(observed)),
     )
 
 
@@ -438,17 +459,14 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, targ
             detail="idempotent replay of the parity workload returned the same adapter output",
         ),
     }
-    return AdapterUnderTest(
+    return _adapter_under_test(
+        adapter=adapter,
         manifest=manifest,
-        exercised_capabilities=tuple(sorted(observed)),
-        governance_envelope=_governance_envelope(manifest),
-        provenance_table=_provenance_table(manifest, observed),
+        observed=observed,
+        fixture_name=_GATEWAY_FIXTURE_NAME,
+        first_fixture=first_fixture,
         fault_outcomes=fault_outcomes,
         edge_outcomes=edge_outcomes,
-        wire_fixtures=(WireFixture(name=_GATEWAY_FIXTURE_NAME, request=dict(first_fixture.request), response=dict(first_fixture.response)),),
-        wire_replays=_LiveWireReplayMapping({_GATEWAY_FIXTURE_NAME: adapter.replay_wire_fixture}),
-        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
-        observed_fields=tuple(f"capability.{capability}" for capability in sorted(observed)),
     )
 
 
@@ -867,23 +885,17 @@ def render_live_evidence_block(
     """Render the deterministic live parity and captured-wire markdown evidence block."""
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
-    lines.extend(
-        (
-            "",
-            "Limitations:",
-            "",
-            *(f"- {result.seam}: {result.limitation}" for result in live_results),
-            "",
-        )
-    )
+    lines.extend(["", "Limitations:", ""])
+    lines.extend(f"- {result.seam}: {result.limitation}" for result in live_results)
+    lines.append("")
     lines.extend(_captured_wire_table(wire_results))
     lines.extend(
-        (
+        [
             "",
             "The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.",
             "",
             LIVE_PARITY_EVIDENCE_END,
-        )
+        ]
     )
     return "\n".join(lines)
 

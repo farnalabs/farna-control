@@ -6,6 +6,8 @@ signature failure handling, bundle integrity mismatch, and SQLAlchemy error hand
 
 from __future__ import annotations
 
+import base64
+import copy
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -13,6 +15,8 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
@@ -20,6 +24,8 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.registry import _BUILTIN_REGISTRY, compute_bundle_hash, entry_payload
+from farna.core.registry.crypto import canonical_json
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -99,6 +105,64 @@ def client() -> Generator[TestClient, None, None]:
 VERIFY_URL = "/api/v1/registry/verify/modulo/prd-input-schema"
 PUBLISH_URL = "/api/v1/registry/publish"
 DOWNLOAD_URL = "/api/v1/registry/primitives/modulo/prd-input-schema/download"
+
+_ROUNDTRIP_AUTHOR = "roundtrip-author"
+_ROUNDTRIP_NAME = "roundtrip-primitive"
+_ROUNDTRIP_VERSION = "1.2.3"
+_ROUNDTRIP_CONTENT: dict[str, object] = {"fields": []}
+
+
+@pytest.fixture
+def _preserve_registry() -> Generator[None, None, None]:
+    saved = copy.deepcopy(_BUILTIN_REGISTRY)
+    yield
+    _BUILTIN_REGISTRY.clear()
+    _BUILTIN_REGISTRY.update(saved)
+
+
+def _keypair() -> tuple[Ed25519PrivateKey, str, str]:
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key()
+    public_pem = public.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode()
+    public_hex = public.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    ).hex()
+    return private, public_pem, public_hex
+
+
+def _signed_publish_request(
+    private: Ed25519PrivateKey,
+    public_pem: str,
+    *,
+    version: str = _ROUNDTRIP_VERSION,
+    signed_payload: dict[str, object] | None = None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    payload = entry_payload(
+        _ROUNDTRIP_AUTHOR,
+        _ROUNDTRIP_NAME,
+        version,
+        "schema",
+        "roundtrip description",
+        ["roundtrip"],
+        _ROUNDTRIP_CONTENT,
+    )
+    signature = base64.b64encode(private.sign(canonical_json(payload if signed_payload is None else signed_payload))).decode()
+    body: dict[str, object] = {
+        "author": _ROUNDTRIP_AUTHOR,
+        "name": _ROUNDTRIP_NAME,
+        "version": version,
+        "primitive_type": "schema",
+        "description": "roundtrip description",
+        "tags": ["roundtrip"],
+        "content_json": _ROUNDTRIP_CONTENT,
+        "signature": signature,
+        "public_key_pem": public_pem,
+    }
+    return body, payload
 
 
 class TestVerifyWithPem:
@@ -262,3 +326,66 @@ class TestVerifyErrors:
             resp = client.get(f"{VERIFY_URL}?public_key_hex={'ab' * 32}")
 
         assert resp.status_code == 503
+
+
+@pytest.mark.usefixtures("_preserve_registry")
+def test_publish_pull_verify_round_trip_with_signed_versioned_payload(client: TestClient) -> None:
+    private, public_pem, _public_hex = _keypair()
+    body, payload = _signed_publish_request(private, public_pem)
+    expected_checksum = compute_bundle_hash(payload)
+
+    published = client.post(PUBLISH_URL, json=body)
+    assert published.status_code == 201
+    published_body = published.json()
+    assert published_body["version"] == _ROUNDTRIP_VERSION
+    assert published_body["checksum_sha256"] == expected_checksum
+    assert published_body["verified"] is True
+    slug = published_body["slug"]
+
+    pulled = client.get(f"/api/v1/registry/pull/{slug}")
+    assert pulled.status_code == 200
+    pulled_body = pulled.json()
+    assert pulled_body["version"] == _ROUNDTRIP_VERSION
+    assert pulled_body["checksum_sha256"] == expected_checksum
+    assert pulled_body["ed25519_signature_hex"] == published_body["ed25519_signature_hex"]
+
+    verified = client.get(f"/api/v1/registry/verify/{slug}", params={"public_key_pem": public_pem})
+    assert verified.status_code == 200
+    assert verified.json()["verified"] is True
+
+
+@pytest.mark.usefixtures("_preserve_registry")
+def test_verify_by_hex_uses_versioned_canonical_payload(client: TestClient) -> None:
+    private, public_pem, public_hex = _keypair()
+    body, _payload = _signed_publish_request(private, public_pem)
+    assert client.post(PUBLISH_URL, json=body).status_code == 201
+
+    with (
+        patch("farna.api.routes.registry.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.registry.db_get_publisher_by_key", new=AsyncMock(return_value=None)),
+    ):
+        verified = client.get(
+            f"/api/v1/registry/verify/{_ROUNDTRIP_AUTHOR}/{_ROUNDTRIP_NAME}",
+            params={"public_key_hex": public_hex},
+        )
+
+    assert verified.status_code == 200
+    assert verified.json()["verified"] is True
+
+
+@pytest.mark.usefixtures("_preserve_registry")
+def test_signature_over_payload_without_version_is_rejected(client: TestClient) -> None:
+    private, public_pem, _public_hex = _keypair()
+    legacy_payload: dict[str, object] = {
+        "author": _ROUNDTRIP_AUTHOR,
+        "name": _ROUNDTRIP_NAME,
+        "primitive_type": "schema",
+        "description": "roundtrip description",
+        "tags": ["roundtrip"],
+        "content_json": _ROUNDTRIP_CONTENT,
+    }
+    body, _payload = _signed_publish_request(private, public_pem, signed_payload=legacy_payload)
+
+    resp = client.post(PUBLISH_URL, json=body)
+
+    assert resp.status_code == 403

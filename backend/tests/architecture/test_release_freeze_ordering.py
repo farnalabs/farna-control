@@ -46,18 +46,25 @@ EARLY_FREEZE_STEP_ID = "early-freeze"
 CUT_STEP_ID = "cut"
 CUT_COMMIT_STEP_ID = "cut-commit"
 
-#: Step ids in the ``release`` job that consume the window a cut must not spend
-#: unfrozen: the exact-commit schema proof and the publication steps that run
-#: inside the job. The separate bundle/installer/Release jobs are covered by the
-#: ``needs: release`` dependency asserted below.
-_LONG_OR_PUBLISHING_STEP_IDS = (
-    "schema-freshness",
-    "publish_runner_image",
-    "publish_images",
+#: Preparation steps in the ``release-prepare`` job that must run after the
+#: early freeze. The multi-architecture image build jobs and the final ``release``
+#: job depend on ``release-prepare`` so the freeze precedes them.
+_LONG_OR_PUBLISHING_STEP_IDS = ("schema-freshness",)
+
+#: Build and finalization jobs that consume the window a cut must not spend
+#: unfrozen. Each must depend on ``release-prepare`` so the early freeze
+#: precedes every long build and publication step.
+_PREPARED_JOBS = (
+    "build-runner-image",
+    "assemble-runner-image",
+    "build-release-images",
+    "assemble-release-images",
+    "release",
 )
 
 #: Jobs that build, sign, package or publish the release. Each must run after the
-#: ``release`` job, so a freeze established inside that job precedes them.
+#: final ``release`` job (which depends on ``release-prepare``), so the freeze
+#: established in ``release-prepare`` precedes them.
 #: ``produce-sbom`` is deliberately absent: it inspects the resolved target in
 #: parallel with the release job and neither consumes the freeze nor publishes a
 #: release.
@@ -83,8 +90,8 @@ def _workflow() -> dict[str, Any]:
 
 
 def _release_steps() -> list[dict[str, Any]]:
-    steps = _workflow()["jobs"]["release"]["steps"]
-    assert isinstance(steps, list), "the release job has no step list"
+    steps = _workflow()["jobs"]["release-prepare"]["steps"]
+    assert isinstance(steps, list), "the release-prepare job has no step list"
     return steps
 
 
@@ -167,14 +174,17 @@ def test_freeze_is_established_at_the_cut_commit_before_long_release_work() -> N
     assert "refs/heads/release-freeze already exists" in freeze_run
 
     # It runs after the commit exists and before every long or publishing step
-    # of the release job.
+    # of the release-prepare job.
     assert _step_index(steps, CUT_COMMIT_STEP_ID) < freeze_index
     for step_id in _LONG_OR_PUBLISHING_STEP_IDS:
         assert freeze_index < _step_index(steps, step_id), f"{EARLY_FREEZE_STEP_ID} must precede {step_id}"
 
-    # And every publication job starts only after the release job completes, so
-    # the freeze cannot be established after any of them.
+    # And every build or publication job starts only after the release-prepare
+    # job's steps and the final release job complete, so the freeze cannot be
+    # established after any of them.
     jobs = _workflow()["jobs"]
+    for job_id in _PREPARED_JOBS:
+        assert "release-prepare" in _transitive_needs(jobs, job_id), f"{job_id} must run after release-prepare"
     for job_id in _PUBLICATION_JOBS:
         assert "release" in _transitive_needs(jobs, job_id), f"{job_id} must run after the release job"
 
@@ -184,19 +194,22 @@ def test_a_failed_cut_before_tagging_does_not_strand_the_early_freeze() -> None:
 
     Freezing before the long proof means a cut can fail before it tags, when no
     RC tag exists for the FAR-2316 finalizer to prove ownership from - so without
-    this path a failed cut would pause every merge. The release job records the
-    commit it froze and the finalizer clears only that commit, still letting a
-    published bundle win.
+    this path a failed cut would pause every merge. The ``release-prepare`` job
+    records the commit it froze, the final ``release`` job re-exports it, and the
+    finalizer clears only that commit, still letting a published bundle win.
     """
     workflow = _workflow()
     outputs = workflow["jobs"]["release"]["outputs"]
-    assert outputs["early_freeze_sha"] == "${{ steps.early-freeze.outputs.freeze_sha }}"
+    assert outputs["early_freeze_sha"] == "${{ needs.release-prepare.outputs.early_freeze_sha }}"
+    prepare_outputs = workflow["jobs"]["release-prepare"]["outputs"]
+    assert prepare_outputs["early_freeze_sha"] == "${{ steps.early-freeze.outputs.freeze_sha }}"
 
+    assert "release-prepare" in workflow["jobs"]["freeze-cleanup"]["needs"]
     steps = workflow["jobs"]["freeze-cleanup"]["steps"]
     candidates = [step for step in steps if "early_freeze_sha" in str(step.get("if", ""))]
     assert len(candidates) == 1, "exactly one finalizer step must own the early freeze"
     step = candidates[0]
-    assert "needs.release.outputs.early_freeze_sha" in step["if"]
+    assert "needs.release-prepare.outputs.early_freeze_sha" in step["if"]
 
     run = _run_text(step)
     # Ownership is the recorded commit; anything else is preserved.

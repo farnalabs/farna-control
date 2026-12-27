@@ -82,9 +82,14 @@ under WSL2.
 File-level read/write works both ways: the setgid directory makes every new file
 inherit group `1001`, each app service joins group `1001` (`group_add: ["1001"]`)
 and runs with `umask 0002`, and the Docker runner container sets `HostConfig.Umask`
-to `0002` (Docker 20.10+). Files either side creates are therefore mode `0664`
-(owner rw, group rw) — the other side is in group `1001` and can edit them.
-No world access is granted, and container privileges are unchanged.
+to the integer `2` (octal `0002`). `HostConfig.Umask` is honoured only by engines
+that implement it: it is absent from the Docker Engine API through v28.5.1, so
+those daemons ignore the unknown JSON field and the container's umask stays at
+the daemon default (`0022`, files created `0644` rather than group-writable). It
+is supported on Docker 29.x (observed 29.9.0). Where the umask applies, files
+either side creates are mode `0664` (owner rw, group rw) — the other side is in
+group `1001` and can edit them. No world access is granted, and container
+privileges are unchanged.
 
 `workspace-init` is **non-blocking and best-effort**: no app service depends on
 it (`depends_on` does not reference it), and the script logs a visible
@@ -143,18 +148,60 @@ config_json:
 
 ### Mount model and read-only support
 
+Host-backed runs use the same workspace/control split on both the local and
+Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
+
+- `/workspace` is the selected host folder — the code workspace. It is the
+  working directory and the only host folder the agent operates on.
+- `/home/user` is a private per-run control directory holding the runner's
+  control artefacts (prompt, input, output.json, agent.log, provisioned
+  schemas, loop-intercept bridge files and runner bootstrap files). It is
+  never repository content and is removed at teardown. Ephemeral (non-host
+  backed) workspaces keep the historical layout where `/home/user` is the
+  workspace root itself.
+
 - **Local (OS-sandboxed) runner**: the selected host folder itself is the run
-  workspace. The raw selection is carried from route resolution to
+  workspace (the sandbox cwd and the `/workspace` logical root). The raw
+  selection is carried from route resolution to
   `LocalRuntimeProvider.create_workspace`, which re-reads/revalidates the
-  current allowlist immediately before mounting. Writes are live on the host
-  folder (no copy-back; nothing is lost). Teardown detaches the workspace and
-  **never deletes** the host folder.
+  current allowlist immediately before mounting. A private per-run control
+  directory (`0700`, created outside the selected folder) is granted
+  read-write alongside the workspace; logical `/home/user/...` references and
+  the agent log map there, while relative and `/workspace/...` references map
+  to the selected host folder. Agent-visible paths are mapped to those host
+  locations too: schema paths injected into the prompt, the runner manifest
+  `prompt_path` / `FARNA_AGENT_PROMPT_PATH`, the command text (including the
+  loop-intercept bridge and runner-bundle command files) and the command
+  environment carry the mapped host paths, and an `output.json` written either
+  at the mapped absolute control path or relative to the workspace cwd is read
+  from (and claimed into) the private control directory; the output harvest is
+  best-effort, logging a failure without discarding the command result.
+  Managed workspace-input destinations are canonicalised with the save-time
+  rules (whitespace trimmed, relative destinations resolved under
+  `/home/user`, dot segments normalised) before mapping, so a relative or
+  non-canonical destination still clones and registers under the same logical
+  key. Reserved control artefact names (`prompt.md`, `input.json`,
+  `output.json`, `agent.log`, `schemas`, `.farna`, `.git`, `.gitconfig`,
+  `.git-policy`, `.ssh`, `agent_command.sh`, the loop-intercept bridge files
+  and the runner-bundle manifest/command files) are rejected as workspace-input
+  destinations, and the `/home/user` control mapping always takes precedence
+  over registered input roots, so an input destination cannot shadow a control
+  path. Inputs configured under `/home/user/...` are cloned under
+  `/workspace/...` in the selected host folder and survive teardown there;
+  environment values and command or prompt references to a registered input
+  destination map to that selected-folder subdirectory, after normalising the
+  logical path (so `/home/user/repo/../x` maps like `/home/user/x`, matching
+  the Docker layout).
+  Writes to the workspace are live on the host folder (no copy-back; nothing
+  is lost). Teardown removes only the private control directory and **never
+  deletes** the host folder.
 - **Read-only folders work on the Docker runner only.** Read-only is stored on
   the allowlist folder entry (per-folder, not per-task/run — every selection of
   that folder gets the same mode). The Docker provider bind-mounts the selected
-  folder at `/workspace` with `:ro` when the folder is marked read-only
-  (`/home/user` stays a writable tmpfs for runner control files, so the agent
-  still writes its prompt/output). The OS-sandboxed local runner grants its
+  folder at `/workspace` with `:ro` when the folder is marked read-only. The
+  `/home/user` control tmpfs is private to the container run (`0700`, owned by
+  the runner uid/gid), so the agent still writes its prompt/output without
+  touching the selected folder. The OS-sandboxed local runner grants its
   workspace read-write and cannot enforce a read-only mount; dispatching a
   read-only folder on a `local` profile is refused with
   `workspace_read_only_unsupported` before any workspace is created, and the
@@ -163,7 +210,27 @@ config_json:
 - **Docker runner**: only the selected folder is bind-mounted at `/workspace`
   inside the workspace container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
   is exported in the container and the working directory is `/workspace`. No
-  host root or sibling folder is mounted.
+  host root or sibling folder is mounted; `/home/user` is the container's
+  private per-run control tmpfs, never a bind mount. A cwd-relative
+  `output.json` newly written under `/workspace` is moved into
+  `/home/user/output.json` after a command execution (a pre-existing file and
+  a symlink are left untouched), matching the local runner's output contract
+  so the control artefact never lingers in the selected host folder. The
+  harvest runs only around agent/command executions: internal file primitives
+  (`read_file`, `write_file`, `list_files`, `get_info`) execute through a path
+  that neither probes for nor harvests `output.json`, so watchdog log reads
+  cannot claim an in-progress output file. On a host-backed run managed
+  workspace-input destinations under `/home/user/...` are canonicalised and
+  cloned under `/workspace/...` in the selected host folder (surviving
+  teardown there), and references to those registered destinations in the
+  prompt, environment and command text map to the matching `/workspace/...`
+  path; reserved control artefact names are rejected as destinations and the
+  `/home/user` control root always takes precedence over registered input
+  roots, so an input destination cannot shadow a control path. A
+  destination-prefixed reference that normalises outside its destination (for
+  example `/home/user/repo/../other.txt`) is normalised and maps to the control
+  path (`/home/user/other.txt`), matching the local runner. Ephemeral
+  containers keep `/home/user/...` as the workspace root.
 
 ### Platform notes
 
@@ -209,8 +276,12 @@ Every addition and every dispatch re-validates the path:
   its own entry. A symlink inside an allowlisted folder that points outside it
   is not mounted by the bind itself; the sandbox file-I/O path resolver
   (`_resolve_workspace_path` for the local runner) resolves each path through
-  the shared `validate_path_within_root` containment predicate and rejects an
-  escaping symlink.
+  the shared `validate_path_within_root` containment predicate against its own
+  logical root (the host workspace or the private control directory) and
+  rejects an escaping symlink. The local runner's control-directory cleanup
+  removes only the private per-run directory (mode `0700`), refuses any path
+  that overlaps the selected host folder, and unlinks — never follows — a
+  control path that was replaced by a symlink.
 
 An organisation may allowlist at most **20** folders. `POST /api/v1/runners/workspaces`
 enforces the cap atomically with the uniqueness check (both run under the

@@ -100,6 +100,15 @@ PIPELINE_EARNED_AT_START_KEY = "_pipeline_earned_at_start"
 # with it off, resolution equals the S0 behaviour.
 AUTONOMY_GATING_FLAG = "autonomy_gating"
 
+AUTONOMY_FLAG_UNREADABLE = "autonomy_gating_flag_unreadable"
+EARNED_AUTONOMY_UNREADABLE = "earned_autonomy_unreadable"
+
+
+class AutonomyStateUnavailableError(RuntimeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
 
 @dataclass(frozen=True)
 class AutonomyResolution:
@@ -172,6 +181,7 @@ def resolve_autonomy(
     *,
     earned_live: str | None = None,
     gating_enabled: bool = False,
+    state_unavailable: bool = False,
 ) -> AutonomyResolution:
     """Resolve the autonomy level for a run, clamped to the pipeline ceiling.
 
@@ -224,6 +234,9 @@ def resolve_autonomy(
         gating_enabled=gating_enabled,
     )
     base = _min_level(base_source, ceiling)
+
+    if state_unavailable:
+        return AutonomyResolution(effective=AutonomyLevel.MANUAL_APPROVAL, requested=rec, ceiling=ceiling, clamped=False)
 
     if rec is None:
         effective = base
@@ -338,16 +351,8 @@ async def read_live_earned_autonomy(
     org_id: Any,
     pipeline_id: Any,
 ) -> str | None:
-    """Read a pipeline's live ``earned_autonomy_level`` (fail-open, FAR-1175).
-
-    Called by the HITL gate at resolution time so a demotion reaches an
-    in-flight run at its next gate. Any failure (no factory, no ids, DB error,
-    RLS error) degrades to ``None`` — the gate then falls back to the
-    pinned-at-start level, then the pinned default. Telemetry/state reads must
-    never break a run.
-    """
     if session_factory is None or org_id is None or pipeline_id is None:
-        return None
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE)
     try:
         from farna.db.crud.pipeline import get_pipeline
         from farna.db.rls import set_rls_execution_context, set_rls_org
@@ -356,29 +361,25 @@ async def read_live_earned_autonomy(
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
             pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
-            if pipeline is None:
-                return None
+            found = pipeline is not None
             earned = getattr(pipeline, "earned_autonomy_level", None)
-            return earned if isinstance(earned, str) and earned else None
     except asyncio.CancelledError:
         raise
-    except Exception:  # pragma: no cover - fail-open state read
-        _log.exception("autonomy: failed to read live earned level (ignored)")
-        return None
+    except Exception as exc:
+        _log.exception("autonomy: failed to read live earned level")
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE) from exc
+    if not found:
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE)
+    return earned if isinstance(earned, str) and earned else None
 
 
 async def is_autonomy_gating_enabled(*, org_id: Any) -> bool:
-    """Resolve the ``autonomy_gating`` feature flag (fail-open, FAR-1175).
-
-    Default OFF: any error degrades to ``False`` so a flag-read failure means
-    "today's behaviour", never an accidental widening of autonomy.
-    """
     try:
         from farna.core.feature_flags import get_registry
 
-        return bool(await get_registry().resolve_flag(AUTONOMY_GATING_FLAG, org_id=org_id))
+        return bool(await get_registry().resolve_flag(AUTONOMY_GATING_FLAG, org_id=org_id, raise_on_error=True))
     except asyncio.CancelledError:
         raise
-    except Exception:  # pragma: no cover - fail-open flag read
-        _log.exception("autonomy: failed to resolve autonomy_gating flag; defaulting OFF")
-        return False
+    except Exception as exc:
+        _log.exception("autonomy: failed to resolve autonomy_gating flag")
+        raise AutonomyStateUnavailableError(AUTONOMY_FLAG_UNREADABLE) from exc

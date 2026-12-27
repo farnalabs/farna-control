@@ -2548,7 +2548,10 @@ class TestTriggerPipelinePaths(_AuthContext):
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "binding_refused"
+        assert result["detail"] == ("This execution environment binding (port 'execution_environment', adapter 'adapter') does not provide required capabilities: workspace.exec.")
         assert "workspace.exec" in result["detail"]
+        assert "adapter" in result["detail"]
+        assert "execution_environment" in result["detail"]
 
     async def test_catalogue_bundle_refusal_maps_with_its_named_detail(self) -> None:
         from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError

@@ -29,6 +29,7 @@ from farna.catalogue_bundle_requirements import (
     CatalogueCapabilityRequirement,
     get_catalogue_bundle_requirements,
 )
+from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
 from farna.core.agent_catalogue import (
     AgentCatalogueBundle,
     AgentCatalogueBundleContent,
@@ -175,18 +176,27 @@ async def _mint(
     snapshot_id: uuid.UUID,
     account_id: uuid.UUID,
 ) -> Any:
-    async with factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
-        return await create_run(
-            session,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            trigger_type="manual",
-            input_payload={},
-            account_id=account_id,
-        )
+    minted_session: AsyncSession | None = None
+    try:
+        async with factory() as session, session.begin():
+            minted_session = session
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            return await create_run(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                trigger_type="manual",
+                input_payload={},
+                account_id=account_id,
+            )
+    finally:
+        # The refusal audit is deferred until the caller transaction ends
+        # (rollback releases any caller-held audit-chain lock); await the
+        # session's deferred append so it is complete before the next query.
+        if minted_session is not None:
+            await drain_pending_capability_refusal_audits(minted_session)
 
 
 async def test_catalogue_satisfied_bundle_mints_normally(db_engine: AsyncEngine) -> None:

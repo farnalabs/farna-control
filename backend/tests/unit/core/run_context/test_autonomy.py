@@ -491,3 +491,14 @@ class TestEarnedAutonomyReservedKey:
 
     def test_gating_flag_name(self) -> None:
         assert AUTONOMY_GATING_FLAG == "autonomy_gating"
+
+
+def test_unreadable_state_forces_manual_approval_over_recommendation_and_pins() -> None:
+    resolution = resolve_autonomy(
+        "fully_autonomous",
+        {"autonomy_recommendation": "fully_autonomous", "_pipeline_earned_at_start": "fully_autonomous"},
+        state_unavailable=True,
+    )
+
+    assert resolution.effective is AutonomyLevel.MANUAL_APPROVAL
+    assert not resolution.clamped

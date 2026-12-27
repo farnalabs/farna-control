@@ -59,6 +59,10 @@ telemetry emits gate-outcome events for observability.
 - [x] `should_skip_hitl_review` / `should_notify_on_complete` derive from the effective
       autonomy level
       <!-- behaviour: run-context-08 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_skip_hitl_review, backend/tests/unit/core/run_context/test_autonomy.py::test_notify -->
+- [x] When the autonomy-gating flag or the live earned level cannot be read, the
+      HITL gate and the publish-review step require a human instead of using the
+      level pinned at run start, and the reason is logged and recorded
+      <!-- behaviour: run-context-09 | tests: backend/tests/unit/pipeline_engine/test_node_runner_hitl.py::test_gate_interrupts_and_records_reason, backend/tests/unit/pipeline_engine/test_publish_review_node.py::test_run_refuses_to_post_when_autonomy_state_is_unreadable, backend/tests/unit/core/run_context/test_autonomy_earned_reads.py::test_registry_error_is_unreadable -->
 
 ## Known Gaps
 

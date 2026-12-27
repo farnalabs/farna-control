@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.permissions import (
@@ -129,6 +129,20 @@ _MK_PREFIX = "mk_"
 
 _RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
 _RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
+
+
+def is_internal_run_scoped_api_key_like() -> ColumnElement[bool]:
+    """SQL predicate matching internal run-scoped sandbox API keys.
+
+    An internal key is identified by its ``run_id`` linkage OR its minted name
+    shape (``run:<run_id>:node:<node_id>``), so an orphaned key whose run
+    deletion nulled ``run_id`` still matches. Callers exclude these lifecycle
+    credentials with ``~is_internal_run_scoped_api_key_like()`` — the
+    user-facing listing and the housekeeping stale-key scan share this one
+    predicate so their treatment cannot drift apart.
+    """
+    return or_(OrgApiKey.run_id.is_not(None), OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE))
+
 
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
@@ -968,6 +982,15 @@ async def list_api_keys(
     Joins with Account to include the owning account's kind (human/service),
     display name, and email (for human accounts) so admins can see which
     persona each key is linked to.
+
+    Internal run-scoped sandbox keys (``run:<run_id>:node:<node_id>``, minted
+    per sandbox dispatch with role ``runner`` and revoked at run finalization)
+    are excluded from this user-facing listing via the shared
+    ``is_internal_run_scoped_api_key_like`` predicate. Both the ``run_id``
+    linkage and the internal name shape are filtered, so an expired or orphaned
+    internal key (its run deleted, ``run_id`` nulled by ``ON DELETE SET NULL``)
+    never surfaces. Their own lifecycle queries (validation, revocation, the
+    compensating sweep, node tool-scope resolution) are unaffected.
     """
     from farna.db.models.account import Account
 
@@ -976,8 +999,7 @@ async def list_api_keys(
         .join(Account, Account.id == OrgApiKey.account_id)
         .where(
             OrgApiKey.organisation_id == org_id,
-            OrgApiKey.run_id.is_(None),
-            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+            ~is_internal_run_scoped_api_key_like(),
         )
     )
     if not include_revoked:

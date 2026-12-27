@@ -8,6 +8,7 @@ revisions are present.
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Self
 from unittest.mock import MagicMock, patch
 
@@ -149,6 +150,21 @@ class TestLoadRepoRevisionsEdgeCases:
         assert len(parse_calls) == 1
         assert fake_script.walk_revisions.call_count == 1
         assert results == [{"0001"}, {"0001"}]
+
+
+class TestMigrationGuardReferences:
+    """References to the readiness evaluation live in ``core.health``."""
+
+    def test_lock_comment_points_at_core_health(self) -> None:
+        """The FAR-3536 lock comment names ``core.health`` as the sibling parser
+        and the module shares the process-wide parse lock."""
+        import farna.core.health as health_module
+        import farna.db.migration_guard as mg
+
+        source = Path(mg.__file__).read_text(encoding="utf-8")
+        assert "``core.health``" in source
+        assert "api.routes.health" not in source
+        assert health_module._REPO_HEADS_LOCK is mg.MIGRATION_TREE_PARSE_LOCK
 
 
 class TestCheckMigrationDivergence:
