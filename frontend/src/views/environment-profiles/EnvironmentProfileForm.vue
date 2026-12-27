@@ -628,30 +628,18 @@ function toggleCapability(cap: string) {
   }
 }
 
-async function handleSubmit() {
-  submitted.value = true
-  formError.value = null
+function workspaceValidationErrorKey(): string | null {
+  if (!workspaceSupported.value) return null
+  const issue = workspaceSelectionIssue(form.provider_type, form.workspace_folder_id, {
+    capability: workspaceCapability.value,
+    loaded: workspaceCapabilityLoaded.value,
+    loading: workspaceCapabilityLoading.value,
+    error: workspaceCapabilityError.value,
+  })
+  return workspaceErrorKey(issue)
+}
 
-  if (!form.name.trim()) return
-  if (!form.provider_type) return
-
-  if (workspaceSupported.value) {
-    const issue = workspaceSelectionIssue(form.provider_type, form.workspace_folder_id, {
-      capability: workspaceCapability.value,
-      loaded: workspaceCapabilityLoaded.value,
-      loading: workspaceCapabilityLoading.value,
-      error: workspaceCapabilityError.value,
-    })
-    const key = workspaceErrorKey(issue)
-    if (key) {
-      formError.value = t(key)
-      return
-    }
-  }
-
-  const profileId = props.profileId || (route.params.id as string)
-  const isUpdate = !!(profileId && profileId !== 'new')
-
+function buildSavePayload(isUpdate: boolean): ProfileCreatePayload {
   const payload: ProfileCreatePayload = {
     name: form.name.trim(),
     description: form.description.trim() || null,
@@ -668,6 +656,36 @@ async function handleSubmit() {
   if (configJson !== undefined) {
     payload.config_json = configJson
   }
+  return payload
+}
+
+function applySaveError(e: unknown) {
+  const code = getApiErrorCode(e)
+  const key = code ? WORKSPACE_ERROR_KEYS[code] : undefined
+  if (key) {
+    store.error = null
+    formError.value = t(key)
+  } else {
+    formError.value = e instanceof Error ? e.message : t('views.EnvironmentProfileForm.save_failed')
+  }
+}
+
+async function handleSubmit() {
+  submitted.value = true
+  formError.value = null
+
+  if (!form.name.trim()) return
+  if (!form.provider_type) return
+
+  const workspaceKey = workspaceValidationErrorKey()
+  if (workspaceKey) {
+    formError.value = t(workspaceKey)
+    return
+  }
+
+  const profileId = props.profileId || (route.params.id as string)
+  const isUpdate = !!(profileId && profileId !== 'new')
+  const payload = buildSavePayload(isUpdate)
 
   try {
     if (isUpdate) {
@@ -677,14 +695,7 @@ async function handleSubmit() {
     }
     router.push('/environment-profiles')
   } catch (e: unknown) {
-    const code = getApiErrorCode(e)
-    const key = code ? WORKSPACE_ERROR_KEYS[code] : undefined
-    if (key) {
-      store.error = null
-      formError.value = t(key)
-    } else {
-      formError.value = e instanceof Error ? e.message : t('views.EnvironmentProfileForm.save_failed')
-    }
+    applySaveError(e)
   }
 }
 
