@@ -38,6 +38,11 @@ AGENT_ACTIVITY_SECTIONS: Final[tuple[tuple[str, str], ...]] = (
 )
 
 _SECTION_BY_CLASS: Final[Mapping[str, str]] = dict(AGENT_ACTIVITY_SECTIONS)
+_PROVENANCE_FIELD: Final[str] = "provenance"
+_CAPTURE_CLASS_FIELD: Final[str] = "capture_class"
+_CAPTURED_AT_FIELD: Final[str] = "captured_at"
+_SCHEMA_VERSION_FIELD: Final[str] = "schema_version"
+_CAPTURE_DEGRADED_FIELD: Final[str] = "capture_degraded"
 
 
 @dataclass(frozen=True)
@@ -51,7 +56,7 @@ class AgentActivityProjection:
 
 
 def _provenance_value(validated: Mapping[str, Any]) -> str | None:
-    for key in ("provenance", "model_identity_provenance"):
+    for key in (_PROVENANCE_FIELD, "model_identity_provenance"):
         value = validated.get(key)
         if isinstance(value, str) and value:
             return value
@@ -65,11 +70,11 @@ def _degraded_record(
     schema_version: str,
 ) -> dict[str, Any]:
     return {
-        "capture_class": capture_class,
-        "captured_at": captured_at if isinstance(captured_at, datetime) else None,
-        "schema_version": schema_version,
-        "capture_degraded": True,
-        "provenance": None,
+        _CAPTURE_CLASS_FIELD: capture_class,
+        _CAPTURED_AT_FIELD: captured_at if isinstance(captured_at, datetime) else None,
+        _SCHEMA_VERSION_FIELD: schema_version,
+        _CAPTURE_DEGRADED_FIELD: True,
+        _PROVENANCE_FIELD: None,
         "fields": {},
     }
 
@@ -84,13 +89,13 @@ def project_capture_record(row: Any) -> dict[str, Any] | None:
     allowlist (extra, forbidden or malformed fields), or a payload whose scrub
     check finds a credential yields a withheld record with empty fields.
     """
-    capture_class = str(getattr(row, "capture_class", "") or "")
+    capture_class = str(getattr(row, _CAPTURE_CLASS_FIELD, "") or "")
     if capture_class not in CAPTURE_CLASSES:
         return None
-    captured_at = getattr(row, "captured_at", None)
-    raw_schema_version = getattr(row, "schema_version", None)
+    captured_at = getattr(row, _CAPTURED_AT_FIELD, None)
+    raw_schema_version = getattr(row, _SCHEMA_VERSION_FIELD, None)
     schema_version = str(raw_schema_version or CAPTURE_SCHEMA_VERSION)
-    if bool(getattr(row, "capture_degraded", False)):
+    if bool(getattr(row, _CAPTURE_DEGRADED_FIELD, False)):
         return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
     payload = getattr(row, "payload", None)
     if not isinstance(payload, Mapping):
@@ -107,11 +112,11 @@ def project_capture_record(row: Any) -> dict[str, Any] | None:
     if contains_credentials:
         return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
     return {
-        "capture_class": capture_class,
-        "captured_at": captured_at if isinstance(captured_at, datetime) else None,
-        "schema_version": schema_version,
-        "capture_degraded": False,
-        "provenance": _provenance_value(validated),
+        _CAPTURE_CLASS_FIELD: capture_class,
+        _CAPTURED_AT_FIELD: captured_at if isinstance(captured_at, datetime) else None,
+        _SCHEMA_VERSION_FIELD: schema_version,
+        _CAPTURE_DEGRADED_FIELD: False,
+        _PROVENANCE_FIELD: _provenance_value(validated),
         "fields": validated,
     }
 
@@ -127,10 +132,10 @@ def project_capture_rows(rows: Iterable[Any]) -> AgentActivityProjection:
             degraded_classes.add("unknown")
             degraded_count += 1
             continue
-        section = _SECTION_BY_CLASS[record["capture_class"]]
+        section = _SECTION_BY_CLASS[record[_CAPTURE_CLASS_FIELD]]
         sections[section].append(record)
-        if record["capture_degraded"]:
-            degraded_classes.add(record["capture_class"])
+        if record[_CAPTURE_DEGRADED_FIELD]:
+            degraded_classes.add(record[_CAPTURE_CLASS_FIELD])
             degraded_count += 1
     return AgentActivityProjection(
         sections=sections,
