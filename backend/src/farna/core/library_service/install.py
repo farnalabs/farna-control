@@ -2070,7 +2070,6 @@ def agent_entity_fingerprint(agent: Agent) -> str:
 
 
 def legacy_agent_entity_fingerprint(agent: Agent) -> str:
-    """Pre-is_executable content fingerprint for backward-compatible drift checks."""
     return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=False))
 
 

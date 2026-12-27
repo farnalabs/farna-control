@@ -1,6 +1,6 @@
 # Agent Role Blueprints and Specialization
 
-Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published blueprint and adds only stack-specific content.
+Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published parent version and adds only stack-specific content; the built-in role blueprints are the non-executable base versions for the shipped role families.
 
 The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`). A bare `agent` primitive is not installable as a library item: the library item installer accepts only collections, pipeline templates and legacy workflows. Built-in blueprints reach an organisation through a versioned agent-entry path that does not bind them to a pipeline node: an agent entry in a workflow bundle that no graph node references, or a non-executable agent pin in a library collection that also carries graph-producing pins (a collection pinning only the blueprint assembles no graph node and is refused as an empty pipeline). Template companion-agent materialisation can create the non-executable agent, but a template node that binds it is then rejected by graph save and the transaction rolls back. Those paths preserve `is_executable: false`, and for a versioned entry materialise the non-executable agent with its published version:
 
@@ -24,7 +24,7 @@ Concrete specializations use a stack-qualified role name, for example `python-re
 
 ## One-parent rule
 
-A specialization extends exactly one published base version through the existing Farna Agents parent link:
+A specialization extends exactly one published parent version through the existing Farna Agents parent link. The parent must be published and of the same kind in the same organisation; the shipped role blueprints are non-executable, while a published specialization can itself be extended by a further specialization.
 
 - `agent_versions.parent_version_id` stores the exact parent version. The resolver accepts one parent and composes that parent's full chain.
 - `farna-control apply` spells the same link as `extends: {agent: <parent-slug>, version: <parent-version-no>}` and resolves it to the parent version id.

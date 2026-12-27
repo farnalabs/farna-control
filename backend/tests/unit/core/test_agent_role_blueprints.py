@@ -634,6 +634,18 @@ async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: Async
     with pytest.raises(AgentVersionBindingError) as soft_deleted_mint_exc:
         await _materialize_agent_fields(session, [pinned_node], organisation_id=ORG_ID)
     assert soft_deleted_mint_exc.value.error_code == "agent_not_executable"
+    executable_agent.prompt_template = "deleted prompt"
+    executable_agent.agent_commands = ["deleted command"]
+    executable_agent.deleted_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await session.flush()
+    legacy_node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "agent",
+        "agent_id": str(executable_agent.id),
+    }
+    await _materialize_agent_fields(session, [legacy_node], organisation_id=ORG_ID)
+    assert "prompt_template" not in legacy_node
+    assert "agent_commands" not in legacy_node
 
 
 def _published_parent_ad(slug: str, server_id: uuid.UUID, second_server_id: uuid.UUID) -> dict[str, Any]:
