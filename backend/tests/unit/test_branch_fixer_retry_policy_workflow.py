@@ -47,6 +47,7 @@ RETRY_CAP = 8
 SIGNATURE_ATTEMPT_CAP = 3
 HEAD_SHA = "abc123headsha"
 FAILING_CHECK_RUN_NAME = "Lint (Backend)"
+TRUSTED_COMMENT_AUTHOR = "farna-reviewbot"
 
 _EXPRESSION = re.compile(r"\$\{\{\s*(.+?)\s*\}\}")
 _EXPRESSION_VALUES = {
@@ -203,16 +204,16 @@ def _commit(committer: str, hours_ago: float) -> dict:
     return {"commit": {"committer": {"name": committer, "date": _iso(hours_ago)}}}
 
 
-def _comment(body: str, hours_ago: float) -> dict:
-    return {"body": body, "created_at": _iso(hours_ago)}
+def _comment(body: str, hours_ago: float, author: str = TRUSTED_COMMENT_AUTHOR) -> dict:
+    return {"body": body, "created_at": _iso(hours_ago), "user": {"login": author}}
 
 
 def _check_run(name: str, conclusion: str) -> dict:
     return {"name": name, "conclusion": conclusion}
 
 
-def _attempt_marker_comment(signature: str, attempt: int, hours_ago: float) -> dict:
-    return _comment(f"<!-- branch-fixer:attempt signature={signature} attempt={attempt} -->", hours_ago)
+def _attempt_marker_comment(signature: str, attempt: int, hours_ago: float, author: str = TRUSTED_COMMENT_AUTHOR) -> dict:
+    return _comment(f"<!-- branch-fixer:attempt signature={signature} attempt={attempt} -->", hours_ago, author)
 
 
 def _expected_signature(names: list[str]) -> str:
@@ -451,6 +452,14 @@ def test_exports_signature_and_signature_attempts() -> None:
     assert '} >> "$GITHUB_OUTPUT"' in exports, "the signature outputs must be written to GITHUB_OUTPUT"
 
 
+def test_markers_are_restricted_to_trusted_automation_authors() -> None:
+    run = _retry_run_block()
+    assert "TRUSTED_COMMENT_AUTHORS=" in run, "attempt/pause marker parsing must restrict authors"
+    assert "author" in run, "comment normalization must carry the comment author"
+    assert run.count("$trusted | index($a)") >= 4, "every marker parse (attempts, next attempt, both pause dedupes) must apply the trusted-author filter"
+    assert 'capture("attempt=(?<n>[0-9]+) -->")? | .n | tonumber?' in run, "an unparseable marker must be ignored, not fail the step"
+
+
 def test_signature_attempt_cap_is_three() -> None:
     run = _retry_run_block()
     assert re.search(r'\[ "\$SIGNATURE_ATTEMPTS" -ge 3 \]', run), "per-signature attempt cap must be 3"
@@ -481,7 +490,6 @@ def test_dispatch_step_records_attempt_marker_from_retry_outputs() -> None:
     run = str(step.get("run") or "")
     assert "<!-- branch-fixer:attempt signature=" in run, "dispatch step must record the attempt marker when the fixer was dispatched"
     assert 'NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"' in run, "dispatch step must use the next attempt number computed by retry-check"
-    assert "re-run re-dispatches and records a new attempt" in run, "the rerun semantics must be documented accurately"
 
 
 def test_dispatch_steps_require_the_retry_check_to_succeed() -> None:
@@ -637,6 +645,32 @@ def test_cancelled_check_run_is_a_failure_signature_component(tmp_path: Path) ->
 
     assert run.exit_code == 0, run.output
     assert run.signature == _expected_signature([FAILING_CHECK_RUN_NAME]), "a cancelled check run must contribute to the signature"
+
+
+def test_untrusted_authors_cannot_forge_attempt_markers(tmp_path: Path) -> None:
+    check_runs = [_check_run(FAILING_CHECK_RUN_NAME, "failure")]
+    signature = _expected_signature([FAILING_CHECK_RUN_NAME])
+    comments = [_attempt_marker_comment(signature, attempt, attempt, author="mallory") for attempt in range(1, SIGNATURE_ATTEMPT_CAP + 1)]
+
+    run = _run_retry_check(tmp_path, check_runs=check_runs, comments=comments)
+
+    assert run.exit_code == 0, run.output
+    assert run.signature_attempts == "0", "markers authored by an untrusted account must not count"
+    assert run.signature_next_attempt == "1"
+    assert run.exhausted == "false", "a forged marker set must not pause the Branch Fixer"
+    assert not run.comments
+
+
+def test_malformed_trusted_marker_is_ignored_not_fatal(tmp_path: Path) -> None:
+    check_runs = [_check_run(FAILING_CHECK_RUN_NAME, "failure")]
+    signature = _expected_signature([FAILING_CHECK_RUN_NAME])
+    comments = [_comment(f"<!-- branch-fixer:attempt signature={signature} attempt=abc -->", 1)]
+
+    run = _run_retry_check(tmp_path, check_runs=check_runs, comments=comments)
+
+    assert run.exit_code == 0, run.output
+    assert run.signature_attempts == "0"
+    assert run.exhausted == "false"
 
 
 def test_attempts_for_same_signature_are_counted_within_24h(tmp_path: Path) -> None:

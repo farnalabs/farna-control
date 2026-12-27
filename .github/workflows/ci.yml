@@ -1902,12 +1902,12 @@ jobs:
     # notify-main-failure below.
     #
     # The dispatch steps require `steps.retry-check.outcome == 'success'` AND
-    # `steps.retry-check.outputs.exhausted != 'true'`: the job-level `if`
-    # includes `cancelled()`, which disables the implicit `success()` guard, so
-    # an errored or skipped retry-check is blocked explicitly. `exhausted` is
-    # initialised to `true` at the top of the retry-check step and only the
-    # allow path sets it to `false`, so a missing output cannot read as
-    # "not exhausted".
+    # `steps.retry-check.outputs.exhausted != 'true'`: the dispatch steps'
+    # `if:` includes `cancelled()`, which disables the implicit `success()`
+    # guard, so an errored or skipped retry-check is blocked explicitly.
+    # `exhausted` is initialised to `true` at the top of the retry-check step
+    # and only the allow path sets it to `false`, so a missing output cannot
+    # read as "not exhausted".
     steps:
       - name: Skip if this run was superseded by a newer push
         id: superseded-check
@@ -2008,7 +2008,7 @@ jobs:
           COMMENTS_RC=0
           COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
           if [ "$COMMENTS_RC" -eq 0 ] && [ -n "$COMMENT_PAGES" ]; then
-            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at}))}' 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
+            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: .user.login}))}' 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
           fi
           if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
             ERR=$(head -c 300 /tmp/retry_comments_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
@@ -2043,16 +2043,23 @@ jobs:
           # changed failure resets the count automatically, and attempts whose
           # markers age out of the window stop counting.
           ATTEMPT_MARKER_PREFIX="<!-- branch-fixer:attempt signature=${SIGNATURE} attempt="
-          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" '[.comments[]
+          # Only markers posted by the Branch Fixer automation identities count:
+          # the repo is public, so any other commenter's copy of the marker must
+          # not be able to forge attempts or pause the fixer. A marker that does
+          # not parse as an attempt number is ignored, never fatal.
+          TRUSTED_COMMENT_AUTHORS='["farna-reviewbot","github-actions[bot]","farnalabs"]'
+          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+            | select(((.author // "") as $a | $trusted | index($a)) != null)
             | select((.body // "") | contains($prefix))
             | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))
-            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | unique | length')
+            | (.body | capture("attempt=(?<n>[0-9]+) -->")? | .n | tonumber?)] | unique | length')
           # Next attempt number is the highest attempt number ever recorded for
           # this signature plus one (never reused, so markers stay unique even
           # after earlier attempts age out of the window).
-          SIGNATURE_NEXT_ATTEMPT=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" '[.comments[]
+          SIGNATURE_NEXT_ATTEMPT=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+            | select(((.author // "") as $a | $trusted | index($a)) != null)
             | select((.body // "") | contains($prefix))
-            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | (max // 0) + 1')
+            | (.body | capture("attempt=(?<n>[0-9]+) -->")? | .n | tonumber?)] | (max // 0) + 1')
           {
             echo "signature=$SIGNATURE"
             echo "signature_attempts=$SIGNATURE_ATTEMPTS"
@@ -2069,7 +2076,8 @@ jobs:
             # and never claims a permanent stop. No cant-autofix label is
             # applied: this state is temporary and must not exclude the PR
             # from future automation.
-            RECENT_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r '[.comments[]
+            RECENT_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+              | select(((.author // "") as $a | $trusted | index($a)) != null)
               | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
               | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length')
             if [ "$RECENT_PAUSE" = "0" ]; then
@@ -2099,7 +2107,8 @@ jobs:
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
             echo "::warning::Branch fixer paused for PR #${PR_NUM}: ${SIGNATURE_ATTEMPTS} attempts already made against the SAME failure signature ${SIGNATURE}."
             SIGNATURE_PAUSE_MARKER="<!-- branch-fixer:signature-pause -->"
-            RECENT_SIGNATURE_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" --arg marker "$SIGNATURE_PAUSE_MARKER" '[.comments[]
+            RECENT_SIGNATURE_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" --arg marker "$SIGNATURE_PAUSE_MARKER" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+              | select(((.author // "") as $a | $trusted | index($a)) != null)
               | select((.body // "") | contains($marker))
               | select((.body // "") | contains("<!-- branch-fixer:signature: " + $sig + " -->"))
               | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length')

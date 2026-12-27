@@ -73,14 +73,14 @@ def test_has_push_to_main_trigger() -> None:
     assert push.get("branches") == ["main"], "push trigger must be scoped to the main branch"
 
 
-def test_cron_is_kept_only_as_a_fallback_after_the_push_trigger() -> None:
-    """FAR-3606: the hourly cron stays as the fallback poller for conflicts the
-    push path cannot see; the comment must say so rather than describe cron as
-    the primary trigger."""
-    raw = _raw()
-    assert "# Fallback poller only" in raw, "Cron trigger must be documented as the fallback, not the primary trigger (FAR-3606)"
+def test_hourly_cron_fallback_coexists_with_the_push_trigger() -> None:
+    """FAR-3606: the hourly cron stays as the fallback poller alongside the
+    push trigger for conflicts the push path cannot see."""
     on = _trigger_block(_workflow())
-    assert "schedule" in on, "Hourly cron fallback must remain alongside the push trigger"
+    schedules = on.get("schedule")
+    assert isinstance(schedules, list), "hourly cron fallback must remain alongside the push trigger"
+    crons = [entry.get("cron") for entry in schedules]
+    assert any(cron and cron.split() == ["17", "*", "*", "*", "*"] for cron in crons), "hourly fallback cron must keep its :17 cadence"
     assert "push" in on, "push trigger must coexist with the cron fallback"
 
 
@@ -209,6 +209,8 @@ def test_references_fixer_commit_signal() -> None:
     assert "committer.date" in block, "Dedup query must still read the fixer commit's committer date"
     assert "--paginate --slurp" in block, "Dedup query must page the commit list so recent fixer commits are not hidden"
     assert "Could not read commits for PR #" in block, "A commit-list read failure must warn rather than fail silently"
+    assert "skipping this PR this cycle" in block, "A commit-list read failure must skip the PR this cycle (fail-safe), not dispatch without the recency guard"
+    assert "continue" in block, "the fail-safe path must skip the remaining dispatch for this PR"
 
 
 def test_branch_fixer_committer_identity_matches_ci_workflow() -> None:
