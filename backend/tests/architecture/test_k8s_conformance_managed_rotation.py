@@ -9,7 +9,7 @@ leave one substrate permanently unclaimed without any other test noticing.
 
 What is pinned:
 
-- the ``pick`` job's script uses modulo 4 (not modulo 3);
+- the ``pick`` job's script rotates by ``% 4`` (not a leftover ``% 3``);
 - each ISO-week remainder maps to the expected cloud and secret;
 - every cloud name and every ``K8S_CONFORMANCE_<CLOUD>_KUBECONFIG`` secret in
   the workflow is documented in ``docs/deployment/k8s-conformance-parity.md``;
@@ -54,8 +54,8 @@ def _parity_doc() -> str:
 
 def test_pick_script_uses_four_week_rotation() -> None:
     script = _pick_script()
-    assert "% 4" in script, "the managed cloud rotation must use modulo 4 for four clouds"
-    assert "% 3" not in script, "a leftover modulo 3 rotation would drop DOKS from the cycle"
+    assert "% 4" in script, "the managed cloud rotation must rotate over four clouds"
+    assert "% 3" not in script, "a leftover three-cloud rotation would drop DOKS from the cycle"
 
 
 @pytest.mark.parametrize(("cloud", "arm"), CLOUD_ROTATION)
