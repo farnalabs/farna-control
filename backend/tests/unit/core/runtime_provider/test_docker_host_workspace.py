@@ -539,6 +539,6 @@ async def test_host_backed_stream_command_skips_harvest_on_stream_error_or_early
     process2 = await provider2.exec_command_stream(ref2, ["sh", "-c", "write"])
     first = await process2.chunks.__anext__()
     assert first.data == "first"
-    await process2.chunks.aclose()  # type: ignore[attr-defined]
+    await process2.chunks.aclose()  # type: ignore[attr-defined]  # async generator aclose is not on the AsyncIterator interface
     assert len(container2.exec_calls) == 2
     assert process2.done.is_set()

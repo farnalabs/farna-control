@@ -582,7 +582,7 @@ async def test_exec_grants_private_control_dir_but_keeps_workspace_as_cwd(tmp_pa
 
     folder = tmp_path / "host-folder"
     folder.mkdir()
-    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]
+    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]  # spy executor test double
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     try:
         await provider.exec_command(ref, ["echo", "hi"])
@@ -609,7 +609,7 @@ async def test_ephemeral_exec_keeps_no_separate_control_dir() -> None:
             captured.append(policy)
             return ExecResult(exit_code=0, stdout="", stderr="")
 
-    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]
+    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]  # spy executor test double
     ref = await provider.create_workspace(_spec())
     try:
         await provider.exec_command(ref, ["echo", "hi"])
@@ -1129,7 +1129,7 @@ async def test_schema_contract_prompt_injection_is_mapped_for_host_backed_agent(
         rendered_prompt, _profile = await _sandbox_write_schema_contract(
             node_id="node-1",
             node_def=node_def,
-            config=config,  # type: ignore[arg-type]
+            config=config,  # type: ignore[arg-type]  # minimal node-config stand-in in test
             sandbox_mode="llm",
             sandbox_id=ref,
             dispatch_provider=provider,
@@ -1244,7 +1244,7 @@ async def test_bridge_command_file_maps_logical_paths_for_host_backed_agent(
             session_factory=None,
             state={"_org_id": "o1", "_pipeline_id": "p1"},
             rendered_agent_command="opencode run --auto < /home/user/prompt.md && cat /workspace/app.py",
-            loop_intercept_config=config,  # type: ignore[arg-type]
+            loop_intercept_config=config,  # type: ignore[arg-type]  # minimal loop-intercept config stand-in in test
             sandbox_envs=envs,
             _resolved_provider="local",
         )
