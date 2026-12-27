@@ -31,6 +31,7 @@ unit-tests:
   - backend/tests/unit/compliance/test_evidence_index.py
   - backend/tests/integration/test_compliance_evidence_index.py
   - backend/tests/integration/test_observation_capture.py
+  - backend/tests/architecture/test_observation_raw_store.py
   - frontend/src/__tests__/EvidenceView.spec.ts
   - frontend/src/__tests__/ComplianceEvidenceIndexView.spec.ts
   - frontend/src/__tests__/AdminEvidenceRedactionView.spec.ts
@@ -152,6 +153,23 @@ compatibility alias to the same view.
 - [x] A scrub failure writes only a tombstone capture payload and marks the
       capture degraded; the failed value is absent from the capture row
       <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->
+- [x] OBS-06 Beta absence guard: no raw observation or capture store exists in
+      Beta. The architecture gate fails closed if a future raw store is
+      introduced without the conditional v1+ controls
+      <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_be_registered_in_permission_matrix -->
+
+## OBS-06 conditional contract
+
+A raw capture store is not part of Beta. This feature introduces no raw
+reasoning, memory, transcript, private runtime state or unredacted observation
+store. If a raw store is introduced in v1 or later, the raw store and its
+controls must land in the same major change. Its reads must use a separate
+break-glass permission key, never the redacted operator-view key; require and
+record a reason and time bound for every read; and emit one audit event per
+read. The architecture gate in
+`backend/tests/architecture/test_observation_raw_store.py` is both the Beta
+absence check and a structural, fail-closed guard for that future conditional
+contract. It does not create a raw store or imply that one exists.
 
 ## Redaction rule editor
 
@@ -189,6 +207,9 @@ the page is careful about identity:
   not part of this entry; the decision-record NULL-duplicate grouping
   (acceptance criteria 12-14) belongs to the decision-record read path and is
   not implemented here.
+- There is no raw capture store in Beta, so the v1-conditional break-glass read
+  path is deliberately not implemented. It must be implemented with the raw
+  store, in the same major change, if that store is ever approved.
 - `frontend/src/views/EvidenceIndexView.vue` is a superseded view: the
   `/admin/evidence` URL now renders `ComplianceEvidenceIndexView.vue` and no
   router entry mounts the old component, but it and its
