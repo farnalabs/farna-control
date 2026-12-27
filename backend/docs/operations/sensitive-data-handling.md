@@ -365,9 +365,13 @@ resolved from an imported constant). The detector uses these criteria:
   vocabulary and remain governed by their own retention and redaction paths,
   not this gate.
 
-The gate is a naming and structure check, not proof of runtime enforcement; a
-future raw-store change must also add unit and integration tests proving each
-read records reason and time bound and emits an audit event. Its negative
+Detection is vocabulary-bound: a declaration that carries none of the shared
+forbidden-field/redaction terms, content carriers or an explicit
+`raw`/`unredacted` marker is not detected, so a future raw store must still be
+reviewed as a change and ship its runtime tests. The gate is a naming and
+structure check, not proof of runtime enforcement; a future raw-store change
+must also add unit and integration tests proving each read records reason and
+time bound and emits an audit event. Its negative
 controls separately pin optional reason and time-bound arguments, a missing
 reason argument, a missing audit emission, an audit call missing reason or time
 bound, static placeholders, a mixed gated handler set, an ungated key, a reused

@@ -131,6 +131,19 @@ _NON_CONTENT_SUFFIXES = frozenset(
         "endpoints",
         "visible",
         "visibility",
+        "format",
+        "formats",
+        "interval",
+        "intervals",
+        "retention",
+        "retentions",
+        "timeout",
+        "timeouts",
+        "days",
+        "minutes",
+        "seconds",
+        "retries",
+        "ttl",
     }
 )
 _DECLARATION_CONTENT_NOUNS = frozenset(
@@ -1214,6 +1227,8 @@ class ObservationCapture:
     chain_of_thought: str
     transcript: str
     model_response: str
+    prompt: str
+    output_text: str
 """,
         encoding="utf-8",
     )
@@ -1228,6 +1243,8 @@ class ObservationCapture:
         "chain_of_thought",
         "transcript",
         "model_response",
+        "prompt",
+        "output_text",
     ):
         assert expected in symbols
     problems = _contract_problems(backend_root, PERMISSIONS)
@@ -1335,6 +1352,8 @@ class Agent:
     thinking_budget: int
     messages_enabled: bool
     system_prompt_version: str
+    response_text_format: str
+    reasoning_interval_minutes: int
 
 
 class ChatMessage:
