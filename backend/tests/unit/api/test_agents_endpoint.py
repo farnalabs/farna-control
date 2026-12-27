@@ -1109,3 +1109,29 @@ def test_apply_optimized_prompt_with_unpinned_git_prompt_is_rejected(client: Tes
     )
     assert resp.status_code == 422
     assert "not pinned" in resp.json()["detail"]
+
+
+def test_agent_response_coerces_version_metadata_types() -> None:
+    from farna.api.routes.agents import AgentResponse
+
+    agent = _make_agent()
+    int_cases: list[tuple[object, object]] = [
+        (True, None),
+        (5, 5),
+        ("published", None),
+        (None, None),
+        (object(), None),
+    ]
+    for value, expected in int_cases:
+        agent.current_version_no = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_no == expected
+    str_cases: list[tuple[object, object]] = [
+        ("published", "published"),
+        (5, None),
+        (None, None),
+    ]
+    for value, expected in str_cases:
+        agent.current_version_status = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_status == expected
