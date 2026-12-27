@@ -28,7 +28,6 @@ from farna.reference_bindings import LOCAL_AGENT_RUNTIME_BINDING, named_binding_
 
 _log = logging.getLogger(__name__)
 MAX_TASK_CHARS: Final[int] = 4096
-# Repeated runtime error codes and validation detail (S1192).
 _INVALID_INPUT_CODE: Final[str] = "runtime.invalid_input"
 _UNAVAILABLE_CODE: Final[str] = "runtime.unavailable"
 _TIMEOUT_INPUT_DETAIL: Final[str] = "execute timeout_seconds must be positive and finite"
@@ -178,9 +177,8 @@ class LocalProcessAgentRuntimeAdapter:
         except OSError as exc:
             session.state = "failed"
             raise AgentRuntimeError(_UNAVAILABLE_CODE, f"could not clear the runtime artifact: {exc}") from exc
-        # Fixed executable argv, never shell.
         try:
-            completed = subprocess.run(  # noqa: S603
+            completed = subprocess.run(  # noqa: S603  # fixed argv list, never shell
                 [self._executable, "-c", _TASK_PROGRAM, task],
                 capture_output=True,
                 text=True,

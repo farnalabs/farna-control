@@ -26,7 +26,6 @@ from farna.ports import CapabilityProbeResult
 from farna.reference_bindings import LOOPBACK_GATEWAY_BINDING, named_binding_payload
 
 _FIXTURE_PROMPT: Final[str] = "fixture prompt"
-# Repeated gateway error codes, detail and paths (S1192).
 _INVALID_RESPONSE_CODE: Final[str] = "gateway.invalid_response"
 _INVALID_TIMEOUT_CODE: Final[str] = "gateway.invalid_timeout"
 _INVALID_ENDPOINT_CODE: Final[str] = "gateway.invalid_endpoint"

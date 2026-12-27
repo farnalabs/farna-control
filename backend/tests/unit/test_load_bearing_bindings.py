@@ -41,7 +41,6 @@ from farna.ci_cell_matrix.local_model_gateway import MAX_INPUT_CHARS as TARGET_M
 from farna.ci_cell_matrix.local_model_gateway import MAX_PROMPT_CHARS as TARGET_MAX_PROMPT_CHARS
 from farna.composition_root import build_agent_runtime_adapter, build_model_endpoint_adapter
 
-# These tests deliberately exercise the in-process loopback gateway over real HTTP.
 pytestmark = pytest.mark.transport_allow_live_http
 
 

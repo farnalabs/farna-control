@@ -88,7 +88,6 @@ _RUNTIME_FIXTURE_NAME: Final[str] = "runtime-session-execute"
 _GATEWAY_FIXTURE_NAME: Final[str] = "gateway-chat-completion"
 _SLOW_TARGET_DELAY_MS: Final[int] = 200
 _SLOW_TARGET_TIMEOUT_SECONDS: Final[float] = 0.02
-# Repeated gateway edge workload prompts (S1192).
 _DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
 _RETRY_PROMPT: Final[str] = "retry prompt"
 _RUNTIME_TIMEOUT_SECONDS: Final[float] = 0.000_001

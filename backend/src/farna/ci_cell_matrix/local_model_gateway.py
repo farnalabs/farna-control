@@ -15,7 +15,6 @@ from farna.core.model_endpoint_contract import DEFAULT_MODEL, MAX_INPUT_CHARS, M
 
 MAX_BODY_BYTES: Final[int] = 65536
 MAX_DELAY_MS: Final[int] = 5000
-# Repeated gateway error code (S1192).
 _INVALID_INPUT_CODE: Final[str] = "gateway.invalid_input"
 
 _log = logging.getLogger(__name__)
