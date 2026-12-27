@@ -1473,7 +1473,6 @@ async def _export_child_snippets(
     org_id: uuid.UUID,
     version: AgentVersion,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Export only the child version's own snippet operations, never inherited entries."""
     rows = (
         (
             await session.execute(
@@ -1718,10 +1717,6 @@ async def export_agent_version_fields(
     org_id = agent.organisation_id
     resolved_json = version.resolved_json if isinstance(version.resolved_json, Mapping) else None
     if version.parent_version_id is not None:
-        # A specialization carries only its own operations; the parent is
-        # referenced by extends/parent_version_id and re-resolved on import.
-        # Exporting the flattened resolved composition here would collide with
-        # the parent's inherited include targets.
         snippet_defs, snippet_refs = await _export_child_snippets(session, org_id, version)
         files = await _db_files(session, org_id, version)
         mcp_servers = await _db_export_mcp_servers(session, org_id, version)
