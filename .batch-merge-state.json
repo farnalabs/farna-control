@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
-  "batch_head_sha": "d42958969a5ab8f09663e8238d09a88008360bc2",
+  "batch_head_sha": "ed8641db074a195160d3fc637b25bc5769f21cd9",
   "batch_id": "1798391310-047b788c",
   "branch": "batch/1798391310-047b788c",
-  "checkpointed_at": "2026-12-27T17:08:53Z",
+  "checkpointed_at": "2026-12-27T17:08:57Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 9,
       "pr_number": 4804
+    },
+    {
+      "checkpointed_at": "2026-12-27T17:08:57Z",
+      "head_sha": "ed8641db074a195160d3fc637b25bc5769f21cd9",
+      "included_count": 4,
+      "pending_count": 8,
+      "pr_number": 4803
     }
   ],
   "created_at": "2026-12-27T17:08:30Z",
@@ -101,13 +108,7 @@
       ],
       "number": 4804,
       "title": "feat(FAR-3612): record skills and MCP servers in the run binding snapshot"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3614-child-resume-tests",
       "head_sha": "dbe7079bb92bdc77d5173cf007699970a1fcc40e",
@@ -118,7 +119,13 @@
       ],
       "number": 4803,
       "title": "test(FAR-3614): child runs and reruns are held to current policy"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "sonar/main-baseline-refresh",
       "head_sha": "73103e589f251ef9146cc4f5d026f1978f08e85e",
@@ -219,6 +226,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T17:08:53Z",
+  "updated_at": "2026-12-27T17:08:57Z",
   "version": 1
 }
