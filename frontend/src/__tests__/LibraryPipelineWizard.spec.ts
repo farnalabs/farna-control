@@ -437,6 +437,17 @@ describe('LibraryPipelineWizard', () => {
     expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
   })
 
+  it('omits a blank template name and description from the create payload', async () => {
+    mockGets({ ...PRIMITIVE, name: '', description: null })
+    const wrapper = await mountWizard()
+    await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
+    await flushPromises()
+
+    const body = lastPostBody()
+    expect(body.name).toBeUndefined()
+    expect(body.description).toBeUndefined()
+  })
+
   it('links View pipeline to the pipeline editor', async () => {
     const wrapper = await mountWizard()
     await wrapper.find('[data-testid="library-wizard-create"]').trigger('click')
