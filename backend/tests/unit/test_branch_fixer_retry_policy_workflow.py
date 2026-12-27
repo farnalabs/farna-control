@@ -68,6 +68,15 @@ set -u
   for arg in "$@"; do printf '%s\\n' "$arg"; done
   printf '%s\\n' "====="
 } >> "${STUB_DIR}/gh_args.log"
+if [ -n "${STUB_GH_FAIL_MATCH:-}" ]; then
+  joined=" $* "
+  case "$joined" in
+    *"${STUB_GH_FAIL_MATCH}"*)
+      echo "simulated gh failure" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 _jq_filter() {
   local filter=""
@@ -316,6 +325,7 @@ def _run_dispatch_step(
     tmp_path: Path,
     signature: str,
     signature_next_attempt: str,
+    fail_attempt_marker: bool = False,
 ) -> DispatchRun:
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
@@ -341,6 +351,8 @@ def _run_dispatch_step(
     env.update(_workflow_identity_env())
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env["STUB_DIR"] = str(stub_dir)
+    if fail_attempt_marker:
+        env["STUB_GH_FAIL_MATCH"] = "branch-fixer:attempt"
 
     bash = shutil.which("bash") or "/bin/bash"
     completed = subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a test-written script path
@@ -853,3 +865,13 @@ def test_dispatch_skips_attempt_marker_without_a_signature(tmp_path: Path) -> No
 
     assert result.exit_code == 0, result.output
     assert not result.comments, "no attempt marker may be posted when no signature was computed"
+
+
+def test_dispatch_attempt_marker_failure_warns_but_still_succeeds(tmp_path: Path) -> None:
+    signature = _expected_signature([FAILING_CHECK_RUN_NAME])
+
+    result = _run_dispatch_step(tmp_path, signature=signature, signature_next_attempt="1", fail_attempt_marker=True)
+
+    assert result.exit_code == 0, "a delivered dispatch must not fail because the attempt marker could not be posted"
+    assert "::warning::Branch Fixer was dispatched, but the attempt marker" in result.output
+    assert "simulated gh failure" in result.output, "the failed post's error detail must be surfaced in the warning"

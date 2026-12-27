@@ -228,9 +228,9 @@ def test_branch_fixer_committer_identity_matches_ci_workflow() -> None:
 
 
 def test_legacy_aliases_are_labelled_transitional() -> None:
-    """FAR-3603: the aliases exist only so commits older than the rolling 24h
-    window are still counted; both workflows must say so, so the list is
-    removed once those commits age out."""
+    """FAR-3603: the aliases are transitional - kept only so commits authored
+    under an old Branch Fixer name are still recognised until they age out of
+    the recent commit history each workflow reads; both workflows must say so."""
     for path in (CI_WORKFLOW, WORKFLOW):
         raw = path.read_text(encoding="utf-8")
         assert "TRANSITIONAL" in raw, f"{path.name}: legacy aliases must be labelled transitional"
