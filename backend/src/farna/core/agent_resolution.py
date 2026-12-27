@@ -289,7 +289,9 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
                     )
                 )
             )
-        ).scalars()
+        )
+        .scalars()
+        .all()
     )
     agents_by_id = {row.id: row for row in agent_rows}
     for node, _require_uuid in declared:
