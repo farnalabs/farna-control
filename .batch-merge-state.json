@@ -250,8 +250,60 @@
     ],
     "run_id": 52182308481
   },
+  "repair_retries": {
+    "52182308481::job:Validation: backend unit (shard 6/6)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "tamp\":1798412806169,\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"part\":{\"id\":\"prt_2b9c1a814001VPM0oo5OcCQyha\",\"messageID\":\"msg_2b9c19e5d001rYR14NWF9ex4Yc\",\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798412806894,\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"part\":{\"id\":\"prt_2b9c1a9a8001zlaEYyy110LDxn\",\"messageID\":\"msg_2b9c19e5d001rYR14NWF9ex4Yc\",\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"type\":\"text\",\"text\":\"Fixed the shard 6 failure in `backend/src/farna/core/agent_resolution.py:282`: replaced iterating `scalars()` directly with `.scalars().all()`, which works with both real SQLAlchemy `ScalarResult` and the test session's `_Rows` fake. Quick gates (`py_compile`, `git diff --check`) pass; ruff unavailable.\",\"time\":{\"start\":1798412806568,\"end\":1798412806850}}}\n{\"type\":\"step_finish\",\"timestamp\":1798412806894,\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"part\":{\"id\":\"prt_2b9c1aac6001aVz7TA3VRqhhM3\",\"reason\":\"stop\",\"messageID\":\"msg_2b9c19e5d001rYR14NWF9ex4Yc\",\"sessionID\":\"ses_d463eecceffewzb5FRLaVyi44c\",\"type\":\"step-finish\",\"tokens\":{\"total\":42972,\"input\":573,\"output\":84,\"reasoning\":75,\"cache\":{\"write\":0,\"read\":42240}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/src/farna/core/agent_resolution.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 6/6)",
+      "last_failure_at": "2026-12-27T23:06:47Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/core/agent_resolution.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/src/farna/core/agent_resolution.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/src/farna/core/agent_resolution.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 52182308481,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52182308481,
-  "updated_at": "2026-12-27T23:06:04Z",
+  "updated_at": "2026-12-27T23:06:47Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4833,
   "version": 1
