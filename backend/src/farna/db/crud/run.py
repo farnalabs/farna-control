@@ -85,6 +85,7 @@ from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
 from farna.lifecycle import allowed_from_for_target
+from farna.ports import BindingRefusedError
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
@@ -2511,14 +2512,26 @@ async def create_run(
         thread_id=opts.thread_id,
     )
 
-    guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
-        session,
-        org_id=org_id,
-        pipeline_id=pipeline_id,
-        snapshot_id=snapshot_id,
-        trigger_id=opts.trigger_id,
-        trigger_type=trigger_type,
-    )
+    try:
+        guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_id=opts.trigger_id,
+            trigger_type=trigger_type,
+        )
+    except BindingRefusedError as exc:
+        from farna.composition_root.binding_validation import record_capability_binding_refusal_audit
+
+        await record_capability_binding_refusal_audit(
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type=trigger_type,
+            error=exc,
+        )
+        raise
 
     # Reserved-key strip (FAR-142 security control, ALWAYS-ON): reserved keys
     # are system-managed and must never be forgeable via input_payload. The
@@ -2595,17 +2608,29 @@ async def create_run(
         record_class="configuration_snapshot",
         payload=capture_payload,
     )
-    await mint_run_binding_snapshot_in_session(
-        session,
-        run_id=run_id,
-        org_id=org_id,
-        pipeline_id=pipeline_id,
-        graph_json=graph_json,
-        model_backend_pins_json=model_backend_pins_json,
-        environment_profile_id=environment_profile_id,
-        variant_config_snapshot=opts.variant_config_snapshot,
-        connector_binding_resolver=opts.connector_binding_resolver,
-    )
+    try:
+        await mint_run_binding_snapshot_in_session(
+            session,
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json=graph_json,
+            model_backend_pins_json=model_backend_pins_json,
+            environment_profile_id=environment_profile_id,
+            variant_config_snapshot=opts.variant_config_snapshot,
+            connector_binding_resolver=opts.connector_binding_resolver,
+        )
+    except BindingRefusedError as exc:
+        from farna.composition_root.binding_validation import record_capability_binding_refusal_audit
+
+        await record_capability_binding_refusal_audit(
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type=trigger_type,
+            error=exc,
+        )
+        raise
     await _finalise_created_run(
         session,
         run,

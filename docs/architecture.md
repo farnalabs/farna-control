@@ -1483,11 +1483,15 @@ unbound slot state. An absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
 capability, optional requirement, reason, effect and snapshot reference) using
 the decision's computed reason and the declared degraded-mode reason and effect
-when one is declared. The run detail response exposes ``capability_deltas``
-display rows and the run detail page renders a Binding capability deltas section
-labelling port, adapter, capability, requirement, reason, effect and snapshot
-reference. A single-seam swap proof runs the production run-binding snapshot
-builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
+when one is declared. Required-capability mint refusals append the named
+``run.binding_capability_refused`` audit event in a separate transaction, with
+port, adapter and missing capability names but no credentials; the typed refusal
+still fails closed if the audit append is unavailable. The run detail response
+exposes ``capability_deltas`` display rows and the run detail page renders a
+Binding capability deltas section labelling port, adapter, capability,
+requirement, reason, effect and snapshot reference. Components view rendering is
+owned by FAR-3390. A single-seam swap proof runs the production run-binding
+snapshot builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
 (not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance

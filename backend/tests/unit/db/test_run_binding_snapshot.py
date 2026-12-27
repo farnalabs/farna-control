@@ -49,6 +49,7 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
@@ -65,7 +66,7 @@ from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingS
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.port_contracts import Port
-from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingRefusedError, CapabilityProbeResult, UnboundSlotError
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingDecision, BindingRefusedError, CapabilityProbeResult, UnboundSlotError
 from farna.ports.source_host import CAPABILITY_REPO_WRITE, SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import CAPABILITY_TICKET_READ, CAPABILITY_WORK_ITEM_LIST, TRACKER_REQUIRED_CAPABILITIES
 from farna.reference_bindings import reference_binding_payload, reference_degraded_modes
@@ -105,6 +106,8 @@ _TABLES: list[Table] = cast(
         Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        AuditEvent.__table__,
+        AuditChainHead.__table__,
         RunBindingSnapshot.__table__,
     ],
 )
@@ -349,6 +352,67 @@ async def test_mint_refuses_missing_required_tracker_capability_without_adding_r
     assert not await _snapshot_rows(session, run_id)
 
 
+async def test_create_run_records_named_audit_for_required_capability_refusal(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    audit_factory = async_sessionmaker(session.bind, expire_on_commit=False)
+    monkeypatch.setattr("farna.db.session.AsyncSessionLocal", audit_factory)
+    with pytest.raises(BindingRefusedError, match=r"ticket\.read"):
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+            connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
+        )
+    audits = list((await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
+    assert len(audits) == 1
+    assert audits[0].event_type == "run.binding_capability_refused"
+    assert audits[0].payload_json["port"] == Port.TRACKER.value
+    assert audits[0].payload_json["adapter_identifier"] == "linear"
+    assert audits[0].payload_json["missing_required_capabilities"] == [CAPABILITY_TICKET_READ]
+    assert audits[0].resource_id == _SNAPSHOT
+
+
+async def test_create_run_records_named_audit_for_installation_binding_refusal(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _seed(session)
+    decision = BindingDecision(
+        port="execution_environment",
+        eligible=False,
+        refusal_code=REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        missing_required=("workspace.exec",),
+        capability_deltas=(),
+        available_capabilities=frozenset(),
+    )
+
+    async def _refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise BindingRefusedError(decision, adapter_identity="e2b")
+
+    monkeypatch.setattr("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", _refuse)
+    monkeypatch.setattr("farna.db.session.AsyncSessionLocal", async_sessionmaker(session.bind, expire_on_commit=False))
+    with pytest.raises(BindingRefusedError, match=r"workspace\.exec"):
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    audits = list((await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
+    assert len(audits) == 1
+    assert audits[0].event_type == "run.binding_capability_refused"
+    assert audits[0].payload_json["port"] == "execution_environment"
+    assert audits[0].payload_json["adapter_identifier"] == "e2b"
+    assert audits[0].payload_json["missing_required_capabilities"] == ["workspace.exec"]
+    assert audits[0].resource_id == _SNAPSHOT
+
+
 async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
     await _seed(session)
     payload = reference_binding_payload(Port.SOURCE_HOST)
@@ -487,6 +551,7 @@ async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capab
     from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 
     monkeypatch.setattr(tracker_composition, "build_tracker_adapter_for_connector_type", lambda _type_id, _surface=None: _static_binding(payload))
+    monkeypatch.setattr("farna.db.session.AsyncSessionLocal", async_sessionmaker(session.bind, expire_on_commit=False))
     with pytest.raises(BindingRefusedError) as exc_info:
         await create_run(
             session,

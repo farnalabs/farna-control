@@ -33,6 +33,46 @@ from farna.ports import (
 
 SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
+CAPABILITY_BINDING_REFUSED_AUDIT_EVENT = "run.binding_capability_refused"
+
+
+async def record_capability_binding_refusal_audit(
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    trigger_type: str,
+    error: BindingRefusedError,
+) -> None:
+    """Record the named mint-refusal audit event in its own transaction.
+
+    The refusal unwinds (and rolls back) the caller's run-creation
+    transaction, so the event is written through the background-audit helper on
+    a fresh session. The append is best-effort and logged on failure: the
+    typed refusal still propagates whether or not the event can be written.
+    """
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.db.session import AsyncSessionLocal
+
+    await append_background_audit_event(
+        AsyncSessionLocal,
+        org_id=org_id,
+        event_type=CAPABILITY_BINDING_REFUSED_AUDIT_EVENT,
+        resource_type="pipeline_snapshot",
+        resource_id=snapshot_id,
+        actor_source="run_mint",
+        payload_json={
+            "pipeline_id": str(pipeline_id),
+            "snapshot_id": str(snapshot_id),
+            "trigger_type": trigger_type,
+            "port": error.decision.port,
+            "adapter_identifier": error.adapter_identity,
+            "refusal_code": error.code,
+            "missing_required_capabilities": list(error.decision.missing_required),
+        },
+        log_key="run.binding_capability_refused.audit_append_failed",
+    )
+
 
 def require_execution_environment_binding(
     provider: Any,
@@ -133,7 +173,9 @@ async def validate_snapshot_installation_bindings(
 
 
 __all__ = [
+    "CAPABILITY_BINDING_REFUSED_AUDIT_EVENT",
     "SANDBOX_TEST_REQUIRED_CAPABILITIES",
+    "record_capability_binding_refusal_audit",
     "require_execution_environment_binding",
     "validate_installation_bindings",
     "validate_snapshot_installation_bindings",
