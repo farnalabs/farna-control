@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "198f7635c305137000cd4fae7845eb162061fb38",
-  "batch_head_sha": "a84a6595bb02cf14b6ff9a619ec095ec27d56894",
+  "batch_head_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
   "batch_id": "1798404514-ea06e6d5",
   "branch": "batch/1798404514-ea06e6d5",
   "checkpointed_at": "2026-12-27T20:48:46Z",
@@ -9,6 +9,18 @@
   "compose_checkpoints": [],
   "continuation_run_id": "86591153-7e8d-487e-a451-a915937c4bab",
   "created_at": "2026-12-27T20:48:34Z",
+  "deterministic_repair": {
+    "at": "2026-12-27T21:18:06Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "run_id": 52169964638,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2026-12-27T20:53:37Z",
   "excluded": [
     {
@@ -106,8 +118,37 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 1,
+      "partial": false,
+      "sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85"
+    }
+  ],
+  "repair_commit": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 52169964638
+  },
   "run_id": 52169964638,
-  "updated_at": "2026-12-27T21:17:32Z",
+  "updated_at": "2026-12-27T21:21:54Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4831,
   "version": 1
