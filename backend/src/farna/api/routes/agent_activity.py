@@ -84,7 +84,6 @@ def _section_records(projection: AgentActivityProjection, section: str) -> list[
 
 
 async def _load_binding_snapshot_rows(session: AsyncSession, run_id: uuid.UUID) -> list[RunBindingSnapshot]:
-    """Load the run's frozen binding-snapshot rows (immutable history, never live config)."""
     result = await session.execute(select(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run_id).order_by(RunBindingSnapshot.slot.asc()))
     return list(result.scalars().all())
 

@@ -24,7 +24,6 @@ from farna.capture.contract import (
 AGENT_ACTIVITY_CAPTURE_SCOPE: Final[str] = "metadata_and_configuration"
 AGENT_ACTIVITY_SCOPE_NOTE: Final[str] = "Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded."
 
-#: ``(capture_class, response section field)`` in display order.
 AGENT_ACTIVITY_SECTIONS: Final[tuple[tuple[str, str], ...]] = (
     ("configuration_snapshot", "configuration_snapshots"),
     ("governance_event", "governance_events"),
