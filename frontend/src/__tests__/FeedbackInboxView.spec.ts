@@ -1,25 +1,95 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { components, paths } from '../lib/api/schema'
 
-type ApiResult = { data?: unknown; error?: Record<string, unknown> | undefined }
+interface FeedbackRecord {
+  id: string
+  created_at: string
+  pipeline_name: string | null
+  rejection_reason: string | null
+  feedback_handler_type: string | null
+  feedback_status: string
+}
 
-let mockRecords: Array<Record<string, unknown>> = []
-let mockInboxError: Record<string, unknown> | undefined
-let mockPipelines: Array<Record<string, unknown>> = []
-let mockPipelinesError: Record<string, unknown> | undefined
-let mockDetail: Record<string, unknown> | null = null
-let mockDetailError: Record<string, unknown> | undefined
-let mockReviewResult: Record<string, unknown> | null = null
-let mockReviewError: Record<string, unknown> | undefined
+interface FeedbackDetail extends FeedbackRecord {
+  annotation?: string | null
+  rejected_output?: unknown
+  correction_proposal?: unknown
+}
 
-function res(data: unknown, error?: Record<string, unknown>): ApiResult {
+interface PipelineOption {
+  id: string
+  name: string
+}
+
+interface ApiError {
+  detail: string
+}
+
+interface ApiResult {
+  data?: unknown
+  error?: ApiError | undefined
+}
+
+type InboxQuery = NonNullable<paths['/api/v1/feedback/inbox']['get']['parameters']['query']>
+type ReviewBody = components['schemas']['ReviewFeedbackRequest']
+
+let mockRecords: FeedbackRecord[] = []
+let mockInboxError: ApiError | undefined
+let mockPipelines: PipelineOption[] = []
+let mockPipelinesError: ApiError | undefined
+let mockDetail: FeedbackDetail | null = null
+let mockDetailError: ApiError | undefined
+let mockReviewResult: FeedbackDetail | null = null
+let mockReviewError: ApiError | undefined
+
+function res(data: unknown, error?: ApiError): ApiResult {
   return { data, error }
+}
+
+function isReviewBody(value: unknown): value is ReviewBody {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'action' in value &&
+    typeof value.action === 'string'
+  )
+}
+
+function isInboxQuery(value: unknown): value is InboxQuery {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.values(value).every(
+      (v) => v === null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string',
+    )
+  )
+}
+
+function getQueryFrom(call: readonly unknown[] | undefined): InboxQuery | undefined {
+  const init = call?.[1]
+  if (typeof init !== 'object' || init === null || !('params' in init)) return undefined
+  const params = init.params
+  if (typeof params !== 'object' || params === null || !('query' in params)) return undefined
+  const query = params.query
+  return isInboxQuery(query) ? query : undefined
+}
+
+function reviewBodyFrom(call: readonly unknown[]): ReviewBody {
+  const init = call[1]
+  if (typeof init !== 'object' || init === null || !('body' in init)) {
+    throw new Error('expected a review request body')
+  }
+  if (!isReviewBody(init.body)) {
+    throw new Error('expected a review action string in the request body')
+  }
+  return init.body
 }
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockImplementation((url: string) => {
+    GET: vi.fn().mockImplementation((url: string): Promise<ApiResult> => {
       if (url === '/api/v1/feedback/inbox') {
         if (mockInboxError) return Promise.resolve(res(null, mockInboxError))
         return Promise.resolve(res({ items: mockRecords }))
@@ -34,7 +104,7 @@ vi.mock('../lib/api/client', () => ({
       }
       return Promise.resolve(res(null))
     }),
-    POST: vi.fn().mockImplementation(() => {
+    POST: vi.fn().mockImplementation((): Promise<ApiResult> => {
       if (mockReviewError) return Promise.resolve(res(null, mockReviewError))
       return Promise.resolve(res(mockReviewResult))
     }),
@@ -44,7 +114,7 @@ vi.mock('../lib/api/client', () => ({
 
 import FeedbackInboxView from '../views/FeedbackInboxView.vue'
 
-function record(overrides: Record<string, unknown> = {}) {
+function record(overrides: Partial<FeedbackRecord> = {}): FeedbackRecord {
   return {
     id: 'rec-1',
     created_at: '2026-08-01T10:00:00Z',
@@ -56,7 +126,7 @@ function record(overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function mountWithList(items: Array<Record<string, unknown>>) {
+async function mountWithList(items: FeedbackRecord[]) {
   mockRecords = items
   const wrapper = mount(FeedbackInboxView)
   await flushPromises()
@@ -90,10 +160,10 @@ describe('FeedbackInboxView', () => {
 
   it('renders skeleton placeholders while the list loads', async () => {
     // hold the inbox fetch open so the loading state is observable
-    let resolveFetch!: (value: unknown) => void
-    const pending = new Promise((resolve) => { resolveFetch = resolve })
+    let resolveFetch!: (value: ApiResult) => void
+    const pending = new Promise<ApiResult>((resolve) => { resolveFetch = resolve })
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementationOnce(() => pending as unknown as ApiResult)
+    vi.mocked(api.GET).mockImplementationOnce(() => pending)
     const wrapper = mount(FeedbackInboxView)
     await nextTick()
     expect(wrapper.find('[data-testid="feedback-inbox-loading"]').exists()).toBe(true)
@@ -168,13 +238,13 @@ describe('FeedbackInboxView', () => {
     await flushPromises()
     await nextTick()
 
-    expect(vi.mocked(vi.mocked((await import('../lib/api/client')).api.GET)).mock.calls.some((c) => c[0] === '/api/v1/feedback/inbox/{record_id}')).toBe(true)
+    expect(vi.mocked((await import('../lib/api/client')).api.GET).mock.calls.some((c) => c[0] === '/api/v1/feedback/inbox/{record_id}')).toBe(true)
     expect(wrapper.text()).toContain('Rejection Reason')
     expect(wrapper.text()).toContain('Rejected Output')
     expect(wrapper.text()).toContain('Correction Proposal')
     // annotation textarea is pre-filled from the saved annotation
-    const textarea = wrapper.find('[data-testid="feedback-inbox-annotation"]')
-    expect((textarea.element as HTMLTextAreaElement).value).toBe('looks wrong')
+    const textarea = wrapper.find<HTMLTextAreaElement>('[data-testid="feedback-inbox-annotation"]')
+    expect(textarea.element.value).toBe('looks wrong')
     wrapper.unmount()
   })
 
@@ -226,9 +296,9 @@ describe('FeedbackInboxView', () => {
     await flushPromises()
     await nextTick()
 
-    const post = vi.mocked(vi.mocked((await import('../lib/api/client')).api.POST)).mock.calls[0]
+    const post = vi.mocked((await import('../lib/api/client')).api.POST).mock.calls[0]
     expect(post[0]).toBe('/api/v1/feedback/inbox/{record_id}/review')
-    expect((post[1] as any).body.action).toBe('create_correction_run')
+    expect(reviewBodyFrom(post).action).toBe('create_correction_run')
     expect(wrapper.text()).toContain('Correction run triggered.')
     // NOTE: the list badge flip (`rec.feedback_status = 'correcting'`) is
     // asserted separately in the readonly-data fix test below.
@@ -249,9 +319,9 @@ describe('FeedbackInboxView', () => {
     await flushPromises()
     await nextTick()
 
-    const post = vi.mocked(vi.mocked((await import('../lib/api/client')).api.POST)).mock.calls[0]
-    expect((post[1] as any).body.action).toBe('mark_reviewed')
-    expect((post[1] as any).body.annotation).toBe('reviewed')
+    const body = reviewBodyFrom(vi.mocked((await import('../lib/api/client')).api.POST).mock.calls[0])
+    expect(body.action).toBe('mark_reviewed')
+    expect(body.annotation).toBe('reviewed')
     expect(wrapper.text()).toContain('Annotation saved.')
     wrapper.unmount()
   })
@@ -268,8 +338,8 @@ describe('FeedbackInboxView', () => {
     await resolve.trigger('click')
     await flushPromises()
     await nextTick()
-    const post = vi.mocked(vi.mocked((await import('../lib/api/client')).api.POST)).mock.calls[0]
-    expect((post[1] as any).body.action).toBe('mark_reviewed')
+    const post = vi.mocked((await import('../lib/api/client')).api.POST).mock.calls[0]
+    expect(reviewBodyFrom(post).action).toBe('mark_reviewed')
     expect(wrapper.text()).toContain('Marked as resolved.')
     wrapper.unmount()
   })
@@ -286,8 +356,8 @@ describe('FeedbackInboxView', () => {
     await dismiss.trigger('click')
     await flushPromises()
     await nextTick()
-    const post = vi.mocked(vi.mocked((await import('../lib/api/client')).api.POST)).mock.calls[0]
-    expect((post[1] as any).body.action).toBe('dismiss')
+    const post = vi.mocked((await import('../lib/api/client')).api.POST).mock.calls[0]
+    expect(reviewBodyFrom(post).action).toBe('dismiss')
     expect(wrapper.text()).toContain('Dismissed.')
     wrapper.unmount()
   })
@@ -333,24 +403,24 @@ describe('FeedbackInboxView', () => {
   it('applies the status filter to the inbox query', async () => {
     const wrapper = await mountWithList([])
     await flushPromises()
-    const get = vi.mocked(vi.mocked((await import('../lib/api/client')).api.GET))
+    const get = vi.mocked((await import('../lib/api/client')).api.GET)
     get.mockClear()
 
     const FilterBar = (await import('../components/shared/FilterBar.vue')).default
     const bar = wrapper.findComponent(FilterBar)
-    ;(bar.vm as unknown as { $emit: (e: string, ...args: unknown[]) => void }).$emit('update:filter', 'status', 'pending')
+    bar.vm.$emit('update:filter', 'status', 'pending')
     await flushPromises()
 
     const call = get.mock.calls[0]
     expect(call[0]).toBe('/api/v1/feedback/inbox')
-    expect((call[1] as any).params.query).toEqual({ status: 'pending' })
+    expect(getQueryFrom(call)).toEqual({ status: 'pending' })
     wrapper.unmount()
   })
 
   it('applies date range and pipeline filters to the inbox query', async () => {
     const wrapper = await mountWithList([])
     await flushPromises()
-    const get = vi.mocked(vi.mocked((await import('../lib/api/client')).api.GET))
+    const get = vi.mocked((await import('../lib/api/client')).api.GET)
     get.mockClear()
 
     await wrapper.find('[data-testid="feedback-inbox-date-from"]').setValue('2026-08-01')
@@ -360,19 +430,19 @@ describe('FeedbackInboxView', () => {
     const calls = get.mock.calls.filter((c) => c[0] === '/api/v1/feedback/inbox')
     expect(calls.length).toBeGreaterThan(0)
     const last = calls[calls.length - 1]
-    expect((last[1] as any).params.query.date_from).toBe('2026-08-01')
-    expect((last[1] as any).params.query.date_to).toBe('2026-08-31')
+    expect(getQueryFrom(last)?.date_from).toBe('2026-08-01')
+    expect(getQueryFrom(last)?.date_to).toBe('2026-08-31')
     wrapper.unmount()
   })
 
   it('omits empty filters from the inbox query', async () => {
     const wrapper = await mountWithList([])
     await flushPromises()
-    const get = vi.mocked(vi.mocked((await import('../lib/api/client')).api.GET))
+    const get = vi.mocked((await import('../lib/api/client')).api.GET)
     const inboxCalls = get.mock.calls.filter((c) => c[0] === '/api/v1/feedback/inbox')
     expect(inboxCalls.length).toBeGreaterThan(0)
     // no filters active → empty query object
-    expect((inboxCalls[0][1] as any)?.params?.query).toEqual({})
+    expect(getQueryFrom(inboxCalls[0])).toEqual({})
     wrapper.unmount()
   })
 

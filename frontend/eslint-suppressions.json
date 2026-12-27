@@ -69,11 +69,6 @@
       "count": 3
     }
   },
-  "src/__tests__/FeedbackInboxView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 9
-    }
-  },
   "src/__tests__/FilterBar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
