@@ -22,6 +22,7 @@ from this module (the test suite's stated patch contract).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
@@ -29,6 +30,7 @@ from typing import Any, cast
 
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
@@ -84,12 +86,14 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
 )
+from farna.core.governance_posture import serialize_governance_posture
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError
@@ -435,7 +439,55 @@ async def _load_run_for_status(s: AsyncSession, rid: uuid.UUID, org_id: uuid.UUI
     return run
 
 
-def _run_status_base(run: Run) -> dict[str, Any]:
+async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[str, Any]:
+    """Compose the run's governance posture from its frozen snapshot records.
+
+    Reads the run's snapshot pins and minted binding snapshot in the caller's
+    already-open MCP session, then composes through the ONE shared composer
+    for the per-run governance posture. A read/validation failure is logged and degrades to composing
+    with no frozen inputs — the posture fields become ``unavailable`` rather
+    than claiming a state that could not be read.
+    """
+    from farna.binding_snapshot import load_run_binding_snapshot_in_session
+    from farna.core.binding_snapshot_render import render_binding_snapshot_payload
+
+    snapshot: Any = None
+    binding_snapshot: Any = None
+    try:
+        snapshot_id = getattr(run, "snapshot_id", None)
+        if snapshot_id is not None:
+            candidate = await s.get(
+                PipelineSnapshot,
+                snapshot_id,
+                options=[
+                    load_only(
+                        PipelineSnapshot.id,
+                        PipelineSnapshot.organisation_id,
+                        PipelineSnapshot.agent_pins_json,
+                        PipelineSnapshot.environment_profile_pins_json,
+                    )
+                ],
+            )
+            if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
+                snapshot = candidate
+        snapshots = await load_run_binding_snapshot_in_session(s, org_id=org_id, run_id=run.id)
+        binding_snapshot = render_binding_snapshot_payload(snapshots)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "mcp.get_run_status.governance_posture_read_failed",
+            extra={"run_id": str(getattr(run, "id", ""))},
+            exc_info=True,
+        )
+    return serialize_governance_posture(
+        run,
+        agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
+        binding_snapshot=binding_snapshot,
+    )
+
+
+def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None) -> dict[str, Any]:
     # FAR-1862: share the REST serialiser's defensive coercions rather than a
     # second copy (a MagicMock column value must degrade to None, never fail
     # the response).
@@ -454,6 +506,9 @@ def _run_status_base(run: Run) -> dict[str, Any]:
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
+        # FAR-1706: the read-time governance-posture record mirrors the REST
+        # detail and the signed evidence-pack run record (one shared composer).
+        "governance_posture": serialize_governance_posture(run) if governance_posture is None else governance_posture,
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
         # decisions are computed from. Present on the BASE response (not only
@@ -657,7 +712,8 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         # the detail body is built after the session closes. Read only when
         # detail is requested (the base response never touches the blobs).
         blobs = await read_run_blobs(s, run_id=rid, organisation_id=org_id) if detail else None
-    result = _run_status_base(run)
+        governance_posture = await _load_governance_posture(s, run, org_id)
+    result = _run_status_base(run, governance_posture)
     if detail and blobs is not None:
         result.update(_run_status_detail(run, blobs))
     return result

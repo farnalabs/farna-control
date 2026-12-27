@@ -175,8 +175,8 @@ class TestBuildRunRecord:
 
         assert record["error_code"] == "executor_stalled"
         assert "agent_provenance" not in record
-        assert len(encoded) == 1610
-        assert hashlib.sha256(encoded).hexdigest() == "eba11fbe3879ffa2273251f148ee73cb88ea31372e4e7fae4a16766491062ecc"
+        assert len(encoded) == 3231
+        assert hashlib.sha256(encoded).hexdigest() == "ce2797edff0a02e64af904b1f45257da54968efb9be1c98c185fdd50347d946b"
 
     @pytest.mark.parametrize("raw_code", ["executor_stalled", "unmapped-raw-code", "   "])
     def test_pinless_non_bootstrap_error_code_is_kept_verbatim(self, raw_code: str) -> None:
@@ -364,6 +364,79 @@ def _agent_provenance(snapshot: SimpleNamespace, run: SimpleNamespace) -> dict[s
     provenance = serialize_run_agent_provenance(snapshot, run=run)
     assert provenance is not None
     return provenance
+
+
+class TestRunRecordGovernancePosture:
+    def test_signed_record_carries_governance_posture_from_frozen_inputs(self) -> None:
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        binding_snapshot = {
+            "schema_version": "1",
+            "snapshot_identity": {
+                "run_id": str(run.id),
+                "minted_at": "2026-12-21T10:00:00+00:00",
+                "snapshot_digest": "sha256:" + "c" * 64,
+            },
+            "slots": [
+                {
+                    "slot": "execution_environment",
+                    "binding_config": {
+                        "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                        "conformance_agents": [
+                            {
+                                "agent_id": "11111111-1111-4111-8111-111111111111",
+                                "present": True,
+                                "registry_gated": False,
+                                "connector_type_refs": ["github"],
+                            }
+                        ],
+                        "conformance_connectors": [],
+                    },
+                }
+            ],
+        }
+
+        record = build_run_record(run, agent_provenance=provenance, binding_snapshot=binding_snapshot)
+
+        posture = record["governance_posture"]
+        assert posture["schema_version"] == "1"
+        assert posture["run_id"] == str(run.id)
+        assert posture["requested_target"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["provenance_class"] == "derived"
+        assert posture["credential_scope"]["value"]["runtime_tier"] == "e2b"
+        assert posture["run_scope"]["value"]["granted_connector_types"] == ["github"]
+        assert posture["launched_config_verification"]["value"]["verification_state"] == "consistent"
+        assert posture["egress_posture"]["value"]["posture"] == "enforced_by_substrate"
+        assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
+
+    def test_signed_record_governance_posture_matches_the_shared_composer(self) -> None:
+        from farna.core.governance_posture import serialize_governance_posture
+
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        binding_snapshot = {
+            "schema_version": "1",
+            "snapshot_identity": {"run_id": str(run.id), "minted_at": None, "snapshot_digest": None},
+            "slots": [],
+        }
+
+        record = build_run_record(run, agent_provenance=provenance, binding_snapshot=binding_snapshot)
+
+        assert record["governance_posture"] == serialize_governance_posture(
+            run,
+            agent_provenance=provenance,
+            binding_snapshot=binding_snapshot,
+        )
+
+    def test_signed_record_governance_posture_is_unavailable_without_frozen_inputs(self) -> None:
+        record = build_run_record(_fake_run())
+
+        posture = record["governance_posture"]
+        assert posture["requested_target"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["reason"] == "No minted binding snapshot records the run's frozen credential scope."
+        assert posture["launched_config_verification"]["provenance_class"] == "unavailable"
+        assert posture["egress_posture"]["reason"] == "No minted binding snapshot records the run's frozen environment profile for an egress posture."
 
 
 class TestRunRecordAgentProvenance:

@@ -6031,6 +6031,17 @@ export default {
       "qualifier_author": "Author",
       "qualifier_reason": "Reason"
     },
+    "RunGovernancePosture": {
+      "title": "Governance posture",
+      "hint": "Read-time governance posture composed from this run's frozen snapshot pins and binding snapshot. Each fact keeps its own provenance class and qualifier.",
+      "unavailable": "No governance posture was recorded for this run.",
+      "field_requested_target": "Requested target",
+      "field_credential_scope": "Credential scope",
+      "field_run_scope": "Run scope",
+      "field_launched_config_verification": "Launched configuration verification",
+      "field_egress_posture": "Egress posture",
+      "field_node_start_conformance_revalidation": "Node-start conformance re-validation"
+    },
     "RunAgentProvenance": {
       "region_label": "Dispatched with provenance",
       "hint": "Provenance for the Farna Agent versions pinned in this run's snapshot. Derived, observed and agent-reported facts are kept separate.",

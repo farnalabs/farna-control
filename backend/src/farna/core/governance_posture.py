@@ -1,0 +1,451 @@
+"""Per-run governance posture, composed at read time.
+
+The posture record describes the governance stance a run launched under: the
+frozen configuration pins, the credential scope encrypted at run start, the
+egress posture established for the frozen environment profile, and the target
+authorisation fact. It is **composed at read time** from records the run read
+contract already carries — the serialized snapshot-pin provenance
+(``agent_provenance``) and the rendered immutable binding snapshot — with no
+new table, no write path and no migration.
+
+Every fact is its own ``ProvenanceRecord`` (observed / derived with a named
+method / reported with an author / unavailable with a reason): no aggregate
+projection collapses a class, and a filter compares the per-field typed values
+directly. The record is the single composer every surface reads through (run
+detail, MCP run status and the signed evidence-pack run record).
+
+Named sources that do not exist on this release stay honest:
+
+* ADR 055 records provenance of agent-reported facts and defines no
+  ``authorized_targets`` run-fact, so ``requested_target`` is ``unavailable``
+  rather than invented.
+* Node-start conformance re-validation writes run-scoped audit events
+  (``guardrail.conformance_blocked_midrun`` /
+  ``guardrail.conformance_warned_midrun``) and records no outcome on the
+  run-record read contract, so that field is ``unavailable``.
+* The run-level connector fetch scope computed at run start is not persisted;
+  the frozen binding snapshot's agent grants and bound connector surfaces are
+  the available per-fact evidence, exposed under ``credential_scope`` and
+  ``run_scope``.
+* The frozen environment profile's network policy and runtime tier drive the
+  ``egress_posture`` resolution through the canonical FAR-1690 typed resolver;
+  node-level egress overrides live in the snapshot graph, not in the binding
+  snapshot, and the value states that scope explicitly.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict
+
+from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
+from farna.core.capability_scope import agent_granted_connector_types
+
+__all__ = [
+    "GOVERNANCE_POSTURE_SCHEMA_VERSION",
+    "RunGovernancePosture",
+    "build_governance_posture",
+    "serialize_governance_posture",
+]
+
+GOVERNANCE_POSTURE_SCHEMA_VERSION: Final[str] = "1"
+
+FIELD_REQUESTED_TARGET: Final[str] = "requested_target"
+FIELD_CREDENTIAL_SCOPE: Final[str] = "credential_scope"
+FIELD_RUN_SCOPE: Final[str] = "run_scope"
+FIELD_LAUNCHED_CONFIG_VERIFICATION: Final[str] = "launched_config_verification"
+FIELD_EGRESS_POSTURE: Final[str] = "egress_posture"
+FIELD_NODE_START_CONFORMANCE_REVALIDATION: Final[str] = "node_start_conformance_revalidation"
+
+METHOD_CREDENTIAL_SCOPE: Final[str] = "governance_posture.credential_scope.binding_snapshot"
+METHOD_RUN_SCOPE: Final[str] = "governance_posture.run_scope.binding_snapshot"
+METHOD_LAUNCHED_CONFIG_VERIFICATION: Final[str] = "governance_posture.launched_config_verification.snapshot_pins_and_binding_snapshot"
+METHOD_EGRESS_POSTURE: Final[str] = "governance_posture.egress_posture.frozen_environment_profile"
+
+REASON_AUTHORIZED_TARGETS_ABSENT: Final[str] = "ADR 055 records provenance of agent-reported facts and defines no authorized_targets run-fact so requested_target is not recorded"
+REASON_CONFORMANCE_NOT_RECORDED: Final[str] = "Node-start conformance re-validation writes run-scoped guardrail.conformance_blocked_midrun and guardrail.conformance_warned_midrun audit events and records no outcome on the run-record read contract."
+REASON_NO_SNAPSHOT_FOR_SCOPE: Final[str] = "No minted binding snapshot records the run's frozen credential scope."
+REASON_MALFORMED_SNAPSHOT_FOR_SCOPE: Final[str] = "The run's binding snapshot carries no readable slot list for its frozen credential scope."
+REASON_NO_EXECUTION_CONFIG: Final[str] = "The run's binding snapshot carries no readable execution_environment binding configuration for its frozen credential scope."
+REASON_MALFORMED_CREDENTIAL_SURFACES: Final[str] = "The run's binding snapshot carries a malformed credential surface list."
+REASON_NO_LAUNCHED_CONFIG_SOURCE: Final[str] = "No snapshot pins or minted binding snapshot were recorded for this run so the launched configuration cannot be verified."
+REASON_NO_EGRESS_PROFILE: Final[str] = "The run's binding snapshot carries no frozen environment profile for an egress posture."
+REASON_NO_SNAPSHOT_FOR_EGRESS: Final[str] = "No minted binding snapshot records the run's frozen environment profile for an egress posture."
+REASON_MALFORMED_SNAPSHOT_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable slot list for an egress posture."
+REASON_NO_EXECUTION_CONFIG_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable execution_environment binding configuration for an egress posture."
+
+VERIFICATION_STATE_CONSISTENT: Final[str] = "consistent"
+VERIFICATION_STATE_MISMATCH: Final[str] = "mismatch"
+VERIFICATION_STATE_UNVERIFIABLE: Final[str] = "unverifiable"
+
+_SCOPE_SOURCE_BINDING_SNAPSHOT: Final[str] = "binding_snapshot.execution_environment"
+_EGRESS_SCOPE: Final[str] = "frozen_environment_profile_default"
+
+_EXECUTION_ENVIRONMENT_SLOT: Final[str] = "execution_environment"
+_SLOT_MISSING_NO_SNAPSHOT: Final[str] = "no_snapshot"
+_SLOT_MISSING_MALFORMED_SNAPSHOT: Final[str] = "malformed_snapshot"
+_SLOT_MISSING_NO_EXECUTION_CONFIG: Final[str] = "no_execution_config"
+
+
+class RunGovernancePosture(BaseModel):
+    """The per-field provenance-typed governance posture of one run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = GOVERNANCE_POSTURE_SCHEMA_VERSION
+    run_id: str | None = None
+    requested_target: ProvenanceRecord
+    credential_scope: ProvenanceRecord
+    run_scope: ProvenanceRecord
+    launched_config_verification: ProvenanceRecord
+    egress_posture: ProvenanceRecord
+    node_start_conformance_revalidation: ProvenanceRecord
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _id_text(value: Any) -> str | None:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    return _str_or_none(value)
+
+
+def _unavailable(field: str, reason: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.UNAVAILABLE, reason=reason)
+
+
+def _derived(field: str, value: dict[str, Any], method: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.DERIVED, value=value, method=method)
+
+
+def _normalise_agent_provenance(value: Any) -> Mapping[str, Any] | None:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    return value if isinstance(value, Mapping) else None
+
+
+def _pin_entries(agent_provenance: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    if agent_provenance is None:
+        return []
+    raw = agent_provenance.get("pins")
+    if not isinstance(raw, list):
+        return []
+    return [entry for entry in raw if isinstance(entry, Mapping)]
+
+
+def _pin_value(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "node_id": _str_or_none(entry.get("node_id")),
+        "agent_id": _str_or_none(entry.get("agent_id")),
+        "agent_version_id": _str_or_none(entry.get("agent_version_id")),
+        "resolved_digest": _str_or_none(entry.get("resolved_digest")),
+        "bundle_digest": _str_or_none(entry.get("bundle_digest")),
+        "environment_profile_id": _str_or_none(entry.get("environment_profile_id")),
+        "environment_profile_scope_source": _str_or_none(entry.get("environment_profile_scope_source")),
+        "environment_profile_runtime_digest": _str_or_none(entry.get("environment_profile_runtime_digest")),
+    }
+
+
+def _execution_binding_config(binding_snapshot: Any) -> tuple[Mapping[str, Any] | None, str]:
+    """Return the execution_environment binding config, or a missing-source code."""
+    if not isinstance(binding_snapshot, Mapping):
+        return None, _SLOT_MISSING_NO_SNAPSHOT
+    slots = binding_snapshot.get("slots")
+    if not isinstance(slots, list):
+        return None, _SLOT_MISSING_MALFORMED_SNAPSHOT
+    for slot in slots:
+        if isinstance(slot, Mapping) and slot.get("slot") == _EXECUTION_ENVIRONMENT_SLOT:
+            config = slot.get("binding_config")
+            if isinstance(config, Mapping):
+                return config, ""
+            return None, _SLOT_MISSING_NO_EXECUTION_CONFIG
+    return None, _SLOT_MISSING_NO_EXECUTION_CONFIG
+
+
+def _scope_missing_reason(code: str) -> str:
+    if code == _SLOT_MISSING_NO_SNAPSHOT:
+        return REASON_NO_SNAPSHOT_FOR_SCOPE
+    if code == _SLOT_MISSING_MALFORMED_SNAPSHOT:
+        return REASON_MALFORMED_SNAPSHOT_FOR_SCOPE
+    return REASON_NO_EXECUTION_CONFIG
+
+
+def _egress_missing_reason(code: str) -> str:
+    if code == _SLOT_MISSING_NO_SNAPSHOT:
+        return REASON_NO_SNAPSHOT_FOR_EGRESS
+    if code == _SLOT_MISSING_MALFORMED_SNAPSHOT:
+        return REASON_MALFORMED_SNAPSHOT_FOR_EGRESS
+    return REASON_NO_EXECUTION_CONFIG_FOR_EGRESS
+
+
+def _surface_list(config: Mapping[str, Any], key: str) -> tuple[list[Mapping[str, Any]] | None, bool]:
+    """Return (mapping entries, well_formed). Absent is an empty well-formed list."""
+    raw = config.get(key)
+    if raw is None:
+        return [], True
+    if not isinstance(raw, list):
+        return None, False
+    if any(not isinstance(entry, Mapping) for entry in raw):
+        return None, False
+    return list(raw), True
+
+
+def _agent_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    present = entry.get("present") is True
+    registry_gated = entry.get("registry_gated") is True
+    granted = sorted(agent_granted_connector_types(entry.get("connector_type_refs"))) if present and not registry_gated else []
+    return {
+        "agent_id": _str_or_none(entry.get("agent_id")),
+        "present": present,
+        "registry_gated": registry_gated,
+        "granted_connector_types": granted,
+    }
+
+
+def _allowed_operations_value(raw: Any) -> list[str] | str | None:
+    if isinstance(raw, list):
+        return [str(entry) for entry in raw]
+    if isinstance(raw, str):
+        return raw
+    return None
+
+
+def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "connector_instance_id": _str_or_none(entry.get("connector_instance_id")),
+        "present": entry.get("present") is True,
+        "status": _str_or_none(entry.get("status")),
+        "connector_type_id": _str_or_none(entry.get("connector_type_id")),
+        "allowed_operations": _allowed_operations_value(entry.get("allowed_operations")),
+    }
+
+
+def _scope_surfaces(config: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    agents_raw, agents_ok = _surface_list(config, "conformance_agents")
+    connectors_raw, connectors_ok = _surface_list(config, "conformance_connectors")
+    if not agents_ok or not connectors_ok or agents_raw is None or connectors_raw is None:
+        return None
+    agents = sorted((_agent_scope_entry(entry) for entry in agents_raw), key=lambda item: (item["agent_id"] or "", item["present"]))
+    connectors = sorted(
+        (_connector_scope_entry(entry) for entry in connectors_raw),
+        key=lambda item: (item["connector_instance_id"] or "", item["connector_type_id"] or ""),
+    )
+    return agents, connectors
+
+
+def _credential_scope_record(binding_snapshot: Any) -> ProvenanceRecord:
+    config, code = _execution_binding_config(binding_snapshot)
+    if config is None:
+        return _unavailable(FIELD_CREDENTIAL_SCOPE, _scope_missing_reason(code))
+    surfaces = _scope_surfaces(config)
+    if surfaces is None:
+        return _unavailable(FIELD_CREDENTIAL_SCOPE, REASON_MALFORMED_CREDENTIAL_SURFACES)
+    agents, connectors = surfaces
+    profile = config.get("environment_profile")
+    provider_type = _str_or_none(profile.get("provider_type")) if isinstance(profile, Mapping) else None
+    value = {
+        "scope_source": _SCOPE_SOURCE_BINDING_SNAPSHOT,
+        "runtime_tier": _runtime_tier(provider_type),
+        "agents": agents,
+        "connectors": connectors,
+    }
+    return _derived(FIELD_CREDENTIAL_SCOPE, value, METHOD_CREDENTIAL_SCOPE)
+
+
+def _run_scope_record(binding_snapshot: Any) -> ProvenanceRecord:
+    config, code = _execution_binding_config(binding_snapshot)
+    if config is None:
+        return _unavailable(FIELD_RUN_SCOPE, _scope_missing_reason(code))
+    surfaces = _scope_surfaces(config)
+    if surfaces is None:
+        return _unavailable(FIELD_RUN_SCOPE, REASON_MALFORMED_CREDENTIAL_SURFACES)
+    agents, connectors = surfaces
+    granted: set[str] = set()
+    gated: set[str] = set()
+    for agent in agents:
+        granted.update(agent["granted_connector_types"])
+        agent_id = agent["agent_id"]
+        if agent["registry_gated"] and agent_id:
+            gated.add(agent_id)
+    bound = sorted({connector["connector_instance_id"] for connector in connectors if connector["connector_instance_id"]})
+    value = {
+        "scope_source": _SCOPE_SOURCE_BINDING_SNAPSHOT,
+        "granted_connector_types": sorted(granted),
+        "bound_connector_instance_ids": bound,
+        "registry_gated_agent_ids": sorted(gated),
+    }
+    return _derived(FIELD_RUN_SCOPE, value, METHOD_RUN_SCOPE)
+
+
+def _snapshot_identity_value(binding_snapshot: Mapping[str, Any] | None) -> dict[str, str | None] | None:
+    if binding_snapshot is None:
+        return None
+    identity = binding_snapshot.get("snapshot_identity")
+    if not isinstance(identity, Mapping):
+        return None
+    return {
+        "run_id": _str_or_none(identity.get("run_id")),
+        "minted_at": _str_or_none(identity.get("minted_at")),
+        "snapshot_digest": _str_or_none(identity.get("snapshot_digest")),
+    }
+
+
+def _frozen_agent_presence(binding_snapshot: Mapping[str, Any] | None) -> dict[str, bool] | None:
+    """Return frozen agent_id -> present from the binding snapshot, or None when unreadable."""
+    config, _code = _execution_binding_config(binding_snapshot)
+    if config is None:
+        return None
+    agents_raw, agents_ok = _surface_list(config, "conformance_agents")
+    if not agents_ok or agents_raw is None:
+        return None
+    presence: dict[str, bool] = {}
+    for entry in agents_raw:
+        agent_id = _str_or_none(entry.get("agent_id"))
+        if agent_id is not None:
+            presence[agent_id] = entry.get("present") is True
+    return presence
+
+
+def _launched_config_verification_record(
+    run: Any,
+    agent_provenance: Mapping[str, Any] | None,
+    binding_snapshot: Mapping[str, Any] | None,
+) -> ProvenanceRecord:
+    pins = [_pin_value(entry) for entry in _pin_entries(agent_provenance)]
+    identity = _snapshot_identity_value(binding_snapshot)
+    if not pins and binding_snapshot is None:
+        return _unavailable(FIELD_LAUNCHED_CONFIG_VERIFICATION, REASON_NO_LAUNCHED_CONFIG_SOURCE)
+
+    run_id = _id_text(getattr(run, "id", None))
+    identity_run_id = identity.get("run_id") if identity is not None else None
+    run_matches: bool | None = None
+    if run_id is not None and identity_run_id is not None:
+        run_matches = run_id == identity_run_id
+
+    presence = _frozen_agent_presence(binding_snapshot)
+    agent_checks: list[dict[str, Any]] = []
+    every_agent_present: bool | None = None
+    if presence is not None and pins:
+        for pin in pins:
+            agent_id = pin["agent_id"]
+            if agent_id is None:
+                continue
+            present = presence.get(agent_id, False)
+            agent_checks.append({"agent_id": agent_id, "present": present})
+        if agent_checks:
+            every_agent_present = True
+            for check in agent_checks:
+                if check["present"] is not True:
+                    every_agent_present = False
+                    break
+
+    checks = {
+        "binding_snapshot_run_matches": run_matches,
+        "pinned_agents_in_frozen_surface": agent_checks,
+        "every_pinned_agent_in_frozen_surface": every_agent_present,
+    }
+    state = _verification_state(pins_present=bool(pins), binding_snapshot_present=binding_snapshot is not None, checks=checks)
+    value = {
+        "verification_state": state,
+        "snapshot_pins": pins,
+        "binding_snapshot_identity": identity,
+        "checks": checks,
+    }
+    return _derived(FIELD_LAUNCHED_CONFIG_VERIFICATION, value, METHOD_LAUNCHED_CONFIG_VERIFICATION)
+
+
+def _verification_state(*, pins_present: bool, binding_snapshot_present: bool, checks: Mapping[str, Any]) -> str:
+    if not pins_present or not binding_snapshot_present:
+        return VERIFICATION_STATE_UNVERIFIABLE
+    run_matches = checks["binding_snapshot_run_matches"]
+    every_agent_present = checks["every_pinned_agent_in_frozen_surface"]
+    if run_matches is False or every_agent_present is False:
+        return VERIFICATION_STATE_MISMATCH
+    if run_matches is True and every_agent_present is True:
+        return VERIFICATION_STATE_CONSISTENT
+    return VERIFICATION_STATE_UNVERIFIABLE
+
+
+def _runtime_tier(provider_type: str | None) -> str | None:
+    normalized = provider_type.strip().lower() if isinstance(provider_type, str) and provider_type.strip() else None
+    if normalized is None:
+        return None
+    from farna.core.runtime_provider import egress_tier_for_provider_type
+
+    return egress_tier_for_provider_type(normalized) or normalized
+
+
+def _egress_posture_record(binding_snapshot: Any) -> ProvenanceRecord:
+    config, code = _execution_binding_config(binding_snapshot)
+    if config is None:
+        return _unavailable(FIELD_EGRESS_POSTURE, _egress_missing_reason(code))
+    profile = config.get("environment_profile")
+    if not isinstance(profile, Mapping):
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_EGRESS_PROFILE)
+    provider_type = _str_or_none(profile.get("provider_type"))
+    network_policy = _str_or_none(profile.get("network_policy"))
+    tier = _runtime_tier(provider_type) or "unknown"
+    from farna.core.pipeline_engine.egress import resolve_egress
+
+    resolution = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy=network_policy,
+        tier=tier,
+    )
+    value = {
+        "scope": _EGRESS_SCOPE,
+        "provider_type": provider_type,
+        "runtime_tier": tier,
+        "profile_network_policy": network_policy,
+        "policy": resolution.policy,
+        "posture": resolution.posture.value,
+        "refusal": resolution.refusal,
+        "node_egress_overrides_included": False,
+    }
+    return _derived(FIELD_EGRESS_POSTURE, value, METHOD_EGRESS_POSTURE)
+
+
+def build_governance_posture(
+    run: Any,
+    *,
+    agent_provenance: Any = None,
+    binding_snapshot: Any = None,
+) -> RunGovernancePosture:
+    """Compose one run's provenance-typed governance posture record.
+
+    ``run`` is the Run row (or a stand-in exposing ``id``). ``agent_provenance``
+    is the serialized ``RunAgentProvenance`` mapping (or the model itself);
+    ``binding_snapshot`` is the rendered immutable binding snapshot mapping.
+    Only frozen records are read — never a live configuration or credential row.
+    """
+    provenance = _normalise_agent_provenance(agent_provenance)
+    snapshot = binding_snapshot if isinstance(binding_snapshot, Mapping) else None
+    return RunGovernancePosture(
+        run_id=_id_text(getattr(run, "id", None)),
+        requested_target=_unavailable(FIELD_REQUESTED_TARGET, REASON_AUTHORIZED_TARGETS_ABSENT),
+        credential_scope=_credential_scope_record(snapshot),
+        run_scope=_run_scope_record(snapshot),
+        launched_config_verification=_launched_config_verification_record(run, provenance, snapshot),
+        egress_posture=_egress_posture_record(snapshot),
+        node_start_conformance_revalidation=_unavailable(FIELD_NODE_START_CONFORMANCE_REVALIDATION, REASON_CONFORMANCE_NOT_RECORDED),
+    )
+
+
+def serialize_governance_posture(
+    run: Any,
+    *,
+    agent_provenance: Any = None,
+    binding_snapshot: Any = None,
+) -> dict[str, Any]:
+    """Serialise the posture record to JSON-safe fields for API and signed artefacts."""
+    return build_governance_posture(
+        run,
+        agent_provenance=agent_provenance,
+        binding_snapshot=binding_snapshot,
+    ).model_dump(mode="json")

@@ -7325,6 +7325,27 @@ elements:
       - testid: run-field-provenance-value
         type: element
         dynamic_testid: false
+      - testid: run-detail-governance-posture
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-unavailable
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-row
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-class
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-qualifier
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-value
+        type: element
+        dynamic_testid: false
       - testid: run-detail-agent-provenance
         type: element
         dynamic_testid: false
@@ -10311,6 +10332,8 @@ features:
             - "[x] The run detail page renders the attempt history (RunAttemptHistory.vue) as a STATIC record, deliberately NOT an aria-live region: 1-based attempt numbers over the 0-based wire index, started time, duration (an OPEN attempt reads as running and an unparseable interval as a dash, never a fabricated duration), terminal reason translated from the closed vocabulary (an unrecognised value reads as a translated Unknown, never the raw enum), model and error code; loading, empty (older runs with no recorded attempts) and an inline unavailable + Retry state are all handled without breaking the rest of the page (a 404 or generic fetch failure degrades to unavailable), a monotonic request id discards a stale response when the run id changes mid-flight, and a truncation note appears when total exceeds the returned items (frontend/src/components/runs/RunAttemptHistory.vue, frontend/src/views/RunDetailView.vue, frontend/src/__tests__/RunAttemptHistory.spec.ts)"
             # FAR-3530: run detail and evidence provenance for Farna Agent pins
             - "[x] Run detail and the signed evidence-pack run record expose Farna Agent pin provenance for the run's frozen snapshot (FAR-3530): the run detail response carries agent_provenance with three separate blocks (derived snapshot pins from agent_pins_json and environment_profile_pins_json — agent name/id/version id/version_no, parent version, resolved_digest, bundle_digest, harness, model class/id, bootstrapper requirement/target, effective environment profile id/scope/digest, capabilities and snippet/file/MCP summaries with no secret references or values; observed run status/error code, typed bootstrap failure code/stage and observed runner exit codes from telemetry; reported agent output.json status/summary/pr_url with author agent, secret values masked), and the evidence run-record.json carries the derived pins and run-level observed status/error/bootstrap failure (empty exit-code and reported-output lists because the evidence path loads neither telemetry nor outputs; omitted for pin-less runs) and canonical error code; the release-evidence record_sha256 matches that signed record; the run-detail Dispatched with card renders the three classes with distinct provenance badges, links to the viewer-permitted Agent Version read view (/agents/:id/version?version=...) when the caller holds agent.list and shows the exact pinned version id, shows typed bootstrap/mismatch codes and stages, and never styles agent-reported output as observed (backend/src/farna/core/run_field_provenance.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/audit.py, backend/src/farna/api/routes/agent_versions.py, backend/src/farna/core/evidence_pack/run_record.py, backend/src/farna/core/release_evidence/collect.py, frontend/src/components/runs/RunAgentProvenance.vue, frontend/src/views/RunDetailView.vue, frontend/src/views/AgentVersionView.vue, backend/tests/unit/core/test_run_agent_provenance.py, backend/tests/unit/api/test_runs_agent_provenance.py, backend/tests/unit/api/test_agent_version_read_endpoint.py, backend/tests/integration/test_run_agent_provenance_e2e.py, backend/tests/unit/core/release_evidence/test_collect.py, frontend/src/__tests__/RunAgentProvenance.spec.ts, frontend/src/__tests__/AgentVersionView.spec.ts)"
+            # FAR-1706: per-run governance posture record (read-time composed)
+            - "[x] Run detail, MCP get_run_status and the signed evidence-pack run-record.json carry a read-time governance_posture record composed by one shared composer from the frozen snapshot pins and rendered binding snapshot (no persistence, write path or migration): every fact is a per-field provenance-typed ProvenanceRecord (observed, derived with method, reported with author, unavailable with reason) with queryable typed values — credential_scope from the frozen agent connector grants and bound connector surfaces (registry-gated agents carry no grant), run_scope from the granted connector types, bound connector instance ids and registry-gated agent ids, launched_config_verification from the frozen snapshot pins plus binding snapshot identity with a consistent/mismatch/unverifiable state (never a fabricated verified state), egress_posture from the frozen environment profile network policy and runtime tier through the FAR-1690 typed posture resolver (stating node-level overrides are not in the binding snapshot), requested_target unavailable because ADR 055 records no authorized_targets run-fact on this release, and node_start_conformance_revalidation unavailable because node-start re-validation writes run-scoped audit events and no outcome on the run-record read contract; run detail renders the fields with provenance badges and method/reason qualifiers (backend/src/farna/core/governance_posture.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/mcp_tools/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunGovernancePosture.vue, frontend/src/components/runs/governancePosture.ts, frontend/src/views/RunDetailView.vue; backend/tests/unit/core/test_governance_posture.py, backend/tests/unit/mcp/test_mcp_governance_posture.py, frontend/src/__tests__/RunGovernancePosture.spec.ts, frontend/src/__tests__/RunDetailGovernancePosture.spec.ts)"
     feat-runtime:
         description: Runtime configuration, rate limits, retention, sandbox concurrency, and the Runners page (D5)
         status: covered
