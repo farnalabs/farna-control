@@ -113,10 +113,18 @@ async def get_run_agent_activity_endpoint(
         if run is None:
             raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
         rows = await list_observation_captures(session, run_id=run_id)
-        snapshot_rows = await _load_binding_snapshot_rows(session, run_id)
     projection = project_capture_rows(rows)
+    capability_deltas: list[dict[str, str]] = []
     capability_deltas_unavailable = False
     try:
+        # The capability-delta read is best-effort and runs in its own
+        # transaction so a failed snapshot query cannot abort the capture read
+        # that already committed, and is reported as unavailable rather than
+        # failing the whole endpoint.
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            snapshot_rows = await _load_binding_snapshot_rows(session, run_id)
         capability_deltas = _capability_delta_display_rows(snapshot_rows) if snapshot_rows else []
     except Exception:
         _log.warning(
