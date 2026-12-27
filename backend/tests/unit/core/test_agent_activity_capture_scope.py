@@ -262,7 +262,6 @@ def test_agent_activity_projection_groups_every_allowlisted_class() -> None:
 
 
 def test_agent_activity_projection_withholds_stored_credential_and_marks_degraded() -> None:
-    """OBS-04: a stored credential in an allowlisted field is never shown."""
     credential = "ghp_" + ("a" * 40)
     payload = dict(_ALLOWED_PAYLOADS["governance_event"])
     payload["resource_id"] = credential

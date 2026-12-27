@@ -1,12 +1,3 @@
-"""Architecture test: the redacted operator view permission matrix (OBS-04).
-
-The metadata-only Agent activity view is the redacted operator view. It sits
-behind its own dedicated permission key: no general org role and no sibling
-read key implies access, it is never delegable to a credential, the route and
-the manifest declare that key only, and every view access leaves an
-attributable audit event.
-"""
-
 from __future__ import annotations
 
 import ast

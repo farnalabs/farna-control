@@ -107,7 +107,7 @@ def _bind_agent_activity_audit_resource(request: Request) -> None:
                 principal_dep=get_current_tenant_user_or_api_key,
                 fail_closed=True,
             ),
-            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+            scope="function",  # NOSONAR python:S930
         ),
     ],
 )

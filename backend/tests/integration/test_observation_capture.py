@@ -812,15 +812,6 @@ async def test_real_postgres_agent_activity_view_shows_no_seeded_credentials(
     app_engine: AsyncEngine,
     db_url: str,
 ) -> None:
-    """OBS-04: seeded credentials never surface in the redacted operator view.
-
-    Seeds a credential into the run input and into capture records (one via the
-    OBS-02 scrubbing write path, one raw stored row that bypasses it), then reads
-    the run through the real GET /api/v1/runs/{run_id}/agent-activity route as
-    an org admin. The response carries no seeded credential, the raw stored row
-    is withheld as capture-degraded, and the access leaves an attributable
-    audit event naming the acting account and the run.
-    """
     from httpx import ASGITransport, AsyncClient
 
     from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
