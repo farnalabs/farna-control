@@ -22,8 +22,6 @@ export const RUN_SURFACE_PERMISSION_ROLES = {
   // POST .../reject
   'hitl.reject': 'operator',
   'agent.list': 'viewer',
-  // GET /api/v1/runs/{run_id}/agent-activity (RUN-02): dedicated, admin-only
-  // redacted operator view key (non-delegable in the backend registry).
   'runs.agent_activity.read': 'admin',
 } as const
 
@@ -54,8 +52,6 @@ export function useRunSurfacePermissions() {
     // is admin-only (`audit.manage`), on the Community tier.
     canExportEvidencePack: allows('audit.manage'),
     canViewAgentVersion: allows('agent.list'),
-    // RUN-02: the metadata-only Agent activity view is a dedicated admin-level
-    // permission surface; the backend enforces the key.
     canViewAgentActivity: allows('runs.agent_activity.read'),
   }
 }
