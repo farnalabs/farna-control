@@ -34,6 +34,12 @@
       "number": 4811,
       "reason": "not approved",
       "title": "feat(FAR-3615, FAR-3616, FAR-3617, FAR-3618): fast pre-push gates for contract ratchet, complexity, Sonar rules and test-style"
+    },
+    {
+      "head_sha": "b2823447519c2c003376e5411ef092ba220ce354",
+      "number": 4803,
+      "reason": "PR head changed before compose",
+      "title": "test(FAR-3614): child runs and reruns are held to current policy"
     }
   ],
   "included": [
@@ -121,17 +127,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "deliver/far-3614-child-resume-tests",
-      "head_sha": "b2823447519c2c003376e5411ef092ba220ce354",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "area: backend"
-      ],
-      "number": 4803,
-      "title": "test(FAR-3614): child runs and reruns are held to current policy"
-    },
-    {
       "head_ref": "deliver/far-3612-snapshot-skills-mcp",
       "head_sha": "58e3590b9d761c263ff8e9f28ee0956f33a1c1d8",
       "labels": [
@@ -203,6 +198,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:18:17Z",
+  "updated_at": "2026-12-27T14:19:22Z",
   "version": 1
 }
