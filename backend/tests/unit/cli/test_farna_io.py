@@ -652,6 +652,20 @@ class TestCliCommands:
         assert result.exit_code != 0
         assert "not found" in result.output
 
+    def test_agents_export_command_maps_plain_value_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_URL", _BASE)
+        monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
+
+        def _raise_value_error(*_args: Any, **_kwargs: Any) -> list[str]:
+            msg = "plain value failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(farna_io, "export_agent_tree", _raise_value_error)
+        runner = CliRunner()
+        result = runner.invoke(self._group, ["agents", "export", "reviewer", "--output", str(tmp_path)])
+        assert result.exit_code != 0
+        assert "plain value failure" in result.output
+
     def test_apply_requires_exactly_one_source(self, tmp_path: Path) -> None:
         runner = CliRunner()
         no_source = runner.invoke(self._group, ["apply"])

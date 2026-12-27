@@ -267,13 +267,13 @@ def register_apply(group: click.Group) -> None:
     def agents_export_cmd(slug: str, version: str | None, export_format: str, output: Path) -> None:
         """Export one agent version as a deterministic .farna tree."""
         from farna.cli.apply.executor import ApplyExecutor
-        from farna.cli.apply.farna_io import FarnaIOError, export_agent_tree
+        from farna.cli.apply.farna_io import export_agent_tree
 
         base_url, api_key = _require_env_credentials()
         executor = ApplyExecutor(base_url, api_key)
         try:
             written = export_agent_tree(executor, slug=slug, version=version, output_dir=output)
-        except (ApplyHttpError, httpx.HTTPError, FarnaIOError, ValueError) as exc:
+        except (ApplyHttpError, httpx.HTTPError, ValueError) as exc:
             raise click.ClickException(str(exc)) from None
         finally:
             executor.close()

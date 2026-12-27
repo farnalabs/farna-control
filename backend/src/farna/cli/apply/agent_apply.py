@@ -940,9 +940,9 @@ def _remove_created_agent_state(
     current_agents.pop(agent.slug, None)
     agents_map = current_entities.get("agents")
     if isinstance(agents_map, dict):
-        for name, value in list(agents_map.items()):
-            if str(value) == agent_id:
-                agents_map.pop(name, None)
+        stale_names = [name for name, value in agents_map.items() if str(value) == agent_id]
+        for name in stale_names:
+            agents_map.pop(name, None)
     slugs_map = current_entities.get("agent_slugs")
     if isinstance(slugs_map, dict) and str(slugs_map.get(agent.slug)) == agent_id:
         slugs_map.pop(agent.slug, None)

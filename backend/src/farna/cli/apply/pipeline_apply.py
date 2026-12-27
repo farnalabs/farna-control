@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from farna.core.pipeline_engine.git_content import GitContentRef
 
 _EMPTY_GRAPH: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
+_AGENT_SLUGS_KEY = "agent_slugs"
+_DECLARED_AGENTS_KEY = "declared_agents"
+_AGENT_SLUG_BY_ID_KEY = "agent_slug_by_id"
 
 
 def _normalized_node(node_data: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +116,6 @@ def resolve_graph(
     *,
     git_resolver: Callable[[GitContentRef], str] | None = None,
     agent_slugs: dict[str, Any] | None = None,
-    agent_versions: dict[str, Any] | None = None,
     declared_agents: dict[str, Any] | None = None,
     agent_slug_by_id: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -308,10 +310,9 @@ def _pipeline_block_reason(
 
 def _agent_resolution_maps(current_entities: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {
-        "agent_slugs": _entity_map(current_entities, "agent_slugs"),
-        "agent_versions": _entity_map(current_entities, "agent_versions"),
-        "declared_agents": _entity_map(current_entities, "declared_agents"),
-        "agent_slug_by_id": _entity_map(current_entities, "agent_slug_by_id"),
+        _AGENT_SLUGS_KEY: _entity_map(current_entities, _AGENT_SLUGS_KEY),
+        _DECLARED_AGENTS_KEY: _entity_map(current_entities, _DECLARED_AGENTS_KEY),
+        _AGENT_SLUG_BY_ID_KEY: _entity_map(current_entities, _AGENT_SLUG_BY_ID_KEY),
     }
 
 
@@ -330,10 +331,9 @@ def _resolve_entity_graph(
                 entity,
                 agents,
                 git_resolver=git_resolver,
-                agent_slugs=maps["agent_slugs"],
-                agent_versions=maps["agent_versions"],
-                declared_agents=maps["declared_agents"],
-                agent_slug_by_id=maps["agent_slug_by_id"],
+                agent_slugs=maps[_AGENT_SLUGS_KEY],
+                declared_agents=maps[_DECLARED_AGENTS_KEY],
+                agent_slug_by_id=maps[_AGENT_SLUG_BY_ID_KEY],
             ),
             None,
         )
