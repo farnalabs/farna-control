@@ -14,38 +14,86 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from farna.auth.permissions import PERMISSIONS
+from farna.capture.contract import CAPTURE_CLASSES
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BACKEND_ROOT = REPO_ROOT / "backend" / "src" / "farna"
 
 _RAW_MARKERS = frozenset({"raw", "unredacted"})
-_NARROW_STORE_MARKERS = frozenset({"capture", "captures", "observation", "observations", "trace", "traces", "transcript", "transcripts", "store", "stores"})
-_BROAD_STORE_MARKERS = _NARROW_STORE_MARKERS | frozenset(
+_BETA_CAPTURE_CLASSES = frozenset(
     {
-        "output",
-        "outputs",
-        "payload",
-        "payloads",
-        "archive",
-        "archives",
-        "blob",
-        "blobs",
-        "sink",
-        "sinks",
-        "log",
-        "logs",
-        "content",
-        "contents",
-        "data",
-        "record",
-        "records",
+        "configuration_snapshot",
+        "governance_event",
+        "tool_call_metadata",
+        "model_call_metadata",
+        "approval",
+        "policy_decision",
     }
 )
-_RAW_COLUMN_MARKERS = _BROAD_STORE_MARKERS | frozenset({"reasoning", "prompt", "prompts", "message", "messages", "text", "texts"})
+_NARROW_STORE_MARKERS = frozenset({"capture", "captures", "observation", "observations", "trace", "traces", "transcript", "transcripts", "store", "stores"})
+_CONTENT_MARKERS = frozenset(
+    {
+        "reasoning",
+        "memory",
+        "memories",
+        "prompt",
+        "prompts",
+        "message",
+        "messages",
+        "text",
+        "texts",
+        "monologue",
+        "analysis",
+        "thinking",
+        "thoughts",
+        "scratchpad",
+    }
+)
+_BROAD_STORE_MARKERS = (
+    _NARROW_STORE_MARKERS
+    | _CONTENT_MARKERS
+    | frozenset(
+        {
+            "output",
+            "outputs",
+            "payload",
+            "payloads",
+            "archive",
+            "archives",
+            "blob",
+            "blobs",
+            "sink",
+            "sinks",
+            "log",
+            "logs",
+            "content",
+            "contents",
+            "data",
+            "record",
+            "records",
+        }
+    )
+)
+_RAW_COLUMN_MARKERS = _BROAD_STORE_MARKERS
 _NON_STORE_MARKERS = frozenset({"error", "errors", "exception", "denied", "deny", "forbidden", "rejected", "refused", "invalid", "not", "allowed"})
-_NON_STORE_SUFFIXES = frozenset({"request", "response", "command", "event", "marker", "markers", "error", "exception"})
-# These are the shipped redacted read keys. A break-glass raw-store key must
-# never be one of them (OBS-04 redacted operator-view key is cross-area).
+_NON_STORE_SUFFIXES = frozenset(
+    {
+        "request",
+        "requests",
+        "response",
+        "responses",
+        "command",
+        "commands",
+        "event",
+        "events",
+        "marker",
+        "markers",
+        "error",
+        "errors",
+        "exception",
+        "exceptions",
+    }
+)
 _OPERATOR_VIEW_KEYS = frozenset({"evidence.read", "observability.view"})
 _OPERATOR_VIEW_KEY_PATTERN = re.compile(r"operator[._-]?view|redacted", re.IGNORECASE)
 _IDENT_SPLIT = re.compile(r"[^a-z0-9]+")
@@ -54,6 +102,7 @@ _SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CREATE_TABLE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"']?([A-Za-z0-9_.]+)", re.IGNORECASE)
 _BREAK_GLASS_KEY = re.compile(r"^[a-z][a-z0-9_.-]*break[_-]?glass[a-z0-9_.-]*$", re.IGNORECASE)
 _TIME_BOUND_PHRASES = ("time bound", "expires at", "expires", "expiry", "ttl", "max age", "max duration", "valid until")
+_AUDIT_CALL_PREFIXES = frozenset({"append", "emit", "record", "write", "log", "audit"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,11 +233,7 @@ def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
 
 
 def _iter_python_files(backend_root: Path) -> Iterable[Path]:
-    seen: set[Path] = set()
-    for path in backend_root.rglob("*.py"):
-        if path not in seen:
-            seen.add(path)
-            yield path
+    yield from backend_root.rglob("*.py")
 
 
 def find_raw_store_declarations(backend_root: Path) -> list[RawStoreDeclaration]:
@@ -280,14 +325,32 @@ def _related_files(backend_root: Path, declarations: list[RawStoreDeclaration]) 
     return sorted(related)
 
 
-def _function_call_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    names: set[str] = set()
+def _has_time_bound_phrase(normalised: str) -> bool:
+    return any(f" {phrase} " in normalised for phrase in _TIME_BOUND_PHRASES)
+
+
+def _required_argument_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    arguments = function.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    required = {argument.arg for argument in positional[: len(positional) - len(arguments.defaults)]}
+    for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
+        if default is None:
+            required.add(argument.arg)
+    return required
+
+
+def _audit_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    calls: list[ast.Call] = []
     for node in ast.walk(function):
-        if isinstance(node, ast.Call):
-            name = _call_name(node.func)
-            if name is not None:
-                names.add(name)
-    return names
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node.func)
+        if name is None:
+            continue
+        tokens = _identifier_token_list(name)
+        if tokens and tokens[0] in _AUDIT_CALL_PREFIXES and "audit" in tokens:
+            calls.append(node)
+    return calls
 
 
 def _is_audited_read_handler(
@@ -297,12 +360,16 @@ def _is_audited_read_handler(
 ) -> bool:
     if _gate_targets(function, assignments) & break_glass_keys == set():
         return False
-    normalised = _normalised_term_text(_source_terms(function))
-    if " reason " not in normalised:
+    required = _required_argument_names(function)
+    if "reason" not in required:
         return False
-    if not any(f" {phrase} " in normalised for phrase in _TIME_BOUND_PHRASES):
+    if not any(_has_time_bound_phrase(_normalised_term_text({name})) for name in required):
         return False
-    return any("audit" in _identifier_tokens(name) for name in _function_call_names(function))
+    for call in _audit_calls(function):
+        normalised = _normalised_term_text(_source_terms(call))
+        if " reason " in normalised and _has_time_bound_phrase(normalised):
+            return True
+    return False
 
 
 def _operator_view_keys(registered_permissions: Mapping[str, str]) -> set[str]:
@@ -375,8 +442,9 @@ def test_beta_has_no_raw_observation_store() -> None:
     declarations = find_raw_store_declarations(DEFAULT_BACKEND_ROOT)
     rendered = ", ".join(f"{entry.path.name}:{entry.symbol}" for entry in declarations)
     assert not declarations, "raw observation stores are v1-conditional and must not ship in Beta: " + rendered
-    raw_permission_keys = sorted(key for key in PERMISSIONS if _is_raw_store_identifier(key))
+    raw_permission_keys = sorted(key for key in PERMISSIONS if _is_raw_store_identifier(key, broad=True))
     assert not raw_permission_keys, "Beta must not register a raw-store permission key: " + ", ".join(raw_permission_keys)
+    assert set(CAPTURE_CLASSES) == _BETA_CAPTURE_CLASSES, "Beta capture classes must remain the closed metadata vocabulary"
 
 
 def test_future_raw_store_declares_separate_break_glass_contract() -> None:
@@ -449,6 +517,29 @@ class RawCaptureStore:
 def read_raw_capture(*, reason: str, expires_at: str) -> dict[str, str]:
     audit = "not an event"
     return {"reason": reason, "expires_at": expires_at, "audit": audit}
+""",
+    )
+    problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_with_optional_reason_and_audit_without_arguments_fails_closed(tmp_path: Path) -> None:
+    backend_root = _write_fixture(
+        tmp_path,
+        """\
+from somewhere import append_audit_event, require_permission
+
+_CODE_BREAK_GLASS = "capture.break_glass.read"
+
+
+class RawCaptureStore:
+    __tablename__ = "raw_capture_store"
+
+
+def read_raw_capture(*, reason: str | None = None, ttl: int = 0) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event("raw_capture.read")
+    return {"reason": reason, "ttl": ttl}
 """,
     )
     problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
@@ -542,6 +633,27 @@ class RawOutputStore:
     assert "RawOutputStore" in symbols
     assert "raw_outputs" in symbols
     assert "unredacted_store" in symbols
+
+
+def test_raw_store_detector_catches_raw_reasoning_and_memory_forms(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    models = backend_root / "db" / "models"
+    models.mkdir(parents=True)
+    (models / "raw_reasoning.py").write_text(
+        'class RawMemory:\n    __tablename__ = "raw_memory"\n',
+        encoding="utf-8",
+    )
+    (models / "sql_ddl.py").write_text(
+        'DDL = "CREATE TABLE raw_reasoning (content text)"\n',
+        encoding="utf-8",
+    )
+    (models / "observation_capture.py").write_text(
+        'class ObservationCapture:\n    __tablename__ = "observation_captures"\n    raw_memory: str\n',
+        encoding="utf-8",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    assert "raw_reasoning" in symbols
+    assert "raw_memory" in symbols
 
 
 def test_raw_store_detector_catches_raw_columns_on_observation_models(tmp_path: Path) -> None:

@@ -322,14 +322,14 @@ per read. The Beta architecture gate in
 `backend/tests/architecture/test_observation_raw_store.py` detects declared
 raw-store names, tables and raw columns on observation/capture models, and fails
 closed unless the related code carries a registered admin break-glass key gating
-the read route and an audited read handler requiring a reason and time bound
-(never reusing a redacted operator-view key, including a cross-area
-operator-view key). The gate is a naming and structure check, not proof of
-runtime enforcement; a future raw-store change must also add unit and
-integration tests proving each read records reason and time bound and emits an
-audit event. Its negative controls cover a missing key, a reused operator-view
-key, a non-admin role, an ungated key and a handler without an audit emission or
-without the break-glass gate.
+the read route and a read handler with required reason and time-bound parameters
+that passes both to an audit-emission call (never reusing a redacted
+operator-view key, including a cross-area operator-view key). The gate is a
+naming and structure check, not proof of runtime enforcement; a future raw-store
+change must also add unit and integration tests proving each read records reason
+and time bound and emits an audit event. Its negative controls cover a missing
+key, a reused operator-view key, a non-admin role, an ungated key and handlers
+with optional arguments, missing audit emission or missing break-glass gate.
 
 ---
 
