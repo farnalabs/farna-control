@@ -1,7 +1,7 @@
 {
   "attempt": 5,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "241e3a4ec43a3e22af332a1e738053e674d5286b",
+  "batch_head_sha": "0212993c255e8ae4b862492492e86a10f62302cb",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -217,11 +217,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "241e3a4ec43a3e22af332a1e738053e674d5286b"
+    },
+    {
+      "attempt": 5,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: frontend checks and build",
+      "group_total": 1,
+      "partial": false,
+      "sha": "0212993c255e8ae4b862492492e86a10f62302cb"
     }
   ],
-  "repair_commit": "241e3a4ec43a3e22af332a1e738053e674d5286b",
+  "repair_commit": "0212993c255e8ae4b862492492e86a10f62302cb",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "job:Validation: frontend checks and build",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: frontend checks and build"
+    ],
+    "run_id": 52104633939
+  },
   "run_id": 52104633939,
-  "updated_at": "2026-12-27T12:23:36Z",
+  "updated_at": "2026-12-27T12:27:35Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
