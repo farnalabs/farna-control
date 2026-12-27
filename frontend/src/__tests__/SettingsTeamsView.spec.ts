@@ -1,53 +1,104 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
 
-type ApiResult = { data?: unknown; error?: Record<string, unknown> | undefined; response?: { status: number; ok: boolean } }
+type AdminTeamItem = components['schemas']['AdminTeamItem']
+type MembershipResponse = components['schemas']['MembershipResponse']
+type AdminCreateTeamRequest = components['schemas']['AdminCreateTeamRequest']
+type AdminUpdateTeamRequest = components['schemas']['AdminUpdateTeamRequest']
+type AddMemberRequest = components['schemas']['AddMemberRequest']
+type ChangeMemberRoleRequest = components['schemas']['ChangeMemberRoleRequest']
 
-let mockTeams: Array<Record<string, unknown>> = []
-let mockUsers: Array<Record<string, unknown>> = []
-let mockMembersByTeam: Record<string, Array<Record<string, unknown>>> = {}
-let mockListError: Record<string, unknown> | undefined
-let mockMembersError: Record<string, unknown> | undefined
-let postResult: ApiResult = { data: null, error: undefined }
-let putResult: ApiResult = { data: null, error: undefined }
-let deleteResult: ApiResult = { response: { status: 204, ok: true }, error: undefined }
+type TeamRequestBody =
+  | AdminCreateTeamRequest
+  | AdminUpdateTeamRequest
+  | AddMemberRequest
+  | ChangeMemberRoleRequest
 
-function res(data: unknown, error?: Record<string, unknown>): ApiResult {
-  return { data, error: error as ApiResult['error'] }
+/** The request init the mocked client methods receive. */
+interface ApiRequestInit {
+  params?: {
+    path: Record<string, string>
+    query?: Record<string, unknown>
+  }
+  body?: TeamRequestBody
 }
+
+interface ApiMockResult {
+  data?: unknown
+  error?: Record<string, unknown>
+  response?: { status: number; ok: boolean }
+}
+
+type ApiMockCall = (url: string, init?: ApiRequestInit) => Promise<ApiMockResult>
+
+/** The admin user row shape SettingsTeamsView reads (`AdminUserListItem`). */
+interface AdminUserFixture {
+  id: string
+  display_name: string | null
+  email: string
+}
+
+const { getMock, postMock, putMock, patchMock, deleteMock, getAccessTokenMock } = vi.hoisted(() => ({
+  getMock: vi.fn<ApiMockCall>(),
+  postMock: vi.fn<ApiMockCall>(),
+  putMock: vi.fn<ApiMockCall>(),
+  patchMock: vi.fn<ApiMockCall>(),
+  deleteMock: vi.fn<ApiMockCall>(),
+  getAccessTokenMock: vi.fn<() => string>(),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockImplementation((url: string) => {
-      if (url === '/api/v1/admin/teams') {
-        if (mockListError) return Promise.resolve(res(null, mockListError))
-        return Promise.resolve(res({ items: mockTeams }))
-      }
-      if (url === '/api/v1/admin/users') return Promise.resolve(res({ items: mockUsers }))
-      if (url.startsWith('/api/v1/teams/') && url.endsWith('/members')) {
-        // The api client substitutes path params internally, so the mock sees
-        // the templated route; serve the single-team fixture regardless.
-        if (mockMembersError) return Promise.resolve(res(null, mockMembersError))
-        return Promise.resolve(res({ items: mockMembersByTeam.t1 ?? [] }))
-      }
-      if (url === '/api/v1/notifications') return Promise.resolve(res([]))
-      return Promise.resolve(res({ items: [] }))
-    }),
-    POST: vi.fn().mockImplementation(() => Promise.resolve(postResult)),
-    PUT: vi.fn().mockImplementation(() => Promise.resolve(putResult)),
-    DELETE: vi.fn().mockImplementation(() => Promise.resolve(deleteResult)),
-    PATCH: vi.fn().mockImplementation(() => Promise.resolve(putResult)),
+    GET: getMock,
+    POST: postMock,
+    PUT: putMock,
+    PATCH: patchMock,
+    DELETE: deleteMock,
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: getAccessTokenMock,
 }))
 
+let mockTeams: AdminTeamItem[] = []
+let mockUsers: AdminUserFixture[] = []
+let mockMembersByTeam: Record<string, MembershipResponse[]> = {}
+let mockListError: Record<string, unknown> | undefined
+let mockMembersError: Record<string, unknown> | undefined
+let postResult: ApiMockResult = { data: null, error: undefined }
+let putResult: ApiMockResult = { data: null, error: undefined }
+let deleteResult: ApiMockResult = { response: { status: 204, ok: true }, error: undefined }
+
+function res(data: unknown, error?: Record<string, unknown>): ApiMockResult {
+  return { data, error }
+}
+
+getAccessTokenMock.mockReturnValue('mock-token')
+getMock.mockImplementation((url: string) => {
+  if (url === '/api/v1/admin/teams') {
+    if (mockListError) return Promise.resolve(res(null, mockListError))
+    return Promise.resolve(res({ items: mockTeams }))
+  }
+  if (url === '/api/v1/admin/users') return Promise.resolve(res({ items: mockUsers }))
+  if (url.startsWith('/api/v1/teams/') && url.endsWith('/members')) {
+    // The api client substitutes path params internally, so the mock sees
+    // the templated route; serve the single-team fixture regardless.
+    if (mockMembersError) return Promise.resolve(res(null, mockMembersError))
+    return Promise.resolve(res({ items: mockMembersByTeam.t1 ?? [] }))
+  }
+  if (url === '/api/v1/notifications') return Promise.resolve(res([]))
+  return Promise.resolve(res({ items: [] }))
+})
+postMock.mockImplementation(() => Promise.resolve(postResult))
+putMock.mockImplementation(() => Promise.resolve(putResult))
+patchMock.mockImplementation(() => Promise.resolve(putResult))
+deleteMock.mockImplementation(() => Promise.resolve(deleteResult))
+
 import SettingsTeamsView from '../views/SettingsTeamsView.vue'
-import { api } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 
-function team(overrides: Record<string, unknown> = {}) {
+function team(overrides: Partial<AdminTeamItem> = {}): AdminTeamItem {
   return {
     id: 't1',
     name: 'Engineering',
@@ -61,15 +112,37 @@ function team(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function member(overrides: Record<string, unknown> = {}) {
+function member(overrides: Partial<MembershipResponse> = {}): MembershipResponse {
   return {
     id: 'm1',
+    team_id: 't1',
     user_id: 'u1',
     role: 'operator',
     created_at: '2025-01-01T00:00:00Z',
-    updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
   }
+}
+
+/** The `<script setup>` binding these specs drive directly through `wrapper.vm`. */
+interface SettingsTeamsViewSetup {
+  changeMemberRole: (teamId: string, member: MembershipResponse) => Promise<void>
+}
+
+function isSettingsTeamsViewSetup(value: unknown): value is SettingsTeamsViewSetup {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'changeMemberRole' in value &&
+    typeof value.changeMemberRole === 'function'
+  )
+}
+
+function setupVm(wrapper: { vm: unknown }): SettingsTeamsViewSetup {
+  const vm: unknown = wrapper.vm
+  if (!isSettingsTeamsViewSetup(vm)) {
+    throw new Error('SettingsTeamsView wrapper is missing the changeMemberRole setup binding')
+  }
+  return vm
 }
 
 async function mountView() {
@@ -79,11 +152,17 @@ async function mountView() {
   return wrapper
 }
 
-function teamCard(wrapper: ReturnType<typeof mount>) {
+type MountedView = Awaited<ReturnType<typeof mountView>>
+
+function teamCard(wrapper: MountedView): DOMWrapper<Element> {
   return wrapper.findAll('.card').find((c) => c.text().includes('Engineering'))!
 }
 
-function actionButton(scope: { findAll: (sel: string) => { text: () => string; trigger: (e: string) => Promise<void> }[] }, label: string) {
+interface ButtonScope {
+  findAll: (selector: string) => DOMWrapper<Element>[]
+}
+
+function actionButton(scope: ButtonScope, label: string): DOMWrapper<Element> | undefined {
   return scope.findAll('button').find((b) => b.text().trim() === label)
 }
 
@@ -170,8 +249,8 @@ describe('SettingsTeamsView', () => {
   })
 
   it('shows the loading spinner before the team list resolves', async () => {
-    ;(api.GET as ReturnType<typeof vi.fn>).mockImplementationOnce((url: string) => {
-      if (url === '/api/v1/admin/teams') return new Promise(() => {})
+    getMock.mockImplementationOnce((url: string) => {
+      if (url === '/api/v1/admin/teams') return new Promise<ApiMockResult>(() => {})
       return Promise.resolve(res({ items: [] }))
     })
     const wrapper = mount(SettingsTeamsView)
@@ -226,9 +305,9 @@ describe('SettingsTeamsView', () => {
     await flushPromises()
     await nextTick()
 
-    const post = vi.mocked(api.POST).mock.calls[0]
+    const post = postMock.mock.calls[0]
     expect(post[0]).toBe('/api/v1/admin/teams')
-    expect((post[1] as any).body).toEqual({ name: 'Support', description: 'Customer care' })
+    expect(post[1]?.body).toEqual({ name: 'Support', description: 'Customer care' })
     expect(wrapper.text()).toContain('Team "Support" created.')
 
     // reload re-issued with the new team
@@ -297,10 +376,10 @@ describe('SettingsTeamsView', () => {
     await flushPromises()
     await nextTick()
 
-    const put = vi.mocked(api.PUT).mock.calls[0]
+    const put = putMock.mock.calls[0]
     expect(put[0]).toBe('/api/v1/admin/teams/{team_id}')
-    expect((put[1] as any).params.path.team_id).toBe('t1')
-    expect((put[1] as any).body).toEqual({
+    expect(put[1]?.params?.path.team_id).toBe('t1')
+    expect(put[1]?.body).toEqual({
       name: 'Platform Engineering',
       expected_updated_at: '2025-01-01T00:00:00Z',
     })
@@ -344,9 +423,9 @@ describe('SettingsTeamsView', () => {
     await flushPromises()
     await nextTick()
 
-    const delCall = vi.mocked(api.DELETE).mock.calls[0]
+    const delCall = deleteMock.mock.calls[0]
     expect(delCall[0]).toBe('/api/v1/admin/teams/{team_id}')
-    expect((delCall[1] as any).params.path.team_id).toBe('t1')
+    expect(delCall[1]?.params?.path.team_id).toBe('t1')
     // panel closed after successful delete
     expect(wrapper.find('#settings-teams-panel-t1').exists()).toBe(false)
     wrapper.unmount()
@@ -465,7 +544,7 @@ describe('SettingsTeamsView', () => {
 
     // primevue Select: drive the v-model through the component directly
     const userSelectComp = userSelect.findComponent({ name: 'Select' })
-    await (userSelectComp.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'u3')
+    await userSelectComp.vm.$emit('update:modelValue', 'u3')
     await nextTick()
 
     const submit = wrapper.find('[data-testid="settings-teams-add-member-submit"]')
@@ -474,9 +553,9 @@ describe('SettingsTeamsView', () => {
     await flushPromises()
     await nextTick()
 
-    const post = vi.mocked(api.POST).mock.calls[0]
+    const post = postMock.mock.calls[0]
     expect(post[0]).toBe('/api/v1/teams/{team_id}/members')
-    expect((post[1] as any).body).toEqual({ user_id: 'u3', role: 'viewer' })
+    expect(post[1]?.body).toEqual({ user_id: 'u3', role: 'viewer' })
     // the members table now shows Grace
     expect(wrapper.find('#settings-teams-panel-t1').text()).toContain('Grace Hopper')
     wrapper.unmount()
@@ -494,7 +573,7 @@ describe('SettingsTeamsView', () => {
     await wrapper.find('[data-testid="settings-teams-add-member"]').trigger('click')
     await nextTick()
     const userSelectComp = wrapper.find('[data-testid="settings-teams-add-member-user"]').findComponent({ name: 'Select' })
-    await (userSelectComp.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'u3')
+    await userSelectComp.vm.$emit('update:modelValue', 'u3')
     await nextTick()
     await wrapper.find('[data-testid="settings-teams-add-member-submit"]').trigger('click')
     await flushPromises()
@@ -510,19 +589,19 @@ describe('SettingsTeamsView', () => {
     mockMembersByTeam = { t1: [member()] }
     putResult = { data: { ...member(), role: 'runner' }, error: undefined }
     const wrapper = await mountView()
-    const vm = wrapper.vm as unknown as { changeMemberRole?: (teamId: string, m: Record<string, unknown>) => Promise<void> }
+    const vm = setupVm(wrapper)
 
     await wrapper.find('[data-testid="settings-teams-toggle-t1"]').trigger('click')
     await flushPromises()
     await nextTick()
 
-    await vm.changeMemberRole!('t1', member())
+    await vm.changeMemberRole('t1', member())
     await flushPromises()
     await nextTick()
 
-    const patch = vi.mocked(api.PATCH).mock.calls[0]
+    const patch = patchMock.mock.calls[0]
     expect(patch[0]).toBe('/api/v1/teams/{team_id}/members/{membership_id}')
-    expect((patch[1] as any).body).toEqual({ role: 'operator' })
+    expect(patch[1]?.body).toEqual({ role: 'operator' })
     wrapper.unmount()
   })
 
@@ -531,13 +610,13 @@ describe('SettingsTeamsView', () => {
     mockMembersByTeam = { t1: [member()] }
     putResult = { data: null, error: { detail: 'role_change_denied' } }
     const wrapper = await mountView()
-    const vm = wrapper.vm as unknown as { changeMemberRole?: (teamId: string, m: Record<string, unknown>) => Promise<void> }
+    const vm = setupVm(wrapper)
 
     await wrapper.find('[data-testid="settings-teams-toggle-t1"]').trigger('click')
     await flushPromises()
     await nextTick()
 
-    await vm.changeMemberRole!('t1', member())
+    await vm.changeMemberRole('t1', member())
     await flushPromises()
     await nextTick()
 
@@ -570,9 +649,9 @@ describe('SettingsTeamsView', () => {
     await flushPromises()
     await nextTick()
 
-    const delCall = vi.mocked(api.DELETE).mock.calls[0]
+    const delCall = deleteMock.mock.calls[0]
     expect(delCall[0]).toBe('/api/v1/teams/{team_id}/members/{membership_id}')
-    expect((delCall[1] as any).params.path).toEqual({ team_id: 't1', membership_id: 'm1' })
+    expect(delCall[1]?.params?.path).toEqual({ team_id: 't1', membership_id: 'm1' })
     wrapper.unmount()
   })
 
@@ -618,7 +697,7 @@ describe('SettingsTeamsView', () => {
     await wrapper.find('[data-testid="settings-teams-add-member"]').trigger('click')
     await nextTick()
     const userSelectComp = wrapper.find('[data-testid="settings-teams-add-member-user"]').findComponent({ name: 'Select' })
-    await (userSelectComp.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', 'u3')
+    await userSelectComp.vm.$emit('update:modelValue', 'u3')
     await nextTick()
     await wrapper.find('[data-testid="settings-teams-add-member-submit"]').trigger('click')
     await flushPromises()

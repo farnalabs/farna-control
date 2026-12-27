@@ -214,11 +214,6 @@
       "count": 1
     }
   },
-  "src/__tests__/SettingsTeamsView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 7
-    }
-  },
   "src/__tests__/VariantCompareView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 11
