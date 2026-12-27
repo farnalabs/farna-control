@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
   "batch_head_sha": "eda3c948570c5e617867e93988f480baeea8842b",
   "batch_id": "1798349307-6e1ae400",
@@ -22,9 +22,8 @@
       "pr_number": 4788
     }
   ],
-  "continuation_run_id": "27ab2a07-a832-4380-bd3a-801376e30874",
   "created_at": "2026-12-27T05:28:27Z",
-  "dispatched_at": "2026-12-27T05:40:35Z",
+  "dispatched_at": "2026-12-27T06:33:35Z",
   "excluded": [
     {
       "head_sha": "aefed993555c3e0ab6cd433151ee3ec540225368",
@@ -51,47 +50,6 @@
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
     }
   ],
-  "failed_at": "2026-12-27T06:09:34Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 160983588435,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160983758560,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 160992535273,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 160983588435,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160983758560,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 160992535273,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52064087273
-  },
   "included": [
     {
       "head_ref": "dist/far-3527-agent-ui",
@@ -153,8 +111,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52064087273
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -177,34 +137,8 @@
     }
   ],
   "repair_commit": "eda3c948570c5e617867e93988f480baeea8842b",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 2/6)"
-    ],
-    "run_id": 52064087273
-  },
-  "run_id": 52064087273,
-  "updated_at": "2026-12-27T06:33:32Z",
-  "validation_conclusion": "failure",
+  "run_id": 52069489391,
+  "updated_at": "2026-12-27T06:34:06Z",
   "validation_pr_number": 4796,
   "version": 1
 }
