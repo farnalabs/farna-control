@@ -63,6 +63,57 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
+  "failed_at": "2026-12-27T23:00:32Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161362542146,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161362542228,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161362542236,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161370755463,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161362542146,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161362542228,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161362542236,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161370755463,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52182308481
+  },
   "included": [
     {
       "head_ref": "dist/far-3411-capability-delta",
@@ -95,7 +146,7 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52177980046
   ],
@@ -149,7 +200,8 @@
   ],
   "repair_commit": "65be06f9b52cf24ba8bc324a8e8e1bf5396ec207",
   "run_id": 52182308481,
-  "updated_at": "2026-12-27T22:38:02Z",
+  "updated_at": "2026-12-27T23:00:32Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4833,
   "version": 1
 }
