@@ -14,6 +14,11 @@ name: "Validation: validate composed branch"
 # a caller-supplied ref, re-expressed as INDEPENDENT PARALLEL jobs so a pass
 # costs the SLOWEST gate, not the sum (the old single-job combined validation is
 # ~34 min). Provenance:
+#   backend-lint      deploy.yml's "Pre-deploy: Backend lint" gate (uv sync
+#                     through the retry wrapper, ruff check, mypy, bandit) on
+#                     the composed branch. The fast PR tier runs neither mypy
+#                     nor bandit, so without this job a batch merge could land
+#                     code the deploy pre-deploy gate rejects (FAR-3599).
 #   backend-unit      ci.yml backend-test (unit suite), split into six
 #                     deterministic shards with a retry. The unsharded train job
 #                     exceeded its 60-minute budget on every train run (FAR-2915),
@@ -282,6 +287,36 @@ jobs:
           path: ${{ runner.temp }}/shard-timing/train-shard-timing.json
           if-no-files-found: error
           retention-days: 7
+
+  backend-lint:
+    # FAR-3599: mirrors deploy.yml's "Pre-deploy: Backend lint" gate verbatim
+    # (same commands and flags). The PR fast tier runs neither mypy nor
+    # bandit, so a batch merge landed mypy errors (and a failing backend unit
+    # test) on main with only the post-merge deploy pre-deploy gate to catch
+    # it. Running the identical lint gate here fails the train before merge.
+    name: "Validation: backend lint"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Backend lint
+        run: |
+          bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
+          uv run --no-build --no-sync ruff check .
+          uv run --no-build --no-sync mypy src/farna/
+          uv run --no-build --no-sync bandit -r src/farna/ -ll
 
   backend-unit:
     # The unit suite, split into six deterministic shards. It used to run
@@ -1063,6 +1098,19 @@ jobs:
         env:
           E2E_TARGET: local
         run: pnpm exec playwright test mobile-nav-flash mobile-nav-usable
+      # FAR-3599: the mocked Agents catalogue route spec runs against the local
+      # target here. The Agents catalogue route moved from /agents to
+      # /agents/catalogue while tests/e2e/agent-catalogue.spec.ts still
+      # navigated to the old path; this spec is a local-mock spec, but the
+      # train never ran it, so the drift reached main and only failed the
+      # post-deploy staging @regression gate (blocking production until the fix
+      # merged). Its sibling tests/e2e/journeys/agent-catalogue-journey.spec.ts
+      # is a real-stack journey (skips on E2E_TARGET=local) and stays in the
+      # staging gate.
+      - name: Run the Agents catalogue route spec
+        env:
+          E2E_TARGET: local
+        run: pnpm exec playwright test tests/e2e/agent-catalogue.spec.ts --reporter=line
       # FAR-2017: the visual/token/layout slice runs on every train validation.
       # These specs previously ran ONLY in the post-deploy staging @regression
       # gate, so a token/CSS regression passed every PR check, landed on main
@@ -1960,7 +2008,7 @@ jobs:
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
+    needs: [train-shard-plan, backend-lint, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1974,6 +2022,7 @@ jobs:
         shell: bash
         env:
           R_TRAIN_SHARD_PLAN: ${{ needs.train-shard-plan.result }}
+          R_BACKEND_LINT: ${{ needs.backend-lint.result }}
           R_BACKEND_UNIT: ${{ needs.backend-unit.result }}
           R_BACKEND_NON_UNIT: ${{ needs.backend-non-unit.result }}
           R_INTEGRATION: ${{ needs.integration.result }}
@@ -2003,6 +2052,7 @@ jobs:
             fi
           }
           record train-shard-plan "$R_TRAIN_SHARD_PLAN"
+          record backend-lint "$R_BACKEND_LINT"
           record backend-unit "$R_BACKEND_UNIT"
           record backend-non-unit "$R_BACKEND_NON_UNIT"
           record integration "$R_INTEGRATION"

@@ -2333,6 +2333,96 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
     assert hits, f"merge-validate.yml: no enabled job runs the FAR-637 e2e route-coverage gate ({command!r}); it would have no gate at all"
 
 
+def _backend_lint_commands(job: dict) -> list[str]:
+    """Non-comment run lines of the job's ``Backend lint`` step, comment suffix stripped."""
+    commands: list[str] = []
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict) or step.get("name") != "Backend lint":
+            continue
+        run = step.get("run")
+        if not isinstance(run, str):
+            return []
+        for line in run.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            commands.append(re.split(r"\s+#", stripped, maxsplit=1)[0].strip())
+    return commands
+
+
+def test_merge_validate_backend_lint_mirrors_the_deploy_pre_deploy_gate() -> None:
+    """FAR-3599: the train runs deploy.yml's pre-deploy backend lint gate.
+
+    On 2026-12-25 a batch merge landed mypy errors on main because neither the
+    PR tier nor merge-validate.yml ran mypy; the deploy pre-deploy gate caught
+    it only after the merge. The ``backend-lint`` job must run the exact
+    commands of deploy.yml's "Pre-deploy: Backend lint" job and block the train
+    through the summary job.
+    """
+    validate_jobs = _load_yaml(VALIDATE_YML).get("jobs") or {}
+    deploy_jobs = _load_yaml(DEPLOY_YML).get("jobs") or {}
+    train_job = validate_jobs.get("backend-lint")
+    assert isinstance(train_job, dict), "merge-validate.yml: `backend-lint` job missing"
+    assert not _statically_disabled(train_job.get("if")), "merge-validate.yml: `backend-lint` job is statically disabled"
+    deploy_job = deploy_jobs.get("backend-lint")
+    assert isinstance(deploy_job, dict), "deploy.yml: `backend-lint` job missing - the pre-deploy gate moved; repoint this parity pin"
+    violations: list[str] = []
+    deploy_commands = _backend_lint_commands(deploy_job)
+    train_commands = _backend_lint_commands(train_job)
+    if not deploy_commands:
+        violations.append("  deploy.yml/backend-lint: no commands in the `Backend lint` step")
+    if train_commands != deploy_commands:
+        violations.append(f"  merge-validate.yml/backend-lint commands {train_commands!r} do not mirror deploy.yml's {deploy_commands!r}")
+    for needle in ("uv_sync_with_retry.sh --frozen", "ruff check .", "mypy src/farna/", "bandit -r src/farna/ -ll"):
+        if not any(needle in command for command in train_commands):
+            violations.append(f"  merge-validate.yml/backend-lint: no command runs {needle!r}")
+
+    summary = validate_jobs.get("summary") or {}
+    needs = summary.get("needs") or []
+    if "backend-lint" not in needs:
+        violations.append("  merge-validate.yml/summary: needs omits `backend-lint` - a lint failure would not block the train")
+    report = next((step for step in summary.get("steps") or [] if isinstance(step, dict) and step.get("id") == "report"), None)
+    if report is None:
+        violations.append("  merge-validate.yml/summary: `report` step missing")
+    else:
+        env = report.get("env") or {}
+        if env.get("R_BACKEND_LINT") != "${{ needs.backend-lint.result }}":
+            violations.append(f"  merge-validate.yml/summary: R_BACKEND_LINT is {env.get('R_BACKEND_LINT')!r}, expected the backend-lint job result")
+        if 'record backend-lint "$R_BACKEND_LINT"' not in str(report.get("run") or ""):
+            violations.append("  merge-validate.yml/summary: does not record backend-lint into failed_jobs")
+    assert not violations, "merge-validate.yml lost the deploy-parity backend lint gate (FAR-3599):\n" + "\n".join(violations)
+
+
+def test_merge_validate_frontend_e2e_runs_the_agents_catalogue_route_spec() -> None:
+    """FAR-3599: the train runs the mocked Agents catalogue route spec locally.
+
+    The Agents catalogue route moved from /agents to /agents/catalogue while
+    tests/e2e/agent-catalogue.spec.ts still navigated to the old path. The spec
+    runs against the local mock target, but the train never ran it, so the
+    drift reached main and only failed the post-deploy staging @regression
+    gate. The journey spec (tests/e2e/journeys/agent-catalogue-journey.spec.ts)
+    needs the real stack and skips on the local target, so it cannot run here.
+    """
+    workflow = _load_yaml(VALIDATE_YML)
+    jobs = workflow.get("jobs") or {}
+    job = jobs.get("frontend-e2e")
+    assert isinstance(job, dict), "merge-validate.yml: `frontend-e2e` job missing"
+    assert not _statically_disabled(job.get("if")), "merge-validate.yml: `frontend-e2e` job is statically disabled"
+    hits = [step for step in job.get("steps") or [] if isinstance(step, dict) and not _statically_disabled(step.get("if")) and "playwright test" in str(step.get("run") or "") and "tests/e2e/agent-catalogue.spec.ts" in str(step.get("run") or "")]
+    violations: list[str] = []
+    if len(hits) != 1:
+        violations.append(f"  merge-validate.yml/frontend-e2e: expected exactly one step running tests/e2e/agent-catalogue.spec.ts, found {len(hits)}")
+    elif (hits[0].get("env") or {}).get("E2E_TARGET") != "local":
+        violations.append("  merge-validate.yml/frontend-e2e: the Agents catalogue spec step must set E2E_TARGET: local")
+    if not _enabled_jobs_running(workflow, "scripts/e2e-visual-slice.mjs --check"):
+        violations.append("  merge-validate.yml: the e2e-visual-slice classification guard no longer runs")
+    journey = REPO / "frontend" / "tests" / "e2e" / "journeys" / "agent-catalogue-journey.spec.ts"
+    journey_source = journey.read_text(encoding="utf-8")
+    if "test.skip(env.name === 'local'" not in journey_source:
+        violations.append("  agent-catalogue-journey.spec.ts no longer skips on the local target - it may now run in the train; cover it here too")
+    assert not violations, "merge-validate.yml no longer runs the Agents catalogue route spec in the train (FAR-3599):\n" + "\n".join(violations)
+
+
 def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
     """The two cheap ratchet guards run on every frontend-touching PR.
 
