@@ -6149,7 +6149,8 @@ export interface paths {
          *     view. Stored capture rows are re-validated through the closed allowlist on
          *     read; a non-allowlisted or degraded record is withheld and reported as
          *     capture-degraded. Capability deltas come from the run's frozen binding
-         *     snapshot rows, never from live configuration.
+         *     snapshot rows, never from live configuration. A failed capability-delta read
+         *     is reported as unavailable, distinct from a run with no deltas.
          */
         get: operations["get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get"];
         put?: never;
@@ -13064,6 +13065,11 @@ export interface components {
             capability_deltas?: {
                 [key: string]: string;
             }[];
+            /**
+             * Capability Deltas Unavailable
+             * @default false
+             */
+            capability_deltas_unavailable: boolean;
         };
         /** AgentBindingListResponse */
         AgentBindingListResponse: {

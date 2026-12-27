@@ -211,6 +211,7 @@ def test_agent_activity_returns_only_allowlisted_metadata_and_configuration(clie
     assert body["capture_scope"] == "metadata_and_configuration"
     assert body["scope_note"]
     assert body["capture_degraded"] is True
+    assert body["capability_deltas_unavailable"] is False
     assert body["degraded_capture_count"] == 2
     assert body["degraded_capture_classes"] == ["approval", "governance_event"]
     assert len(body["configuration_snapshots"]) == 1
@@ -248,6 +249,7 @@ def test_agent_activity_empty_run_returns_empty_sections_without_degraded_state(
     assert resp.status_code == 200
     body = resp.json()
     assert body["capture_degraded"] is False
+    assert body["capability_deltas_unavailable"] is False
     assert body["degraded_capture_count"] == 0
     assert not body["degraded_capture_classes"]
     for section in (
@@ -326,11 +328,12 @@ async def test_load_binding_snapshot_rows_queries_snapshot_rows_for_the_run() ->
     session.execute.assert_awaited_once()
 
 
-def test_agent_activity_malformed_snapshot_delta_degrades_to_empty(client: TestClient) -> None:
+def test_agent_activity_malformed_snapshot_delta_surfaces_unavailable(client: TestClient) -> None:
     malformed_snapshot = SimpleNamespace(slot="tracker", capability_deltas=[{"capability": "work_item.list"}])
     resp = _get_with(client, rows=[], snapshots=[malformed_snapshot])
 
     assert resp.status_code == 200
     body = resp.json()
     assert not body["capability_deltas"]
+    assert body["capability_deltas_unavailable"] is True
     assert body["capture_degraded"] is False

@@ -61,6 +61,7 @@ function activity(overrides: Record<string, unknown> = {}) {
     approvals: [],
     policy_decisions: [],
     capability_deltas: [],
+    capability_deltas_unavailable: false,
     ...overrides,
   }
 }
@@ -235,6 +236,19 @@ describe('RunAgentActivityView (RUN-02)', () => {
     const deltaSection = wrapper.get('[data-testid="agent-activity-capability-deltas"]')
     expect(deltaSection.get('[data-testid="agent-activity-capability-deltas-empty"]').text()).toContain('No capability deltas')
     expect(wrapper.findAll('[data-testid="agent-activity-section-empty"]')).toHaveLength(5)
+  })
+
+  it('shows capability deltas as unavailable instead of presenting none recorded', async () => {
+    apiMocks.get.mockResolvedValue({ data: activity({ capability_deltas_unavailable: true }), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const deltaSection = wrapper.get('[data-testid="agent-activity-capability-deltas"]')
+    expect(deltaSection.get('[data-testid="agent-activity-capability-deltas-unavailable"]').text()).toContain('unavailable')
+    expect(deltaSection.find('[data-testid="agent-activity-capability-deltas-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-activity-empty"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="agent-activity-section"]')).toHaveLength(6)
   })
 
   it('announces loading until the request resolves', async () => {

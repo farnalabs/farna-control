@@ -76,6 +76,7 @@ class AgentActivityResponse(BaseModel):
     approvals: list[AgentActivityCaptureRecord] = Field(default_factory=list)
     policy_decisions: list[AgentActivityCaptureRecord] = Field(default_factory=list)
     capability_deltas: list[dict[str, str]] = Field(default_factory=list)
+    capability_deltas_unavailable: bool = False
 
 
 def _section_records(projection: AgentActivityProjection, section: str) -> list[AgentActivityCaptureRecord]:
@@ -102,7 +103,8 @@ async def get_run_agent_activity_endpoint(
     view. Stored capture rows are re-validated through the closed allowlist on
     read; a non-allowlisted or degraded record is withheld and reported as
     capture-degraded. Capability deltas come from the run's frozen binding
-    snapshot rows, never from live configuration.
+    snapshot rows, never from live configuration. A failed capability-delta read
+    is reported as unavailable, distinct from a run with no deltas.
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -113,6 +115,7 @@ async def get_run_agent_activity_endpoint(
         rows = await list_observation_captures(session, run_id=run_id)
         snapshot_rows = await _load_binding_snapshot_rows(session, run_id)
     projection = project_capture_rows(rows)
+    capability_deltas_unavailable = False
     try:
         capability_deltas = _capability_delta_display_rows(snapshot_rows) if snapshot_rows else []
     except Exception:
@@ -122,6 +125,7 @@ async def get_run_agent_activity_endpoint(
             exc_info=True,
         )
         capability_deltas = []
+        capability_deltas_unavailable = True
     return AgentActivityResponse(
         run_id=run_id,
         capture_scope=AGENT_ACTIVITY_CAPTURE_SCOPE,
@@ -136,6 +140,7 @@ async def get_run_agent_activity_endpoint(
         approvals=_section_records(projection, "approvals"),
         policy_decisions=_section_records(projection, "policy_decisions"),
         capability_deltas=capability_deltas,
+        capability_deltas_unavailable=capability_deltas_unavailable,
     )
 
 
