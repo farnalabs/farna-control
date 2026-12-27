@@ -22,6 +22,7 @@ be a well-formed sha256 digest.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -29,6 +30,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from farna.port_contracts import Port, registered_ports
+from farna.topology_support import DeferredTopologyError, validate_declared_packaging_shape, validate_supported_topologies
 
 SCHEMA_VERSION: Final[int] = 1
 MANIFEST_FILE: Final[str] = "manifest.yaml"
@@ -233,7 +235,19 @@ def _validate_version_value(label: str, key: str, value: str) -> None:
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 
-def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+def validate_passing_proof_cell(proof_cells: Mapping[str, ProofCell], proof_cell_id: str, *, label: str) -> ProofCell:
+    """Return the declared proof cell only when it is a passing proof cell with evidence."""
+    proof = proof_cells.get(proof_cell_id)
+    if proof is None:
+        raise VersionManifestError(f"{label} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    if proof.status != "passed":
+        raise VersionManifestError(f"{label} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
+    if proof.evidence is None or not proof.evidence.strip():
+        raise VersionManifestError(f"{label} proof cell {proof.id!r} has status 'passed' but records no evidence")
+    return proof
+
+
+def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: Mapping[str, ProofCell]) -> None:
     for key in TUPLE_VERSION_KEYS:
         if stack.versions.get(key) is None:
             raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
@@ -243,13 +257,9 @@ def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, Pr
     _require_text(stack.declined_outcome, f"{prefix} must record the declined outcome")
     _require_text(stack.proof_cell, f"{prefix} must record a passing proof cell")
     proof_cell_id = stack.proof_cell or ""
-    proof = proof_cells.get(proof_cell_id)
-    if proof is None:
-        raise VersionManifestError(f"{prefix} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    proof = validate_passing_proof_cell(proof_cells, proof_cell_id, label=prefix)
     if proof.stack != stack.id:
         raise VersionManifestError(f"{prefix} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
-    if proof.status != "passed":
-        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
 
 
 def _validate_declared_stack_proof(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
@@ -400,6 +410,10 @@ def _validate_ci_matrix(declaration: CiMatrixDeclaration, stack_ids: set[str]) -
     _require_text(cell.id, "CI base cell must record an id")
     _require_text(cell.name, "CI base cell must record a name")
     _require_text(cell.packaging_shape, "CI base cell must record a packaging shape")
+    try:
+        validate_declared_packaging_shape(cell.packaging_shape)
+    except DeferredTopologyError as exc:
+        raise VersionManifestError(str(exc)) from exc
     _require_text(cell.stack, "CI base cell must record a stack tuple id")
     if cell.stack not in stack_ids:
         raise VersionManifestError(f"CI base cell stack {cell.stack!r} is not a declared stack tuple id")
@@ -483,3 +497,9 @@ def load_manifest_file(path: Path) -> VersionManifest:
 def load_manifest() -> VersionManifest:
     """Load and validate the packaged manifest."""
     return load_manifest_file(Path(__file__).with_name(MANIFEST_FILE))
+
+
+# Validate any specified supported topology entries once this module's ProofCell
+# passing-status contract and helpers are defined; topology_support defers this
+# call so importing version_manifest first cannot hit a circular import.
+validate_supported_topologies()

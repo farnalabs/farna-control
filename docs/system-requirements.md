@@ -299,9 +299,11 @@ grows with run history.
 | Disk | 20 GB SSD | 50 GB SSD | Database grows with run history |
 | Network | 100 Mbps | 1 Gbps | Webhook delivery, connector calls |
 
-For measured read throughput per backend replica and the recommended minimum
-replica count (two), see
-[Capacity with one replica down](./operations/capacity.md).
+For measured read throughput per backend replica and the measured minimum
+replica count (two) used for comparison, see
+[Capacity with one replica down](./operations/capacity.md); those figures are
+design evidence only, since higher-availability topologies are deferred design
+work (PKG-10) and not a Beta or v1 supported shape.
 
 ---
 
@@ -392,9 +394,9 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 | Deployment Type | Redis Required? | Reason |
 |----------------|-----------------|--------|
 | Single replica, single process | **Yes** | The dispatcher enqueues every run to SAQ's Redis queue (`core/dispatch.py`) and cron/polling triggers fire via Redis-backed SAQ system crons (`fire_due_triggers`, `fire_cron_trigger`, `fire_polling_trigger` in `core/saq_worker.py`); `api/main.py` refuses to boot without `REDIS_URL`. This reconciles with the "Redis \| Yes (production)" prerequisite row above and [`docs/quickstart.md`](./quickstart.md) §3b. |
-| Multiple replicas | **Yes** | SAQ worker coordination, distributed rate limiting |
-| Horizontal scaling | **Yes** | Cross-replica event broker, cron triggers |
-| Production with 2+ backend pods | **Yes** | See [`docs/deployment.md`](./deployment.md) §Scaling |
+| Multiple replicas | **Yes** | Redis supplies the cross-replica coordination primitives; running more than one backend pod is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Horizontal scaling | **Yes** | Redis already supplies the cross-replica coordination primitives; horizontal scaling is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Production with 2+ backend pods | **Yes** | Redis is still required (one shared Redis coordinates every backend pod); running two or more backend pods is deferred design work (PKG-10) and not a Beta or v1 supported shape; see [Deferred topologies](./product-map/infra/deferred-topologies.md) |
 
 ---
 

@@ -21,12 +21,14 @@ from farna.core.runtime_provider import (
     ExecResult,
     ExecStreamChunk,
     RuntimeProvider,
+    RuntimeProviderError,
     WorkspaceSpec,
 )
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
+from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
 _log = logging.getLogger(__name__)
 
@@ -53,6 +55,12 @@ _TMPFS_WORKDIR = "/home/user"
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
 _TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
+# Container-side mount point for an allowlisted host workspace folder.
+# The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a
+# writable tmpfs for runner control files (prompt/input/output), so a read-only
+# mount still lets the runner operate.
+_HOST_WORKSPACE_MOUNT = "/workspace"
+_WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
 # Dropped capabilities + no-new-privileges (no cap_add is granted).
 _CAP_DROP = ["ALL"]
 # FAR-1037: explicit confinement profiles.  Every workspace container gets
@@ -328,6 +336,21 @@ class DockerRuntimeProvider(RuntimeProvider):
         return resolved
 
     @staticmethod
+    def _docker_bind_source(path: str) -> str:
+        """Normalise a host path for a Docker ``HostConfig.Binds`` spec.
+
+        Docker accepts POSIX paths and Windows drive paths; forward slashes
+        avoid the ``\\\\`` separator ambiguity in the colon-delimited bind spec
+        (Docker Desktop accepts ``C:/Users/...`` on Windows and the Linux daemon
+        accepts it unchanged). Platform notes documented in
+        docs/operations/runner-workspace-allowlist.md: Docker Desktop file
+        sharing must include the folder; WSL2 engines need the ``/mnt/c/...``
+        form; SELinux hosts may require an ``:z`` relabel (not applied by
+        default because it mutates host labels).
+        """
+        return path.replace("\\", "/")
+
+    @staticmethod
     def _build_container_config(
         image: str,
         memory_mb: int,
@@ -337,6 +360,9 @@ class DockerRuntimeProvider(RuntimeProvider):
         *,
         allow_root_user: bool = False,
         egress_broker_enabled: bool = False,
+        host_workspace_path: str = "",
+        host_workspace_read_only: bool = False,
+        host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
         host_config: dict[str, Any] = {
@@ -359,13 +385,35 @@ class DockerRuntimeProvider(RuntimeProvider):
             # control-plane egress broker on the host, so map its gateway name.
             # Requires Docker 20.10+ (host-gateway ExtraHosts support).
             host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
+        config_env = list(env)
         config: dict[str, Any] = {
             "Image": image,
             "Cmd": ["sleep", "infinity"],
-            "Env": env,
+            "Env": config_env,
             "Labels": workspace_labels,
             "HostConfig": host_config,
         }
+        if host_workspace_path:
+            # Bind-mount ONLY the selected allowlisted host folder.
+            # Re-validate at the provider boundary (defence in depth): a path
+            # that is not an existing non-root directory is refused closed.
+            # A daemon-mapped path (Compose container-to-host default) exists
+            # on the Docker host, not in this app process, so only its syntax
+            # is checked here and the daemon verifies existence at create.
+            try:
+                canonical_source = validate_docker_host_workspace_path(host_workspace_path) if host_workspace_daemon_mapped else str(validate_host_workspace_path(host_workspace_path))
+            except WorkspacePathValidationError as exc:
+                raise RuntimeProviderError(f"Refused host workspace for the Docker runner: {exc.code}") from None
+            mode = "ro" if host_workspace_read_only else "rw"
+            host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(canonical_source)}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
+            # FAR-3546: the shared host workspace folder is group-writable
+            # (setgid group 1001, mode 2770) for the app user and this runner
+            # user. umask 0002 makes files this container creates group-writable
+            # (0664) so the app user can edit them too; Docker's default 0022
+            # would leave them 0644 and app-write fails.
+            host_config["Umask"] = "0002"
+            config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
+            config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.
         # Only skipped when the profile explicitly opts in to root via
         # ``allow_root_user=True`` (images that genuinely cannot run as an
@@ -468,6 +516,9 @@ class DockerRuntimeProvider(RuntimeProvider):
             workspace_labels,
             allow_root_user=spec.allow_root_user,
             egress_broker_enabled=spec.egress_broker_enabled,
+            host_workspace_path=spec.host_workspace_path,
+            host_workspace_read_only=spec.host_workspace_read_only,
+            host_workspace_daemon_mapped=spec.host_workspace_daemon_mapped,
         )
 
         try:

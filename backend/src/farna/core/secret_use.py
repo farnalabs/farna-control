@@ -93,6 +93,19 @@ class SecretBinding:
         return (self.target, self.secret_key)
 
 
+@dataclass(frozen=True)
+class SecretUsePolicy:
+    """Outcome-affecting flags for a graph secret-use enforcement call."""
+
+    is_new_resource: bool = False
+    copy_or_import: bool = False
+    never_grandfather: bool = False
+    always_required_reason: str | None = None
+
+
+_DEFAULT_SECRET_USE_POLICY = SecretUsePolicy()
+
+
 def actor_from_principal(principal: Any, *, surface: str = "rest") -> SecretUseActor:
     """Build a :class:`SecretUseActor` from a REST/MCP principal-like object."""
     via_api_key = bool(getattr(principal, "via_api_key", False))
@@ -677,10 +690,7 @@ class EnforceGraphSecretUseOptions(TypedDict, total=False):
 
     pipeline_default_profile_id: Any
     stored_pipeline_default_profile_id: Any
-    is_new_resource: bool
-    copy_or_import: bool
-    never_grandfather: bool
-    always_required_reason: str | None
+    policy: SecretUsePolicy
     audit_context: Mapping[str, Any] | None
 
 
@@ -700,10 +710,7 @@ async def enforce_graph_secret_use(
     """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
     pipeline_default_profile_id = options.get("pipeline_default_profile_id")
     stored_pipeline_default_profile_id = options.get("stored_pipeline_default_profile_id", _UNSET)
-    is_new_resource = options.get("is_new_resource", False)
-    copy_or_import = options.get("copy_or_import", False)
-    never_grandfather = options.get("never_grandfather", False)
-    always_required_reason = options.get("always_required_reason")
+    policy = options.get("policy", _DEFAULT_SECRET_USE_POLICY)
     audit_context = options.get("audit_context")
     unknown_options = set(options) - set(EnforceGraphSecretUseOptions.__annotations__)
     if unknown_options:
@@ -718,7 +725,7 @@ async def enforce_graph_secret_use(
     stored_default_profile_id = pipeline_default_profile_id if stored_pipeline_default_profile_id is _UNSET else stored_pipeline_default_profile_id
     stored = (
         set()
-        if is_new_resource or stored_nodes is None
+        if policy.is_new_resource or stored_nodes is None
         else await graph_secret_bindings(
             session,
             org_id=org_id,
@@ -736,10 +743,10 @@ async def enforce_graph_secret_use(
         resource_id=resource_id,
         incoming=incoming,
         stored=stored,
-        is_new_resource=is_new_resource,
-        copy_or_import=copy_or_import,
-        never_grandfather=never_grandfather,
-        always_required_reason=always_required_reason,
+        is_new_resource=policy.is_new_resource,
+        copy_or_import=policy.copy_or_import,
+        never_grandfather=policy.never_grandfather,
+        always_required_reason=policy.always_required_reason,
         audit_context=audit_context,
     )
     if resource_id is not None and (incoming or stored):

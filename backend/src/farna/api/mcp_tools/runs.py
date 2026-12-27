@@ -71,7 +71,6 @@ from farna.api.mcp_tools._patch_surface import (
     finalize_cancelled_run,
     get_pipeline,
     get_run,
-    map_legacy_code,
     patchable_local,
     present_error,
     read_run_blobs,
@@ -86,7 +85,7 @@ from farna.core.exceptions import (
     SnapshotLockNotAvailableError,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
@@ -100,7 +99,7 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(r.error_code, r.error_detail, limit=200)
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
     return {
         "id": str(r.id),
         "pipeline_id": str(r.pipeline_id),
@@ -474,9 +473,9 @@ def _run_status_base(run: Run) -> dict[str, Any]:
     if run.completed_at:
         result["completed_at"] = run.completed_at.isoformat()
     if run.error_code:
-        result["error_code"] = map_legacy_code(run.error_code)
+        result["error_code"] = canonicalize_run_error_code(run.error_code)
     if run.error_detail is not None:
-        _, error_detail = present_error(run.error_code, run.error_detail, limit=5000)
+        _, error_detail = present_error(canonicalize_run_error_code(run.error_code), run.error_detail, limit=5000)
         result["error_detail"] = error_detail
     return result
 
@@ -1021,7 +1020,7 @@ async def resource_run(run_id: str) -> str:
         f"Created: {run.created_at.isoformat()}",
     ]
     if run.error_code:
-        parts.append(f"Error: {map_legacy_code(run.error_code)}")
+        parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:
         parts.append(f"Total cost: ${run.total_cost_usd}")
     parts.extend(

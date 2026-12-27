@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.api.mcp_tools import farna_agent_versions, farna_snippets
@@ -467,3 +467,16 @@ async def test_mcp_agent_version_and_snippet_secret_use_denied(mcp_env: Any, reg
         assert denied_snippet["error"] == "secret_use_required"
     finally:
         mcp_server._ctx_key_grants.reset(token)
+
+
+async def test_agent_mcp_tool_propagates_operational_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.api.mcp_tools._farna_agents import agent_mcp_tool
+
+    async def failing() -> dict[str, Any]:
+        raise OperationalError("SELECT 1", {}, Exception("database unavailable"))
+
+    wrapped = agent_mcp_tool("test.operational_error", "Operation failed")(failing)
+    monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True))
+    monkeypatch.setattr("farna.api.mcp_tools._patch_surface._check_agent_tool_scope", lambda *_args, **_kwargs: None)
+    with pytest.raises(OperationalError):
+        await wrapped()

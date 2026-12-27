@@ -168,7 +168,7 @@ if [ "$1" = "-m" ]; then
   esac
 fi
 if [ "$1" = "-c" ]; then exit 0; fi
-if [ "$1" = "-" ]; then exit 1; fi
+if [ "$1" = "-" ]; then exit 0; fi
 exit 0
 """
         python_path = self.bin_dir / "python3"
