@@ -3525,3 +3525,27 @@ def test_reject_non_executable_bundle_agent_bindings_covers_node_shapes() -> Non
     with pytest.raises(ValueError, match="Blueprint") as exc_info:
         mod._reject_non_executable_bundle_agent_bindings([{"id": "bp-bound", "agent_id": "bp"}], agents)
     assert "bp-bound" in str(exc_info.value)
+
+
+def test_reject_same_bundle_parent_references_covers_entry_shapes() -> None:
+    mod._reject_same_bundle_parent_references([])
+    mod._reject_same_bundle_parent_references(["not-a-dict", {"slug": "base"}, {"slug": "child", "extends": "not-a-dict"}, {"slug": "other", "extends": {"agent": "missing"}}])
+    agents: list[Any] = [
+        {"slug": "base", "name": "Base"},
+        {"slug": "child", "name": "Child", "extends": {"agent": "base", "version": 1}},
+    ]
+    with pytest.raises(ValueError, match="declared in the same bundle") as exc_info:
+        mod._reject_same_bundle_parent_references(agents)
+    assert "Child" in str(exc_info.value)
+
+
+async def test_materialize_rejects_same_bundle_parent_reference() -> None:
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[
+            {"slug": "base", "name": "Base", "prompt_template": "pt"},
+            {"slug": "child", "name": "Child", "prompt_template": "pt", "extends": {"agent": "base", "version": 1}},
+        ],
+    )
+    with pytest.raises(ValueError, match="declared in the same bundle"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
