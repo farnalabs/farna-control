@@ -15,9 +15,9 @@ from farna.core.model_endpoint_contract import DEFAULT_MODEL, MAX_INPUT_CHARS, M
 
 MAX_BODY_BYTES: Final[int] = 65536
 MAX_DELAY_MS: Final[int] = 5000
+_INVALID_INPUT_CODE: Final[str] = "gateway.invalid_input"
 
 _log = logging.getLogger(__name__)
-_INVALID_INPUT_ERROR: Final[str] = "gateway.invalid_input"
 
 
 def _gateway_completion_content(model: str, prompt: str) -> str:
@@ -60,6 +60,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             # Loopback test gateway returns canonical JSON, not HTML.
@@ -73,6 +74,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             # Loopback test gateway returns a text event stream, not HTML.
@@ -95,20 +97,20 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         try:
             length = int(raw_length)
         except ValueError:
-            return None, (400, _INVALID_INPUT_ERROR)
+            return None, (400, _INVALID_INPUT_CODE)
         if length < 0 or length > MAX_BODY_BYTES:
             return None, (413, "gateway.payload_too_large")
         if length == 0:
             return {}, None
         raw = self.rfile.read(length)
         if len(raw) != length:
-            return None, (400, _INVALID_INPUT_ERROR)
+            return None, (400, _INVALID_INPUT_CODE)
         try:
             payload = json.loads(raw)
         except ValueError:
-            return None, (400, _INVALID_INPUT_ERROR)
+            return None, (400, _INVALID_INPUT_CODE)
         if not isinstance(payload, Mapping):
-            return None, (400, _INVALID_INPUT_ERROR)
+            return None, (400, _INVALID_INPUT_CODE)
         return dict(payload), None
 
     def do_GET(self) -> None:
@@ -126,7 +128,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
         self._maybe_delay()
         body, body_error = self._read_json_body()
         if body_error is not None or body is None:
-            status, code = body_error if body_error is not None else (400, _INVALID_INPUT_ERROR)
+            status, code = body_error if body_error is not None else (400, _INVALID_INPUT_CODE)
             self._send_json(status, _error_payload(code))
             return
         path = urlparse(self.path).path
@@ -145,7 +147,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             return
         prompt = _chat_prompt(body)
         if not prompt.strip():
-            self._send_json(400, _error_payload(_INVALID_INPUT_ERROR))
+            self._send_json(400, _error_payload(_INVALID_INPUT_CODE))
             return
         if len(prompt) > MAX_PROMPT_CHARS:
             self._send_json(400, _error_payload("gateway.prompt_too_long"))
@@ -175,7 +177,7 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             return
         text = body.get("input")
         if not isinstance(text, str) or not text.strip():
-            self._send_json(400, _error_payload(_INVALID_INPUT_ERROR))
+            self._send_json(400, _error_payload(_INVALID_INPUT_CODE))
             return
         if len(text) > MAX_INPUT_CHARS:
             self._send_json(400, _error_payload("gateway.input_too_long"))

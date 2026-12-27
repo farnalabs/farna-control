@@ -11,6 +11,7 @@ from typing import Any, cast
 from sqlalchemy import ColumnElement, and_, case, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.api_key import is_internal_run_scoped_api_key_like
 from farna.core.graph_validator.mask_sentinel import find_mask_sentinel_values
 from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_PROVIDER_TYPE,
@@ -788,7 +789,7 @@ async def _scan_unused_environment_profiles(session: AsyncSession, org_id: uuid.
 
 
 async def _scan_stale_api_keys(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
-    """API keys not used in the last 4 weeks, excluding already-revoked or expired keys."""
+    """API keys not used in the last 4 weeks, excluding revoked and internal run-scoped keys."""
     four_weeks_ago = datetime.now(UTC) - timedelta(weeks=4)
     keys = (
         (
@@ -796,6 +797,7 @@ async def _scan_stale_api_keys(session: AsyncSession, org_id: uuid.UUID) -> list
                 select(OrgApiKey).where(
                     OrgApiKey.organisation_id == org_id,
                     OrgApiKey.revoked_at.is_(None),
+                    ~is_internal_run_scoped_api_key_like(),
                     ((OrgApiKey.last_used_at.is_(None)) | (OrgApiKey.last_used_at < four_weeks_ago)),
                 )
             )
@@ -1303,7 +1305,7 @@ _SCANNERS: list[Scanner] = [
         category="stale_api_keys",
         scan_func=_scan_stale_api_keys,
         label="Stale API Keys",
-        description="API keys not used in the last 4 weeks",
+        description="API keys not used in the last 4 weeks, excluding internal run-scoped keys",
         entity_type="org_api_key",
     ),
     Scanner(

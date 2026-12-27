@@ -209,7 +209,8 @@ backend:
       memory: 1Gi
       ephemeralStorage: 2Gi
 
-  # Health checks derived from backend src/farna/api/routes/health.py.
+  # Readiness checks derived from backend src/farna/core/health.py; the HTTP
+  # endpoints are the thin wrapper in backend src/farna/api/routes/health.py.
   #
   # Liveness MUST use /healthz (shallow — returns {"status":"ok"} immediately).
   # /healthz/ready is the DEEP readiness gate that checks database, redis,

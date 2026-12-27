@@ -31,6 +31,8 @@ code:
   - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/core/line_diff.py
   - backend/src/farna/core/run_not_proven.py
+  - backend/src/farna/core/governance_posture.py
+  - frontend/src/components/runs/governancePosture.ts
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
@@ -77,6 +79,10 @@ unit-tests:
   - backend/tests/unit/api/test_agent_activity_endpoint.py
   - backend/tests/architecture/test_agent_activity_copy.py
   - frontend/src/__tests__/RunAgentActivityView.spec.ts
+  - backend/tests/unit/core/test_governance_posture.py
+  - backend/tests/unit/mcp/test_mcp_governance_posture.py
+  - frontend/src/__tests__/RunGovernancePosture.spec.ts
+  - frontend/src/__tests__/RunDetailGovernancePosture.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -553,6 +559,9 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 - [x] The `/runs/:id/activity` route renders `RunAgentActivityView.vue` with a linked entry from run detail (`run-detail-agent-activity-link`, admin only): loading, error-with-retry and empty states, a metadata-and-configuration-only scope card, a capture-degraded warning naming affected capture classes, per-section record cards with provenance labels and allowlisted fields, withheld degraded records, and frozen capability deltas; interface copy never uses the excluded phrase "see every internals" or any equivalent raw-internals claim, enforced by the copy/architecture check
       <!-- behaviour: runs-33 | tests: backend/tests/architecture/test_agent_activity_copy.py::test_agent_activity_interface_copy_has_no_raw_internals_claim, backend/tests/architecture/test_agent_activity_copy.py::test_raw_internals_detector_flags_excluded_phrase_and_equivalents, frontend/src/__tests__/RunAgentActivityView.spec.ts::renders only allowlisted metadata sections with provenance and capture-degraded state -->
 
+- Run detail, the MCP run status and the signed evidence-pack run record carry a read-time `governance_posture` record composed by one shared composer from the frozen snapshot-pin provenance and the rendered binding snapshot (no persistence, write path or migration) (FAR-1706). Every field is its own provenance-typed `ProvenanceRecord` (observed / derived with a named method / reported with an author / unavailable with a reason) so no aggregate projection collapses a class and filters compare the per-fact typed fields: `credential_scope` exposes the frozen agent connector grants and bound connector surfaces (registry-gated agents carry no grant), `run_scope` exposes the granted connector types, bound connector instance ids and registry-gated agent ids, `launched_config_verification` carries the frozen snapshot pins and binding snapshot identity with a `consistent` / `mismatch` / `unverifiable` state (never a fabricated verified state), and `egress_posture` resolves the frozen environment profile network policy and runtime tier through the FAR-1690 typed posture resolver while stating that node-level egress overrides are not part of the binding snapshot. `requested_target` is `unavailable` because ADR 055 records no `authorized_targets` run-fact on this release, and `node_start_conformance_revalidation` is `unavailable` because node-start re-validation writes run-scoped audit events and no outcome on the run-record read contract; the run-detail card renders each field with its provenance class and method/reason qualifier (`backend/src/farna/core/governance_posture.py`, `backend/src/farna/api/routes/runs.py`, `backend/src/farna/api/mcp_tools/runs.py`, `backend/src/farna/core/evidence_pack/run_record.py`, `frontend/src/components/runs/governancePosture.ts`, `frontend/src/views/RunDetailView.vue`; `test_governance_posture.py`, `test_mcp_governance_posture.py`, `test_runs_agent_provenance.py`, `test_runs_endpoint.py`, `test_run_record_extra_file.py`, `RunGovernancePosture.spec.ts`, `RunDetailGovernancePosture.spec.ts`)
+      Tests: backend/tests/unit/core/test_governance_posture.py::test_absent_sources_produce_honest_unavailable_fields_and_no_fake_verified_state, backend/tests/unit/core/test_governance_posture.py::test_credential_scope_derived_from_frozen_binding_snapshot, backend/tests/unit/core/test_governance_posture.py::test_run_scope_aggregates_grants_bound_ids_and_gated_agents_as_per_fact_fields, backend/tests/unit/core/test_governance_posture.py::test_launched_config_verification_is_consistent_when_pins_and_binding_agree, backend/tests/unit/core/test_governance_posture.py::test_launched_config_verification_mismatch_when_binding_snapshot_belongs_to_other_run, backend/tests/unit/core/test_governance_posture.py::test_egress_posture_uses_far_1690_typed_enum_for_restrictive_profile, backend/tests/unit/core/test_governance_posture.py::test_serialized_posture_round_trips_as_per_field_provenance_records, backend/tests/unit/mcp/test_mcp_governance_posture.py::test_load_governance_posture_reads_frozen_snapshot_and_binding_records, backend/tests/unit/mcp/test_mcp_governance_posture.py::test_load_governance_posture_logs_and_degrades_when_the_frozen_read_fails, backend/tests/unit/api/test_runs_agent_provenance.py::test_build_run_response_exposes_governance_posture_from_frozen_records, backend/tests/unit/api/test_runs_endpoint.py::test_get_run_carries_the_read_time_governance_posture, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_governance_posture_from_frozen_inputs, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_governance_posture_matches_the_shared_composer, frontend/src/__tests__/RunGovernancePosture.spec.ts::builds per-field rows with distinct provenance classes and qualifiers, frontend/src/__tests__/RunDetailGovernancePosture.spec.ts::renders the governance posture card from the run response
+
 ## Known Gaps
 
 - **Allowlisted capture writers beyond configuration snapshots:** run creation records only the allowlisted `configuration_snapshot` capture today; governance events, tool-call and model-call metadata, approvals and policy decisions render in the Agent activity view when recorded (and are covered by seeded capture tests) but no production writer emits them yet.
@@ -564,6 +573,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 
 ## QA History
 
+- 2026-12-27: Added the per-run read-time governance posture record (FAR-1706) composed from the frozen snapshot pins and binding snapshot, surfaced on run detail, MCP run status and the signed evidence-pack run record, with per-field provenance types and honest unavailable records for the absent authorized_targets fact and the unpersisted node-start conformance re-validation outcome.
 - 2026-12-04: **Improve Architecture product-map walk** - bound `runs-27` to the
   `RunAttemptHistory.spec.ts` node tests (ordered attempts and terminal reasons,
   open-attempt state, unavailable/retry handling, truncation disclosure and the

@@ -814,6 +814,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
     },
     {
+        # The payload-mismatch fix changed ``publish_primitive_v2`` to sign and
+        # checksum the versioned canonical payload. A live call writes to the
+        # process-global in-memory registry and needs a valid Ed25519 signature,
+        # so pin its response wire shape deterministically against
+        # ``PublishResponseV2``.
+        "path": "/api/v1/registry/publish",
+        "method": "post",
+        "operation_id": "publish_primitive_v2_api_v1_registry_publish_post",
+    },
+    {
+        # The same fix changed ``verify_registry_primitive_v2`` to rebuild the
+        # versioned canonical payload for both the PEM and hex key paths. A live
+        # call needs an authenticated principal (``registry.pull``), so pin the
+        # response wire shape deterministically against ``VerifyResponseV2``.
+        "path": "/api/v1/registry/verify/{slug}",
+        "method": "get",
+        "operation_id": "verify_registry_primitive_v2_api_v1_registry_verify__slug__get",
+    },
+    {
         # FAR-2960 added the tracker event intake route. A live call needs a
         # seeded trigger with a provider secret and a signed body, so the wire
         # shape is pinned deterministically against ``TrackerIntakeResponse``.
@@ -2382,6 +2401,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
+    },
+    "/api/v1/registry/publish": {
+        "slug": "example/example-primitive",
+        "version": "1.0",
+        "checksum_sha256": "a" * 64,
+        "ed25519_signature_hex": "b" * 128,
+        "signing_key_fingerprint": "c" * 16,
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----",
+        "trust_anchor_verified": False,
+        "verified": True,
+    },
+    "/api/v1/registry/verify/{slug}": {
+        "slug": "example/example-primitive",
+        "verified": True,
+        "signing_key_fingerprint": "c" * 16,
+        "publisher_status": "community",
+        "trust_tier": "green",
+        "publisher_name": "Example Publisher",
+        "trust_anchor_verified": False,
     },
     "/api/v1/api-keys/{key_id}": {
         "id": "00000000-0000-0000-0000-000000000021",
