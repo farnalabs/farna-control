@@ -1,5 +1,10 @@
 # Capacity with one replica down
 
+Higher-availability and multi-host topologies are deferred design work (PKG-10)
+and are not a Beta or v1 supported topology; the Beta proven shape is one host
+and one runner. The figures on this page are design evidence, not a support
+claim. See [Deferred topologies](../product-map/infra/deferred-topologies.md).
+
 Measured read capacity of the backend and a real PostgreSQL 16 database at two
 backend replicas and at one, so a lost replica or a rolling deploy can be sized
 from numbers rather than guesses. The harness is
@@ -7,23 +12,25 @@ from numbers rather than guesses. The harness is
 
 Measurements below are from **2026-12-20**, repo commit `6fbc852d1`, on a shared
 16 vCPU Linux host (host load average 11-14 during the runs). Re-run the harness
-on the target hardware for absolute sizing: ratios, limiting factors and
-recommended replica counts are stable, absolute throughput is host-dependent.
+on the target hardware for absolute sizing: ratios, limiting factors and replica
+scaling behaviour are stable, absolute throughput is host-dependent.
 
-## Recommendation
+## Measured sizing (deferred topology design evidence)
 
-- **Minimum backend replicas: 2** for any deployment that must keep serving
-  through a lost replica, node drain or rolling deploy. Two replicas are the
-  Helm chart default (`backend.replicaCount: 2`, PDB enabled at 2+).
+- **Measured comparison: two backend replicas versus one** for this read-only
+  mix. The Helm chart defaults to two pods (`backend.replicaCount: 2`, PDB
+  enabled at 2+) — deferred topology design evidence (PKG-10), not a Beta or v1
+  supported topology. The sizing below is design evidence only too.
 - **Documented working load: 10 requests/second at concurrency 10** (80% runs
   list, 20% pipelines list) for this read-only mix. One replica serves it with
   zero errors and p95 ~125 ms (47% headroom below its ~19 req/s error-free
   ceiling); two replicas serve it at p95 ~96 ms (72% headroom below ~36 req/s).
-- **Planning capacity: ~10 req/s per replica** (p95 under 125 ms, ~66% CPU at
-  10 req/s) against a measured error-free ceiling of ~19 req/s per replica. Size
-  normal operation for `ceil(target_rps / 10)` replicas, never fewer than 2, and
-  keep one replica of headroom when the target must survive a single replica
-  loss.
+- **Measured planning capacity: ~10 req/s per replica** (p95 under 125 ms, ~66%
+  CPU at 10 req/s) against a measured error-free ceiling of ~19 req/s per
+  replica. `ceil(target_rps / 10)` sizes read capacity under this measurement. A
+  deployment that continues serving after a replica loss is a
+  higher-availability topology and is deferred design work (PKG-10), not a Beta
+  or v1 supported shape.
 - **Do not scale past two replicas without raising PostgreSQL
   `max_connections`** (or adding a pooler): two replicas under concurrency drove
   up to 82 total connections (79 application-role, 2 system-role) against the
@@ -220,20 +227,24 @@ changes).
    and 488 ms at 19.0 req/s (c8); with two replicas p95 reaches 225 ms at 31.5
    req/s (c4) and 393 ms at 31.1 req/s (c8).
 
-## Recommended minimum replica count and alerting thresholds
+## Design-evidence replica sizing and alerting thresholds
 
-**Minimum: 2 backend replicas.** Basis: one replica's error-free ceiling is
-~19 req/s at p95 488 ms (c8) and its documented 10 req/s load has p95 125 ms
-with only ~9 req/s spare; losing the only replica or restarting it loses all
-capacity. Two replicas double the error-free ceiling to ~36 req/s and at the
-same 10 req/s load give p95 ~96 ms; losing one replica still leaves the
-documented load served at p95 ~125 ms with zero errors. The Helm chart already
-defaults `backend.replicaCount` to 2 and renders a PDB at 2+ replicas. Scale
-with `replicas >= max(2, ceil(target_rps / 10))`, and keep an extra replica if
-the target must survive one replica loss at full load; raise PostgreSQL
-`max_connections` or add a pooler before going beyond two replicas.
+**Measured sizing basis (deferred topology design evidence):** one replica's
+error-free ceiling is ~19 req/s at p95 488 ms (c8) and its documented 10 req/s
+load has p95 125 ms with only ~9 req/s spare; losing the only replica or
+restarting it loses all capacity. Two replicas double the error-free ceiling to
+~36 req/s and at the same 10 req/s load give p95 ~96 ms; losing one replica
+still leaves the documented load served at p95 ~125 ms with zero errors. The
+Helm chart defaults `backend.replicaCount` to 2 and renders a PDB at 2+
+replicas. That sizing is design evidence for the deferred higher-availability
+topology work (PKG-10), not a Beta or v1 support claim or recommendation;
+`replicas >= max(2, ceil(target_rps / 10))` is the measured relationship, and a
+deployment that keeps serving through a replica loss is deferred design work
+(PKG-10), not a Beta or v1 supported shape. Raise PostgreSQL `max_connections`
+or add a pooler before going beyond two replicas.
 
-Recommended alerts (sustained 5 minutes unless stated):
+Alerting thresholds (design-evidence signals; sustained 5 minutes unless
+stated):
 
 | Signal | Warning | Critical | Action |
 |---|---|---|---|
@@ -243,25 +254,27 @@ Recommended alerts (sustained 5 minutes unless stated):
 | Backend container CPU | > 70% sustained | > 90% sustained | Scale out; measured saturation is ~100% of one core |
 | PostgreSQL connection usage | > 80% of `max_connections` | > 90% | Raise `max_connections`/add pooler before adding replicas |
 
-Where an operator sets these:
+Where these values live in the deferred topology design:
 
 - **Helm:** in the operator's values file over `deploy/helm/farna-control/values.yaml`:
   `backend.replicaCount` (default 2), `autoscaling.enabled` (default false),
-  `autoscaling.minReplicas` (default 1; set it to **2** if enabling HPA so
-  autoscaling never drops below the HA minimum), `autoscaling.maxReplicas`,
+  `autoscaling.minReplicas` (default 1; the measured two-replica floor is 2
+  when HPA is enabled), `autoscaling.maxReplicas`,
   `autoscaling.targetCPUUtilizationPercentage` (default 75, aligned with the
   measured saturation point; lower toward 65-70 for more headroom), and
   `autoscaling.targetMemoryUtilizationPercentage` (default 80). The chart does
   not auto-set `minReplicas` to the backend default.
-- **Docker Compose:** run two backend services (or `--scale backend=2`) behind a
-  reverse proxy/load balancer; there is no autoscaler. The bundled Gatus
-  watchdog (`deploy/watchdog/config.yaml`) only checks readiness
-  (`/healthz/ready` every 60 s, 3 failures to alert); configure latency and
-  error-rate alerts in the operator's LB/APM (for example the Prometheus/Grafana
-  stack in `configs/`) using the thresholds above.
+- **Docker Compose:** the measured two-replica comparison used two backend
+  services (`--scale backend=2`) behind a reverse proxy; there is no
+  autoscaler, and that layout is deferred design work (PKG-10), not a Beta or
+  v1 supported topology. The bundled Gatus watchdog
+  (`deploy/watchdog/config.yaml`) only checks readiness (`/healthz/ready` every
+  60 s, 3 failures to alert); configure latency and error-rate alerts in the
+  operator's LB/APM (for example the Prometheus/Grafana stack in `configs/`)
+  using the thresholds above.
 - This page is the reference for the thresholds; the cross-references live in
   [Deployment: Scaling](../deployment.md#scaling), the
-  [upgrade process](../upgrade-process.md#zero-downtime-requirements) and the
+  [upgrade process](../upgrade-process.md#upgrade-downtime-requirements) and the
   [upgrade runbook](upgrade-runbook.md).
 
 ## What was not measured

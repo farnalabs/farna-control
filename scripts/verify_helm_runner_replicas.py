@@ -98,7 +98,7 @@ def _kind_listen_address(raw: Any) -> str:
 
 def render_kind_config(worker_nodes: int = WORKER_NODES, extra_port_mappings: list[dict[str, Any]] | None = None) -> str:
     if worker_nodes < 1:
-        raise HarnessError("a multi-node kind cluster requires at least one worker node")
+        raise HarnessError("a kind cluster with more than one node requires at least one worker node")
     lines = [
         "kind: Cluster",
         "apiVersion: kind.x-k8s.io/v1alpha4",
@@ -1644,7 +1644,7 @@ def _finalize_run(
     _write_evidence(evidence_dir, matrix, harness)
     print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
     if matrix.get("error"):
-        print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
+        print(f"helm runner replica rehearsal failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -1678,7 +1678,7 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy, a TLS-only remote Docker endpoint, or two distinct Docker engines.")
+    parser = argparse.ArgumentParser(description="Live kind rehearsal for two Helm saq-runner pods behind one filtered Docker socket proxy, a TLS-only remote Docker endpoint, or two distinct Docker engines.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
     parser.add_argument(
@@ -1716,7 +1716,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_distinct_engines(args)
         return _run(args)
     except (HarnessError, OSError) as exc:
-        print(f"helm runner replica proof could not start: {exc}", file=sys.stderr)
+        print(f"helm runner replica rehearsal could not start: {exc}", file=sys.stderr)
         return 1
 
 

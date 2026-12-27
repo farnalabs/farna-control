@@ -1083,3 +1083,8 @@ backend/tests/integration/test_key_lifecycle_snapshot.py	5
 # live canonical committer names - an internal identifier, not brand copy.
 # Count frozen at the two occurrences in that file.
 backend/tests/unit/test_branch_fixer_retry_policy_workflow.py	2
+
+# Added for FAR-3367 (HA claim scan): `plugins/modulo/skills/install/SKILL.md`
+# is a tracked repository path asserted by the test, an internal identifier, not
+# brand copy. Count frozen at the one occurrence in that file.
+backend/tests/architecture/test_high_availability_copy.py	1

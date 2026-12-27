@@ -559,7 +559,15 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
+    "/admin/system/orgs": (
+        "frontend/src/views/AdminSystemOrgsView.vue",
+        "frontend/src/components/shared/PageHeader.vue",
+        "frontend/src/components/admin/orgs/OrgCreateDialog.vue",
+        "frontend/src/components/admin/orgs/OrgRenameDialog.vue",
+        "frontend/src/components/admin/orgs/OrgDeleteDialog.vue",
+        "frontend/src/components/admin/orgs/OrgMembersPanel.vue",
+        "frontend/src/components/admin/orgs/OrgAddMemberDialog.vue",
+    ),
     "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
     "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (
@@ -658,6 +666,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents/:id/version": "frontend/src/views/AgentVersionView.vue",
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
@@ -665,6 +674,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunAgentProvenance.vue",
         "frontend/src/components/runs/RunNotProven.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
@@ -842,13 +852,13 @@ OWNED_PAGES = {
         "frontend/src/views/agents/AgentsListView.vue",
         "frontend/src/components/agents/AgentsPageHeader.vue",
     ),
-    "/agents/catalogue": "frontend/src/views/AgentCatalogueView.vue",
     "/agents/snippets": (
         "frontend/src/views/agents/AgentSnippetsView.vue",
         "frontend/src/components/agents/AgentsPageHeader.vue",
     ),
     "/agents/:id": "frontend/src/views/agents/AgentDetailView.vue",
     "/agents/:id/versions": "frontend/src/views/agents/AgentVersionsView.vue",
+    "/agents/catalogue": "frontend/src/views/AgentCatalogueView.vue",
     # FAR-2901: one form view serves the agent create and edit routes.
     "/agents/new": "frontend/src/views/AgentEditorView.vue",
     "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",
