@@ -8,15 +8,49 @@ WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
 
 MANAGED_INPUT_DEST_DENYLIST = frozenset(
     {
+        ".farna",
         ".git",
-        "agent.log",
-        "output.json",
         ".gitconfig",
         ".git-policy",
+        ".modulo_bridge_cmd.sh",
         ".ssh",
+        "agent-bundle.json",
+        "agent.log",
+        "agent_command.sh",
+        "bootstrap-error.json",
+        "harness-command.sh",
+        "input.json",
+        "modulo_bridge.py",
+        "modulo_bridge_config.json",
+        "output.json",
+        "prompt.md",
+        "runner-manifest.json",
+        "schemas",
     }
 )
 MANAGED_INPUT_MAX_DEPTH = 8
+
+
+def _control_relative_parts(logical_path: str) -> list[str] | None:
+    normalized = posixpath.normpath(logical_path.replace("\\", "/"))
+    prefix = CONTROL_HOME + "/"
+    if not normalized.startswith(prefix):
+        return None
+    return normalized[len(prefix) :].split("/")
+
+
+def is_reserved_control_path(logical_path: str) -> bool:
+    parts = _control_relative_parts(logical_path)
+    if parts is None:
+        return False
+    return parts[0] in MANAGED_INPUT_DEST_DENYLIST
+
+
+def is_managed_input_root(logical_root: str) -> bool:
+    parts = _control_relative_parts(logical_root)
+    if parts is None:
+        return False
+    return parts[0] not in MANAGED_INPUT_DEST_DENYLIST
 
 
 class InvalidManagedInputDestError(ValueError):
@@ -55,4 +89,6 @@ __all__ = [
     "WORKSPACE_MOUNT",
     "InvalidManagedInputDestError",
     "canonicalise_managed_input_dest",
+    "is_managed_input_root",
+    "is_reserved_control_path",
 ]

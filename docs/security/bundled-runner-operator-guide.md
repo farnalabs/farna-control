@@ -603,8 +603,14 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   with the save-time rules (whitespace trimmed, relative destinations resolved
   under `/home/user`, dot segments normalised) before mapping, and references
   to a registered destination resolve after normalising the logical path.
-  Inputs configured under `/home/user/...` are cloned under `/workspace/...`
-  in the selected host folder and survive teardown there. A file created
+  Reserved control artefact names (`prompt.md`, `input.json`, `output.json`,
+  `agent.log`, `schemas`, `.farna`, `.git`, `.gitconfig`, `.git-policy`, `.ssh`,
+  `agent_command.sh`, the loop-intercept bridge files and the runner-bundle
+  manifest/command files) are rejected as workspace-input destinations, and the
+  `/home/user` control mapping takes precedence over registered input roots, so
+  a destination cannot shadow a control path. Inputs configured under
+  `/home/user/...` are cloned under `/workspace/...` in the selected host folder
+  and survive teardown there. A file created
   before the grant (for example the node's `prompt.md`) is readable inside
   the sandbox — proven against the real executor (FAR-3279).
 - **Network:** **denied by default** via capability-based controls (an empty
@@ -639,8 +645,11 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   destinations under `/home/user/...` are canonicalised and cloned under
   `/workspace/...` in the selected host folder (surviving teardown there), and
   references to those registered destinations in the prompt, environment and
-  command text map to the matching `/workspace/...` path; ephemeral containers
-  keep `/home/user/...` as the workspace root. The command runs in a shell the
+  command text map to the matching `/workspace/...` path; a destination-
+  prefixed reference that normalises outside its destination (for example
+  `/home/user/repo/../other.txt`) normalises and maps to the control path
+  (`/home/user/other.txt`) on both runners. Ephemeral containers keep
+  `/home/user/...` as the workspace root. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point

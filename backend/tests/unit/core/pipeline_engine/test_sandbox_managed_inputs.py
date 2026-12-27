@@ -223,6 +223,39 @@ class TestDestValidation:
         with pytest.raises(ValueError, match="denied path component"):
             _validate_sandbox_managed_inputs_config(node)
 
+    @pytest.mark.parametrize(
+        "dest",
+        [
+            "prompt.md",
+            "/home/user/prompt.md",
+            "/home/user/repo/prompt.md",
+            "schemas",
+            "/home/user/schemas/node-1/input.active.json",
+            ".farna",
+            "/home/user/.farna/agent-bundle.json",
+            "input.json",
+            "output.json",
+            "agent.log",
+            "agent_command.sh",
+            "modulo_bridge.py",
+            "modulo_bridge_config.json",
+            ".modulo_bridge_cmd.sh",
+            "agent-bundle.json",
+            "bootstrap-error.json",
+            "harness-command.sh",
+            "runner-manifest.json",
+        ],
+        ids=lambda dest: dest.replace("/", "_"),
+    )
+    def test_reserved_control_dest_denied(self, dest: str) -> None:
+        node = _base_node(workspace_inputs=[_input_with(dest=dest)])
+        with pytest.raises(ValueError, match="denied path component"):
+            _validate_sandbox_managed_inputs_config(node)
+
+    def test_control_lookalike_dest_allowed(self) -> None:
+        node = _base_node(workspace_inputs=[_input_with(dest="schemas-cache/repo")])
+        assert _validate_sandbox_managed_inputs_config(node) is None
+
     def test_excessive_depth_rejected(self) -> None:
         deep = "/home/user/" + "/".join(f"d{i}" for i in range(10))
         node = _base_node(workspace_inputs=[_input_with(dest=deep)])

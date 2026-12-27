@@ -4,6 +4,8 @@ import posixpath
 import re
 import shlex
 
+from farna.core.runtime_provider.workspace_layout import CONTROL_HOME, is_reserved_control_path
+
 _HOME_FOLLOW_CHARS = frozenset("/\\ \t\r\n\"'`;|&()<>")
 _WINDOWS_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
 _POSIX_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
@@ -14,6 +16,10 @@ def normalise_logical_path(value: str) -> str:
 
 
 def select_logical_root(normalized: str, roots: tuple[tuple[str, str], ...]) -> tuple[str, str] | None:
+    if is_reserved_control_path(normalized):
+        for logical_root, target_root in roots:
+            if logical_root == CONTROL_HOME:
+                return logical_root, target_root
     for logical_root, target_root in sorted(roots, key=lambda entry: len(entry[0]), reverse=True):
         if normalized == logical_root or normalized.startswith(logical_root + "/"):
             return logical_root, target_root
@@ -106,8 +112,9 @@ def _replace_logical_reference(
     delimiters = _WINDOWS_TOKEN_DELIMITERS if platform == "win32" else _POSIX_TOKEN_DELIMITERS
     token_end = home_token_end(text, suffix_start, delimiters)
     mapped = _mapped_logical_token(text, index, logical_root, token_end, roots, platform)
-    if mapped is None:
-        return text[index:token_end], token_end
+    raw_token = text[index:token_end]
+    if mapped is None or mapped == raw_token:
+        return raw_token, token_end
     if platform == "win32":
         return (mapped if quote == '"' else f'"{mapped}"'), token_end
     if quote == '"':

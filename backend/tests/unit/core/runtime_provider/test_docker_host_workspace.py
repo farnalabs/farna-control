@@ -508,6 +508,10 @@ async def test_host_backed_workspace_input_dest_maps_into_selected_workspace_and
         assert provider.map_agent_command(ref, "cat /home/user/repo/file.txt") == "cat /workspace/repo/file.txt"
         assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == "/workspace/repo/file.txt"
         assert provider.map_agent_path(ref, "/home/user/prompt.md") == "/home/user/prompt.md"
+        assert provider.map_agent_text(ref, "read /home/user/repo/../other.txt and /home/user/repo/sub/../file.txt") == "read /home/user/other.txt and /workspace/repo/file.txt"
+        assert provider.map_agent_command(ref, "cat /home/user/repo/../other.txt") == "cat /home/user/other.txt"
+        assert provider.map_agent_path(ref, "/home/user/repo/../other.txt") == "/home/user/other.txt"
+        assert provider.map_agent_path(ref, "/home/user/repo/sub/../file.txt") == "/workspace/repo/file.txt"
         mapped_env = provider.map_sandbox_env(
             ref,
             {
@@ -515,6 +519,7 @@ async def test_host_backed_workspace_input_dest_maps_into_selected_workspace_and
                 "ROOT": "/home/user/repo",
                 "CONTROL": "/home/user/prompt.md",
                 "ESCAPE": "/home/user/repo/../other.txt",
+                "NESTED": "/home/user/repo/sub/../file.txt",
                 "PLAIN": "plain",
                 "NONE": None,
             },
@@ -522,7 +527,8 @@ async def test_host_backed_workspace_input_dest_maps_into_selected_workspace_and
         assert mapped_env["INPUT"] == "/workspace/repo/file.txt"
         assert mapped_env["ROOT"] == "/workspace/repo"
         assert mapped_env["CONTROL"] == "/home/user/prompt.md"
-        assert mapped_env["ESCAPE"] == "/home/user/repo/../other.txt"
+        assert mapped_env["ESCAPE"] == "/home/user/other.txt"
+        assert mapped_env["NESTED"] == "/workspace/repo/file.txt"
         assert mapped_env["PLAIN"] == "plain"
         assert mapped_env["NONE"] is None
         with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
@@ -545,6 +551,102 @@ async def test_ephemeral_workspace_input_dest_stays_at_container_home() -> None:
         assert provider.map_sandbox_env(ref, {"ROOT": "/home/user/repo"}) == {"ROOT": "/home/user/repo"}
     finally:
         await provider.destroy_workspace(ref)
+
+
+def _seeded_host_provider() -> tuple[DockerRuntimeProvider, str]:
+    provider = DockerRuntimeProvider(docker_host="unix:///var/run/docker.sock")
+    provider._workspaces["host-ref"] = "cid-host"
+    provider._host_workspaces.add("host-ref")
+    return provider, "host-ref"
+
+
+_RESERVED_CONTROL_DESTS = (
+    "prompt.md",
+    "/home/user/prompt.md",
+    "schemas",
+    ".farna",
+    "/home/user/.farna/agent-bundle.json",
+    "input.json",
+    "output.json",
+    "agent.log",
+    "agent_command.sh",
+    "modulo_bridge.py",
+    "modulo_bridge_config.json",
+    ".modulo_bridge_cmd.sh",
+    "agent-bundle.json",
+    "bootstrap-error.json",
+    "harness-command.sh",
+    "runner-manifest.json",
+)
+
+
+@pytest.mark.parametrize("dest", _RESERVED_CONTROL_DESTS)
+def test_host_backed_workspace_input_dest_rejects_reserved_control_names(dest: str) -> None:
+    provider, ref = _seeded_host_provider()
+    with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+        provider.map_workspace_input_dest(ref, dest)
+    assert ref not in provider._workspace_input_roots
+
+
+def test_host_backed_control_paths_precede_registered_and_injected_input_roots() -> None:
+    provider, ref = _seeded_host_provider()
+    assert provider.map_workspace_input_dest(ref, "repo") == "/workspace/repo"
+    provider._workspace_input_roots[ref]["/home/user/prompt.md"] = "/workspace/shadow-prompt.md"
+    provider._workspace_input_roots[ref]["/home/user/schemas"] = "/workspace/shadow-schemas"
+    provider._workspace_input_roots[ref]["/home/user/.farna"] = "/workspace/shadow-farna"
+    for logical in (
+        "/home/user/prompt.md",
+        "/home/user/schemas/node/input.active.json",
+        "/home/user/.farna/agent-bundle.json",
+    ):
+        assert provider.map_agent_path(ref, logical) == logical
+        assert provider.map_sandbox_env(ref, {"VALUE": logical})["VALUE"] == logical
+        assert provider.map_agent_text(ref, f"read {logical}") == f"read {logical}"
+        assert provider.map_agent_command(ref, f"cat {logical}") == f"cat {logical}"
+    assert provider.map_agent_path(ref, "/home/user/repo/../prompt.md") == "/home/user/prompt.md"
+    assert provider.map_sandbox_env(ref, {"VALUE": "/home/user/repo/../prompt.md"})["VALUE"] == "/home/user/prompt.md"
+    assert provider.map_agent_text(ref, "read /home/user/repo/../prompt.md") == "read /home/user/prompt.md"
+    assert provider.map_agent_command(ref, "cat /home/user/repo/../prompt.md") == "cat /home/user/prompt.md"
+    assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == "/workspace/repo/file.txt"
+    assert provider.map_sandbox_env(ref, {"VALUE": "/home/user/repo/file.txt"})["VALUE"] == "/workspace/repo/file.txt"
+    assert provider.map_agent_text(ref, "read /home/user/repo/file.txt") == "read /workspace/repo/file.txt"
+    assert provider.map_agent_command(ref, "cat /home/user/repo/file.txt") == "cat /workspace/repo/file.txt"
+
+
+async def test_local_and_docker_normalise_registered_input_escape_identically(tmp_path: Path) -> None:
+    from farna.core.runtime_provider.local import LocalRuntimeProvider
+    from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
+
+    folder = tmp_path / "host"
+    folder.mkdir()
+    local = LocalRuntimeProvider(max_concurrency=1, sandbox=make_fake_sandbox(tmp_path))
+    local_ref = await local.create_workspace(
+        WorkspaceSpec(
+            environment_profile_id=uuid.uuid4(),
+            organisation_id=uuid.uuid4(),
+            timeout_seconds=30,
+            host_workspace_path=str(folder),
+        )
+    )
+    docker, docker_ref = _seeded_host_provider()
+    try:
+        assert local.map_workspace_input_dest(local_ref, "repo") == "/workspace/repo"
+        assert docker.map_workspace_input_dest(docker_ref, "repo") == "/workspace/repo"
+        control_dir = Path(local._control_dirs[local_ref])
+        escape = "/home/user/repo/../other.txt"
+        nested = "/home/user/repo/sub/../file.txt"
+        assert local.map_agent_path(local_ref, escape) == str(control_dir / "other.txt")
+        assert docker.map_agent_path(docker_ref, escape) == "/home/user/other.txt"
+        assert local.map_agent_path(local_ref, nested) == str(folder.resolve() / "repo" / "file.txt")
+        assert docker.map_agent_path(docker_ref, nested) == "/workspace/repo/file.txt"
+        assert local.map_sandbox_env(local_ref, {"VALUE": escape})["VALUE"] == str(control_dir / "other.txt")
+        assert docker.map_sandbox_env(docker_ref, {"VALUE": escape})["VALUE"] == "/home/user/other.txt"
+        assert str(control_dir / "other.txt") in local.map_agent_text(local_ref, f"read {escape}")
+        assert docker.map_agent_text(docker_ref, f"read {escape}") == "read /home/user/other.txt"
+        assert str(control_dir / "other.txt") in " ".join(local.sandbox_shell_argv(local_ref, f"cat {escape}"))
+        assert docker.map_agent_command(docker_ref, f"cat {escape}") == "cat /home/user/other.txt"
+    finally:
+        await local.destroy_workspace(local_ref)
 
 
 async def test_host_backed_stream_command_harvests_relative_output(tmp_path: Path) -> None:

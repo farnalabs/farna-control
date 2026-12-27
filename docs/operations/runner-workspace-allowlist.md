@@ -173,7 +173,13 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   rules (whitespace trimmed, relative destinations resolved under
   `/home/user`, dot segments normalised) before mapping, so a relative or
   non-canonical destination still clones and registers under the same logical
-  key. Inputs configured under `/home/user/...` are cloned under
+  key. Reserved control artefact names (`prompt.md`, `input.json`,
+  `output.json`, `agent.log`, `schemas`, `.farna`, `.git`, `.gitconfig`,
+  `.git-policy`, `.ssh`, `agent_command.sh`, the loop-intercept bridge files
+  and the runner-bundle manifest/command files) are rejected as workspace-input
+  destinations, and the `/home/user` control mapping always takes precedence
+  over registered input roots, so an input destination cannot shadow a control
+  path. Inputs configured under `/home/user/...` are cloned under
   `/workspace/...` in the selected host folder and survive teardown there;
   environment values and command or prompt references to a registered input
   destination map to that selected-folder subdirectory, after normalising the
@@ -211,7 +217,13 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   cloned under `/workspace/...` in the selected host folder (surviving
   teardown there), and references to those registered destinations in the
   prompt, environment and command text map to the matching `/workspace/...`
-  path; ephemeral containers keep `/home/user/...` as the workspace root.
+  path; reserved control artefact names are rejected as destinations and the
+  `/home/user` control root always takes precedence over registered input
+  roots, so an input destination cannot shadow a control path. A
+  destination-prefixed reference that normalises outside its destination (for
+  example `/home/user/repo/../other.txt`) is normalised and maps to the control
+  path (`/home/user/other.txt`), matching the local runner. Ephemeral
+  containers keep `/home/user/...` as the workspace root.
 
 ### Platform notes
 

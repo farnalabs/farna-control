@@ -1037,6 +1037,78 @@ async def test_registered_input_root_dotdot_normalises_to_control_or_registered_
         await provider.destroy_workspace(ref)
 
 
+@pytest.mark.parametrize(
+    "dest",
+    [
+        "prompt.md",
+        "/home/user/prompt.md",
+        "schemas",
+        ".farna",
+        "/home/user/.farna/agent-bundle.json",
+        "input.json",
+        "output.json",
+        "agent.log",
+        "agent_command.sh",
+        "modulo_bridge.py",
+        "modulo_bridge_config.json",
+        ".modulo_bridge_cmd.sh",
+        "agent-bundle.json",
+        "bootstrap-error.json",
+        "harness-command.sh",
+        "runner-manifest.json",
+    ],
+    ids=lambda dest: dest.replace("/", "_"),
+)
+async def test_map_workspace_input_dest_rejects_reserved_control_names(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    dest: str,
+) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            provider.map_workspace_input_dest(ref, dest)
+        assert ref not in provider._workspace_input_roots
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_control_mapping_precedes_registered_and_injected_input_roots(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        assert provider.map_workspace_input_dest(ref, "repo") == "/workspace/repo"
+        provider._workspace_input_roots[ref]["/home/user/prompt.md"] = str(folder.resolve() / "shadowed-prompt.md")
+        provider._workspace_input_roots[ref]["/home/user/schemas"] = str(folder.resolve() / "shadowed-schemas")
+        provider._workspace_input_roots[ref]["/home/user/.farna"] = str(folder.resolve() / "shadowed-farna")
+        for logical, relative in (
+            ("/home/user/prompt.md", "prompt.md"),
+            ("/home/user/schemas/node/input.active.json", "schemas/node/input.active.json"),
+            ("/home/user/.farna/agent-bundle.json", ".farna/agent-bundle.json"),
+        ):
+            expected = str(control_dir / relative)
+            assert provider.map_agent_path(ref, logical) == expected
+            assert provider.map_sandbox_env(ref, {"VALUE": logical})["VALUE"] == expected
+            assert expected in provider.map_agent_text(ref, f"read {logical}")
+            assert expected in " ".join(provider.sandbox_shell_argv(ref, f"cat {logical}"))
+        assert provider.map_agent_path(ref, "/home/user/repo/../prompt.md") == str(control_dir / "prompt.md")
+        assert provider.map_sandbox_env(ref, {"VALUE": "/home/user/repo/../schemas/x"})["VALUE"] == str(control_dir / "schemas" / "x")
+        assert str(control_dir / "prompt.md") in provider.map_agent_text(ref, "read /home/user/repo/../prompt.md")
+        assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == str(folder.resolve() / "repo" / "file.txt")
+        assert provider.map_sandbox_env(ref, {"VALUE": "/home/user/repo/file.txt"})["VALUE"] == str(folder.resolve() / "repo" / "file.txt")
+        assert str(folder.resolve() / "repo" / "file.txt") in provider.map_agent_text(ref, "read /home/user/repo/file.txt")
+        assert str(folder.resolve() / "repo" / "file.txt") in " ".join(provider.sandbox_shell_argv(ref, "cat /home/user/repo/file.txt"))
+    finally:
+        await provider.destroy_workspace(ref)
+
+
 def test_provider_seam_mapping_helpers_pass_through_without_a_mapper() -> None:
     from types import SimpleNamespace
 
@@ -1065,6 +1137,8 @@ async def test_register_workspace_input_dests_rejects_invalid_destination(provid
     try:
         with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
             _register_workspace_input_dests_for_provider(provider, ref, [SimpleNamespace(dest="/home/user/../escape")])
+        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            _register_workspace_input_dests_for_provider(provider, ref, [SimpleNamespace(dest="prompt.md")])
     finally:
         await provider.destroy_workspace(ref)
 

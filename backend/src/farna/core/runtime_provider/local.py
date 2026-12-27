@@ -75,6 +75,8 @@ from farna.core.runtime_provider.workspace_layout import (
     WORKSPACE_MOUNT,
     InvalidManagedInputDestError,
     canonicalise_managed_input_dest,
+    is_managed_input_root,
+    is_reserved_control_path,
 )
 from farna.core.runtime_provider.workspace_path_mapping import (
     map_logical_paths_in_plain_text as _map_logical_paths_in_plain_text,
@@ -312,6 +314,8 @@ def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
 
 def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
     normalized = _normalise_logical_path(value)
+    if is_reserved_control_path(normalized):
+        return None
     matched = _select_logical_root(normalized, tuple(input_roots.items()))
     if matched is None:
         return None
@@ -927,7 +931,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         """
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
-        input_roots = self._workspace_input_roots.get(provider_ref, {}) if control_dir is not None else {}
+        input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
             if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
@@ -943,7 +947,7 @@ class LocalRuntimeProvider(RuntimeProvider):
     def map_agent_path(self, provider_ref: str, path: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
-        input_roots = self._workspace_input_roots.get(provider_ref, {}) if control_dir is not None else {}
+        input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         if input_roots:
             mapped = _map_registered_input_value(path, workspace_dir, input_roots)
             if mapped is not None:
@@ -951,7 +955,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         return _resolve_workspace_path(workspace_dir, path, control_dir=control_dir)
 
     def _registered_input_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
-        return tuple(self._workspace_input_roots.get(provider_ref, {}).items())
+        return tuple((logical_root, target_root) for logical_root, target_root in self._workspace_input_roots.get(provider_ref, {}).items() if is_managed_input_root(logical_root))
 
     def _logical_roots(self, provider_ref: str, workspace_path: str, control_dir: str | None) -> tuple[tuple[str, str], ...]:
         roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))

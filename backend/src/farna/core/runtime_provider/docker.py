@@ -33,6 +33,7 @@ from farna.core.runtime_provider.workspace_layout import (
     WORKSPACE_MOUNT,
     InvalidManagedInputDestError,
     canonicalise_managed_input_dest,
+    is_managed_input_root,
 )
 from farna.core.runtime_provider.workspace_path_mapping import (
     map_logical_paths_in_plain_text,
@@ -816,7 +817,12 @@ class DockerRuntimeProvider(RuntimeProvider):
     def _workspace_input_roots_for(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
         if provider_ref not in self._host_workspaces:
             return ()
-        return tuple(self._workspace_input_roots.get(provider_ref, {}).items())
+        return tuple((logical_root, target_root) for logical_root, target_root in self._workspace_input_roots.get(provider_ref, {}).items() if is_managed_input_root(logical_root))
+
+    def _host_mapping_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return ((CONTROL_HOME, CONTROL_HOME), *self._workspace_input_roots_for(provider_ref))
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
         self._get_container_id(provider_ref)
@@ -832,19 +838,19 @@ class DockerRuntimeProvider(RuntimeProvider):
         return target
 
     def map_agent_text(self, provider_ref: str, text: str) -> str:
-        roots = self._workspace_input_roots_for(provider_ref)
+        roots = self._host_mapping_roots(provider_ref)
         if not roots:
             return text
         return map_logical_paths_in_plain_text(text, roots, "linux")
 
     def map_agent_command(self, provider_ref: str, text: str) -> str:
-        roots = self._workspace_input_roots_for(provider_ref)
+        roots = self._host_mapping_roots(provider_ref)
         if not roots:
             return text
         return rewrite_logical_references(text, roots, "linux")
 
     def map_agent_path(self, provider_ref: str, path: str) -> str:
-        roots = self._workspace_input_roots_for(provider_ref)
+        roots = self._host_mapping_roots(provider_ref)
         if not roots:
             return path
         normalized = normalise_logical_path(path)
@@ -855,7 +861,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         return mapped_path(target_root, normalized[len(logical_root) :], "linux")
 
     def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
-        roots = self._workspace_input_roots_for(provider_ref)
+        roots = self._host_mapping_roots(provider_ref)
         if not roots:
             return dict(env)
         mapped: dict[str, str] = {}
