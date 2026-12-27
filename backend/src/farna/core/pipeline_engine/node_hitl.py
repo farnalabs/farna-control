@@ -68,6 +68,26 @@ from farna.credential_redaction import scrub_credentials
 from farna.db.crud.hitl_review_config import human_only_effective
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
+_REVIEW_ID_KEY = "review_id"
+_OUTPUT_KEY = "output"
+_ARTIFACTS_KEY = "artifacts"
+_PIPELINE_ID_KEY = "_pipeline_id"
+_CHECK_NAME_KEY = "check_name"
+_EXPRESSION_KEY = "expression"
+_HUMAN_ACTION_KEY = "human_action"
+_RUN_ID_KEY = "run_id"
+_CHOICE_KIND = "choice"
+_STATE_RUN_ID_KEY = "_run_id"
+_REJECTED = "rejected"
+_ACTION_KEY = "action"
+_REASON_KEY = "reason"
+_STATUS_KEY = "status"
+_NODE_ID_KEY = "node_id"
+_THRESHOLD_KEY = "threshold"
+_OPERATOR_KEY = "operator"
+_SUBJECT_PATH_KEY = "subject_path"
+_STATE_HITL_DECISION_KEY = "_hitl_decision"
+
 
 def _normalize_required_team_id(review_id: str, raw: Any) -> str | None:
     """Validate a HITL gate's ``required_team_id`` and return a canonical UUID
@@ -90,7 +110,7 @@ def _normalize_required_team_id(review_id: str, raw: Any) -> str | None:
     except (ValueError, TypeError, AttributeError):
         _log.warning(
             "hitl_review.invalid_required_team_id",
-            extra={"review_id": review_id, "required_team_id_raw": str(raw)},
+            extra={_REVIEW_ID_KEY: review_id, "required_team_id_raw": str(raw)},
         )
         return None
 
@@ -145,7 +165,7 @@ def _evaluate_check_condition(score: float, threshold: float, operator: str) -> 
         case "neq":
             return score != threshold
         case _:
-            _log.warning("hitl_review.unknown_operator", extra={"operator": operator, "score": score, "threshold": threshold})
+            _log.warning("hitl_review.unknown_operator", extra={_OPERATOR_KEY: operator, "score": score, _THRESHOLD_KEY: threshold})
             return False
 
 
@@ -154,24 +174,24 @@ def _resolve_gate_check_envelope(
     node_id: str,
 ) -> dict[str, Any]:
     """Build the gate-check envelope from the source node's artifact - FAR-311."""
-    artifacts = state.get("artifacts")
-    matching = [a for a in artifacts if isinstance(a, dict) and a.get("node_id") == node_id] if isinstance(artifacts, list) else []
+    artifacts = state.get(_ARTIFACTS_KEY)
+    matching = [a for a in artifacts if isinstance(a, dict) and a.get(_NODE_ID_KEY) == node_id] if isinstance(artifacts, list) else []
     envelope: dict[str, Any] = {}
     if matching:
         # The source node's most recent artifact (a reject/correction re-run
         # appends another entry under the same node_id). Its ``output`` is the
         # source's OWN output — for an ``agent`` source the contract return is
-        # ``envelope["output"]``, so it must come from the matched artifact
-        # (``state["output"]`` is last-write-wins across a fan-out and can
+        # ``envelope[_OUTPUT_KEY]``, so it must come from the matched artifact
+        # (``state[_OUTPUT_KEY]`` is last-write-wins across a fan-out and can
         # belong to a sibling).
         matched = matching[-1]
-        envelope["artifacts"] = [matched]
-        if "output" in matched:
-            envelope["output"] = matched["output"]
-        elif "output" in state:
-            envelope["output"] = state["output"]
-    elif "output" in state:
-        envelope["output"] = state["output"]
+        envelope[_ARTIFACTS_KEY] = [matched]
+        if _OUTPUT_KEY in matched:
+            envelope[_OUTPUT_KEY] = matched[_OUTPUT_KEY]
+        elif _OUTPUT_KEY in state:
+            envelope[_OUTPUT_KEY] = state[_OUTPUT_KEY]
+    elif _OUTPUT_KEY in state:
+        envelope[_OUTPUT_KEY] = state[_OUTPUT_KEY]
     return envelope
 
 
@@ -184,7 +204,7 @@ def _resolve_gate_check_target(
 
     Gate checks are node-scoped to the edge's SOURCE node, but LangGraph merges
     each node's envelope into the state at its TOP-LEVEL keys — the node id is
-    not a state key — so ``state["output"]`` holds the outer ``output``
+    not a state key — so ``state[_OUTPUT_KEY]`` holds the outer ``output``
     envelope (telemetry for a sandbox_agent: status/summary/cost, no pr_url /
     changed_files) and ``state["artifacts"]`` accumulates every completed
     node's artifact. The source node's own artifact is located by its
@@ -204,9 +224,9 @@ def _resolve_gate_check_target(
     node_type = node_type_map.get(node_id) or DEFAULT_NODE_TYPE
     if node_type not in SPLITTABLE_NODE_TYPES:
         return state
-    artifacts = state.get("artifacts")
-    matching = [a for a in artifacts if isinstance(a, dict) and a.get("node_id") == node_id] if isinstance(artifacts, list) else []
-    if not matching and "output" not in state:
+    artifacts = state.get(_ARTIFACTS_KEY)
+    matching = [a for a in artifacts if isinstance(a, dict) and a.get(_NODE_ID_KEY) == node_id] if isinstance(artifacts, list) else []
+    if not matching and _OUTPUT_KEY not in state:
         return state
     envelope = _resolve_gate_check_envelope(state, node_id)
     found, contract_output = resolve_node_contract_output(envelope, node_type)
@@ -214,14 +234,14 @@ def _resolve_gate_check_target(
         return contract_output
     _log.debug(
         "hitl_review.check.missing_contract_output",
-        extra={"node_id": str(node_id), "node_type": node_type},
+        extra={_NODE_ID_KEY: str(node_id), "node_type": node_type},
     )
     return state
 
 
 def _build_hitl_review_artifact(review_id: str, status: str, **extra: Any) -> dict[str, Any]:
     """Build the standard HITL gate artifact envelope."""
-    return {"artifacts": [{"node_id": review_id, "status": status, **extra}]}
+    return {_ARTIFACTS_KEY: [{_NODE_ID_KEY: review_id, _STATUS_KEY: status, **extra}]}
 
 
 async def _dispatch_reject_correction_inner(
@@ -243,7 +263,7 @@ async def _dispatch_reject_correction_inner(
             run_id=run_id_for_correction,
             node_id=str(correction_target),
             node_input=node_output,
-            rejection_reason=((decision.get("reason") if isinstance(decision, dict) else None) or "rejected via HITL gate"),
+            rejection_reason=((decision.get(_REASON_KEY) if isinstance(decision, dict) else None) or "rejected via HITL gate"),
             review_id=review_id,
         )
     except asyncio.CancelledError:
@@ -251,7 +271,7 @@ async def _dispatch_reject_correction_inner(
     except Exception:
         _log.exception(
             "hitl_review.reject_correction_dispatch_failed",
-            extra={"review_id": review_id, "node_id": str(correction_target)},
+            extra={_REVIEW_ID_KEY: review_id, _NODE_ID_KEY: str(correction_target)},
         )
 
 
@@ -269,12 +289,12 @@ async def _dispatch_reject_correction_best_effort(
     # of only kicking back to the plain ``reject_target``. Best-effort and
     # fully failure-isolated — a correction dispatch failure must never crash
     # the reject path.
-    action = decision.get("action") if isinstance(decision, dict) else None
-    is_rejected = action == "rejected"
+    action = decision.get(_ACTION_KEY) if isinstance(decision, dict) else None
+    is_rejected = action == _REJECTED
     if is_rejected and session_factory is not None and org_id is not None:
         correction_target = hitl_review_config.get("correction_target")
-        run_id_for_correction = state.get("_run_id")
-        node_output = state.get("output")
+        run_id_for_correction = state.get(_STATE_RUN_ID_KEY)
+        node_output = state.get(_OUTPUT_KEY)
         if correction_target and run_id_for_correction and isinstance(node_output, dict):
             await _dispatch_reject_correction_inner(session_factory, org_id, run_id_for_correction, correction_target, node_output, decision, review_id)
 
@@ -293,9 +313,9 @@ async def _dispatch_reject_correction_best_effort(
 #: ``output`` is ONE SHARED "current node output" slot: every node returns a
 #: value for it and the state reducer replaces it wholesale
 #: (:func:`farna.core.pipeline_engine.graph_cache._pipeline_state_reducer`).
-#: The moment the next node runs, ``state["output"]`` holds THAT node's value
+#: The moment the next node runs, ``state[_OUTPUT_KEY]`` holds THAT node's value
 #: while this per-gate key survives in state and in the checkpoint. So the
-#: marker does **not** describe whatever ``state["output"]`` happens to hold
+#: marker does **not** describe whatever ``state[_OUTPUT_KEY]`` happens to hold
 #: when you read it — it describes EXACTLY the value the gate wrote at decision
 #: time, and it carries that value's SHA-256 so a consumer can prove the pairing
 #: instead of assuming it.
@@ -312,7 +332,7 @@ async def _dispatch_reject_correction_best_effort(
 #:         PROVENANCE_KEY: PROVENANCE_ATTESTED,   # -> "provenance": "attested"
 #:         "review_id": <the gate's review id>,
 #:         "output_sha256": <sha256 hex of the canonical serialisation of the
-#:                           value the gate wrote to "output">,
+#:                           value the gate wrote to ``output``>,
 #:     }
 #:
 #: ``attested`` is the governed-run provenance class of a human statement
@@ -350,7 +370,7 @@ def hitl_output_provenance_marker(review_id: str, value: Any) -> dict[str, Any]:
     run state is valid for *value* only when it EQUALS
     ``hitl_output_provenance_marker(review_id, value)``. Anything else — a
     marker left by an earlier decision, a marker whose gate differed, or a value
-    the next node has since overwritten under ``state["output"]`` — compares
+    the next node has since overwritten under ``state[_OUTPUT_KEY]`` — compares
     unequal, so a consumer labels output human-attested only when it really is.
 
     ``value`` is never mutated and never copied into the marker: only its digest
@@ -358,7 +378,7 @@ def hitl_output_provenance_marker(review_id: str, value: Any) -> dict[str, Any]:
     """
     return {
         PROVENANCE_KEY: PROVENANCE_ATTESTED,
-        "review_id": review_id,
+        _REVIEW_ID_KEY: review_id,
         "output_sha256": hashlib.sha256(_canonical_output_serialisation(value).encode("utf-8")).hexdigest(),
     }
 
@@ -376,7 +396,7 @@ def _stamp_human_output_provenance(review_id: str, gate_result: dict[str, Any]) 
     sibling state key. The value the human overrode is untouched and stays
     readable on the source node's own output.
     """
-    gate_result[f"{HITL_REVIEW_OUTPUT_PROVENANCE_STATE_KEY_PREFIX}{review_id}"] = hitl_output_provenance_marker(review_id, gate_result["output"])
+    gate_result[f"{HITL_REVIEW_OUTPUT_PROVENANCE_STATE_KEY_PREFIX}{review_id}"] = hitl_output_provenance_marker(review_id, gate_result[_OUTPUT_KEY])
 
 
 def _clear_human_output_provenance(review_id: str, gate_result: dict[str, Any]) -> None:
@@ -405,24 +425,24 @@ def _hitl_review_deliver_manual_result(
 ) -> tuple[bool, dict[str, Any]]:
     """Build the gate result for a manual-delivery resume decision.
 
-    ``decision["output"]`` is stored byte-identical under ``output`` (the object
+    ``decision[_OUTPUT_KEY]`` is stored byte-identical under ``output`` (the object
     is never mutated or copied into the marker) and the sibling provenance key
     carries a marker that describes EXACTLY that value — see
     :data:`HITL_REVIEW_OUTPUT_PROVENANCE_STATE_KEY_PREFIX` for the shape and for
-    why the marker must not be read against a later ``state["output"]``.
+    why the marker must not be read against a later ``state[_OUTPUT_KEY]``.
     """
-    manual_output = decision.get("output", {})
+    manual_output = decision.get(_OUTPUT_KEY, {})
     gate_result: dict[str, Any] = {
-        "artifacts": [
+        _ARTIFACTS_KEY: [
             {
-                "node_id": review_id,
-                "status": "interrupted",
+                _NODE_ID_KEY: review_id,
+                _STATUS_KEY: "interrupted",
                 "result": "delivered_manual",
                 "human_data": decision,
                 "manual_output": manual_output,
             }
         ],
-        "output": manual_output,
+        _OUTPUT_KEY: manual_output,
     }
     # FAR-2490: the human supplied this value directly — stamp its provenance so
     # a downstream consumer can never mistake it for agent-generated output.
@@ -460,7 +480,7 @@ def _inject_answer_state(
     Security (MAJOR-2): only ``kind: choice`` answers inject state.
     Approval answers must NOT inject ``option_id`` into state — doing so
     would let a downstream conditional edge branch on an attacker-controlled
-    value. The ``kind == "choice"`` check is defence-in-depth; validation
+    value. The ``kind == _CHOICE_KIND`` check is defence-in-depth; validation
     already rejects ``option_id`` on non-choice answers.
     """
     if not isinstance(decision, dict):
@@ -469,7 +489,7 @@ def _inject_answer_state(
     if not isinstance(answer, dict):
         return
     # MAJOR-2: only inject for kind=choice — approval answers inject nothing.
-    if answer.get("kind") != "choice":
+    if answer.get("kind") != _CHOICE_KIND:
         return
     option_id = answer.get("option_id")
     if isinstance(option_id, str) and option_id:
@@ -504,21 +524,21 @@ def _hitl_review_approve_reject_result(
     otherwise (see :func:`_clear_human_output_provenance`). No decision can
     therefore leave a marker behind that describes a value it did not write.
     """
-    result_status = "rejected" if is_rejected else "approved"
+    result_status = _REJECTED if is_rejected else "approved"
     artifact: dict[str, Any] = {
-        "node_id": review_id,
-        "status": "interrupted",
+        _NODE_ID_KEY: review_id,
+        _STATUS_KEY: "interrupted",
         "result": result_status,
         "human_data": decision,
     }
     if is_rejected and reject_disposition:
         artifact["reject_disposition"] = reject_disposition
-    gate_result: dict[str, Any] = {"artifacts": [artifact]}
+    gate_result: dict[str, Any] = {_ARTIFACTS_KEY: [artifact]}
     # If the human provided modified output, write it into state so
     # downstream nodes receive the human's version instead of the
     # original agent output.
     if isinstance(decision, dict) and "modified_output" in decision:
-        gate_result["output"] = decision["modified_output"]
+        gate_result[_OUTPUT_KEY] = decision["modified_output"]
         # FAR-2489: this replacement value is HUMAN-authored — stamp it exactly
         # as ``deliver_manual`` does so a downstream consumer can tell the two
         # apart from agent output (the artifact's ``result`` says the gate was
@@ -537,7 +557,7 @@ def _hitl_review_approve_reject_result(
 #: Defined ABOVE its first consumer (``_hitl_review_resume_result``) so the
 #: vocabulary has exactly one home — the resume path checks membership here
 #: instead of inlining the set.
-_HUMAN_DECISION_ACTIONS = ("approved", "rejected", "deliver_manual")
+_HUMAN_DECISION_ACTIONS = ("approved", _REJECTED, "deliver_manual")
 
 
 async def _validate_approved_revision(
@@ -573,7 +593,7 @@ async def _validate_approved_revision(
     """
     if session_factory is None or org_id is None:
         return
-    run_id = state.get("_run_id")
+    run_id = state.get(_STATE_RUN_ID_KEY)
     if run_id is None:
         return
     # Lazy imports: keep the sqlalchemy / ORM import off this module's load path
@@ -608,7 +628,7 @@ async def _validate_approved_revision(
     except Exception:
         _log.warning(
             "hitl_review.revision_revalidation_failed",
-            extra={"review_id": review_id, "run_id": str(run_id)},
+            extra={_REVIEW_ID_KEY: review_id, _RUN_ID_KEY: str(run_id)},
         )
         return
     if current_revision is None:
@@ -617,8 +637,8 @@ async def _validate_approved_revision(
         _log.warning(
             "hitl_review.stale_approval_rejected",
             extra={
-                "review_id": review_id,
-                "run_id": str(run_id),
+                _REVIEW_ID_KEY: review_id,
+                _RUN_ID_KEY: str(run_id),
                 "approved_revision": approved_revision,
                 "current_revision": current_revision,
             },
@@ -643,7 +663,7 @@ async def _hitl_review_resume_result(
     Two fail-closed checks apply per FAR-541, and BOTH must pass:
 
     1. Gate identity: the decision must be STAMPED with THIS gate's id
-       (``decision["review_id"] == review_id``). Decisions are per-RUN but
+       (``decision[_REVIEW_ID_KEY] == review_id``). Decisions are per-RUN but
        consumers are per-gate, and ``_hitl_decision`` persists in state for
        the whole run (it is never cleared after consumption), so a decision
        made at an earlier gate would otherwise resolve this one with zero
@@ -664,12 +684,12 @@ async def _hitl_review_resume_result(
     """
     if decision is None:
         return (False, None)
-    action = decision.get("action") if isinstance(decision, dict) else None
-    stamped_gate = decision.get("review_id") if isinstance(decision, dict) else None
+    action = decision.get(_ACTION_KEY) if isinstance(decision, dict) else None
+    stamped_gate = decision.get(_REVIEW_ID_KEY) if isinstance(decision, dict) else None
     if stamped_gate != review_id:
         _log.warning(
             "hitl_review.foreign_decision_ignored",
-            extra={"review_id": review_id, "decision_review_id": stamped_gate},
+            extra={_REVIEW_ID_KEY: review_id, "decision_review_id": stamped_gate},
         )
         return (False, None)
     # FAR-541 / M6: the closed vocabulary lives in exactly ONE place
@@ -679,7 +699,7 @@ async def _hitl_review_resume_result(
     if action not in _HUMAN_DECISION_ACTIONS:
         _log.warning(
             "hitl_review.malformed_decision_ignored",
-            extra={"review_id": review_id, "decision_type": type(decision).__name__, "action": action},
+            extra={_REVIEW_ID_KEY: review_id, "decision_type": type(decision).__name__, _ACTION_KEY: action},
         )
         return (False, None)
     # FAR-2837: a decision is bound to the revision the gate was raised for.
@@ -688,13 +708,13 @@ async def _hitl_review_resume_result(
     # never an unsafe authorisation, so it is honoured regardless of revision —
     # only the positive actions can apply an approval to code the approver never
     # saw. Raises ApprovalRevisionStaleError when the revision has moved.
-    if action != "rejected":
+    if action != _REJECTED:
         await _validate_approved_revision(decision, review_id, state, session_factory, org_id)
     if action == "deliver_manual":
         gate_result = _hitl_review_deliver_manual_result(review_id, decision)
         _inject_answer_state(review_id, decision, gate_result[1])
         return gate_result
-    is_rejected = action == "rejected"
+    is_rejected = action == _REJECTED
     await _dispatch_reject_correction_best_effort(state, decision, review_id, hitl_review_config, session_factory, org_id)
     ar_result = _hitl_review_approve_reject_result(review_id, decision, is_rejected, hitl_review_config.get("reject_disposition"))
     _inject_answer_state(review_id, decision, ar_result)
@@ -725,7 +745,7 @@ def _build_human_gate_decision(action: Any, decision: Any) -> Any:
     return HumanDecision(
         action=cast("Any", action),
         decided_by=decision.get("decided_by") if isinstance(decision, dict) else None,
-        reason=decision.get("reason") if isinstance(decision, dict) else None,
+        reason=decision.get(_REASON_KEY) if isinstance(decision, dict) else None,
     )
 
 
@@ -766,9 +786,9 @@ async def _ground_one_human_gate_evidence(
         _log.warning(
             "hitl_review.human_gate_action_out_of_set",
             extra={
-                "review_id": review_id,
+                _REVIEW_ID_KEY: review_id,
                 "policy_gate_id": str(dto.policy_gate_id),
-                "action": dto.failure_behaviour,
+                _ACTION_KEY: dto.failure_behaviour,
             },
         )
     outcome = resolve_human_evaluation(
@@ -788,9 +808,9 @@ async def _ground_one_human_gate_evidence(
         _log.warning(
             "hitl_review.human_gate_evidence_unresolved_decision",
             extra={
-                "review_id": review_id,
+                _REVIEW_ID_KEY: review_id,
                 "policy_gate_id": str(dto.policy_gate_id),
-                "human_action": action,
+                _HUMAN_ACTION_KEY: action,
             },
         )
         return
@@ -836,10 +856,10 @@ async def _ground_human_gate_evidence_body(
         _log.warning(
             "hitl_review.human_gate_evidence_grounding_skipped",
             extra={
-                "review_id": review_id,
-                "run_id": str(run_id),
-                "human_action": action,
-                "reason": "missing_session_org_or_run",
+                _REVIEW_ID_KEY: review_id,
+                _RUN_ID_KEY: str(run_id),
+                _HUMAN_ACTION_KEY: action,
+                _REASON_KEY: "missing_session_org_or_run",
             },
         )
         return
@@ -911,7 +931,7 @@ async def _ground_human_gate_evidence(
     """
     if not check_definitions:
         return
-    action = decision.get("action") if isinstance(decision, dict) else None
+    action = decision.get(_ACTION_KEY) if isinstance(decision, dict) else None
     # M8 (criterion 12): EVERYTHING that can raise after the human's
     # decision committed lives INSIDE this fail-open guard — including the
     # lazy imports and the HumanDecision construction (which the body
@@ -935,10 +955,10 @@ async def _ground_human_gate_evidence(
         _log.warning(
             "hitl_review.human_gate_evidence_grounding_failed",
             extra={
-                "review_id": review_id,
-                "run_id": str(run_id),
+                _REVIEW_ID_KEY: review_id,
+                _RUN_ID_KEY: str(run_id),
                 "organisation_id": str(org_id),
-                "human_action": action,
+                _HUMAN_ACTION_KEY: action,
             },
             exc_info=True,
         )
@@ -991,7 +1011,7 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
       skipped entirely (no interrupt); the raw result stays in the artifact
       (mirrors the pre-refactor behaviour).
     * Truthy result → ``(None, payload)`` — the gate proceeds and the payload
-      rides in the interrupt payload (``{"expression", "value"}``): the
+      rides in the interrupt payload (``{expression, value}``): the
       MATCHED value + the expression that produced it, so the fire-time
       briefing records what actually made the condition true instead of
       re-guessing it from the expression string - FAR-613's regex heuristic
@@ -1025,7 +1045,7 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
             None,
         )
     return None, {
-        "expression": _bound_condition_expression(condition_expr),
+        _EXPRESSION_KEY: _bound_condition_expression(condition_expr),
         "value": _serialize_condition_value(result),
     }
 
@@ -1047,7 +1067,7 @@ async def _run_gate_checks(
     """
     if not check_definitions:
         return {}
-    _run_id = state.get("_run_id")
+    _run_id = state.get(_STATE_RUN_ID_KEY)
 
     def _resolve_check_target_for_gate(check_def: CheckDefDTO) -> Any:
         """Per-check target resolution (Defect 4 fix)."""
@@ -1058,8 +1078,8 @@ async def _run_gate_checks(
         _log.info(
             "hitl_review.check_result",
             extra={
-                "review_id": review_id,
-                "check_name": check_def.name,
+                _REVIEW_ID_KEY: review_id,
+                _CHECK_NAME_KEY: check_def.name,
                 "check_id": str(check_def.id),
                 "passed": result.passed,
                 "score": result.score,
@@ -1086,9 +1106,9 @@ def _hitl_review_check_condition_skip(
 ) -> dict[str, Any] | None:
     """Evaluate the check-reference condition against captured check results."""
     if check_condition_raw is not None and check_results_by_name:
-        check_name: str = check_condition_raw.get("check_name", "")
-        threshold: float = check_condition_raw.get("threshold", 0.0)
-        operator: str = check_condition_raw.get("operator", "lt")
+        check_name: str = check_condition_raw.get(_CHECK_NAME_KEY, "")
+        threshold: float = check_condition_raw.get(_THRESHOLD_KEY, 0.0)
+        operator: str = check_condition_raw.get(_OPERATOR_KEY, "lt")
         matched_result = check_results_by_name.get(check_name)
         if matched_result is not None:
             score: float = matched_result.score or 0.0
@@ -1096,11 +1116,11 @@ def _hitl_review_check_condition_skip(
             _log.info(
                 "hitl_review.check_condition",
                 extra={
-                    "review_id": review_id,
-                    "check_name": check_name,
+                    _REVIEW_ID_KEY: review_id,
+                    _CHECK_NAME_KEY: check_name,
                     "score": score,
-                    "threshold": threshold,
-                    "operator": operator,
+                    _THRESHOLD_KEY: threshold,
+                    _OPERATOR_KEY: operator,
                     "condition_true": condition_true,
                 },
             )
@@ -1188,7 +1208,7 @@ def _resolve_subject_parent_and_key(
     except Exception:
         _log.debug(
             "hitl_review.subject_parent_resolution_failed",
-            extra={"subject_path": subject_path, "prefix": prefix, "leaf_key": leaf_key},
+            extra={_SUBJECT_PATH_KEY: subject_path, "prefix": prefix, "leaf_key": leaf_key},
             exc_info=True,
         )
     return None, None
@@ -1211,7 +1231,7 @@ async def _resolve_live_autonomy(
     except AutonomyStateUnavailableError as exc:
         _log.warning(
             "autonomy.state_unavailable_human_required",
-            extra={"reason": exc.reason, "run_id": str(run_id), "decision_point": decision_point},
+            extra={_REASON_KEY: exc.reason, _RUN_ID_KEY: str(run_id), "decision_point": decision_point},
         )
         return gating_enabled, None, exc.reason
     return True, earned_live, None
@@ -1301,7 +1321,7 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
     except Exception:
         _log.debug(
             "hitl_review.subject_path_resolution_failed",
-            extra={"review_id": review_id, "subject_path": subject_path},
+            extra={_REVIEW_ID_KEY: review_id, _SUBJECT_PATH_KEY: subject_path},
             exc_info=True,
         )
     return resolved_subject, resolved_subject_parent, resolved_subject_leaf_key
@@ -1343,10 +1363,10 @@ def make_hitl_review_fn(
       the ``check_results`` table.
 
     On resume (via ``aupdate_state`` + ``astream_events(None, config)``),
-    the node is re-invoked with ``state["_hitl_decision"]`` populated.
+    the node is re-invoked with ``state[_STATE_HITL_DECISION_KEY]`` populated.
     It then returns artifacts reflecting the human's decision.
     """
-    review_id: str = hitl_review_config.get("review_id", "gate")
+    review_id: str = hitl_review_config.get(_REVIEW_ID_KEY, "gate")
     # FAR-609: the human_only default lives in the shared resolver module — a
     # gate config that omits the flag is human-only (every HITL gate defaults
     # to human_only: true; opting out requires an explicit false).
@@ -1354,12 +1374,12 @@ def make_hitl_review_fn(
     condition_expr: str | None = hitl_review_config.get("condition")
     check_condition_raw: dict[str, Any] | None = hitl_review_config.get("check_condition")
     required_team_id: str | None = _normalize_required_team_id(review_id, hitl_review_config.get("required_team_id"))
-    subject_path: str | None = hitl_review_config.get("subject_path")
+    subject_path: str | None = hitl_review_config.get(_SUBJECT_PATH_KEY)
 
     async def _hitl_review(state: dict[str, Any]) -> dict[str, Any]:
         # --- Resume check — always first so condition/checks aren't re-evaluated. ---
         resumed, resume_result = await _hitl_review_resume_result(
-            state.get("_hitl_decision"),
+            state.get(_STATE_HITL_DECISION_KEY),
             review_id,
             state,
             hitl_review_config,
@@ -1372,11 +1392,11 @@ def make_hitl_review_fn(
             # decision has committed). Ordinary automatic-mode gates have no
             # human-governed DTOs and pay only the list scan.
             await _ground_human_gate_evidence(
-                state.get("_hitl_decision"),
+                state.get(_STATE_HITL_DECISION_KEY),
                 check_definitions,
                 session_factory=session_factory,
                 org_id=org_id,
-                run_id=state.get("_run_id"),
+                run_id=state.get(_STATE_RUN_ID_KEY),
                 review_id=review_id,
             )
             return resume_result  # type: ignore[return-value]
@@ -1410,8 +1430,8 @@ def make_hitl_review_fn(
         gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
             org_id=org_id,
             session_factory=session_factory,
-            pipeline_id=state.get("_pipeline_id"),
-            run_id=state.get("_run_id"),
+            pipeline_id=state.get(_PIPELINE_ID_KEY),
+            run_id=state.get(_STATE_RUN_ID_KEY),
             decision_point=review_id,
         )
         resolution, autonomy_result = _hitl_review_autonomy_result(
@@ -1426,20 +1446,20 @@ def make_hitl_review_fn(
         await _emit_autonomy_clamp_event(
             session_factory=session_factory,
             org_id=org_id,
-            run_id=state.get("_run_id"),
-            pipeline_id=state.get("_pipeline_id"),
+            run_id=state.get(_STATE_RUN_ID_KEY),
+            pipeline_id=state.get(_PIPELINE_ID_KEY),
             review_id=review_id,
             resolution=resolution,
         )
         if autonomy_result is not None:
             # skipped (fully_autonomous) or auto_approved (notify_on_complete):
             # record the effective autonomy granted as evidence (fail-open).
-            outcome = autonomy_result["artifacts"][0]["status"]
+            outcome = autonomy_result[_ARTIFACTS_KEY][0][_STATUS_KEY]
             await _emit_autonomy_level_applied(
                 session_factory=session_factory,
                 org_id=org_id,
-                run_id=state.get("_run_id"),
-                pipeline_id=state.get("_pipeline_id"),
+                run_id=state.get(_STATE_RUN_ID_KEY),
+                pipeline_id=state.get(_PIPELINE_ID_KEY),
                 review_id=review_id,
                 autonomy_level=autonomy.value,
                 gate_outcome=outcome,
@@ -1453,8 +1473,8 @@ def make_hitl_review_fn(
         await _emit_autonomy_level_applied(
             session_factory=session_factory,
             org_id=org_id,
-            run_id=state.get("_run_id"),
-            pipeline_id=state.get("_pipeline_id"),
+            run_id=state.get(_STATE_RUN_ID_KEY),
+            pipeline_id=state.get(_PIPELINE_ID_KEY),
             review_id=review_id,
             autonomy_level=autonomy.value,
             gate_outcome="fired",
@@ -1474,12 +1494,12 @@ def make_hitl_review_fn(
         # State mutations before the interrupt are persisted by the checkpointer.
         decision = interrupt(
             {
-                "review_id": review_id,
+                _REVIEW_ID_KEY: review_id,
                 "autonomy_level": autonomy.value,
                 "human_only": human_only,
                 "overdue_threshold_minutes": hitl_review_config.get("overdue_threshold_minutes"),
                 "required_team_id": required_team_id,
-                # FAR-688: the matched condition value ({"expression", "value"},
+                # FAR-688: the matched condition value ({expression, value},
                 # redacted + bounded) or None when the gate has no condition.
                 "condition_result": condition_result,
                 # FAR-859: the resolved subject under review, bounded +
@@ -1495,7 +1515,7 @@ def make_hitl_review_fn(
                 "subject_leaf_key": resolved_subject_leaf_key,
             }
         )
-        return await _hitl_review({**state, "_hitl_decision": decision})
+        return await _hitl_review({**state, _STATE_HITL_DECISION_KEY: decision})
 
     _hitl_review.__name__ = f"hitl_review_{review_id}"
     return _hitl_review

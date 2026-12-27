@@ -29,7 +29,7 @@ flows through product-analytics ingest and can be surfaced in dashboards.
 
 Data model
 ----------
-``audit_events`` row (event_type = ``"run.autonomy_level_applied"``)::
+``audit_events`` row (event_type = ``run.autonomy_level_applied``)::
 
     {
       "event_type": "run.autonomy_level_applied",
@@ -60,6 +60,10 @@ from collections.abc import Callable
 from typing import Any
 
 _log = logging.getLogger(__name__)
+
+_SUMMARY_KEY = "summary"
+_PIPELINE_ID_KEY = "pipeline_id"
+_REVIEW_ID_KEY = "review_id"
 
 # Canonical event type emitted by this module.
 AUTONOMY_LEVEL_APPLIED = "run.autonomy_level_applied"
@@ -183,18 +187,18 @@ async def emit_autonomy_telemetry(
 
         payload: dict[str, Any] = {
             "actor": SYSTEM_ACTOR,
-            "summary": (f'Autonomy level "{autonomy_level}" applied to run {short_id(run_id) or "unknown"} (gate {review_id}, {gate_outcome})'),
-            "review_id": review_id,
+            _SUMMARY_KEY: (f'Autonomy level "{autonomy_level}" applied to run {short_id(run_id) or "unknown"} (gate {review_id}, {gate_outcome})'),
+            _REVIEW_ID_KEY: review_id,
             "autonomy_level": autonomy_level,
             "gate_outcome": gate_outcome,
-            "pipeline_id": str(pipeline_id) if pipeline_id else None,
+            _PIPELINE_ID_KEY: str(pipeline_id) if pipeline_id else None,
             "human_only": bool(human_only),
         }
         if capped_at_earned:
             payload["capped_at_earned"] = True
         if reason is not None:
             payload["reason"] = reason
-            payload["summary"] = f"{payload['summary']}: {reason}"
+            payload[_SUMMARY_KEY] = f"{payload[_SUMMARY_KEY]}: {reason}"
     except Exception:  # pragma: no cover - fail-open telemetry
         _log.exception("autonomy_telemetry: failed to record event (ignored)")
         return
@@ -249,12 +253,12 @@ async def emit_autonomy_clamp_telemetry(
 
         payload: dict[str, Any] = {
             "actor": SYSTEM_ACTOR,
-            "summary": (f'Autonomy recommendation "{requested}" clamped to "{effective}" (ceiling "{ceiling}") on run {short_id(run_id) or "unknown"} (gate {review_id})'),
-            "review_id": review_id,
+            _SUMMARY_KEY: (f'Autonomy recommendation "{requested}" clamped to "{effective}" (ceiling "{ceiling}") on run {short_id(run_id) or "unknown"} (gate {review_id})'),
+            _REVIEW_ID_KEY: review_id,
             "requested": requested,
             "effective": effective,
             "ceiling": ceiling,
-            "pipeline_id": str(pipeline_id) if pipeline_id else None,
+            _PIPELINE_ID_KEY: str(pipeline_id) if pipeline_id else None,
         }
     except Exception:  # pragma: no cover - fail-open telemetry
         _log.exception("autonomy_telemetry: failed to record clamp event (ignored)")
