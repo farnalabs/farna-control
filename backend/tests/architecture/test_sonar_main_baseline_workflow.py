@@ -52,6 +52,15 @@ _BANNED_COMMAND_RE = re.compile(r"\b(?:pytest|pnpm|docker|npm)\b|\buv\s+run\b")
 #: Any SCAN_ARGS declaration or in-place element assignment in the scan script.
 _SCAN_ARGS_ASSIGN_RE = re.compile(r"(?m)^\s*SCAN_ARGS(?:\[[^\]]*\])?\+?=")
 
+#: A literal shell statement that exits non-zero, not the text "exit 1".
+_EXIT_ONE_RE = re.compile(r"(?m)^\s*exit 1\s*$")
+
+#: Shell block openers and closers for the balanced-block check.
+_THEN_LINE_RE = re.compile(r"(?m)\bthen\s*$")
+_DO_LINE_RE = re.compile(r"(?m)\bdo\s*$")
+_FI_LINE_RE = re.compile(r"(?m)^\s*fi\s*$")
+_DONE_LINE_RE = re.compile(r"(?m)^\s*done\s*$")
+
 
 def _load() -> dict:
     assert BASELINE_YML.exists(), f"workflow missing: {BASELINE_YML}"
@@ -136,8 +145,9 @@ def _guard_violations(block: str, label: str) -> list[str]:
     violations: list[str] = []
     if block.count("::error::") != 1:
         violations.append(f"  {label} guard has {block.count('::error::')} ::error:: annotation(s), expected 1")
-    if block.count("exit 1") != 1:
-        violations.append(f"  {label} guard has {block.count('exit 1')} exit 1 statement(s), expected 1")
+    exits = _EXIT_ONE_RE.findall(block)
+    if len(exits) != 1:
+        violations.append(f"  {label} guard has {len(exits)} exit 1 statement(s), expected 1")
     return violations
 
 
@@ -181,15 +191,15 @@ def test_workflow_does_not_cancel_in_progress_baseline_runs() -> None:
     assert isinstance(concurrency, dict), "sonar-main-baseline.yml: concurrency is not a mapping"
     violations: list[str] = []
     group = str(concurrency.get("group") or "")
-    if not group.startswith("sonar-main-baseline-"):
-        violations.append(f"  concurrency.group is {group!r}, expected the sonar-main-baseline-* group")
+    if group != "sonar-main-baseline-${{ github.ref }}":
+        violations.append(f"  concurrency.group is {group!r}, expected 'sonar-main-baseline-${{{{ github.ref }}}}'")
     if concurrency.get("cancel-in-progress") is not False:
         violations.append(f"  concurrency.cancel-in-progress is {concurrency.get('cancel-in-progress')!r}, expected false")
     assert not violations, "sonar-main-baseline.yml concurrency is wrong:\n" + "\n".join(violations)
 
 
 def test_single_baseline_job_runs_on_expected_runner() -> None:
-    """One job on the hosted runner with the 30-minute budget."""
+    """One unconditional, non-advisory job on the hosted runner with the 30-minute budget."""
     job = _only_job()
     violations: list[str] = []
     if job.get("name") != "SonarCloud main baseline":
@@ -198,6 +208,15 @@ def test_single_baseline_job_runs_on_expected_runner() -> None:
         violations.append(f"  runs-on is {job.get('runs-on')!r}")
     if job.get("timeout-minutes") != 30:
         violations.append(f"  timeout-minutes is {job.get('timeout-minutes')!r}")
+    if job.get("if") is not None:
+        violations.append(f"  job has an `if:` condition ({job.get('if')!r}), so it could be skipped")
+    if job.get("continue-on-error") is not None:
+        violations.append(f"  job has continue-on-error={job.get('continue-on-error')!r}, making the baseline advisory")
+    for step in _steps():
+        if step.get("if") is not None:
+            violations.append(f"  step {step.get('name')!r} has an `if:` condition ({step.get('if')!r}), so it could be skipped")
+        if step.get("continue-on-error") is not None:
+            violations.append(f"  step {step.get('name')!r} has continue-on-error={step.get('continue-on-error')!r}, making the step advisory")
     assert not violations, "sonar-main-baseline.yml job definition drifted:\n" + "\n".join(violations)
 
 
@@ -276,6 +295,7 @@ def test_resolves_the_successful_validation_run_for_the_landed_sha() -> None:
     jq_condition = '  if ! jq -e --arg name "$ARTIFACT" \'.artifacts | any(.name == $name and .expired == false)\' "$ARTIFACTS_JSON" >/dev/null; then'
     if jq_condition not in run:
         violations.append("  artifact check no longer requires exactly .name == $ARTIFACT and .expired == false through a negated jq -e predicate")
+    violations.extend(_guard_violations(_block(run, jq_condition, "\n  fi\n"), "artifact jq predicate"))
     assert not violations, "sonar-main-baseline.yml no longer fails closed on a missing validation run or artifact:\n" + "\n".join(violations)
 
 
@@ -326,6 +346,43 @@ def test_scanner_install_is_gpg_verified_pinned_and_exported() -> None:
     assert not violations, "sonar-main-baseline.yml SonarScanner install drifted from the pinned GPG-verified flow:\n" + "\n".join(violations)
 
 
+def test_every_shell_block_is_balanced() -> None:
+    """Each run script opens and closes the same number of shell blocks."""
+    violations: list[str] = []
+    for step in _steps():
+        if not isinstance(step.get("run"), str):
+            continue
+        script = _code(step)
+        thens = len(_THEN_LINE_RE.findall(script))
+        fis = len(_FI_LINE_RE.findall(script))
+        dos = len(_DO_LINE_RE.findall(script))
+        dones = len(_DONE_LINE_RE.findall(script))
+        if fis != thens:
+            violations.append(f"  step {step.get('name')!r} has {thens} `then` line(s) but {fis} `fi` line(s)")
+        if dones != dos:
+            violations.append(f"  step {step.get('name')!r} has {dos} `do` line(s) but {dones} `done` line(s)")
+    assert not violations, "sonar-main-baseline.yml has an unbalanced shell block:\n" + "\n".join(violations)
+
+
+def test_only_the_scanner_path_is_exported_to_the_environment() -> None:
+    """A step may only add the scanner path to GITHUB_ENV, never a SONAR_* override."""
+    allowed = 'echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"'
+    env_lines: list[tuple[str, str]] = []
+    violations: list[str] = []
+    for step in _steps():
+        if not isinstance(step.get("run"), str):
+            continue
+        for line in _code(step).splitlines():
+            if "GITHUB_ENV" in line:
+                env_lines.append((str(step.get("name") or ""), line.strip()))
+    for step_name, line in env_lines:
+        if line != allowed:
+            violations.append(f"  step {step_name!r} writes GITHUB_ENV unexpectedly: {line!r}")
+    if len(env_lines) != 1:
+        violations.append(f"  expected exactly one GITHUB_ENV write (the scanner export), found {len(env_lines)}")
+    assert not violations, "sonar-main-baseline.yml can inject SONAR_* properties into later steps through GITHUB_ENV:\n" + "\n".join(violations)
+
+
 def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
     """The scan is main-only, keeps the quality gate wait, and retains the bounded transient handling."""
     step = _step("scan")
@@ -355,10 +412,14 @@ def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
         violations.append(f"  expected exactly one SCAN_ARGS assignment, found {len(assignments)}")
     if "SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)" not in run:
         violations.append("  scan does not define SCAN_ARGS containing -Dsonar.branch.name=main")
+    assignment = "SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)"
+    invocation = '"$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"'
     if run.count("-Dsonar.branch.name=") != 1:
         violations.append(f"  expected exactly one -Dsonar.branch.name pin, found {run.count('-Dsonar.branch.name=')}")
-    if '"$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"' not in run:
+    if invocation not in run:
         violations.append("  scan does not invoke the scanner with SCAN_ARGS")
+    if assignment in run and invocation in run and run.index(assignment) > run.index(invocation):
+        violations.append("  SCAN_ARGS is assigned after the scanner invocation")
     if "sonar.pullrequest." in run:
         violations.append("  scan passes a sonar.pullrequest.* property; the main baseline must not run in PR mode")
     if "sonar.qualitygate.wait=false" in run:
