@@ -1981,9 +1981,11 @@ jobs:
           # commits age out of the window. This rolling-window cap of 8 is the
           # OUTER bound; the progress-aware per-signature budget below pauses
           # a PR earlier when it keeps repeating the SAME failure. The commit
-          # list is paged so a PR with more than one page of commits cannot
-          # hide recent fixer commits. Fail SAFE: an unreadable commit list
-          # skips the dispatch and warns rather than assuming zero commits.
+          # list is paged so the endpoint's full result (up to its 250-commit
+          # ceiling) is read instead of only its first page; beyond that
+          # ceiling the oldest-first listing still omits the newest commits.
+          # Fail SAFE: an unreadable commit list skips the dispatch and warns
+          # rather than assuming zero commits.
           COMMITS_RC=0
           COMMIT_PAGES=$(gh api --paginate --slurp "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
           if [ "$COMMITS_RC" -eq 0 ] && [ -n "$COMMIT_PAGES" ]; then
@@ -2002,7 +2004,8 @@ jobs:
           # Read the PR's comments once: they carry the hidden attempt markers
           # for the progress-aware budget below and the pause-comment dedupe.
           # The REST endpoint is paged so a busy PR with more than one page of
-          # comments cannot hide the markers. Fail SAFE: without the markers a
+          # comments is read in full (no first-page-only marker gap). Fail SAFE:
+          # without the markers a
           # repeated failure could not be bounded, so skip the dispatch and
           # warn rather than guess.
           COMMENTS_RC=0

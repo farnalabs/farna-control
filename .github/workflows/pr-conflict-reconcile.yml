@@ -217,9 +217,11 @@ jobs:
             # (FAR-3603): the canonical "Branch Fixer Bot" plus the transitional
             # legacy aliases, so fixer commits under an old name are still
             # recognised (this workflow checks only the latest fixer commit
-            # against its 30m recency guard). Fetch the PR's recent commits
-            # (paged so a long PR's newest commits are seen) and look for the
-            # most recent fixer-authored commit date. This mirrors the
+            # against its 30m recency guard). Fetch the PR's commits (paged so
+            # the endpoint's full 250-commit result is read, not only its first
+            # page; beyond that ceiling the oldest-first listing omits the
+            # newest) and look for the most recent fixer-authored commit date.
+            # This mirrors the
             # committer-name signal used in ci.yml's notify-pr-failure retry
             # check. Backstop: the Branch Fixer labels unresolvable PRs
             # "cant-autofix", which this workflow excludes at the detect

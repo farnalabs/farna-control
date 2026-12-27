@@ -380,10 +380,10 @@ def test_counts_only_commits_inside_rolling_24h_window() -> None:
     assert re.search(r"now\s*-\s*86400", run), "retry count must filter to commits within the last 24 hours"
 
 
-def test_commit_list_is_paged_so_recent_fixer_commits_cannot_be_hidden() -> None:
+def test_commit_list_is_paged_beyond_the_first_page() -> None:
     run = _retry_run_block()
     commits_fetch = run.split("/pulls/${PR_NUM}/commits?per_page=100", 1)[0]
-    assert "--paginate --slurp" in commits_fetch.rsplit("gh api", 1)[1], "commit list must be paged (oldest-first endpoint hides recent fixer commits past page one)"
+    assert "--paginate --slurp" in commits_fetch.rsplit("gh api", 1)[1], "commit list must be paged beyond the first page (oldest-first endpoint hides recent fixer commits past page one)"
 
 
 def test_exhausted_defaults_to_true_before_any_api_read() -> None:
@@ -416,7 +416,7 @@ def test_pause_comment_is_marked_and_deduped_over_twelve_hours() -> None:
     run = _retry_run_block()
     assert PAUSE_MARKER in run, "pause comment must carry the dedup marker"
     assert "/issues/${PR_NUM}/comments?per_page=100" in run, "step must read the existing PR comments before posting"
-    assert "--paginate --slurp" in run, "the comment read must page so a busy PR cannot hide the markers"
+    assert "--paginate --slurp" in run, "the comment read must page beyond the first page so markers on a busy PR are seen"
     assert re.search(r"now\s*-\s*43200", run), "dedup must ignore pause markers older than 12 hours"
     assert 'gh pr comment "$PR_NUM" --repo "$REPO"' in run, "step must post the pause comment with an explicit --repo"
 
