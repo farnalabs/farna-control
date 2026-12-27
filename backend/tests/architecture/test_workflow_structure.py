@@ -2334,7 +2334,6 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
 
 
 def _backend_lint_commands(job: dict) -> list[str]:
-    """Active run lines of the job's ``Backend lint`` step, comment suffixes stripped."""
     commands: list[str] = []
     for step in job.get("steps") or []:
         if not isinstance(step, dict) or step.get("name") != "Backend lint":
@@ -2351,12 +2350,6 @@ def _backend_lint_commands(job: dict) -> list[str]:
 
 
 def test_merge_validate_backend_lint_mirrors_the_deploy_pre_deploy_gate() -> None:
-    """The train's ``backend-lint`` job mirrors deploy.yml's pre-deploy lint gate.
-
-    Same commands and flags as deploy.yml's "Pre-deploy: Backend lint" job, run
-    on the composed branch, with the summary job recording the result so a
-    failure blocks the train.
-    """
     validate_jobs = _load_yaml(VALIDATE_YML).get("jobs") or {}
     deploy_jobs = _load_yaml(DEPLOY_YML).get("jobs") or {}
     train_job = validate_jobs.get("backend-lint")
@@ -2392,13 +2385,6 @@ def test_merge_validate_backend_lint_mirrors_the_deploy_pre_deploy_gate() -> Non
 
 
 def test_merge_validate_frontend_e2e_runs_the_agents_catalogue_route_spec() -> None:
-    """The frontend-e2e job runs the local-mock Agents catalogue route spec.
-
-    The route spec (``tests/e2e/agent-catalogue.spec.ts``) runs against
-    ``E2E_TARGET=local``; the real-stack journey
-    (``tests/e2e/journeys/agent-catalogue-journey.spec.ts``) skips on the local
-    target and stays in the staging gate.
-    """
     workflow = _load_yaml(VALIDATE_YML)
     jobs = workflow.get("jobs") or {}
     job = jobs.get("frontend-e2e")
