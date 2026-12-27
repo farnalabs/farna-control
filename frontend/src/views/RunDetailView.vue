@@ -1108,7 +1108,7 @@ import { formatApiError } from '../lib/api/formatError'
 import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
-import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, type RunCapacity } from '../utils/runUtils'
+import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, isGuardrailBlockedRun, type RunCapacity } from '../utils/runUtils'
 import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
@@ -1245,7 +1245,7 @@ const stripAnsiLogs = ref(false)
 const { isOperator: isOrgOperator } = useCurrentUser()
 
 const isGuardrailBlocked = computed(() =>
-  run.value?.status === 'check_failed' && run.value?.error_code === 'check_blocked',
+  isGuardrailBlockedRun(run.value?.status, run.value?.error_code),
 )
 
 const guardrailSummary = computed<Record<string, number>>(() => {
