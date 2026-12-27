@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
   "batch_head_sha": "411d5326c4cb55a8338c5b921a313575c5bdb136",
   "batch_id": "1798357716-f6c2ac94",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-27T07:48:48Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "c898a0f6-578c-400c-b804-311a2e4e1924",
   "created_at": "2026-12-27T07:48:36Z",
-  "dispatched_at": "2026-12-27T07:57:36Z",
+  "dispatched_at": "2026-12-27T09:50:27Z",
   "excluded": [
     {
       "head_sha": "aefed993555c3e0ab6cd433151ee3ec540225368",
@@ -36,77 +35,6 @@
       "title": "docs(FAR-3532): Farna Agents operator runbook and .farna schema docs"
     }
   ],
-  "failed_at": "2026-12-27T08:15:59Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161028290977,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161028290995,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161028291062,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161028493849,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161028493864,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161034432730,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161028290977,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161028290995,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161028291062,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161028493849,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161028493864,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161034432730,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52078150837
-  },
   "included": [
     {
       "head_ref": "dist/far-3528-agent-ui-b",
@@ -150,8 +78,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52078150837
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -210,61 +140,8 @@
     }
   ],
   "repair_commit": "411d5326c4cb55a8338c5b921a313575c5bdb136",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 2/4"
-    ],
-    "run_id": 52078150837
-  },
-  "run_id": 52078150837,
-  "updated_at": "2026-12-27T09:50:23Z",
-  "validation_conclusion": "failure",
+  "run_id": 52090622458,
+  "updated_at": "2026-12-27T09:50:58Z",
   "validation_pr_number": 4800,
   "version": 1
 }
