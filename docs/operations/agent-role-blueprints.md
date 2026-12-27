@@ -122,11 +122,11 @@ entities:
 
 ## Non-executable blueprints
 
-A base blueprint is never bound to a pipeline node. The base stays `is_executable: false`:
+A base blueprint is never executed in a pipeline node. The base stays `is_executable: false`:
 
 - A library install does not create a graph node for a standalone non-executable agent pin; it can still materialise the base agent so a specialization can extend it.
 - A template or bundle that binds a non-executable blueprint in its pipeline graph is refused by the library bundle assembler; preflight reports the bundle as not installable.
-- Graph save (`validate_node_agent_version_bindings`) and snapshot mint (`_materialize_agent_fields`) reject a node that references a non-executable agent by `agent_version_id` or `agent_id` with the typed `agent_not_executable` error.
+- Graph save (`validate_node_agent_version_bindings`) rejects a node that pins a non-executable agent by `agent_version_id`, and snapshot mint (`_materialize_agent_fields`) rejects a node that references a non-executable agent by `agent_version_id` or `agent_id`, both with the typed `agent_not_executable` error.
 - A specialization is a separate executable agent. Its published version points at the base version as its parent, so the child runs in place of the base and the base never executes.
 
 ## Versioning
