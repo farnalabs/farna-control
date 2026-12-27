@@ -22,9 +22,15 @@ code:
   - backend/src/farna/db/models/run_node_outputs.py
   - backend/src/farna/core/pipeline_engine/executor.py
   - frontend/src/components/runs/RunAttemptHistory.vue
+  - backend/src/farna/core/run_field_provenance.py
+  - backend/src/farna/core/evidence_pack/run_record.py
+  - backend/src/farna/core/release_evidence/collect.py
+  - frontend/src/components/runs/RunAgentProvenance.vue
+  - frontend/src/components/runs/agentProvenance.ts
+  - frontend/src/views/AgentVersionView.vue
+  - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/core/line_diff.py
   - backend/src/farna/core/run_not_proven.py
-  - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
@@ -50,6 +56,13 @@ unit-tests:
   - backend/tests/unit/core/test_per_node_completion.py
   - backend/tests/unit/db/test_migration_0337_per_node_completion.py
   - frontend/src/__tests__/RunAttemptHistory.spec.ts
+  - backend/tests/unit/core/test_run_agent_provenance.py
+  - backend/tests/unit/api/test_runs_agent_provenance.py
+  - backend/tests/integration/test_run_agent_provenance_e2e.py
+  - frontend/src/__tests__/RunAgentProvenance.spec.ts
+  - frontend/src/__tests__/RunDetailAgentProvenance.spec.ts
+  - frontend/src/__tests__/AgentVersionView.spec.ts
+  - backend/tests/unit/api/test_agent_version_read_endpoint.py
   - backend/tests/unit/api/test_run_start_team_gate.py
   - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
   - backend/tests/unit/core/test_run_not_proven.py
@@ -487,6 +500,40 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       events, agent signals) are unaffected. HITL decisions keep their own claim
       authorization
       <!-- behaviour: runs-29 | tests: backend/tests/unit/api/test_run_start_team_gate.py::test_non_member_cannot_start_a_run_on_a_team_private_pipeline, backend/tests/unit/api/test_run_start_team_gate.py::test_run_start_stays_allowed, backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py::test_trigger_pipeline_by_non_member_of_team_private_pipeline_is_refused -->
+- [x] Run detail and the signed evidence-pack run record expose Farna Agent
+      pin provenance for the run's frozen snapshot (FAR-3530). `RunResponse.agent_provenance`
+      carries three separate blocks: `pins` are derived snapshot facts from
+      `agent_pins_json` and `environment_profile_pins_json` (agent name/id,
+      exact version id/version_no, parent version, `resolved_digest`,
+      `bundle_digest`, harness, model class/id, bootstrapper requirement/target,
+      effective environment profile id/scope/digest, capabilities and
+      snippet/file/MCP summaries with no secret references or values);
+      `observed` holds run status/error code, the typed bootstrap failure code
+      and stage (`agent_bundle.*` fetch stage vs `bootstrap.*` bootstrap stage)
+      plus observed runner exit codes from stored node telemetry; `reported`
+      holds the agent's own `output.json` status/summary/PR URL with author
+      `agent`, masked for secret values, and is never styled as observed. The
+      evidence `run-record.json` carries the same derived pins and run-level
+      observed facts (run status, error code and bootstrap failure; the
+      evidence path loads neither node telemetry nor outputs so
+      `exit_codes` and `reported.outputs` are empty there; the block is
+      omitted when the run has no pins) and canonicalises
+      bootstrap-domain error codes while keeping legacy/non-bootstrap codes
+      verbatim (pin-less records omit the `agent_provenance` block), verifies offline, and
+      the release-evidence collector hashes that same pinned record. The run detail "Dispatched with" card
+      renders the three classes with distinct provenance badges, links to the
+      viewer-permitted Agent Version read view
+      (`/agents/:id/version?version=<agent_version_id>`, `agent.list`) when the
+      caller holds `agent.list`, shows the exact pinned version id, and shows
+      typed bootstrap/mismatch failures and stages (`RunAgentProvenance.vue`,
+      `AgentVersionView.vue`, `AgentVersionView.spec.ts`; the read view reads
+      the existing viewer-level `GET /api/v1/agents/{agent_id}/versions/{version_id}`
+      and renders only its immutable version metadata fields)
+      (`test_run_agent_provenance.py`, `test_runs_agent_provenance.py`,
+      `test_agent_version_read_endpoint.py`,
+      `test_run_agent_provenance_e2e.py`, `test_collect.py`,
+      `RunAgentProvenance.spec.ts`, `RunDetailAgentProvenance.spec.ts`)
+      <!-- behaviour: runs-31 | tests: backend/tests/unit/core/test_run_agent_provenance.py::test_derived_pin_carries_resolved_metadata_and_pin_summaries, backend/tests/unit/core/test_run_agent_provenance.py::test_pin_allowlist_never_leaks_secret_references_or_values, backend/tests/unit/core/test_run_agent_provenance.py::test_observed_bootstrap_failure_is_derived_from_run_error_code, backend/tests/unit/core/test_run_agent_provenance.py::test_reported_block_carries_agent_output_fields, backend/tests/integration/test_run_agent_provenance_e2e.py::test_failed_bootstrap_run_provenance_in_detail_and_evidence, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._

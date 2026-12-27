@@ -54,7 +54,7 @@ from pathlib import Path
 #   a user JWT nor an ``mk_`` key.
 # ---------------------------------------------------------------------------
 JWT_PRINCIPAL_DEPENDENCIES: frozenset[str] = frozenset({"get_current_user", "get_current_tenant_user"})
-API_KEY_PRINCIPAL_DEPENDENCIES: frozenset[str] = frozenset({"get_current_tenant_user_or_api_key"})
+API_KEY_PRINCIPAL_DEPENDENCIES: frozenset[str] = frozenset({"get_current_tenant_user_or_api_key", "get_current_user_or_api_key"})
 SHARED_SECRET_PRINCIPAL_DEPENDENCIES: frozenset[str] = frozenset({"get_scim_principal"})
 
 #: Every dependency that establishes a caller principal (authentication).

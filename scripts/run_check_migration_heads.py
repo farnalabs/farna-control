@@ -41,6 +41,8 @@ from pathlib import Path
 
 REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 VERSIONS_DIR = str(Path(REPO_ROOT, "backend", "src", "farna", "db", "migrations", "versions"))
+MIGRATIONS_REL_PREFIX = "backend/src/farna/db/migrations/versions/"
+DIFF_FILTER_ACMR = "--diff-filter=ACMR"
 
 _RE_REVISION = re.compile(r"(?m)^revision:\s*str\s*=\s*\"([^\"]+)\"")
 _RE_DOWN_STRING = re.compile(r"(?m)^down_revision:.*=\s*\"([^\"]+)\"")
@@ -61,7 +63,7 @@ def _resolve_repo_root() -> str:
     return REPO_ROOT
 
 
-_MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
+_MIGRATIONS_PREFIX = MIGRATIONS_REL_PREFIX
 
 
 def _migration_names_from_output(stdout: str) -> list[str]:
@@ -100,6 +102,16 @@ def _merge_head_present() -> bool:
     return result.returncode == 0
 
 
+def _in_merge_commit() -> bool:
+    return _merge_head_present()
+
+
+def _merge_parent_diffs() -> tuple[set[str], set[str]]:
+    head_changed = set(_migration_names_from_diff(["git", "diff", "--cached", "--name-only", _DIFF_FILTER_CHANGED]))
+    merge_changed = set(_migration_names_from_diff(["git", "diff", "--cached", "--name-only", _DIFF_FILTER_CHANGED, "MERGE_HEAD", "--", _MIGRATIONS_PREFIX]))
+    return head_changed, merge_changed
+
+
 def _safe_diff_range(diff_range: str) -> str | None:
     matched = _DIFF_RANGE_RE.fullmatch(diff_range or "")
     return matched.group(0) if matched else None
@@ -121,7 +133,7 @@ def _changed_names(diff_range: str | None) -> list[str]:
     if diff_range is not None:
         return _diff_range_migration_names(diff_range)
     if _merge_head_present():
-        return _branch_migration_names()
+        return sorted(set(_branch_migration_names()) | set(_staged_migration_names()))
     return _staged_migration_names()
 
 
@@ -194,11 +206,12 @@ def _duplicate_groups(
     changed: list[str],
     non_exempt: Callable[[list[str]], list[str]],
     kind: str,
+    keep: Callable[[list[str]], bool] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
     groups: list[tuple[str, str, list[str]]] = []
     for value, raw_names in sorted(by_value.items()):
         names = non_exempt(raw_names)
-        if len(names) > 1 and any(name in changed for name in names):
+        if len(names) > 1 and any(name in changed for name in names) and (keep is None or keep(names)):
             groups.append((kind, value, names))
     return groups
 
@@ -217,7 +230,11 @@ def _revision_maps(versions_dir: Path, files: list[str]) -> tuple[dict[str, list
     return revisions, down_revisions
 
 
-def _collision_groups(versions_dir: Path, changed: list[str]) -> list[tuple[str, str, list[str]]]:
+def _collision_groups(
+    versions_dir: Path,
+    changed: list[str],
+    merge_parent_diffs: tuple[set[str], set[str]] | None = None,
+) -> list[tuple[str, str, list[str]]]:
     """Return (kind, value, names) collisions involving changed migration files.
 
     Intentional forks whose own revision appears as a parent in a merge
@@ -229,13 +246,21 @@ def _collision_groups(versions_dir: Path, changed: list[str]) -> list[tuple[str,
     def non_exempt(names: list[str]) -> list[str]:
         return [name for name in names if not (name in file_revisions and file_revisions[name] in merge_parent_revisions)]
 
+    def keep_group(names: list[str]) -> bool:
+        if merge_parent_diffs is None:
+            return True
+        head_changed, merge_changed = merge_parent_diffs
+        if all(name not in head_changed for name in names):
+            return False
+        return any(name in merge_changed for name in names)
+
     by_prefix: dict[str, list[str]] = {}
     for name in files:
         prefix = _RE_PREFIX.match(name)
         if prefix:
             by_prefix.setdefault(prefix.group(1), []).append(name)
     revisions, down_revisions = _revision_maps(versions_dir, files)
-    return _duplicate_groups(by_prefix, changed, non_exempt, "prefix") + _duplicate_groups(revisions, changed, non_exempt, "revision") + _duplicate_groups(down_revisions, changed, non_exempt, "down_revision")
+    return _duplicate_groups(by_prefix, changed, non_exempt, "prefix", keep_group) + _duplicate_groups(revisions, changed, non_exempt, "revision", keep_group) + _duplicate_groups(down_revisions, changed, non_exempt, "down_revision", keep_group)
 
 
 def collision_problems(versions_dir: Path, changed: list[str]) -> list[tuple[str, str]]:
@@ -332,9 +357,9 @@ def _main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 0
-        if _merge_head_present():
+        if _merge_head_present() or _in_merge_commit():
             print(
-                "check-migration-heads: no migration files differ from MERGE_HEAD - OK",
+                "check-migration-heads: no migration files differ from MERGE_HEAD; no migration files changed in this merge commit - OK",
                 file=sys.stderr,
             )
             return 0
@@ -342,8 +367,12 @@ def _main(argv: list[str] | None = None) -> int:
         # checking every file so the script is still useful ad hoc.
         changed_names = files
 
+    merge_parent_diffs = None
+    if args.diff_range is None and _in_merge_commit():
+        merge_parent_diffs = _merge_parent_diffs()
+
     # ---- 1/2. Collisions (intentional forks exempt) ----
-    groups = _collision_groups(Path(versions_dir), changed_names)
+    groups = _collision_groups(Path(versions_dir), changed_names, merge_parent_diffs=merge_parent_diffs)
     if groups:
         for kind, value, names in groups:
             _print_collision_group(kind, value, names)

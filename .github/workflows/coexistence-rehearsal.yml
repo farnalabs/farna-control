@@ -1,8 +1,9 @@
 # Coexistence rehearsal (FAR-3129).
 #
-# This is the scheduled falsifier for the zero-downtime claim: it runs a
-# previous published release and the current checkout against ONE database at
-# the same time and records which coexistence assertions hold. It is NOT a
+# This is the scheduled coexistence rehearsal: it runs a previous published
+# release and the current checkout against ONE database at the same time and
+# records which coexistence assertions hold. It is deferred topology design
+# evidence (PKG-10), not a Beta or v1 supported topology or claim. It is NOT a
 # required per-PR check: it needs Docker, builds the all-in-one image from the
 # checkout, and takes several minutes. It runs on a schedule and on demand.
 #

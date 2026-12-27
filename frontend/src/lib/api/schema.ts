@@ -6232,6 +6232,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runners/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runner Workspace Folders Route
+         * @description List the organisation's allowlisted host workspace folders + capability.
+         *
+         *     Admin-gated because the response returns resolved absolute host paths;
+         *     operators read the path-free folder summaries and capability from the
+         *     capability endpoint instead.
+         */
+        get: operations["list_runner_workspace_folders_route_api_v1_runners_workspaces_get"];
+        put?: never;
+        /**
+         * Add Runner Workspace Folder Route
+         * @description Add one canonical host folder to the runner workspace allowlist (admin).
+         */
+        post: operations["add_runner_workspace_folder_route_api_v1_runners_workspaces_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runners/workspaces/capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Runner Workspace Capability
+         * @description Runner readiness, default-folder status and path-free allowlist summaries.
+         *
+         *     Non-sensitive only: never returns an absolute host path, so an operator
+         *     can enumerate an allowlisted folder (id/name/flags) to select for a profile
+         *     without the admin-only path-returning management list.
+         */
+        get: operations["get_runner_workspace_capability_api_v1_runners_workspaces_capability_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runners/workspaces/{folder_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Runner Workspace Folder Route
+         * @description Remove one folder from the runner workspace allowlist (admin).
+         *
+         *     Only the allowlist entry is removed; the host folder and its contents are
+         *     never deleted.
+         */
+        delete: operations["remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/triggers": {
         parameters: {
             query?: never;
@@ -10089,6 +10164,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/orgs/{org_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Admin Delete Org */
+        delete: operations["admin_delete_org_api_v1_admin_orgs__org_id__delete"];
+        options?: never;
+        head?: never;
+        /** Admin Rename Org */
+        patch: operations["admin_rename_org_api_v1_admin_orgs__org_id__patch"];
+        trace?: never;
+    };
     "/api/v1/admin/orgs/{org_id}/users": {
         parameters: {
             query?: never;
@@ -10106,7 +10199,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/orgs/{org_id}": {
+    "/api/v1/admin/orgs/{org_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Admin List Org Members */
+        get: operations["admin_list_org_members_api_v1_admin_orgs__org_id__members_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Admin Update Org Member */
+        put: operations["admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put"];
+        post?: never;
+        /** Admin Delete Org Member */
+        delete: operations["admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
         parameters: {
             query?: never;
             header?: never;
@@ -10115,9 +10243,9 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
-        /** Admin Delete Org */
-        delete: operations["admin_delete_org_api_v1_admin_orgs__org_id__delete"];
+        /** Admin Restore Org Member */
+        post: operations["admin_restore_org_member_api_v1_admin_orgs__org_id__members__account_id__restore_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -12880,6 +13008,16 @@ export interface components {
             updated_at: string;
         };
         /**
+         * AgentBootstrapFailure
+         * @description Observed typed bootstrap/agent-bundle failure code and its stage.
+         */
+        AgentBootstrapFailure: {
+            /** Code */
+            code: string;
+            /** Stage */
+            stage?: string | null;
+        };
+        /**
          * AgentCatalogueAddToPipelineResponse
          * @description Result of adding one catalogue bundle to a pipeline.
          */
@@ -13076,6 +13214,184 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
+        };
+        /**
+         * AgentObservedExit
+         * @description Observed runner exit code for one pinned node (from stored telemetry).
+         */
+        AgentObservedExit: {
+            /** Node Id */
+            node_id: string;
+            /** Exit Code */
+            exit_code: number;
+        };
+        /**
+         * AgentPinFileProvenance
+         * @description Derived snapshot fact: one resolved file pin (path and digest only).
+         */
+        AgentPinFileProvenance: {
+            /** Path */
+            path?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentPinMcpProvenance
+         * @description Derived snapshot fact: one pinned MCP server reference (never credentials).
+         */
+        AgentPinMcpProvenance: {
+            /** Mcp Server Id */
+            mcp_server_id?: string | null;
+            /** Tools Hash */
+            tools_hash?: string | null;
+            /** Allowed Tools */
+            allowed_tools?: string[];
+            /** Transport */
+            transport?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentPinProvenance
+         * @description Derived snapshot facts for one node's pinned agent version.
+         *
+         *     Every value comes from the run's frozen snapshot pin (``agent_pins_json``
+         *     plus ``environment_profile_pins_json``). Secret references, vault key names,
+         *     values and tokens are never part of this model: the pin summary carries
+         *     none, and the typed fields below are an allowlist.
+         */
+        AgentPinProvenance: {
+            /** Node Id */
+            node_id: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Agent Name */
+            agent_name?: string | null;
+            /** Agent Version Id */
+            agent_version_id: string;
+            /** Agent Version No */
+            agent_version_no?: number | null;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Bootstrap Version Requirement */
+            bootstrap_version_requirement?: string | null;
+            /** Bootstrap Target */
+            bootstrap_target?: string | null;
+            /** Resolved Digest */
+            resolved_digest?: string | null;
+            /** Bundle Digest */
+            bundle_digest?: string | null;
+            /** Capabilities */
+            capabilities?: string[];
+            /** Snippets */
+            snippets?: components["schemas"]["AgentPinSnippetProvenance"][];
+            /** Files */
+            files?: components["schemas"]["AgentPinFileProvenance"][];
+            /** Mcp Servers */
+            mcp_servers?: components["schemas"]["AgentPinMcpProvenance"][];
+            /** Node Addendum Hash */
+            node_addendum_hash?: string | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
+            /** Environment Profile Scope Source */
+            environment_profile_scope_source?: string | null;
+            /** Environment Profile Runtime Digest */
+            environment_profile_runtime_digest?: string | null;
+            /**
+             * Provenance Class
+             * @default derived
+             */
+            provenance_class: string;
+        };
+        /**
+         * AgentPinSnippetProvenance
+         * @description Derived snapshot fact: one resolved snippet pin (no bodies, no secrets).
+         */
+        AgentPinSnippetProvenance: {
+            /** Field */
+            field?: string | null;
+            /** Target Key */
+            target_key?: string | null;
+            /** Snippet Id */
+            snippet_id?: string | null;
+            /** Snippet Version Id */
+            snippet_version_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Slug */
+            slug?: string | null;
+            /** Body Sha256 */
+            body_sha256?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentProvenanceObserved
+         * @description Observed run/runner facts; never agent-reported output.
+         */
+        AgentProvenanceObserved: {
+            /**
+             * Provenance Class
+             * @default observed
+             */
+            provenance_class: string;
+            /** Run Status */
+            run_status?: string | null;
+            /** Error Code */
+            error_code?: string | null;
+            /** Bootstrap Outcome */
+            bootstrap_outcome?: string | null;
+            bootstrap_failure?: components["schemas"]["AgentBootstrapFailure"] | null;
+            /** Exit Codes */
+            exit_codes?: components["schemas"]["AgentObservedExit"][];
+        };
+        /**
+         * AgentProvenanceReported
+         * @description The agent-reported output block, with its author qualifier.
+         */
+        AgentProvenanceReported: {
+            /**
+             * Provenance Class
+             * @default reported
+             */
+            provenance_class: string;
+            /**
+             * Author
+             * @default agent
+             */
+            author: string;
+            /** Outputs */
+            outputs?: components["schemas"]["AgentReportedOutput"][];
+        };
+        /**
+         * AgentReportedOutput
+         * @description Agent-reported ``output.json`` fields (reported, never observed).
+         */
+        AgentReportedOutput: {
+            /** Node Id */
+            node_id: string;
+            /** Status */
+            status?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /** Pr Url */
+            pr_url?: string | null;
         };
         /** AgentResponse */
         AgentResponse: {
@@ -19721,6 +20037,11 @@ export interface components {
             status: string;
             /** Created At */
             created_at: string;
+            /**
+             * Member Count
+             * @default 0
+             */
+            member_count: number;
         };
         /** LoginContextResponse */
         LoginContextResponse: {
@@ -20847,6 +21168,17 @@ export interface components {
             /** Org Id */
             org_id?: string | null;
         };
+        /** OrgListResponse */
+        OrgListResponse: {
+            /** Items */
+            items: components["schemas"]["ListOrgItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
         /** OrgLoginProviderInfo */
         OrgLoginProviderInfo: {
             /** Provider Id */
@@ -20876,6 +21208,32 @@ export interface components {
              * @default false
              */
             saml: boolean;
+        };
+        /** OrgMemberItem */
+        OrgMemberItem: {
+            /** Account Id */
+            account_id: string;
+            /** Email */
+            email?: string | null;
+            /** Display Name */
+            display_name: string;
+            /** Role */
+            role: string;
+            /** Is Active */
+            is_active: boolean;
+            /** Deactivated At */
+            deactivated_at?: string | null;
+        };
+        /** OrgMemberListResponse */
+        OrgMemberListResponse: {
+            /** Items */
+            items: components["schemas"]["OrgMemberItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
         };
         /** OrgProfileResponse */
         OrgProfileResponse: {
@@ -23487,6 +23845,13 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** RenameOrgRequest */
+        RenameOrgRequest: {
+            /** Name */
+            name?: string | null;
+            /** Slug */
+            slug?: string | null;
+        };
         /** RenameSessionRequest */
         RenameSessionRequest: {
             /** Name */
@@ -23837,6 +24202,27 @@ export interface components {
             } | null;
         };
         /**
+         * RunAgentProvenance
+         * @description Run provenance for Farna Agent pins, split by provenance class.
+         *
+         *     ``pins`` are derived snapshot facts (the immutable pin the run executed),
+         *     ``observed`` holds runner/runtime facts recorded by Farna Control, and
+         *     ``reported`` holds the agent's own ``output.json`` claim. The classes are
+         *     separate blocks so a consumer can never present agent-reported output as
+         *     observed.
+         */
+        RunAgentProvenance: {
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: number;
+            /** Pins */
+            pins?: components["schemas"]["AgentPinProvenance"][];
+            observed?: components["schemas"]["AgentProvenanceObserved"];
+            reported?: components["schemas"]["AgentProvenanceReported"];
+        };
+        /**
          * RunAttemptItem
          * @description One attempt of a run, as exposed on the read surface (FAR-2078).
          */
@@ -24147,6 +24533,7 @@ export interface components {
             provenance?: string | null;
             /** Field Provenance */
             field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            agent_provenance?: components["schemas"]["RunAgentProvenance"] | null;
             binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
@@ -24272,6 +24659,54 @@ export interface components {
              * @default false
              */
             required_for_first_run: boolean;
+        };
+        /**
+         * RunnerWorkspaceCapabilityResponse
+         * @description Runner readiness + workspace-selection capability for onboarding.
+         *
+         *     Non-sensitive only: carries path-free allowlist summaries (id, name and
+         *     flags — never an absolute host path), so an operator with
+         *     ``environment_profile.test`` can enumerate an allowlisted folder to select.
+         *     The admin-gated management list endpoint remains the one place a resolved
+         *     host path is returned.
+         */
+        RunnerWorkspaceCapabilityResponse: {
+            /**
+             * Allowlist Enforced
+             * @default true
+             */
+            allowlist_enforced: boolean;
+            /** Local Runner Available */
+            local_runner_available: boolean;
+            /** Local Runner State */
+            local_runner_state: string;
+            /** Default Workspace Exists */
+            default_workspace_exists: boolean;
+            /**
+             * Local Supports Read Only
+             * @default false
+             */
+            local_supports_read_only: boolean;
+            /**
+             * Docker Supports Read Only
+             * @default true
+             */
+            docker_supports_read_only: boolean;
+            /** Docker Engine Configured */
+            docker_engine_configured: boolean;
+            /**
+             * Workspace Selection Field
+             * @default config_json.workspace_folder_id
+             */
+            workspace_selection_field: string;
+            /** Folders */
+            folders?: components["schemas"]["WorkspaceFolderSummary"][];
+        };
+        /** RunnerWorkspaceFoldersResponse */
+        RunnerWorkspaceFoldersResponse: {
+            /** Folders */
+            folders: components["schemas"]["WorkspaceFolderResponse"][];
+            capability: components["schemas"]["RunnerWorkspaceCapabilityResponse"];
         };
         /** RunnersStatusResponse */
         RunnersStatusResponse: {
@@ -27229,6 +27664,11 @@ export interface components {
             /** Hitl Review Window Seconds */
             hitl_review_window_seconds: number | null;
         };
+        /** UpdateOrgMemberRoleRequest */
+        UpdateOrgMemberRoleRequest: {
+            /** Role */
+            role: string;
+        };
         /** UpdateOrgRequest */
         UpdateOrgRequest: {
             /** Name */
@@ -27696,6 +28136,53 @@ export interface components {
         WorkItemEnrichmentResponse: {
             /** Items */
             items?: components["schemas"]["WorkItemEnrichmentItem"][];
+        };
+        /** WorkspaceFolderCreateRequest */
+        WorkspaceFolderCreateRequest: {
+            /** Path */
+            path: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Read Only
+             * @default false
+             */
+            read_only: boolean;
+        };
+        /** WorkspaceFolderResponse */
+        WorkspaceFolderResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Read Only */
+            read_only: boolean;
+            /** Is Default */
+            is_default: boolean;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /**
+         * WorkspaceFolderSummary
+         * @description Path-free allowlist entry usable by an operator to select a folder.
+         */
+        WorkspaceFolderSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Read Only */
+            read_only: boolean;
+            /** Is Default */
+            is_default: boolean;
         };
         /**
          * WorkspaceRuleRepositorySource
@@ -41369,6 +41856,136 @@ export interface operations {
             };
         };
     };
+    list_runner_workspace_folders_route_api_v1_runners_workspaces_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerWorkspaceFoldersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    add_runner_workspace_folder_route_api_v1_runners_workspaces_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceFolderCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_runner_workspace_capability_api_v1_runners_workspaces_capability_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerWorkspaceCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     list_triggers_api_v1_triggers_get: {
         parameters: {
             query?: {
@@ -49575,6 +50192,8 @@ export interface operations {
     admin_list_orgs_api_v1_admin_orgs_get: {
         parameters: {
             query?: {
+                page?: number;
+                page_size?: number;
                 _fresh?: boolean;
             };
             header?: never;
@@ -49589,7 +50208,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ListOrgItem"][];
+                    "application/json": components["schemas"]["OrgListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -49625,6 +50244,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreateOrgResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_delete_org_api_v1_admin_orgs__org_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_rename_org_api_v1_admin_orgs__org_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameOrgRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListOrgItem"];
                 };
             };
             /** @description Validation Error */
@@ -49675,9 +50362,11 @@ export interface operations {
             };
         };
     };
-    admin_delete_org_api_v1_admin_orgs__org_id__delete: {
+    admin_list_org_members_api_v1_admin_orgs__org_id__members_get: {
         parameters: {
             query?: {
+                page?: number;
+                page_size?: number;
                 _fresh?: boolean;
             };
             header?: never;
@@ -49689,11 +50378,117 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrgMemberRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_restore_org_member_api_v1_admin_orgs__org_id__members__account_id__restore_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberItem"];
+                };
             };
             /** @description Validation Error */
             422: {

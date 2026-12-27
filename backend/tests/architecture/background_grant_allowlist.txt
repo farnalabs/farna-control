@@ -51,6 +51,7 @@
 # never suppress or re-add an entry to silence the stale-entry test.
 
 acquisition | api/mcp_server.py | request_scoped | MCP tool surface: every session comes from the request-scoped process factory and is scoped to the authenticated principal's org (and user) before the tool body runs.
+acquisition | api/routes/environment_profiles.py | audit_only | The route's _workspace_session_factory() is a None-returning test seam that opens no production session; allowlist resolution runs through background_session (granted), and the only self-acquired session is append_background_audit_event's audit_events append, which ADR 070 section 6 keeps org-scoped.
 acquisition | api/routes/hitl.py | request_scoped | REST/MCP request path: a short session over the request engine, org set from the principal; the human-only denial helper writes only an audit event.
 acquisition | api/routes/run_ws.py | request_scoped | WebSocket route: its own sessionmaker over the shared process engine, org set from the authenticated principal before the run is read.
 acquisition | api/routes/runs.py | request_scoped | The route dependency supplies the session factory and the handler sets the org from the authenticated principal.

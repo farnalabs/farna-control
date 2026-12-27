@@ -13,9 +13,10 @@ spec:
   minReadySeconds: {{ . }}
   {{- end }}
   {{- with .Values.backend.strategy }}
-  # FAR-3133: maxSurge 1 / maxUnavailable 0 keeps every backend replica serving
-  # through a roll. The shared Secret makes the surge pod schedulable on another
-  # node, which is what the RWO evidence PVC used to prevent.
+  # FAR-3133: maxSurge 1 / maxUnavailable 0 rolls a replacement backend pod in
+  # before removing an old one. The shared Secret makes the surge pod
+  # schedulable on another node, which is what the RWO evidence PVC used to
+  # prevent.
   strategy:
     {{- toYaml . | nindent 4 }}
   {{- end }}

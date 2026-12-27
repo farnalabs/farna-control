@@ -204,8 +204,9 @@ def test_typescript_stack_projection_is_refused_and_not_claimed() -> None:
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
     manifest = load_manifest()
     typescript_stack = next(stack for stack in manifest.supported_stacks if stack.id == "typescript-pnpm-vitest")
-    assert typescript_stack.status == "planned"
-    assert typescript_stack.proof_cell is None
+    assert typescript_stack.status == "supported"
+    assert typescript_stack.proof_cell == "typescript-pnpm-vitest-base"
+    assert RULES_PROJECTION_SUPPORTED_STACK_TUPLE == "python-uv-pytest"
     _provenance, records = load_reference_wire_fixtures()
     assert all(record["arguments"]["stack_tuple"] == RULES_PROJECTION_SUPPORTED_STACK_TUPLE for record in records)
     assert all(record["arguments"]["stack_tuple"] != "typescript-pnpm-vitest" for record in records)

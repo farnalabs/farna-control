@@ -136,6 +136,7 @@ from farna.core.schema_registry.rendering import SchemaProfile
 from farna.core.secret_use import (
     SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
     SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUsePolicy,
     actor_from_principal,
     enforce_graph_secret_use,
     record_graph_secret_ref_stamps,
@@ -4160,7 +4161,7 @@ async def _replace_graph_under_lock(
         stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
         operation="pipeline.graph.replace",
         resource_type="pipeline",
-        never_grandfather=cli_apply,
+        policy=SecretUsePolicy(never_grandfather=cli_apply),
         audit_context={"pipeline_id": str(pipeline_id)},
     )
     validator_graph = {
@@ -4738,7 +4739,7 @@ async def _apply_graph_update(
         stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
         operation="pipeline.graph.update",
         resource_type="pipeline",
-        never_grandfather=cli_apply,
+        policy=SecretUsePolicy(never_grandfather=cli_apply),
         audit_context={"pipeline_id": str(pipeline_id)},
     )
     validator_graph = {
@@ -5060,7 +5061,7 @@ async def _apply_pipeline_update_payload(
                 stored_pipeline_default_profile_id=getattr(locked, "environment_profile_id", None),
                 operation="pipeline.environment_profile.update",
                 resource_type="pipeline",
-                never_grandfather=cli_apply,
+                policy=SecretUsePolicy(never_grandfather=cli_apply),
                 audit_context={"pipeline_id": str(pipeline_id)},
             )
         if has_graph and req.graph_json is not None:
@@ -5518,7 +5519,7 @@ async def restore_pipeline_endpoint(
                 stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
                 operation="pipeline.restore",
                 resource_type="pipeline",
-                always_required_reason="restore_requires_secret_use",
+                policy=SecretUsePolicy(always_required_reason="restore_requires_secret_use"),
                 audit_context={"pipeline_id": str(pipeline_id)},
             )
             # No in-txn session.refresh here (unlike archive/unarchive):
@@ -5879,7 +5880,7 @@ async def _clone_pipeline_into_org(
         pipeline_default_profile_id=getattr(source, "environment_profile_id", None),
         operation="pipeline.clone",
         resource_type="pipeline",
-        copy_or_import=True,
+        policy=SecretUsePolicy(copy_or_import=True),
         audit_context={"source_pipeline_id": str(pipeline_id)},
     )
 
@@ -6181,7 +6182,7 @@ async def save_as_composite_endpoint(
                 pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
                 operation="composite_template.save_as_composite",
                 resource_type="composite_template",
-                is_new_resource=True,
+                policy=SecretUsePolicy(is_new_resource=True),
                 audit_context={"pipeline_id": str(pipeline_id)},
             )
             # FAR-3512: saving a sub-graph as a composite template is a

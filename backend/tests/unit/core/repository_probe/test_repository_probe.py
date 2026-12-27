@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ from farna.core.capability_manifest.provenance import ProvenanceClass, Provenanc
 from farna.core.repository_probe import (
     PYTHON_UV_PYTEST_PROBE_METHOD,
     PYTHON_UV_PYTEST_STACK_ID,
+    TYPESCRIPT_PNPM_VITEST_PROBE_METHOD,
+    TYPESCRIPT_PNPM_VITEST_STACK_ID,
     CommandRole,
     DeclineReason,
     DiscoveredCommand,
@@ -23,6 +26,7 @@ from farna.core.repository_probe import (
 from farna.core.repository_probe import probe as probe_module
 
 _STACK = PYTHON_UV_PYTEST_STACK_ID
+_TYPESCRIPT_STACK = TYPESCRIPT_PNPM_VITEST_STACK_ID
 
 _PYPROJECT_FULL = """\
 [project]
@@ -260,8 +264,9 @@ def test_unknown_stack_declines_with_named_reason() -> None:
     assert not result.commands
 
 
-def test_declared_stack_without_a_probe_declines_with_named_reason() -> None:
-    result = probe_repository("typescript-pnpm-vitest", {})
+def test_declared_stack_without_a_probe_declines_with_named_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(probe_module._PROBE_IMPLEMENTATIONS, _TYPESCRIPT_STACK)
+    result = probe_repository(_TYPESCRIPT_STACK, {})
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.STACK_NOT_SUPPORTED
@@ -520,3 +525,306 @@ def test_decline_result_rejects_inconsistent_fields(overrides: dict[str, Any]) -
 
     with pytest.raises(ValidationError):
         RepositoryProbeResult(**payload)
+
+
+_TYPESCRIPT_PACKAGE_JSON = json.dumps(
+    {
+        "name": "demo",
+        "packageManager": "pnpm@12.30.1",
+        "devDependencies": {
+            "eslint": "^10.10.0",
+            "typescript": "npm:@typescript/typescript6@^6.0.2",
+            "vitest": "^5.0.0",
+        },
+    },
+)
+
+
+def test_typescript_probe_passes_and_records_discovered_commands_with_provenance() -> None:
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": _TYPESCRIPT_PACKAGE_JSON, "pnpm-lock.yaml": ""})
+
+    assert result.outcome is ProbeOutcome.PASS
+    assert result.stack_id == _TYPESCRIPT_STACK
+    assert result.stack_name == "TypeScript with pnpm and vitest"
+    assert result.reason_code is None
+    assert result.reason is None
+    by_role = {command.role: command for command in result.commands}
+    assert set(by_role) == set(CommandRole)
+    assert by_role[CommandRole.TOOLCHAIN].command == "pnpm install --frozen-lockfile"
+    assert by_role[CommandRole.TEST].command == "pnpm exec vitest run"
+    assert by_role[CommandRole.LINT].command == "pnpm exec eslint ."
+    for command in result.commands:
+        assert command.provenance.provenance_class is ProvenanceClass.DERIVED
+        assert command.provenance.method == TYPESCRIPT_PNPM_VITEST_PROBE_METHOD
+        assert command.provenance.value == command.command
+        assert command.evidence
+        for record in command.evidence:
+            assert record.provenance_class is ProvenanceClass.OBSERVED
+    assert result.evidence
+    for record in result.evidence:
+        assert record.provenance_class is ProvenanceClass.OBSERVED
+
+
+def test_typescript_probe_discovers_commands_from_config_files_without_lockfile() -> None:
+    package = json.dumps({"name": "demo", "packageManager": "pnpm@12.30.1"})
+
+    result = probe_repository(
+        _TYPESCRIPT_STACK,
+        {
+            "package.json": package,
+            "tsconfig.json": "",
+            "vitest.config.ts": "",
+            "eslint.config.mjs": "",
+        },
+    )
+
+    assert result.outcome is ProbeOutcome.PASS
+    by_role = {command.role: command for command in result.commands}
+    assert by_role[CommandRole.TOOLCHAIN].command == "pnpm install"
+    evidence_fields = {record.field for record in result.evidence}
+    assert "toolchain.pnpm.package_manager" in evidence_fields
+    assert "language.typescript.config" in evidence_fields
+    assert "test.vitest.config" in evidence_fields
+    assert "lint.eslint.config" in evidence_fields
+
+
+def test_typescript_probe_discovers_dependency_evidence_from_package_dependency_sections() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "dependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2"},
+            "peerDependencies": {"vitest": "^5.0.0"},
+            "optionalDependencies": {"eslint": "^10.10.0"},
+            "packageManager": "pnpm@12.30.1",
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "pnpm-lock.yaml": ""})
+
+    assert result.outcome is ProbeOutcome.PASS
+    fields = {record.field for record in result.evidence}
+    assert "language.typescript.dependency" in fields
+    assert "test.vitest.dependency" in fields
+    assert "lint.eslint.dependency" in fields
+
+
+def test_typescript_probe_accepts_a_tsconfig_without_a_typescript_dependency() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "pnpm-lock.yaml": "", "tsconfig.json": ""})
+
+    assert result.outcome is ProbeOutcome.PASS
+    fields = {record.field for record in result.evidence}
+    assert "language.typescript.config" in fields
+    assert "language.typescript.dependency" not in fields
+
+
+def test_typescript_probe_declines_with_named_reason_when_typescript_is_missing() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
+        },
+    )
+
+    result = probe_repository(
+        _TYPESCRIPT_STACK,
+        {
+            "package.json": package,
+            "pnpm-lock.yaml": "",
+            "vitest.config.ts": "",
+            "eslint.config.mjs": "",
+        },
+    )
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "typescript" in result.reason
+    assert "tsconfig.json" in result.reason
+    assert not result.commands
+    fields = {record.field for record in result.evidence}
+    assert fields == {"language.typescript"}
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_reason"),
+    [
+        ({}, "no package.json"),
+        ({"package.json": "not-json"}, "not valid JSON"),
+        ({"package.json": "[]"}, "not a JSON object"),
+    ],
+)
+def test_typescript_probe_declines_unrecognised_package_json(files: dict[str, str], expected_reason: str) -> None:
+    result = probe_repository(_TYPESCRIPT_STACK, files)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert expected_reason in result.reason
+    assert not result.commands
+
+
+def test_typescript_probe_declines_with_named_reason_when_pnpm_toolchain_is_missing() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "devDependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2", "vitest": "^5.0.0", "eslint": "^10.10.0"},
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "vitest.config.ts": "", "eslint.config.mjs": ""})
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "pnpm" in result.reason
+    assert not result.commands
+
+
+def test_typescript_probe_declines_with_named_reason_when_vitest_is_missing() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2", "eslint": "^10.10.0"},
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "pnpm-lock.yaml": "", "eslint.config.mjs": ""})
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "vitest" in result.reason
+    assert not result.commands
+
+
+def test_typescript_probe_declines_when_only_a_plain_vite_config_is_present() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2", "eslint": "^10.10.0"},
+        },
+    )
+
+    result = probe_repository(
+        _TYPESCRIPT_STACK,
+        {"package.json": package, "pnpm-lock.yaml": "", "vite.config.ts": "", "eslint.config.mjs": ""},
+    )
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "vitest" in result.reason
+    assert not result.commands
+
+
+def test_typescript_probe_declines_with_named_reason_when_eslint_is_missing() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2", "vitest": "^5.0.0"},
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "pnpm-lock.yaml": "", "vitest.config.ts": ""})
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.LINT_TOOLING_NOT_FOUND
+    assert result.reason
+    assert "eslint" in result.reason
+    assert not result.commands
+
+
+def test_typescript_probe_ignores_non_object_dependency_shapes() -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "peerDependencies": {"typescript": "npm:@typescript/typescript6@^6.0.2"},
+            "dependencies": "vitest",
+            "devDependencies": ["eslint"],
+        },
+    )
+
+    result = probe_repository(_TYPESCRIPT_STACK, {"package.json": package, "pnpm-lock.yaml": ""})
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "vitest" in result.reason
+
+
+def test_probe_repository_path_probes_a_real_typescript_directory(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(_TYPESCRIPT_PACKAGE_JSON, encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "tsconfig.json").write_text("", encoding="utf-8")
+    (tmp_path / "eslint.config.mjs").write_text("", encoding="utf-8")
+
+    result = probe_repository_path(_TYPESCRIPT_STACK, tmp_path)
+
+    assert result.outcome is ProbeOutcome.PASS
+    assert result.stack_id == _TYPESCRIPT_STACK
+    by_role = {command.role: command for command in result.commands}
+    assert by_role[CommandRole.TOOLCHAIN].command == "pnpm install --frozen-lockfile"
+    assert by_role[CommandRole.LINT].command == "pnpm exec eslint ."
+    fields = {record.field for record in result.evidence}
+    assert "language.typescript.dependency" in fields
+    assert "language.typescript.config" in fields
+
+
+def test_probe_repository_path_declines_a_javascript_directory_without_typescript(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo",
+                "packageManager": "pnpm@12.30.1",
+                "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
+            },
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "vitest.config.ts").write_text("", encoding="utf-8")
+    (tmp_path / "eslint.config.mjs").write_text("", encoding="utf-8")
+
+    result = probe_repository_path(_TYPESCRIPT_STACK, tmp_path)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "typescript" in result.reason
+    assert not result.commands
+
+
+def test_probe_repository_path_declines_unreadable_typescript_package_json(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_bytes(b"\xff\xfe")
+
+    result = probe_repository_path(_TYPESCRIPT_STACK, tmp_path)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "package.json" in result.reason
+
+
+def test_probe_repository_path_declines_oversized_typescript_package_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "package.json").write_text(_TYPESCRIPT_PACKAGE_JSON, encoding="utf-8")
+    monkeypatch.setattr(probe_module, "MAX_CONFIG_FILE_BYTES", 4)
+
+    result = probe_repository_path(_TYPESCRIPT_STACK, tmp_path)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+    assert "package.json" in result.reason

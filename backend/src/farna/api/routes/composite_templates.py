@@ -38,6 +38,7 @@ from farna.core.environment_profile_pinning import (
 )
 from farna.core.secret_use import (
     SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+    SecretUsePolicy,
     actor_from_principal,
     enforce_graph_secret_use,
     record_graph_secret_ref_stamps,
@@ -343,7 +344,7 @@ async def create_composite_template_endpoint(
                 stored_nodes=None,
                 operation="composite_template.create",
                 resource_type="composite_template",
-                is_new_resource=True,
+                policy=SecretUsePolicy(is_new_resource=True),
             )
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
             await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=graph)
@@ -629,7 +630,7 @@ async def restore_composite_template_endpoint(
                     stored_nodes=existing_nodes,
                     operation="composite_template.restore",
                     resource_type="composite_template",
-                    always_required_reason="restore_requires_secret_use",
+                    policy=SecretUsePolicy(always_required_reason="restore_requires_secret_use"),
                 )
             template = await restore_composite_template(session, template_id)
     except ProgrammingError:
@@ -935,7 +936,7 @@ async def publish_composite_endpoint(
                 stored_nodes=current_nodes,
                 operation="composite_template.publish",
                 resource_type="composite_template",
-                always_required_reason="publish_requires_secret_use",
+                policy=SecretUsePolicy(always_required_reason="publish_requires_secret_use"),
             )
             template = await update_composite_template(session, template_id, {"version": version})
     except ProgrammingError:
