@@ -22,7 +22,7 @@
       "pr_number": 4788
     }
   ],
-  "continuation_run_id": "934dced1-4cbb-4cab-b8a5-73fde1acf3c2",
+  "continuation_run_id": "27ab2a07-a832-4380-bd3a-801376e30874",
   "created_at": "2026-12-27T05:28:27Z",
   "dispatched_at": "2026-12-27T05:40:35Z",
   "excluded": [
@@ -245,7 +245,7 @@
     }
   },
   "run_id": 52064087273,
-  "updated_at": "2026-12-27T06:16:04Z",
+  "updated_at": "2026-12-27T06:16:06Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4796,
   "version": 1
