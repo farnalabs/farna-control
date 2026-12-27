@@ -14,8 +14,6 @@ vi.mock('../composables/useApi', () => ({
 import PortDefinitionPanel from '../components/pipeline/composite/PortDefinitionPanel.vue'
 import type { ParameterPort, ParameterPortType } from '../types/pipeline'
 
-// Shape of PortDefinitionPanel's `<script setup>` form state, mirrored here so the
-// spec exercises the component through a checked setup interface instead of a cast.
 interface PortFormState {
   name: string
   label: string
