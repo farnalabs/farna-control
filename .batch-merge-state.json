@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
-  "batch_head_sha": "abcb8eb040581d241787ca31995ae46b265d4663",
+  "batch_head_sha": "0d83e8808ee4d47f166bf42dfe1d5c10b8425fd7",
   "batch_id": "1798349307-6e1ae400",
   "branch": "batch/1798349307-6e1ae400",
   "checkpointed_at": "2026-12-27T05:28:48Z",
@@ -92,13 +92,7 @@
       ],
       "number": 4792,
       "title": "feat(FAR-1396): add deterministic set_relation check operator"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3398-live-parity-matrix",
       "head_sha": "0695947cf977de44f63b3ba1441f660a2f7da765",
@@ -114,8 +108,13 @@
       "title": "test(FAR-3398): record live parity for runtime and gateway conformance seams"
     }
   ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T05:34:21Z",
+  "updated_at": "2026-12-27T05:39:13Z",
   "version": 1
 }
