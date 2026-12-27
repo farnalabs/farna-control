@@ -2,37 +2,66 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import type { components } from '../lib/api/schema'
 
-const mockPut = vi.hoisted(() => vi.fn().mockResolvedValue({ data: null, error: undefined }))
-const defaultGet = vi.hoisted(() => (path: string) => {
+type CostReportResponse = components['schemas']['CostReportResponse']
+type SpendLimitResponse = components['schemas']['SpendLimitResponse']
+type CostControlsResponse = components['schemas']['CostControlsResponse']
+
+interface MockApiResult {
+  data?: unknown
+  error?: unknown
+}
+
+interface MockPutOptions {
+  params?: Record<string, unknown>
+  body: Record<string, unknown>
+}
+
+type MockGet = (path: string) => Promise<MockApiResult>
+type MockPut = (path: string, options: MockPutOptions) => Promise<MockApiResult>
+
+const COST_REPORT_FIXTURE: CostReportResponse = {
+  period: 'month',
+  group_by: 'team',
+  items: [
+    { entity_id: 'team-1', entity_name: 'Alpha', total_spend_usd: 2500.0, total_runs: 12, components: [{ name: 'llm_tokens', amount_usd: '2000.000000' }, { name: 'sandbox_infra', amount_usd: '500.000000' }], annotations: { refused_total_usd: null, clamped_total_usd: null } },
+    { entity_id: 'team-2', entity_name: 'Beta', total_spend_usd: 1750.0, total_runs: 10, components: [], annotations: { refused_total_usd: 12.5, clamped_total_usd: 80.0 } },
+  ],
+  org_total: '4250.000000',
+  legacy_total: '0.000000',
+  org_unassigned_components: '0.000000',
+  has_more: false,
+}
+
+const SPEND_LIMITS_FIXTURE: SpendLimitResponse = {
+  organisation_id: 'org-1',
+  org_daily_spend_limit: 10000.0,
+  team_limits: [
+    { team_id: 'team-1', team_name: 'Alpha', daily_spend_limit: 5000.0 },
+    { team_id: 'team-2', team_name: 'Beta', daily_spend_limit: null },
+  ],
+}
+
+const COST_CONTROLS_FIXTURE: CostControlsResponse = {
+  teams: [],
+  budget: 10000,
+  currency: 'USD',
+  billing_period: 'monthly',
+  alert_thresholds: [50, 75, 90],
+  circuit_breaker_enabled: false,
+  org_cumulative_spend_usd: 0,
+}
+
+const defaultGet: MockGet = (path) => {
   if (path === '/api/v1/admin/costs') {
-    return Promise.resolve({
-      data: {
-        period: 'month',
-        group_by: 'team',
-        items: [
-          { entity_id: 'team-1', entity_name: 'Alpha', total_spend_usd: 2500.0, total_runs: 12, components: [{ name: 'llm_tokens', amount_usd: '2000.000000' }, { name: 'sandbox_infra', amount_usd: '500.000000' }], annotations: { refused_total_usd: null, clamped_total_usd: null } },
-          { entity_id: 'team-2', entity_name: 'Beta', total_spend_usd: 1750.0, total_runs: 10, components: [], annotations: { refused_total_usd: 12.5, clamped_total_usd: 80.0 } },
-        ],
-        org_total: '4250.000000',
-        legacy_total: '0.000000',
-        org_unassigned_components: '0.000000',
-        has_more: false,
-      },
-      error: undefined,
-    })
+    return Promise.resolve({ data: COST_REPORT_FIXTURE, error: undefined })
   }
   if (path === '/api/v1/admin/costs/limits') {
-    return Promise.resolve({
-      data: { org_daily_spend_limit: 10000.0, team_limits: [{ team_id: 'team-1', team_name: 'Alpha', daily_spend_limit: 5000.0 }, { team_id: 'team-2', team_name: 'Beta', daily_spend_limit: null }] },
-      error: undefined,
-    })
+    return Promise.resolve({ data: SPEND_LIMITS_FIXTURE, error: undefined })
   }
   if (path === '/api/v1/admin/costs/controls') {
-    return Promise.resolve({
-      data: { budget: 10000, currency: 'USD', billing_period: 'monthly', alert_thresholds: [50, 75, 90], circuit_breaker_enabled: false },
-      error: undefined,
-    })
+    return Promise.resolve({ data: COST_CONTROLS_FIXTURE, error: undefined })
   }
   if (path === '/api/v1/admin/feature-flags') {
     return Promise.resolve({
@@ -44,8 +73,10 @@ const defaultGet = vi.hoisted(() => (path: string) => {
     return Promise.resolve({ data: { plan: { tier: 'team' } }, error: undefined })
   }
   return Promise.resolve({ data: null, error: undefined })
-})
-const mockGet = vi.hoisted(() => vi.fn())
+}
+
+const mockPut = vi.hoisted(() => vi.fn<MockPut>().mockResolvedValue({ data: null, error: undefined }))
+const mockGet = vi.hoisted(() => vi.fn<MockGet>())
 
 vi.mock('../lib/api/client', () => ({
   api: {
@@ -58,6 +89,63 @@ vi.mock('../lib/api/client', () => ({
 import AdminCostControlsView from '../views/AdminCostControlsView.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Select from '../components/shared/AppSelect.vue'
+
+interface CostControlsSettingsFixture {
+  budget: number | null
+  currency: string
+  billingPeriod: string
+  alertThresholds: number[]
+  circuitBreakerEnabled: boolean
+}
+
+interface TeamBudgetRowFixture {
+  id: string
+  name: string
+  editingBudget: number | null
+  saving: boolean
+  saveError: string | null
+}
+
+interface CostControlsVm {
+  settings: CostControlsSettingsFixture
+  teams: TeamBudgetRowFixture[]
+  totalSpend: number
+  progressBarClass: string
+  toggleThreshold: (threshold: number) => Promise<void>
+  toggleCircuitBreaker: () => Promise<void>
+  onCurrencyChange: (value: unknown) => Promise<void>
+  onBillingPeriodChange: (value: unknown) => Promise<void>
+  saveTeamBudget: (team: TeamBudgetRowFixture) => Promise<void>
+  saveBudget: () => Promise<void>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isCostControlsVm(value: unknown): value is CostControlsVm {
+  return (
+    isRecord(value) &&
+    isRecord(value.settings) &&
+    Array.isArray(value.teams) &&
+    typeof value.totalSpend === 'number' &&
+    typeof value.progressBarClass === 'string' &&
+    typeof value.toggleThreshold === 'function' &&
+    typeof value.toggleCircuitBreaker === 'function' &&
+    typeof value.onCurrencyChange === 'function' &&
+    typeof value.onBillingPeriodChange === 'function' &&
+    typeof value.saveTeamBudget === 'function' &&
+    typeof value.saveBudget === 'function'
+  )
+}
+
+function costControlsVm(wrapper: { vm: unknown }): CostControlsVm {
+  const vm = wrapper.vm
+  if (!isCostControlsVm(vm)) {
+    throw new Error('mounted AdminCostControlsView does not expose the expected setup bindings')
+  }
+  return vm
+}
 
 describe('AdminCostControlsView', () => {
   let pinia: ReturnType<typeof createPinia>
@@ -82,15 +170,16 @@ describe('AdminCostControlsView', () => {
   // from the CardHeader title too). Resolve the card by the heading it renders
   // so a regression that re-introduces `padding="none"` on a titled card is
   // visible as a missing `p-4` rather than as a hard-to-attribute layout drift.
-  function cardForHeading(wrapper: ReturnType<typeof mount>, title: string): HTMLElement {
+  function cardForHeading(wrapper: Awaited<ReturnType<typeof mountView>>, title: string): Element {
     const headings = wrapper.findAll(
       '.card-base .card-header h2, .card-base .card-header h3, .card-base .card-header h4',
     )
     const heading = headings.find((h) => h.text() === title)
     expect(heading, `a card headed "${title}" must render`).toBeDefined()
-    const card = heading!.element.closest('.card-base')
+    const card = heading?.element.closest('.card-base')
     expect(card, `"${title}" must sit inside a .card-base card`).not.toBeNull()
-    return card as HTMLElement
+    if (!card) throw new Error(`"${title}" must sit inside a .card-base card`)
+    return card
   }
 
   it('renders without crashing', async () => {
@@ -204,10 +293,11 @@ describe('AdminCostControlsView', () => {
     const wrapper = await mountView()
     const budgetInput = wrapper.find('[data-testid="cc-team-budget-team-1"]')
     expect(budgetInput.exists()).toBe(true)
-    const tableEl = budgetInput.element.closest('table') as HTMLElement | null
+    const tableEl = budgetInput.element.closest('table')
     expect(tableEl).not.toBeNull()
+    if (!tableEl) throw new Error('team budget input must sit inside the team budgets table')
 
-    const rows = Array.from(tableEl!.querySelectorAll('tbody tr'))
+    const rows = Array.from(tableEl.querySelectorAll('tbody tr'))
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) {
       expect(row.getAttribute('role')).toBeNull()
@@ -239,10 +329,10 @@ describe('AdminCostControlsView', () => {
   it('renders an empty budget input when the budget is null', async () => {
     const wrapper = await mountView()
 
-    ;(wrapper.vm as unknown as { settings: { budget: number | null } }).settings.budget = null
+    costControlsVm(wrapper).settings.budget = null
     await nextTick()
 
-    expect((wrapper.get('[data-testid="cc-budget-input"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="cc-budget-input"]').element.value).toBe('')
   })
 
   it('edits the budget through the Field-wrapped input and saves the number', async () => {
@@ -256,7 +346,7 @@ describe('AdminCostControlsView', () => {
     expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/costs/controls', { body: { budget: 500 } })
 
     await budget.setValue('')
-    expect((wrapper.vm as unknown as { settings: { budget: number } }).settings.budget).toBe(0)
+    expect(costControlsVm(wrapper).settings.budget).toBe(0)
   })
 
   it('loads persisted alert thresholds from settings', async () => {
@@ -284,7 +374,7 @@ describe('AdminCostControlsView', () => {
     })
     await flushPromises()
 
-    const checked = (testid: string) => (wrapper.find(`[data-testid="${testid}"] input`).element as HTMLInputElement).checked
+    const checked = (testid: string) => wrapper.find<HTMLInputElement>(`[data-testid="${testid}"] input`).element.checked
     expect(checked('cc-threshold-50')).toBe(true)
     expect(checked('cc-threshold-75')).toBe(false)
     expect(checked('cc-threshold-90')).toBe(false)
@@ -303,9 +393,9 @@ describe('AdminCostControlsView', () => {
     expect(checkbox.exists()).toBe(true)
     expect(checkbox.props('bare')).toBe(true)
 
-    const input = control.find('input')
+    const input = control.find<HTMLInputElement>('input')
     expect(input.classes()).toContain('h-4')
-    ;(input.element as HTMLInputElement).checked = true
+    input.element.checked = true
     await input.trigger('change')
     await flushPromises()
 
@@ -320,8 +410,8 @@ describe('AdminCostControlsView', () => {
   it('sends snake_case circuit_breaker_enabled when toggling the circuit breaker', async () => {
     const wrapper = await mountView()
     mockPut.mockClear()
-    const input = wrapper.find('[data-testid="cc-circuit-breaker"] input')
-    ;(input.element as HTMLInputElement).checked = true
+    const input = wrapper.find<HTMLInputElement>('[data-testid="cc-circuit-breaker"] input')
+    input.element.checked = true
     await input.trigger('change')
     await flushPromises()
 
@@ -362,18 +452,18 @@ describe('AdminCostControlsView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     expect(vm.settings.billingPeriod).toBe('quarterly')
     expect(vm.settings.circuitBreakerEnabled).toBe(true)
-    expect((wrapper.find('[data-testid="cc-circuit-breaker"] input').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find<HTMLInputElement>('[data-testid="cc-circuit-breaker"] input').element.checked).toBe(true)
   })
 
   it('sends snake_case billing_period and circuit_breaker_enabled keys on save', async () => {
     const wrapper = await mountView()
     mockPut.mockClear()
 
-    const cbInput = wrapper.find('[data-testid="cc-circuit-breaker"] input')
-    ;(cbInput.element as HTMLInputElement).checked = true
+    const cbInput = wrapper.find<HTMLInputElement>('[data-testid="cc-circuit-breaker"] input')
+    cbInput.element.checked = true
     await cbInput.trigger('change')
     await flushPromises()
 
@@ -443,13 +533,13 @@ describe('AdminCostControlsView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="cc-currency"]').exists()).toBe(true)
-    const settings = (wrapper.vm as any).settings
+    const settings = costControlsVm(wrapper).settings
     expect(settings.currency).toBe('EUR')
     expect(settings.billingPeriod).toBe('quarterly')
     expect(settings.alertThresholds).toEqual([50, 90])
     expect(settings.circuitBreakerEnabled).toBe(true)
 
-    const circuitBreaker = wrapper.find('[data-testid="cc-circuit-breaker"] input').element as HTMLInputElement
+    const circuitBreaker = wrapper.find<HTMLInputElement>('[data-testid="cc-circuit-breaker"] input').element
     expect(circuitBreaker.checked).toBe(true)
     const currency = wrapper.find('[data-testid="cc-currency"]').text()
     expect(currency).toContain('EUR')
@@ -457,7 +547,7 @@ describe('AdminCostControlsView', () => {
 
   it('blocks unchecking the last alert threshold and surfaces an error', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     vm.settings.alertThresholds = [50]
     mockPut.mockClear()
 
@@ -535,8 +625,8 @@ describe('AdminCostControlsView', () => {
     const wrapper = await mountView()
     mockPut.mockResolvedValueOnce({ data: null, error: { detail: 'circuit breaker save failed' } })
 
-    const input = wrapper.find('[data-testid="cc-circuit-breaker"] input')
-    ;(input.element as HTMLInputElement).checked = true
+    const input = wrapper.find<HTMLInputElement>('[data-testid="cc-circuit-breaker"] input')
+    input.element.checked = true
     await input.trigger('change')
     await flushPromises()
 
@@ -549,7 +639,7 @@ describe('AdminCostControlsView', () => {
     mockPut.mockClear()
     mockPut.mockRejectedValueOnce(new Error('currency save failed'))
 
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     await vm.onCurrencyChange('EUR')
     await flushPromises()
 
@@ -564,7 +654,7 @@ describe('AdminCostControlsView', () => {
     mockPut.mockClear()
     mockPut.mockResolvedValueOnce({ data: null, error: { detail: 'billing period save failed' } })
 
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     await vm.onBillingPeriodChange('annual')
     await flushPromises()
 
@@ -576,7 +666,7 @@ describe('AdminCostControlsView', () => {
 
   it('saves team budgets on success, API error, and thrown error', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     const team = vm.teams[0]
     team.editingBudget = 7000
     mockPut.mockResolvedValueOnce({ data: null, error: undefined })
@@ -592,7 +682,7 @@ describe('AdminCostControlsView', () => {
 
   it('handles budget save API and thrown errors', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     mockPut.mockResolvedValueOnce({ data: null, error: { detail: 'budget denied' } })
     await vm.saveBudget()
     expect(wrapper.text()).toContain('budget denied')
@@ -603,7 +693,7 @@ describe('AdminCostControlsView', () => {
 
   it('renders remaining-budget warning and destructive styling through the DOM', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     vm.settings.budget = 0
     vm.totalSpend = 0
     await nextTick()
@@ -637,7 +727,7 @@ describe('AdminCostControlsView', () => {
 
   it('covers threshold removal and rollback branches', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     vm.settings.alertThresholds = [50, 75]
     mockPut.mockResolvedValueOnce({ data: null, error: undefined })
     await vm.toggleThreshold(50)
@@ -651,7 +741,7 @@ describe('AdminCostControlsView', () => {
 
   it('covers circuit breaker API error and thrown error branches', async () => {
     const wrapper = await mountView()
-    const vm = wrapper.vm as any
+    const vm = costControlsVm(wrapper)
     mockPut.mockResolvedValueOnce({ data: null, error: { detail: 'breaker denied' } })
     await vm.toggleCircuitBreaker()
     expect(wrapper.text()).toContain('breaker denied')
