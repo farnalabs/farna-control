@@ -26,12 +26,12 @@ from farna.ports import CapabilityProbeResult
 from farna.reference_bindings import LOOPBACK_GATEWAY_BINDING, named_binding_payload
 
 _FIXTURE_PROMPT: Final[str] = "fixture prompt"
-_PROBE_PROMPT: Final[str] = "probe prompt"
+_INVALID_RESPONSE_CODE: Final[str] = "gateway.invalid_response"
+_INVALID_TIMEOUT_CODE: Final[str] = "gateway.invalid_timeout"
+_INVALID_ENDPOINT_CODE: Final[str] = "gateway.invalid_endpoint"
+_INVALID_TIMEOUT_DETAIL: Final[str] = "gateway timeout_seconds must be positive and finite"
 _CHAT_COMPLETIONS_PATH: Final[str] = "/v1/chat/completions"
-_INVALID_TIMEOUT_ERROR: Final[str] = "gateway.invalid_timeout"
-_INVALID_TIMEOUT_MESSAGE: Final[str] = "gateway timeout_seconds must be positive and finite"
-_INVALID_ENDPOINT_ERROR: Final[str] = "gateway.invalid_endpoint"
-_INVALID_RESPONSE_ERROR: Final[str] = "gateway.invalid_response"
+_PROBE_PROMPT: Final[str] = "probe prompt"
 
 
 class ModelEndpointError(RuntimeError):
@@ -51,13 +51,13 @@ def _finite_number(value: Any) -> bool:
 def _resolve_timeout(value: object, default: float) -> float:
     timeout = default if value is None else value
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-        raise ModelEndpointError(_INVALID_TIMEOUT_ERROR, _INVALID_TIMEOUT_MESSAGE)
+        raise ModelEndpointError(_INVALID_TIMEOUT_CODE, _INVALID_TIMEOUT_DETAIL)
     try:
         numeric = float(timeout)
     except OverflowError as exc:
-        raise ModelEndpointError(_INVALID_TIMEOUT_ERROR, _INVALID_TIMEOUT_MESSAGE) from exc
+        raise ModelEndpointError(_INVALID_TIMEOUT_CODE, _INVALID_TIMEOUT_DETAIL) from exc
     if numeric <= 0 or not math.isfinite(numeric):
-        raise ModelEndpointError(_INVALID_TIMEOUT_ERROR, _INVALID_TIMEOUT_MESSAGE)
+        raise ModelEndpointError(_INVALID_TIMEOUT_CODE, _INVALID_TIMEOUT_DETAIL)
     return numeric
 
 
@@ -73,13 +73,13 @@ def _error_code_from_payload(payload: Any) -> str:
 
 def _usage_map(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
-        raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway response has no usage mapping")
+        raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway response has no usage mapping")
     usage: dict[str, Any] = {}
     for key, entry in value.items():
         if _finite_number(entry):
             usage[str(key)] = entry
         else:
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, f"gateway usage field {key!r} is not numeric")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, f"gateway usage field {key!r} is not numeric")
     return usage
 
 
@@ -93,10 +93,10 @@ def _stream_event_content(payload_text: str) -> str | None:
     try:
         event = json.loads(payload_text)
     except ValueError as exc:
-        raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway stream carried a non-JSON event") from exc
+        raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway stream carried a non-JSON event") from exc
     choices = event.get("choices") if isinstance(event, Mapping) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-        raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway stream event has no choices")
+        raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway stream event has no choices")
     delta = choices[0].get("delta")
     content = delta.get("content") if isinstance(delta, Mapping) else None
     return content if isinstance(content, str) else None
@@ -117,9 +117,9 @@ class HttpModelEndpointAdapter:
         try:
             parsed = urlparse(base_url)
         except ValueError as exc:
-            raise ModelEndpointError(_INVALID_ENDPOINT_ERROR, f"gateway base URL {base_url!r} is invalid: {exc}") from exc
+            raise ModelEndpointError(_INVALID_ENDPOINT_CODE, f"gateway base URL {base_url!r} is invalid: {exc}") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
-            raise ModelEndpointError(_INVALID_ENDPOINT_ERROR, f"gateway base URL {base_url!r} is not a plain HTTP(S) endpoint")
+            raise ModelEndpointError(_INVALID_ENDPOINT_CODE, f"gateway base URL {base_url!r} is not a plain HTTP(S) endpoint")
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = _resolve_timeout(timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
         self._headers = dict(headers) if headers is not None else {}
@@ -182,7 +182,7 @@ class HttpModelEndpointAdapter:
         except (httpx.HTTPError, OSError) as exc:
             raise ModelEndpointError("gateway.unavailable", f"gateway request {path!r} failed: {exc}") from exc
         except ValueError as exc:
-            raise ModelEndpointError(_INVALID_ENDPOINT_ERROR, f"gateway endpoint {self._base_url!r} was refused: {exc}") from exc
+            raise ModelEndpointError(_INVALID_ENDPOINT_CODE, f"gateway endpoint {self._base_url!r} was refused: {exc}") from exc
         if response.status_code >= 400:
             try:
                 payload = response.json()
@@ -192,7 +192,7 @@ class HttpModelEndpointAdapter:
         try:
             return response.json()
         except ValueError as exc:
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, f"gateway request {path!r} returned a non-JSON body") from exc
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, f"gateway request {path!r} returned a non-JSON body") from exc
 
     def _request(
         self,
@@ -234,15 +234,15 @@ class HttpModelEndpointAdapter:
             return {"model": cached["model"], "content": cached["content"], "usage": dict(cached["usage"])}
         payload = self._request("POST", _CHAT_COMPLETIONS_PATH, json_body=body, timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway completion response is not a mapping")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway completion response is not a mapping")
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway completion response has no choices")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway completion response has no choices")
         message = choices[0].get("message")
         content = message.get("content") if isinstance(message, Mapping) else None
         response_model = payload.get("model")
         if not isinstance(content, str) or not isinstance(response_model, str):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway completion response lacks model or content")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway completion response lacks model or content")
         usage = _usage_map(payload.get("usage"))
         result: dict[str, Any] = {"model": response_model, "content": content, "usage": usage}
         self._completion_cache[cache_key] = result
@@ -289,9 +289,9 @@ class HttpModelEndpointAdapter:
         except (httpx.HTTPError, OSError) as exc:
             raise ModelEndpointError("gateway.unavailable", f"gateway stream request failed: {exc}") from exc
         except ValueError as exc:
-            raise ModelEndpointError(_INVALID_ENDPOINT_ERROR, f"gateway endpoint {self._base_url!r} was refused: {exc}") from exc
+            raise ModelEndpointError(_INVALID_ENDPOINT_CODE, f"gateway endpoint {self._base_url!r} was refused: {exc}") from exc
         if not saw_event:
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway stream response carried no data events")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway stream response carried no data events")
         return {"model": model, "content": "".join(chunks)}
 
     def stream(
@@ -322,20 +322,20 @@ class HttpModelEndpointAdapter:
             timeout_seconds=timeout_seconds,
         )
         if not isinstance(payload, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway structured response is not a mapping")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway structured response is not a mapping")
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway structured response has no choices")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway structured response has no choices")
         message = choices[0].get("message")
         content = message.get("content") if isinstance(message, Mapping) else None
         if not isinstance(content, str):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway structured response lacks content")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway structured response lacks content")
         try:
             parsed = json.loads(content)
         except ValueError as exc:
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway structured content is not valid JSON") from exc
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway structured content is not valid JSON") from exc
         if not isinstance(parsed, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway structured content is not a JSON object")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway structured content is not a JSON object")
         return {"structured": dict(parsed)}
 
     def embeddings(
@@ -357,21 +357,21 @@ class HttpModelEndpointAdapter:
             timeout_seconds=timeout_seconds,
         )
         if not isinstance(payload, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway embeddings response is not a mapping")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway embeddings response is not a mapping")
         response_model = payload.get("model")
         data = payload.get("data")
         if not isinstance(response_model, str) or not isinstance(data, list) or not data or not isinstance(data[0], Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway embeddings response lacks model or data")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway embeddings response lacks model or data")
         embedding = data[0].get("embedding")
         if not _valid_embedding(embedding):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway embeddings response has no valid embedding vector")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway embeddings response has no valid embedding vector")
         return {"model": response_model, "embedding": embedding, "usage": _usage_map(payload.get("usage"))}
 
     def health(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
         """Return the endpoint health payload."""
         payload = self._request("GET", "/health", timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway health response is not a mapping")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway health response is not a mapping")
         return dict(payload)
 
     def models(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
@@ -379,14 +379,14 @@ class HttpModelEndpointAdapter:
         payload = self._request("GET", "/v1/models", timeout_seconds=timeout_seconds)
         listed = payload.get("models") if isinstance(payload, Mapping) else None
         if not isinstance(listed, list):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway models response has no models list")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway models response has no models list")
         return {"models": list(listed)}
 
     def usage(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
         """Return the endpoint usage payload."""
         payload = self._request("GET", "/v1/usage", timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
-            raise ModelEndpointError(_INVALID_RESPONSE_ERROR, "gateway usage response is not a mapping")
+            raise ModelEndpointError(_INVALID_RESPONSE_CODE, "gateway usage response is not a mapping")
         return dict(payload)
 
     def exercise_capabilities(self) -> frozenset[str]:

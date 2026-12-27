@@ -86,10 +86,10 @@ LIVE_PARITY_EVIDENCE_BEGIN: Final[str] = "<!-- ci-cell-matrix-live-parity:begin 
 LIVE_PARITY_EVIDENCE_END: Final[str] = "<!-- ci-cell-matrix-live-parity:end -->"
 _RUNTIME_FIXTURE_NAME: Final[str] = "runtime-session-execute"
 _GATEWAY_FIXTURE_NAME: Final[str] = "gateway-chat-completion"
-_DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
-_RETRY_PROMPT: Final[str] = "retry prompt"
 _SLOW_TARGET_DELAY_MS: Final[int] = 200
 _SLOW_TARGET_TIMEOUT_SECONDS: Final[float] = 0.02
+_DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
+_RETRY_PROMPT: Final[str] = "retry prompt"
 _RUNTIME_TIMEOUT_SECONDS: Final[float] = 0.000_001
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMITATIONS: Final[dict[str, str]] = {
@@ -867,23 +867,17 @@ def render_live_evidence_block(
     """Render the deterministic live parity and captured-wire markdown evidence block."""
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
-    lines.extend(
-        (
-            "",
-            "Limitations:",
-            "",
-            *(f"- {result.seam}: {result.limitation}" for result in live_results),
-            "",
-        )
-    )
+    lines.extend(["", "Limitations:", ""])
+    lines.extend(f"- {result.seam}: {result.limitation}" for result in live_results)
+    lines.append("")
     lines.extend(_captured_wire_table(wire_results))
     lines.extend(
-        (
+        [
             "",
             "The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.",
             "",
             LIVE_PARITY_EVIDENCE_END,
-        )
+        ]
     )
     return "\n".join(lines)
 
