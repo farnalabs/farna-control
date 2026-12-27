@@ -81,6 +81,13 @@ describe('workspaceFolderSelection helpers', () => {
     expect(workspaceSelectionIssue('runner_docker', READ_ONLY_FOLDER.id, loaded)).toBeNull()
     expect(workspaceSelectionIssue('local', FOLDER.id, { capability: null, loaded: false, loading: true, error: null })).toBe('loading')
     expect(workspaceSelectionIssue('local', FOLDER.id, { capability: null, loaded: false, loading: false, error: 'Forbidden' })).toBe('unverified')
+    expect(workspaceSelectionIssue('local', FOLDER.id, { capability: null, loaded: true, loading: false, error: null })).toBe('stale')
+    expect(workspaceSelectionIssue('local', FOLDER.id, {
+      capability: capability({ folders: undefined }),
+      loaded: true,
+      loading: false,
+      error: null,
+    })).toBe('stale')
   })
 })
 
@@ -142,8 +149,9 @@ describe('useWorkspaceCapability', () => {
 
     const first = state.ensureLoaded()
     const second = state.ensureLoaded()
+    const concurrentLoad = state.load()
     resolveFetch({ data: capability(), error: null })
-    await Promise.all([first, second])
+    await Promise.all([first, second, concurrentLoad])
     expect(apiGetMock).toHaveBeenCalledTimes(1)
 
     await state.ensureLoaded()

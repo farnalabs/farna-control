@@ -85,7 +85,7 @@
       />
 
       <output
-        v-if="selectedFolder"
+        v-if="selectedSummary"
         class="block text-xs text-muted-foreground"
         aria-live="polite"
         data-testid="workspace-folder-selected"

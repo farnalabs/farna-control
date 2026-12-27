@@ -1073,6 +1073,52 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     expect(wrapper.text()).toContain('cannot enforce a read-only workspace folder')
   })
 
+  it('blocks saving a selected folder while the capability is still loading', async () => {
+    let resolveLoad: (value: { data: unknown; error: null }) => void = () => {}
+    apiGetMock.mockReset()
+    apiGetMock.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve }))
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: WORKSPACE_FOLDER.id },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Loading workspace folders')
+
+    resolveLoad({ data: capabilityPayload(), error: null })
+    await flush()
+  })
+
+  it('blocks saving a selected folder when the capability could not be verified', async () => {
+    apiGetMock.mockReset()
+    apiGetMock.mockResolvedValue({
+      error: {
+        type: 'urn:problem:modulo:forbidden',
+        title: 'Forbidden',
+        status: 403,
+        detail: 'Insufficient scope for environment_profile.test',
+      },
+      response: { status: 403 },
+    })
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: WORKSPACE_FOLDER.id },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Could not verify the selected workspace folder')
+  })
+
   it('passes a typed backend rejection through as actionable copy', async () => {
     putMock.mockRejectedValue(new ApiError('backend raw detail', 422, 'workspace_folder_not_allowlisted'))
     const wrapper = await mountEditProfile({

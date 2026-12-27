@@ -21,6 +21,10 @@ from farna.core.workspace_allowlist import (
     add_runner_workspace_folder,
     remove_runner_workspace_folder,
 )
+from farna.core.workspace_selection import (
+    WorkspaceSelectionRefusedError,
+    validate_profile_workspace_selection,
+)
 from farna.db.crud.environment_profile import create_environment_profile
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -359,3 +363,15 @@ class TestUpdateProfileWorkspaceValidation:
         assert resp.status_code == 422
         body = resp.json()
         assert body["code"] == "workspace_selection_unsupported"
+
+
+class TestValidateProfileWorkspaceSelectionHelper:
+    async def test_missing_organisation_context_is_a_typed_refusal(self) -> None:
+        with pytest.raises(WorkspaceSelectionRefusedError) as excinfo:
+            await validate_profile_workspace_selection(
+                object(),
+                org_id="not-a-uuid",
+                profile_config={"workspace_folder_id": str(uuid.uuid4())},
+                provider_type="runner_docker",
+            )
+        assert excinfo.value.code == "workspace_allowlist_unavailable"

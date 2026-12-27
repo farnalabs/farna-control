@@ -84,12 +84,29 @@ describe('WorkspaceFolderSelector', () => {
     expect(wrapper.emitted('retry')).toHaveLength(1)
   })
 
+  it('falls back to the localized load-failed copy when the error message is empty', () => {
+    const wrapper = mountSelector({ loaded: false, error: '' })
+    const error = wrapper.find('[data-testid="workspace-folder-load-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Could not load workspace folders.')
+  })
+
   it('shows an empty-list state while still allowing the no-folder choice', () => {
     const wrapper = mountSelector({ capability: capability({ folders: [] }) })
     expect(wrapper.find('[data-testid="workspace-folder-empty"]').exists()).toBe(true)
     const radios = wrapper.findAll('input[type="radio"]')
     expect(radios).toHaveLength(1)
     expect(radios[0].attributes('value')).toBe('')
+  })
+
+  it('treats a missing capability payload as an empty folder list', () => {
+    const withoutCapability = mountSelector({ capability: null })
+    expect(withoutCapability.find('[data-testid="workspace-folder-empty"]').exists()).toBe(true)
+
+    const missingFolders = mountSelector({
+      capability: capability({ folders: undefined }),
+    })
+    expect(missingFolders.find('[data-testid="workspace-folder-empty"]').exists()).toBe(true)
   })
 
   it('labels default and read-only folders and shows the selected summary', () => {
@@ -124,12 +141,23 @@ describe('WorkspaceFolderSelector', () => {
     expect(wrapper.text()).toContain('Read-only folders are not supported')
   })
 
-  it('allows a read-only folder on the Docker runner', () => {
+  it('allows a read-only folder on the Docker runner when its capability supports it', () => {
     const wrapper = mountSelector({ providerType: 'runner_docker', modelValue: READ_ONLY_FOLDER.id })
     const readOnlyInput = wrapper.find(`input[type="radio"][value="${READ_ONLY_FOLDER.id}"]`)
     expect(readOnlyInput.attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[data-testid="workspace-folder-readonly-warning"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Read-only')
+  })
+
+  it('blocks a read-only folder on a Docker runner whose capability disables it', () => {
+    const wrapper = mountSelector({
+      providerType: 'runner_docker',
+      capability: capability({ docker_supports_read_only: false }),
+      modelValue: READ_ONLY_FOLDER.id,
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-readonly-warning"]').text()).toContain('Bundled Runner (Docker)')
+    const readOnlyInput = wrapper.find(`input[type="radio"][value="${READ_ONLY_FOLDER.id}"]`)
+    expect(readOnlyInput.attributes('disabled')).toBeDefined()
   })
 
   it('shows and blocks a saved read-only folder that the local runner cannot enforce', () => {
