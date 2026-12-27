@@ -276,7 +276,7 @@ async def update_agent(
     previous = {field: getattr(agent, field) for field in FROZEN_CONTENT_FIELDS}
     apply_updates(agent, updates)
     content_changed = any(field in updates and getattr(agent, field) != previous[field] for field in FROZEN_CONTENT_FIELDS)
-    if content_changed or agent.current_version_id is None:
+    if agent.kind != "harness" and (content_changed or agent.current_version_id is None):
         await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     else:
         await session.flush()

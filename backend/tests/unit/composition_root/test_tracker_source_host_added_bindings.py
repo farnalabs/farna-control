@@ -824,8 +824,12 @@ def test_named_binding_helpers_cover_rules_projection_and_reject_unknown_identif
     required, optional = reference_capability_declarations(Port.RULES_PROJECTION)
     assert required
     assert not optional
+    assert named_binding_identifiers(Port.AGENT_RUNTIME) == ("local-process-runtime",)
+    assert named_binding_identifiers(Port.MODEL_ENDPOINT) == ("loopback-http-model-endpoint",)
+    assert reference_adapter_identifier(Port.AGENT_RUNTIME) == "local-process-runtime"
+    assert reference_adapter_identifier(Port.MODEL_ENDPOINT) == "loopback-http-model-endpoint"
     with pytest.raises(ReferenceBindingError):
-        named_binding_identifiers(Port.AGENT_RUNTIME)
+        named_binding_identifiers(Port.POLICY_DECISION)
     with pytest.raises(ReferenceBindingError):
         named_binding_degraded_modes(Port.TRACKER, "unknown-tracker")
 

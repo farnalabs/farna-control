@@ -31,7 +31,7 @@ proof_cells:
     kind: base_end_to_end
     stack: typescript-pnpm-vitest
     status: passed
-    evidence: "TypeScript supported-stack proof receipt backend/tests/fixtures/typescript_supported_stack/receipt.json (sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0) minted by scripts/run_typescript_stack_proof.py against the committed TypeScript fixture backend/tests/fixtures/typescript_supported_stack/fixture: the repository probe passes the fixture with observed TypeScript dependency and tsconfig.json evidence and derived toolchain, test and lint commands; the probe-discovered commands pnpm install --frozen-lockfile, pnpm exec vitest run and pnpm exec eslint . executed against the pinned pnpm 12.31.0, TypeScript 6.0.2, vitest 5.1.2 and eslint 10.17.0 on Node 26 with exit 0, plus pnpm exec tsc6 --noEmit exit 0 and the shared reference-stack conformance kit passed, with exact commands, exit codes, observed evidence and per-field derived/observed/unavailable provenance recorded in the receipt; verified by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_end_to_end (which also probes the real frontend/ and asserts a JavaScript repository without TypeScript declines with the named repository_unrecognised reason naming the missing TypeScript linkage, and verifies the receipt and generated tables) and reproduced live by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_live_proof_reproduces_receipt where the Node 26 toolchain is available. The governed ticket-to-PR run (WIZ-05) and TypeScript workspace rules projection (RULES-04) are recorded as unavailable and are not claimed by this cell."
+    evidence: "TypeScript supported-stack proof receipt backend/tests/fixtures/typescript_supported_stack/receipt.json (sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0) minted by scripts/run_typescript_stack_proof.py against the committed TypeScript fixture backend/tests/fixtures/typescript_supported_stack/fixture: the repository probe passes the fixture with observed TypeScript dependency and tsconfig.json evidence and derived toolchain, test and lint commands; the probe-discovered commands pnpm install --frozen-lockfile, pnpm exec vitest run and pnpm exec eslint . executed against the pinned pnpm 12.31.0, TypeScript 6.0.2, vitest 5.1.2 and eslint 10.17.0 on Node 26 with exit 0, plus pnpm exec tsc6 --noEmit exit 0 and the shared reference-stack conformance kit passed, with exact commands, exit codes, observed evidence and per-field derived/observed/unavailable provenance recorded in the receipt; verified by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_pnpm_vitest_supported_stack_end_to_end (which also probes the real frontend/ and asserts a JavaScript repository without TypeScript declines with the named repository_unrecognised reason naming the missing TypeScript linkage, and verifies the receipt and generated tables) and reproduced live by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_live_proof_reproduces_receipt where the Node 26 toolchain is available. The governed ticket-to-PR run (WIZ-05) and TypeScript workspace rules projection (RULES-04) are recorded as unavailable and are not claimed by this cell."
 ci_matrix:
   base_cell:
     id: beta-reference-stack-base
@@ -152,6 +152,14 @@ bindings:
     adapter: python-workspace-rules
     role: beta_proof
     contract_version: "1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    role: additional_named
+    contract_version: "1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    role: additional_named
+    contract_version: "1.0"
 capabilities:
   - port: tracker
     adapter: linear
@@ -210,6 +218,36 @@ capabilities:
     optional: []
     status: supported
     proof: "conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    contract_version: "1.0"
+    required:
+      - artifact.read
+      - log.tail
+      - session.cancel
+      - session.create
+      - session.execute
+      - session.stream
+      - session.teardown
+      - tool.call
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:agent_runtime:sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3:1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    contract_version: "1.0"
+    required:
+      - completion.invoke
+      - completion.stream
+      - completion.structured
+      - embeddings.create
+      - health.probe
+      - model.list
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0"
 capability_deltas:
   - port: tracker
     adapter: linear

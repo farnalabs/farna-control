@@ -51,7 +51,7 @@ RECEIPT_RELATIVE_PATH = "backend/tests/fixtures/typescript_supported_stack/recei
 
 _TYPESCRIPT_STACK_ID = TYPESCRIPT_PNPM_VITEST_STACK_ID
 _PROOF_CELL_ID = "typescript-pnpm-vitest-base"
-_E2E_TEST_NAME = "test_typescript_supported_stack_end_to_end"
+_E2E_TEST_NAME = "test_typescript_pnpm_vitest_supported_stack_end_to_end"
 _LIVE_TEST_NAME = "test_typescript_supported_stack_live_proof_reproduces_receipt"
 
 
@@ -120,7 +120,7 @@ def _write_javascript_repository(root: Path) -> None:
     (root / "eslint.config.mjs").write_text("", encoding="utf-8")
 
 
-def test_typescript_supported_stack_end_to_end(tmp_path: Path) -> None:
+def test_typescript_pnpm_vitest_supported_stack_end_to_end(tmp_path: Path) -> None:
     manifest = load_manifest()
     stack = next(candidate for candidate in manifest.supported_stacks if candidate.id == _TYPESCRIPT_STACK_ID)
     pins = PROOF_SCRIPT.fixture_pin_versions(FIXTURE_ROOT)

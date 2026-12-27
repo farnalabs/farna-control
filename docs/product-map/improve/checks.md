@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/checks.py
   - backend/src/farna/core/check_engine/__init__.py
+  - backend/src/farna/core/check_engine/builtin_operators.py
   - backend/src/farna/core/check_engine/suite_run.py
   - backend/src/farna/core/check_engine/execute_suite_run.py
   - backend/src/farna/core/check_engine/coverage_gap.py
@@ -33,6 +34,7 @@ unit-tests:
   - backend/tests/unit/core/test_policy_gate_pin.py
   - backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py
   - backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py
+  - backend/tests/unit/core/check_engine/test_set_relation_operator.py
   - backend/tests/unit/core/evidence/test_author_warnings.py
   - backend/tests/unit/db/crud/test_policy_gate_decision_purge.py
   - backend/tests/integration/api/test_policy_gate_acceptance.py
@@ -72,9 +74,10 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 - [x] Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate
-      output against JSON Schema), `custom_function` (user-defined function),
-      and `human_set` (registered, versioned, human-authored check sets – the
-      deterministic trustworthy path)
+      output against JSON Schema), `custom_function` (user-defined function or
+      a shipped built-in deterministic operator resolved by name, such as
+      `set_relation`), and `human_set` (registered, versioned, human-authored
+      check sets – the deterministic trustworthy path)
       <!-- behaviour: evals-01 | tests: none -->
 - [x] Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
       CONTENT---` framing with a data-not-instructions guard instruction, a
@@ -233,12 +236,24 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       type selector, JSON config editor, and pass threshold, save / edit /
       delete
       <!-- behaviour: evals-18 | tests: none -->
+- [x] A persisted `custom_function` check can assert a deterministic set
+      relation between two runtime lists through the built-in `set_relation`
+      operator (`function: "set_relation"` with `function_config`
+      `left_field` / `right_field` / `relation` of `subset` / `equal` /
+      `disjoint`): evaluated in `core/check_engine/builtin_operators.py` with
+      canonical-JSON set semantics (empty lists evaluated as sets), failing
+      closed with an `error` outcome on malformed config, unresolvable fields,
+      non-list values or non-JSON elements, and blocking through a `block`
+      gate; malformed operator configs are rejected at the write chokepoint
+      (HTTP 422 over REST, `validation_failed` over MCP)
+      <!-- behaviour: evals-19 | tests: backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_subset_passes_through_custom_function_check, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_equal_passes_and_rejects_a_difference, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_disjoint_passes_and_rejects_an_overlap, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_evaluates_empty_lists_as_valid_sets, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_malformed_config_fails_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_bad_runtime_values_fail_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_deeply_nested_element_fails_closed_as_an_error, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_block_gate_blocks_a_failing_relation, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_invalid_set_relation_config_raises_422, backend/tests/unit/api/test_checks_endpoint.py::test_create_set_relation_operator_round_trips_frontend_payload, backend/tests/unit/api/test_checks_endpoint.py::test_create_malformed_set_relation_config_returns_422 -->
 
 ## Known Gaps
 
 - **`model_judge` is a soft signal, injection-prone by design** – the guarded
   delimiters reduce prompt-injection risk but the trustworthy path for
-  deterministic gating is `human_set` / regex / json_schema.
+  deterministic gating is `human_set` / `regex` / `json_schema` / the built-in
+  `custom_function` operators (such as `set_relation`).
 - **No long-horizon check-run scheduler in this surface** – suite execution is
   triggered/run via the suite machinery, not a standalone cron in the check API.
 

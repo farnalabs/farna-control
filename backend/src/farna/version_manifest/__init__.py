@@ -3,7 +3,8 @@
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the named reference-stack bindings (one default adapter per closed port),
 the named Beta proof and additional named bindings for the tracker,
-source-host and rules-projection ports, the supported-stack tuples and proof cells, the component inventory and digests,
+source-host, rules-projection, agent-runtime and model-endpoint ports, the
+supported-stack tuples and proof cells, the component inventory and digests,
 the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
@@ -229,8 +230,13 @@ def _require_text(value: str | None, message: str) -> None:
         raise VersionManifestError(message)
 
 
+def is_exact_version(value: str) -> bool:
+    """Return whether *value* is an exact numeric version with no surrounding whitespace."""
+    return value == value.strip() and _EXACT_VERSION_RE.fullmatch(value) is not None
+
+
 def _validate_version_value(label: str, key: str, value: str) -> None:
-    if value != value.strip() or not _EXACT_VERSION_RE.fullmatch(value):
+    if not is_exact_version(value):
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 
