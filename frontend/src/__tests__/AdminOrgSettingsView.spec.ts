@@ -1,54 +1,121 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
+
+type HitlReviewWindowResponse = components['schemas']['HitlReviewWindowResponse']
+type McpAuthorityResponse = components['schemas']['McpAuthorityResponse']
+type OrgProfileResponse = components['schemas']['OrgProfileResponse']
+type BillingOverviewResponse = components['schemas']['BillingOverviewResponse']
+type OrgExportResponse = components['schemas']['OrgExportResponse']
+
+type MockApiError = string | { detail: string }
+type MockResponse<T> = { data: T; error: MockApiError | undefined }
+
+type PutMockResult =
+  | { data: HitlReviewWindowResponse | McpAuthorityResponse; error: undefined }
+  | { data: null; error: MockApiError }
+
+interface PutInit {
+  body?: Record<string, unknown>
+}
+
+type PutMockFn = (url: string, init?: PutInit) => Promise<PutMockResult>
+
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+type HitlWindowState = {
+  data: HitlReviewWindowResponse
+  error: string | undefined
+  reject: boolean
+  deferred: Promise<MockResponse<HitlReviewWindowResponse>> | null
+}
+
+type McpAuthorityState = {
+  data: Partial<McpAuthorityResponse>
+  error: string | undefined
+  reject: boolean
+}
+
+type OrgOverviewState = {
+  data: BillingOverviewResponse
+  error: { detail: string } | undefined
+  reject: boolean
+}
+
+type OrgProfileState = {
+  data: Partial<OrgProfileResponse>
+  error: { detail: string } | undefined
+  reject: boolean
+}
+
+type ExportState = {
+  data: Partial<OrgExportResponse>
+  error: { detail: string } | undefined
+  reject: boolean
+}
 
 // FAR-1257: org default HITL review window endpoint state.
-const hitlWindowState = vi.hoisted(() => ({
-  data: { hitl_review_window_seconds: null as number | null, is_default: true } as unknown,
-  error: undefined as unknown,
+const hitlWindowState: HitlWindowState = vi.hoisted(() => ({
+  data: { hitl_review_window_seconds: null, is_default: true },
+  error: undefined,
   reject: false,
-  deferred: null as null | Promise<unknown>,
+  deferred: null,
 }))
 
 // FAR-1972: org human-linked MCP HITL authority endpoint state.
-const mcpAuthorityState = vi.hoisted(() => ({
-  data: { enabled: true, overridden: false } as unknown,
-  error: undefined as unknown,
+const mcpAuthorityState: McpAuthorityState = vi.hoisted(() => ({
+  data: { enabled: true, overridden: false },
+  error: undefined,
   reject: false,
 }))
 
 // View-level data-load state (billing overview + org profile) and the
 // data-export endpoint state, so the load/export/delete branches are all
 // independently reachable from a test.
-const orgOverviewState = vi.hoisted(() => ({
+const orgOverviewState: OrgOverviewState = vi.hoisted(() => ({
   data: {
     total_users: 5,
     total_teams: 2,
     total_pipelines: 12,
+    total_runs_this_month: 0,
     plan_tier: 'community',
     plan_id: 'community',
-  } as unknown,
-  error: undefined as unknown,
+  },
+  error: undefined,
   reject: false,
 }))
 
-const orgProfileState = vi.hoisted(() => ({
+const orgProfileState: OrgProfileState = vi.hoisted(() => ({
   data: {
     id: '00000000-0000-0000-0000-000000000001',
     name: 'Test Org',
     slug: 'test-org',
     created_at: '2025-01-15T00:00:00+00:00',
-  } as unknown,
-  error: undefined as unknown,
+  },
+  error: undefined,
   reject: false,
 }))
 
-const exportState = vi.hoisted(() => ({
-  data: { exported_at: '2025-06-30T12:00:00+00:00' } as unknown,
-  error: undefined as unknown,
+const exportState: ExportState = vi.hoisted(() => ({
+  data: { exported_at: '2025-06-30T12:00:00+00:00' },
+  error: undefined,
   reject: false,
 }))
+
+const putMock = vi.hoisted(() => vi.fn<PutMockFn>())
 
 vi.mock('../lib/api/client', () => ({
   api: {
@@ -89,7 +156,7 @@ vi.mock('../lib/api/client', () => ({
       return Promise.resolve({ data: null, error: 'Unknown route' })
     }),
     POST: vi.fn(),
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
+    PUT: putMock,
     PATCH: vi.fn(),
     DELETE: vi.fn(),
   },
@@ -100,6 +167,60 @@ import AdminOrgSettingsView from '../views/AdminOrgSettingsView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import { usePlanStore } from '../stores/planStore'
 import { api } from '../lib/api/client'
+
+type HitlWindowUnit = 'seconds' | 'minutes' | 'hours' | 'days'
+
+type HitlWindowFormResult =
+  | { kind: 'clear' }
+  | { kind: 'invalid' }
+  | { kind: 'ok'; seconds: number }
+
+type OrgSettingsViewVm = {
+  saveHitlReviewWindow: () => Promise<void>
+  resolveHitlWindowForm: (value: string | number | null, unit: HitlWindowUnit) => HitlWindowFormResult
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isHitlWindowFormResult(value: unknown): value is HitlWindowFormResult {
+  if (!isRecord(value)) return false
+  if (value.kind === 'clear' || value.kind === 'invalid') return true
+  return value.kind === 'ok' && typeof value.seconds === 'number'
+}
+
+function viewVm(wrapper: VueWrapper): OrgSettingsViewVm {
+  const vm: unknown = wrapper.vm
+  if (!isRecord(vm)) {
+    throw new Error('AdminOrgSettingsView wrapper.vm is not an object')
+  }
+  const save = vm.saveHitlReviewWindow
+  const resolve = vm.resolveHitlWindowForm
+  if (typeof save !== 'function' || typeof resolve !== 'function') {
+    throw new Error('AdminOrgSettingsView methods are not exposed on wrapper.vm')
+  }
+  return {
+    saveHitlReviewWindow: async () => {
+      await save.call(vm)
+    },
+    resolveHitlWindowForm: (value, unit) => {
+      const result: unknown = resolve.call(vm, value, unit)
+      if (!isHitlWindowFormResult(result)) {
+        throw new Error('resolveHitlWindowForm returned an unexpected form result')
+      }
+      return result
+    },
+  }
+}
+
+function inputValue(field: DOMWrapper<Element>): string {
+  const element = field.element
+  if (!(element instanceof HTMLInputElement)) {
+    throw new Error('expected an HTMLInputElement')
+  }
+  return element.value
+}
 
 async function mountView() {
   const pinia = createPinia()
@@ -130,6 +251,7 @@ describe('AdminOrgSettingsView', () => {
       total_users: 5,
       total_teams: 2,
       total_pipelines: 12,
+      total_runs_this_month: 0,
       plan_tier: 'community',
       plan_id: 'community',
     }
@@ -146,7 +268,10 @@ describe('AdminOrgSettingsView', () => {
     exportState.data = { exported_at: '2025-06-30T12:00:00+00:00' }
     exportState.error = undefined
     exportState.reject = false
-    vi.mocked(api.PUT).mockResolvedValue({ data: {}, error: undefined } as any)
+    putMock.mockResolvedValue({
+      data: { hitl_review_window_seconds: null, is_default: false },
+      error: undefined,
+    })
   })
 
   async function mountWindowView() {
@@ -174,22 +299,21 @@ describe('AdminOrgSettingsView', () => {
     return wrapper
   }
 
-  function windowUnitSelect(wrapper: { findComponent: (component: unknown) => any }) {
+  function windowUnitSelect(wrapper: VueWrapper) {
     return wrapper.findComponent(AppSelect)
   }
-  function windowPutBodies(): unknown[] {
-    return vi
-      .mocked(api.PUT)
-      .mock.calls.filter((c) => c[0] === '/api/v1/admin/org/hitl-review-window')
-      .map((c) => (c[1] as { body?: Record<string, unknown> }).body)
+  function windowPutBodies(): Array<Record<string, unknown> | undefined> {
+    return putMock.mock.calls
+      .filter((call) => call[0] === '/api/v1/admin/org/hitl-review-window')
+      .map((call) => call[1]?.body)
   }
 
   // -- FAR-1257: org default HITL review window -----------------------------
 
   it('shows "no org default" when only the instance default applies', async () => {
     const wrapper = await mountWindowView()
-    const input = wrapper.find('[data-testid="org-hitl-review-window-value"]') as any
-    expect((input.element as HTMLInputElement).value).toBe('')
+    const input = wrapper.find('[data-testid="org-hitl-review-window-value"]')
+    expect(inputValue(input)).toBe('')
     expect(wrapper.find('[data-testid="org-hitl-review-window-status"]').text()).toContain('No organization default')
     wrapper.unmount()
   })
@@ -337,7 +461,7 @@ describe('AdminOrgSettingsView', () => {
   })
 
   it('reports a save failure inline without redirecting', async () => {
-    vi.mocked(api.PUT).mockResolvedValueOnce({ data: null, error: 'window rejected' } as any)
+    putMock.mockResolvedValueOnce({ data: null, error: 'window rejected' })
     const wrapper = await mountWindowView()
     await wrapper.find('[data-testid="org-hitl-review-window-value"]').setValue('30')
     await wrapper.find('[data-testid="org-hitl-review-window-save"]').trigger('click')
@@ -412,16 +536,14 @@ describe('AdminOrgSettingsView', () => {
   })
 
   it('shows a loading state while the org window request is still in flight', async () => {
-    let resolveGet: (value: unknown) => void = () => {}
-    hitlWindowState.deferred = new Promise((resolve) => {
-      resolveGet = resolve
-    })
+    const gate = deferred<MockResponse<HitlReviewWindowResponse>>()
+    hitlWindowState.deferred = gate.promise
     const wrapper = await mountWindowView()
 
     expect(wrapper.find('[data-testid="org-hitl-review-window-value"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="org-hitl-review-window-skeleton"]').exists()).toBe(true)
 
-    resolveGet({ data: { hitl_review_window_seconds: 900, is_default: false }, error: undefined })
+    gate.resolve({ data: { hitl_review_window_seconds: 900, is_default: false }, error: undefined })
     await flushPromises()
     expect((wrapper.find('[data-testid="org-hitl-review-window-value"]').element as HTMLInputElement).value).toBe('15')
     wrapper.unmount()
@@ -448,7 +570,7 @@ describe('AdminOrgSettingsView', () => {
   })
 
   it('reports a save rejection (thrown) inline without redirecting', async () => {
-    vi.mocked(api.PUT).mockRejectedValueOnce(new Error('network down'))
+    putMock.mockRejectedValueOnce(new Error('network down'))
     const wrapper = await mountWindowView()
     await windowUnitSelect(wrapper).vm.$emit('update:modelValue', 'seconds')
     await wrapper.find('[data-testid="org-hitl-review-window-value"]').setValue('120')
@@ -460,15 +582,10 @@ describe('AdminOrgSettingsView', () => {
   })
 
   it('ignores a second save while the first is still in flight', async () => {
-    let resolvePut: (value: unknown) => void = () => {}
-    vi.mocked(api.PUT).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolvePut = resolve
-        }) as any,
-    )
+    const gate = deferred<PutMockResult>()
+    putMock.mockImplementationOnce(() => gate.promise)
     const wrapper = await mountWindowView()
-    const vm = wrapper.vm as any
+    const vm = viewVm(wrapper)
     await wrapper.find('[data-testid="org-hitl-review-window-value"]').setValue('15')
     // Invoke the handler directly: the save button is disabled while saving, so
     // a real second click never reaches the guard — the guard is the seam under
@@ -479,7 +596,7 @@ describe('AdminOrgSettingsView', () => {
 
     expect(windowPutBodies()).toHaveLength(1)
 
-    resolvePut({ data: {}, error: undefined })
+    gate.resolve({ data: { hitl_review_window_seconds: null, is_default: false }, error: undefined })
     await first
     await flushPromises()
     wrapper.unmount()
@@ -496,7 +613,7 @@ describe('AdminOrgSettingsView', () => {
 
   it('treats a nullish form value as a clear and a non-numeric one as invalid', async () => {
     const wrapper = await mountWindowView()
-    const vm = wrapper.vm as any
+    const vm = viewVm(wrapper)
     expect(vm.resolveHitlWindowForm(null, 'minutes')).toEqual({ kind: 'clear' })
     expect(vm.resolveHitlWindowForm('abc', 'minutes')).toEqual({ kind: 'invalid' })
     wrapper.unmount()
@@ -652,6 +769,7 @@ describe('AdminOrgSettingsView', () => {
       total_users: 5,
       total_teams: 2,
       total_pipelines: 12,
+      total_runs_this_month: 0,
       plan_tier: 'team',
       plan_id: 'team',
     }
@@ -688,8 +806,7 @@ describe('AdminOrgSettingsView', () => {
 
   it('PUTs the org override and confirms the save', async () => {
     const wrapper = await mountWindowView()
-    const putMock = vi.mocked(api.PUT)
-    putMock.mockResolvedValue({ data: {}, error: undefined } as any)
+    putMock.mockResolvedValue({ data: { enabled: false, overridden: true }, error: undefined })
 
     await wrapper.find('[data-testid="org-mcp-authority-toggle"]').trigger('click')
     await vi.waitFor(() => {
@@ -710,7 +827,7 @@ describe('AdminOrgSettingsView', () => {
 
   it('shows an error and keeps the toggle on when the authority save fails', async () => {
     const wrapper = await mountWindowView()
-    vi.mocked(api.PUT).mockResolvedValueOnce({ data: null, error: 'Server exploded' } as any)
+    putMock.mockResolvedValueOnce({ data: null, error: 'Server exploded' })
 
     await wrapper.find('[data-testid="org-mcp-authority-toggle"]').trigger('click')
     await vi.waitFor(() => {
@@ -748,7 +865,7 @@ describe('AdminOrgSettingsView', () => {
 
   it('shows an error and keeps the toggle on when the authority save throws', async () => {
     const wrapper = await mountWindowView()
-    vi.mocked(api.PUT).mockRejectedValueOnce(new Error('network down'))
+    putMock.mockRejectedValueOnce(new Error('network down'))
 
     await wrapper.find('[data-testid="org-mcp-authority-toggle"]').trigger('click')
     await vi.waitFor(() => {
@@ -758,5 +875,4 @@ describe('AdminOrgSettingsView', () => {
     expect(wrapper.find('[data-testid="org-mcp-authority-saved"]').exists()).toBe(false)
     wrapper.unmount()
   })
-
 })
