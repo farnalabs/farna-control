@@ -137,8 +137,8 @@ def _snapshot_row() -> SimpleNamespace:
     )
 
 
-def _build_client(role: str = "admin") -> TestClient:
-    session = _make_session()
+def _build_client(role: str = "admin", session: AsyncMock | None = None) -> TestClient:
+    session = session or _make_session()
 
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield session
@@ -370,6 +370,41 @@ def test_agent_activity_snapshot_read_failure_surfaces_unavailable(client: TestC
     assert body["capture_degraded"] is False
     assert len(body["configuration_snapshots"]) == 1
     failing_snapshot.assert_awaited_once()
+
+
+def test_agent_activity_snapshot_query_failure_is_caught_inside_its_transaction() -> None:
+    session = _make_session()
+    default_result = session.execute.return_value
+    snapshot_queries: list[str] = []
+
+    async def execute(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        rendered = str(statement)
+        if "run_binding_snapshots" in rendered:
+            snapshot_queries.append(rendered)
+            raise RuntimeError("snapshot store unavailable")
+        return default_result
+
+    session.execute = AsyncMock(side_effect=execute)
+    client = _build_client("admin", session)
+    try:
+        with (
+            patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=_make_run())),
+            patch(
+                f"{_MODULE}.list_observation_captures",
+                new=AsyncMock(return_value=[_capture_row("configuration_snapshot", _ALLOWED_PAYLOADS["configuration_snapshot"])]),
+            ),
+        ):
+            resp = client.get(_PATH)
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capability_deltas_unavailable"] is True
+    assert not body["capability_deltas"]
+    assert body["capture_degraded"] is False
+    assert len(body["configuration_snapshots"]) == 1
+    assert len(snapshot_queries) == 1
 
 
 def test_agent_activity_malformed_snapshot_delta_surfaces_unavailable(client: TestClient) -> None:
