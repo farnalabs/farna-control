@@ -211,6 +211,20 @@ class TestUpdateDeleteAgent:
         assert result is agent
         append.assert_awaited_once_with(mock_session, agent, source="authored", actor_account_id=actor_id)
 
+    async def test_update_agent_harness_skips_inline_version_append(self, mock_session: AsyncMock) -> None:
+        agent = _make_agent(name="harness", kind="harness", prompt_template="old")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
+        with (
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
+            patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
+        ):
+            from farna.db.crud.agent import update_agent
+
+            result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"})
+        assert result is agent
+        append.assert_not_awaited()
+        mock_session.flush.assert_awaited_once()
+
     async def test_delete_agent_returns_true(self, mock_session: AsyncMock) -> None:
         agent = _make_agent()
         with (

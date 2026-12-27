@@ -43,6 +43,7 @@ from pydantic import (
     model_validator,
 )
 
+from farna.core.check_engine.builtin_operators import is_dotted_path
 from farna.core.check_engine.typed_judge.errors import (
     CODE_TYPED_REQUIRED,
     CODE_VERDICT_KIND,
@@ -243,7 +244,7 @@ class TypedJudgeConfig(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_judged_payload(self) -> TypedJudgeConfig:
-        if self.field and not _is_dotted_path(self.field):
+        if self.field and not is_dotted_path(self.field):
             raise ValueError("field must be a dotted path into the output")
         if not self.field and not self.judge_whole_output:
             raise ValueError("field is required (a dotted path into the output). Whole-output judging must be explicit with 'judge_whole_output': true — otherwise the judged payload is empty")
@@ -253,11 +254,6 @@ class TypedJudgeConfig(_StrictModel):
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate question id")
         return self
-
-
-def _is_dotted_path(path: str) -> bool:
-    """A dotted path is non-empty segments joined by ``.`` (exact-key lookup)."""
-    return bool(path) and "" not in path.split(".")
 
 
 def _derivation_error() -> JudgeConfigWriteError:

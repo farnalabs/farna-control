@@ -36,6 +36,7 @@ _TABLES: tuple[str, ...] = (
     "parameter_schemas",
     "schemas",
     "schema_versions",
+    "pipelines",
     "audit_events",
     "audit_chain_heads",
 )

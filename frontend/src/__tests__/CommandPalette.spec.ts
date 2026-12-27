@@ -220,7 +220,7 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain(NEW_AGENT_LABEL)
   })
 
-  it('offers Agents and Snippets entries to a caller with their list permissions and dev mode on and navigates to them', async () => {
+  it('offers Agent definitions and Snippets entries to a caller with their list permissions and dev mode on and navigates to them', async () => {
     authState.orgRole = 'viewer'
     authState.permissions = ['agent.list', 'snippet.list']
     usePlanStore().$patch({ devMode: true })
