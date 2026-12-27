@@ -34,10 +34,9 @@ export interface GovernancePostureRow extends FieldProvenanceRow {
 
 export function governancePostureRecords(posture?: GovernancePostureRecord | null): FieldProvenanceRecord[] {
   if (!posture) return []
-  const raw = posture as unknown as Record<string, FieldProvenanceRecord | undefined>
   const records: FieldProvenanceRecord[] = []
   for (const field of GOVERNANCE_POSTURE_FIELD_ORDER) {
-    const record = raw[field]
+    const record = posture[field]
     if (record) records.push(record)
   }
   return records

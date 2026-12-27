@@ -6034,7 +6034,6 @@ export default {
     "RunGovernancePosture": {
       "title": "Governance posture",
       "hint": "Read-time governance posture composed from this run's frozen snapshot pins and binding snapshot. Each fact keeps its own provenance class and qualifier.",
-      "unavailable": "No governance posture was recorded for this run.",
       "field_requested_target": "Requested target",
       "field_credential_scope": "Credential scope",
       "field_run_scope": "Run scope",

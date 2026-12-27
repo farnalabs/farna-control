@@ -440,41 +440,38 @@ async def _load_run_for_status(s: AsyncSession, rid: uuid.UUID, org_id: uuid.UUI
 
 
 async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[str, Any]:
-    """Compose the run's governance posture from its frozen snapshot records.
-
-    Reads the run's snapshot pins and minted binding snapshot in the caller's
-    already-open MCP session, then composes through the ONE shared composer
-    for the per-run governance posture. A read/validation failure is logged and degrades to composing
-    with no frozen inputs — the posture fields become ``unavailable`` rather
-    than claiming a state that could not be read.
-    """
     from farna.binding_snapshot import load_run_binding_snapshot_in_session
     from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 
     snapshot: Any = None
     binding_snapshot: Any = None
     try:
-        snapshot_id = getattr(run, "snapshot_id", None)
-        if snapshot_id is not None:
-            candidate = await s.get(
-                PipelineSnapshot,
-                snapshot_id,
-                options=[
-                    load_only(
-                        PipelineSnapshot.id,
-                        PipelineSnapshot.organisation_id,
-                        PipelineSnapshot.agent_pins_json,
-                        PipelineSnapshot.environment_profile_pins_json,
-                    )
-                ],
-            )
-            if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
-                snapshot = candidate
-        snapshots = await load_run_binding_snapshot_in_session(s, org_id=org_id, run_id=run.id)
-        binding_snapshot = render_binding_snapshot_payload(snapshots)
+        async with s.begin_nested():
+            snapshot_id = getattr(run, "snapshot_id", None)
+            if snapshot_id is not None:
+                candidate = await s.get(
+                    PipelineSnapshot,
+                    snapshot_id,
+                    options=[
+                        load_only(
+                            PipelineSnapshot.id,
+                            PipelineSnapshot.organisation_id,
+                            PipelineSnapshot.agent_pins_json,
+                            PipelineSnapshot.environment_profile_pins_json,
+                        )
+                    ],
+                )
+                if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
+                    snapshot = candidate
+            snapshots = await load_run_binding_snapshot_in_session(s, org_id=org_id, run_id=run.id)
+            binding_snapshot = render_binding_snapshot_payload(snapshots)
     except asyncio.CancelledError:
         raise
+    except ProgrammingError:
+        raise
     except Exception:
+        snapshot = None
+        binding_snapshot = None
         _log.warning(
             "mcp.get_run_status.governance_posture_read_failed",
             extra={"run_id": str(getattr(run, "id", ""))},
@@ -506,8 +503,6 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
-        # FAR-1706: the read-time governance-posture record mirrors the REST
-        # detail and the signed evidence-pack run record (one shared composer).
         "governance_posture": serialize_governance_posture(run) if governance_posture is None else governance_posture,
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
@@ -731,7 +726,10 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         "(heuristic; not anchored to `gh pr create`); delivery_done stays "
         "sentinel-only; "
         "run-level entries (age gate, stranded pending, node-deadline "
-        "reaper, worker handoff) carry no per-attempt tail. The "
+        "reaper, worker handoff) carry no per-attempt tail. The response also "
+        "carries governance_posture — the read-time per-field provenance-typed "
+        "governance posture shared with the REST run detail and the signed "
+        "evidence-pack run record. The "
         "input_payload is size-bounded: strings over 8000 characters and "
         "collections beyond 500 total entries/items are truncated with a "
         "marker."

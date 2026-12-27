@@ -144,9 +144,6 @@ def build_run_record(
         # FAR-2812: what the run did not cover or verify, composed by the same
         # helper as the run detail API so the two surfaces cannot drift.
         "not_proven": build_run_not_proven(run),
-        # FAR-1706: the read-time governance-posture record, composed by the
-        # same composer as the run detail API and MCP run status from the
-        # frozen snapshot pins and binding snapshot already carried here.
         "governance_posture": serialize_governance_posture(
             run,
             agent_provenance=agent_provenance,

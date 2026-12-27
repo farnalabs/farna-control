@@ -23,10 +23,21 @@ _AGENT_ID = "11111111-1111-4111-8111-111111111111"
 _VERSION_ID = "22222222-2222-4222-8222-222222222222"
 
 
+class _Nested:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
 class _FakeSession:
     def __init__(self, candidate: Any) -> None:
         self.candidate = candidate
         self.get_calls = 0
+
+    def begin_nested(self) -> _Nested:
+        return _Nested()
 
     async def get(self, *_args: Any, **_kwargs: Any) -> Any:
         self.get_calls += 1
@@ -170,7 +181,19 @@ async def test_load_governance_posture_logs_and_degrades_when_the_frozen_read_fa
     assert posture["requested_target"]["provenance_class"] == "unavailable"
     assert posture["credential_scope"]["provenance_class"] == "unavailable"
     assert posture["egress_posture"]["provenance_class"] == "unavailable"
-    assert posture["launched_config_verification"]["value"]["verification_state"] == "unverifiable"
+    assert posture["launched_config_verification"]["provenance_class"] == "unavailable"
+
+
+async def test_load_governance_posture_propagates_programming_error() -> None:
+    from sqlalchemy.exc import ProgrammingError
+
+    run = _run(None)
+    session = _FakeSession(_snapshot())
+    with (
+        patch("farna.binding_snapshot.load_run_binding_snapshot_in_session", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("missing table")))),
+        pytest.raises(ProgrammingError),
+    ):
+        await mcp_runs_module._load_governance_posture(session, run, _ORG)
 
 
 async def test_load_governance_posture_propagates_cancellation() -> None:

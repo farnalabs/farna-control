@@ -312,13 +312,23 @@ def test_run_scope_aggregates_grants_bound_ids_and_gated_agents_as_per_fact_fiel
 
 def test_run_scope_omits_absent_connector_ids_and_absent_agents() -> None:
     agents = [_agent_surface(agent_id=None, present=False)]
-    connectors = [_connector_surface(connector_instance_id=None, present=False)]
+    connectors = [
+        _connector_surface(connector_instance_id=None, present=False),
+        _connector_surface(connector_instance_id="inst-missing", present=False),
+    ]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents, connectors=connectors))
     value = _by_field(posture)[FIELD_RUN_SCOPE].value
 
     assert not value["bound_connector_instance_ids"]
     assert not value["granted_connector_types"]
     assert not value["registry_gated_agent_ids"]
+
+
+def test_credential_scope_allowed_operations_drops_non_string_entries() -> None:
+    connectors = [_connector_surface(allowed_operations=["read", 7, None])]
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(connectors=connectors))
+
+    assert _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value["connectors"][0]["allowed_operations"] == ["read"]
 
 
 def test_launched_config_verification_is_consistent_when_pins_and_binding_agree() -> None:

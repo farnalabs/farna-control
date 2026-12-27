@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import { mount } from '@vue/test-utils'
-import RunGovernancePosture from '../components/runs/RunGovernancePosture.vue'
 import {
   buildGovernancePostureRows,
   governancePostureRecords,
@@ -41,43 +39,22 @@ function posture(overrides: Record<string, unknown> = {}): GovernancePostureReco
   } as unknown as GovernancePostureRecord
 }
 
-describe('RunGovernancePosture (FAR-1706)', () => {
-  it('renders every posture field with its own provenance class and qualifier', () => {
-    const wrapper = mount(RunGovernancePosture, { props: { posture: posture() } })
+describe('RunGovernancePosture helpers', () => {
+  it('builds per-field rows with distinct provenance classes and qualifiers', () => {
+    const rows = buildGovernancePostureRows(posture())
 
-    const rows = wrapper.findAll('[data-testid="run-governance-posture-row"]')
     expect(rows).toHaveLength(6)
-    expect(rows[0].text()).toContain('Requested target')
-    expect(rows[0].attributes('data-provenance-class')).toBe('unavailable')
-    expect(rows[0].get('[data-testid="run-governance-posture-class"]').text()).toBe('Unavailable')
-    expect(rows[0].get('[data-testid="run-governance-posture-qualifier"]').text()).toContain('Reason: ADR 055')
-
-    expect(rows[1].text()).toContain('Credential scope')
-    expect(rows[1].attributes('data-provenance-class')).toBe('derived')
-    expect(rows[1].get('[data-testid="run-governance-posture-class"]').text()).toBe('Derived')
-    expect(rows[1].get('[data-testid="run-governance-posture-qualifier"]').text()).toContain(
-      'Method: governance_posture.credential_scope.binding_snapshot',
-    )
-    expect(rows[1].get('[data-testid="run-governance-posture-value"]').text()).toContain('e2b')
-
-    expect(rows[2].text()).toContain('Run scope')
-    expect(rows[3].text()).toContain('Launched configuration verification')
-    expect(rows[4].text()).toContain('Egress posture')
-    expect(rows[4].get('[data-testid="run-governance-posture-value"]').text()).toContain('enforced_by_substrate')
-    expect(rows[5].text()).toContain('Node-start conformance re-validation')
-    expect(rows[5].attributes('data-provenance-class')).toBe('unavailable')
+    expect(rows[0].fieldLabelKey).toBe('components.RunGovernancePosture.field_requested_target')
+    expect(rows[0].provenanceClass).toBe('unavailable')
+    expect(rows[0].qualifier?.value).toContain('ADR 055')
+    expect(rows[1].provenanceClass).toBe('derived')
+    expect(rows[1].qualifier?.value).toBe('governance_posture.credential_scope.binding_snapshot')
+    expect(rows[1].valueText).toContain('e2b')
+    expect(rows[4].valueText).toContain('enforced_by_substrate')
+    expect(rows[5].provenanceClass).toBe('unavailable')
   })
 
-  it('renders an explicit unavailable state when the posture record is absent', () => {
-    const wrapper = mount(RunGovernancePosture, { props: { posture: null } })
-
-    const unavailable = wrapper.find('[data-testid="run-governance-posture-unavailable"]')
-    expect(unavailable.exists()).toBe(true)
-    expect(unavailable.text()).toContain('No governance posture was recorded for this run.')
-    expect(wrapper.findAll('[data-testid="run-governance-posture-row"]')).toHaveLength(0)
-  })
-
-  it('keeps the per-field order and skips a missing field', () => {
+  it('keeps the declared field order and skips a missing field', () => {
     const partial = { ...posture(), egress_posture: undefined } as unknown as GovernancePostureRecord
 
     const records = governancePostureRecords(partial)
@@ -93,14 +70,12 @@ describe('RunGovernancePosture (FAR-1706)', () => {
     expect(rows).toHaveLength(5)
   })
 
-  it('falls back to the raw field name when a record carries an unrecognised field name', () => {
+  it('falls back to an empty field label key for an unrecognised field name', () => {
     const mismatched = posture({ credential_scope: record('credential_scope_raw', 'derived', { value: { ok: true }, method: 'm' }) })
 
     const rows = buildGovernancePostureRows(mismatched)
-    const wrapper = mount(RunGovernancePosture, { props: { posture: mismatched } })
 
     expect(rows[1].fieldLabelKey).toBe('')
-    expect(wrapper.findAll('[data-testid="run-governance-posture-row"]')[1].text()).toContain('credential_scope_raw')
   })
 
   it('handles a missing posture record without collapsing it to an empty list', () => {

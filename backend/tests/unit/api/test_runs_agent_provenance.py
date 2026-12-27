@@ -270,7 +270,7 @@ def test_build_run_response_exposes_governance_posture_from_frozen_records() -> 
     run = _run(snapshot)
     binding_snapshot = _governance_binding_snapshot(run)
 
-    response = runs_module._build_run_response(run, binding_snapshot=binding_snapshot)
+    response = runs_module._build_run_response(run, binding_snapshot=binding_snapshot, historical_read=True)
 
     posture = response.governance_posture
     assert posture is not None
@@ -286,11 +286,20 @@ def test_build_run_response_exposes_governance_posture_from_frozen_records() -> 
     assert posture.node_start_conformance_revalidation.provenance_class == "unavailable"
 
 
-def test_build_run_response_governance_posture_is_honest_without_binding_snapshot() -> None:
+def test_build_run_response_omits_governance_posture_on_non_historical_responses() -> None:
     snapshot = _snapshot(pins=_pins_nodes())
     run = _run(snapshot)
 
     response = runs_module._build_run_response(run)
+
+    assert response.governance_posture is None
+
+
+def test_build_run_response_governance_posture_is_honest_without_binding_snapshot() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+
+    response = runs_module._build_run_response(run, historical_read=True)
 
     posture = response.governance_posture
     assert posture is not None

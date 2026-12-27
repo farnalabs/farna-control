@@ -1,7 +1,7 @@
 """Per-run governance posture, composed at read time.
 
 The posture record describes the governance stance a run launched under: the
-frozen configuration pins, the credential scope encrypted at run start, the
+frozen configuration pins, the frozen credential grant and connector scope, the
 egress posture established for the frozen environment profile, and the target
 authorisation fact. It is **composed at read time** from records the run read
 contract already carries — the serialized snapshot-pin provenance
@@ -152,7 +152,6 @@ def _pin_value(entry: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _execution_binding_config(binding_snapshot: Any) -> tuple[Mapping[str, Any] | None, str]:
-    """Return the execution_environment binding config, or a missing-source code."""
     if not isinstance(binding_snapshot, Mapping):
         return None, _SLOT_MISSING_NO_SNAPSHOT
     slots = binding_snapshot.get("slots")
@@ -184,7 +183,6 @@ def _egress_missing_reason(code: str) -> str:
 
 
 def _surface_list(config: Mapping[str, Any], key: str) -> tuple[list[Mapping[str, Any]] | None, bool]:
-    """Return (mapping entries, well_formed). Absent is an empty well-formed list."""
     raw = config.get(key)
     if raw is None:
         return [], True
@@ -209,7 +207,7 @@ def _agent_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
 
 def _allowed_operations_value(raw: Any) -> list[str] | str | None:
     if isinstance(raw, list):
-        return [str(entry) for entry in raw]
+        return [entry for entry in raw if isinstance(entry, str)]
     if isinstance(raw, str):
         return raw
     return None
@@ -272,7 +270,7 @@ def _run_scope_record(binding_snapshot: Any) -> ProvenanceRecord:
         agent_id = agent["agent_id"]
         if agent["registry_gated"] and agent_id:
             gated.add(agent_id)
-    bound = sorted({connector["connector_instance_id"] for connector in connectors if connector["connector_instance_id"]})
+    bound = sorted({connector["connector_instance_id"] for connector in connectors if connector["connector_instance_id"] and connector["present"]})
     value = {
         "scope_source": _SCOPE_SOURCE_BINDING_SNAPSHOT,
         "granted_connector_types": sorted(granted),
@@ -291,12 +289,10 @@ def _snapshot_identity_value(binding_snapshot: Mapping[str, Any] | None) -> dict
     return {
         "run_id": _str_or_none(identity.get("run_id")),
         "minted_at": _str_or_none(identity.get("minted_at")),
-        "snapshot_digest": _str_or_none(identity.get("snapshot_digest")),
     }
 
 
 def _frozen_agent_presence(binding_snapshot: Mapping[str, Any] | None) -> dict[str, bool] | None:
-    """Return frozen agent_id -> present from the binding snapshot, or None when unreadable."""
     config, _code = _execution_binding_config(binding_snapshot)
     if config is None:
         return None
