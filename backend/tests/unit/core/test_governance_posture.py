@@ -31,6 +31,7 @@ from farna.core.governance_posture import (
     REASON_NO_LAUNCHED_CONFIG_SOURCE,
     REASON_NO_SNAPSHOT_FOR_EGRESS,
     REASON_NO_SNAPSHOT_FOR_SCOPE,
+    REASON_POSTURE_NOT_SUPPLIED,
     REASON_POSTURE_READ_FAILED,
     VERIFICATION_STATE_CONSISTENT,
     VERIFICATION_STATE_MISMATCH,
@@ -175,7 +176,7 @@ def test_absent_run_id_degrades_to_none(raw_id: Any) -> None:
 
 
 def test_source_read_failure_uses_a_distinct_unavailable_reason() -> None:
-    posture = build_governance_posture(_run(), source_read_failed=True)
+    posture = build_governance_posture(_run(), source_unavailable_reason=REASON_POSTURE_READ_FAILED)
     records = _by_field(posture)
 
     for field in (FIELD_CREDENTIAL_SCOPE, FIELD_RUN_SCOPE, FIELD_LAUNCHED_CONFIG_VERIFICATION, FIELD_EGRESS_POSTURE):
@@ -183,6 +184,15 @@ def test_source_read_failure_uses_a_distinct_unavailable_reason() -> None:
         assert records[field].reason == REASON_POSTURE_READ_FAILED
     assert records[FIELD_REQUESTED_TARGET].reason == REASON_AUTHORIZED_TARGETS_ABSENT
     assert records[FIELD_NODE_START_CONFORMANCE_REVALIDATION].reason == REASON_CONFORMANCE_NOT_RECORDED
+
+
+def test_unsupplied_posture_uses_a_not_supplied_reason() -> None:
+    posture = build_governance_posture(_run(), source_unavailable_reason=REASON_POSTURE_NOT_SUPPLIED)
+    records = _by_field(posture)
+
+    for field in (FIELD_CREDENTIAL_SCOPE, FIELD_RUN_SCOPE, FIELD_LAUNCHED_CONFIG_VERIFICATION, FIELD_EGRESS_POSTURE):
+        assert records[field].provenance_class is ProvenanceClass.UNAVAILABLE
+        assert records[field].reason == REASON_POSTURE_NOT_SUPPLIED
 
 
 def test_credential_scope_derived_from_frozen_binding_snapshot() -> None:
