@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
-  "batch_head_sha": "13470bc4f66bab3e3c34ea6dccba8f4de0b067e3",
+  "batch_head_sha": "193ece142a660b59261bc0a669a1d8635ad7bb83",
   "batch_id": "1798399054-b97139c2",
   "branch": "batch/1798399054-b97139c2",
-  "checkpointed_at": "2026-12-27T19:18:02Z",
+  "checkpointed_at": "2026-12-27T19:18:06Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -34,6 +34,13 @@
       "included_count": 4,
       "pending_count": 2,
       "pr_number": 4820
+    },
+    {
+      "checkpointed_at": "2026-12-27T19:18:06Z",
+      "head_sha": "193ece142a660b59261bc0a669a1d8635ad7bb83",
+      "included_count": 5,
+      "pending_count": 1,
+      "pr_number": 4821
     }
   ],
   "created_at": "2026-12-27T19:17:34Z",
@@ -112,13 +119,7 @@
       ],
       "number": 4820,
       "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3636-digitalocean",
       "head_sha": "d57c2e2545bb783869bac48649c9e32047d03406",
@@ -133,7 +134,13 @@
       ],
       "number": 4821,
       "title": "docs(FAR-3636): add DigitalOcean DOKS and Droplet operator paths"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3411-capability-delta",
       "head_sha": "15568c1e2a3c99e2cc87aa77855996908cccdbc0",
@@ -151,6 +158,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T19:18:02Z",
+  "updated_at": "2026-12-27T19:18:06Z",
   "version": 1
 }
