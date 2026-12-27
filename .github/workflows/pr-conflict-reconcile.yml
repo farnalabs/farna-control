@@ -11,10 +11,10 @@
 # Branch Fixer to resolve them. It also surfaces manual-delivery conflicts
 # (human-driven PRs) without auto-dispatching.
 #
-# ONE OWNER (FAR-3606): this workflow is the single owner of merge-conflict
+# ONE OWNER (FAR-3606): this workflow is the product-side owner of merge-conflict
 # detection and Branch Fixer dispatch for conflicted PRs. The deterministic
-# lifecycle supervisor / PR Housekeeper no longer dispatches conflict fixes,
-# so there is exactly one dispatch path.
+# lifecycle supervisor (FAR-3604/3605, built separately) is to stop dispatching
+# conflict fixes, leaving this workflow as the single dispatch path.
 #
 # Pattern: mirrors ci.yml notify-pr-failure job's webhook invocation for the Branch Fixer,
 # and the merge pipeline's cron/gh/jq conventions.
@@ -38,9 +38,9 @@ env:
   # Canonical Branch Fixer commit identity (FAR-3603) — must match ci.yml
   # (a test compares the two workflows so they cannot drift). New Branch Fixer
   # commits are authored as "Branch Fixer Bot". The legacy aliases below are
-  # TRANSITIONAL: they are kept ONLY so Branch Fixer commits older than the
-  # rolling 24h retry window are still counted, and are to be removed once
-  # every such commit has aged out of the window.
+  # TRANSITIONAL: they are kept ONLY so Branch Fixer commits authored under an
+  # old name that are still inside the rolling 24h retry window are counted,
+  # and are to be removed once every such commit has aged out of the window.
   BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
   BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
@@ -215,18 +215,24 @@ jobs:
             # Dedup: check if the Branch Fixer was recently active on this PR.
             # The committer identity comes from the workflow-level env
             # (FAR-3603): the canonical "Branch Fixer Bot" plus the transitional
-            # legacy aliases, so older fixer commits are still recognised. Fetch
-            # the PR's recent commits and look for the most recent
-            # fixer-authored commit date. This mirrors the committer-name
-            # signal used in ci.yml's notify-pr-failure retry check.
-            # Backstop: the Branch Fixer labels unresolvable PRs
+            # legacy aliases, so fixer commits under an old name still inside
+            # the rolling 24h window are recognised. Fetch the PR's recent
+            # commits (paged so a long PR's newest commits are seen) and look
+            # for the most recent fixer-authored commit date. This mirrors the
+            # committer-name signal used in ci.yml's notify-pr-failure retry
+            # check. Backstop: the Branch Fixer labels unresolvable PRs
             # "cant-autofix", which this workflow excludes at the detect
             # step, so re-dispatch is bounded even if the recency check misses.
             FIXER_NAMES_JSON=$(jq -cn --arg canonical "$BRANCH_FIXER_CANONICAL_COMMITTER" --arg legacy "$BRANCH_FIXER_LEGACY_COMMITTERS" '[$canonical] + ($legacy | split(",") | map(select(length > 0)))')
             FIXER_MATCH=$(jq -nr --argjson names "$FIXER_NAMES_JSON" '$names | map(".commit.committer.name == " + @json) | join(" or ")')
-            FIXER_DATE=$(gh api "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" \
-              --jq "[.[] | select(${FIXER_MATCH})] | last | .commit.committer.date // empty" \
-              2>/dev/null || echo "")
+            COMMITS_RC=0
+            FIXER_COMMIT_PAGES=$(gh api --paginate --slurp "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+            FIXER_DATE=""
+            if [ "$COMMITS_RC" -eq 0 ] && [ -n "$FIXER_COMMIT_PAGES" ]; then
+              FIXER_DATE=$(printf '%s' "$FIXER_COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH})] | last | .commit.committer.date // empty" 2>/dev/null || echo "")
+            else
+              echo "::warning::Could not read commits for PR #${PR_NUM} (rc=${COMMITS_RC}) to check recent Branch Fixer activity — dispatching without the 30m recency guard."
+            fi
             if [ -n "$FIXER_DATE" ]; then
               FIXER_EPOCH=$(date -d "$FIXER_DATE" +%s 2>/dev/null || echo "0")
               NOW_EPOCH=$(date +%s)

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -180,12 +181,13 @@ def test_no_inert_gh_run_list_dedup() -> None:
 
 
 def _fixer_date_lookup_block() -> str:
-    """Raw text of the FIXER_DATE lookup command (the last-fixer-commit query)."""
+    """Raw text of the fixer-commit lookup (from the identity env to the
+    recency comparison)."""
     raw = _raw()
-    marker = "FIXER_DATE=$(gh api"
+    marker = "FIXER_NAMES_JSON="
     start = raw.index(marker)
     rest = raw[start:]
-    end = rest.index("2>/dev/null")
+    end = rest.index('if [ -n "$FIXER_DATE" ]')
     return rest[:end]
 
 
@@ -205,6 +207,8 @@ def test_references_fixer_commit_signal() -> None:
     assert "$BRANCH_FIXER_LEGACY_COMMITTERS" in raw, "The dedup lookup must read the legacy aliases from env"
     assert "select(${FIXER_MATCH})" in block, "Dedup query must match on the committer-name filter built from the identity env"
     assert "committer.date" in block, "Dedup query must still read the fixer commit's committer date"
+    assert "--paginate --slurp" in block, "Dedup query must page the commit list so recent fixer commits are not hidden"
+    assert "Could not read commits for PR #" in block, "A commit-list read failure must warn rather than fail silently"
 
 
 def test_branch_fixer_committer_identity_matches_ci_workflow() -> None:
@@ -231,6 +235,7 @@ def test_legacy_aliases_are_labelled_transitional() -> None:
         assert "aged out" in raw, f"{path.name}: the removal condition (aged out of the 24h window) must be documented"
 
 
+@pytest.mark.posix_only
 def test_fixer_match_filter_covers_canonical_and_legacy_committers() -> None:
     """FAR-3603: execute the workflow's own FIXER_MATCH construction and prove
     the generated jq filter matches the canonical committer and both aliases

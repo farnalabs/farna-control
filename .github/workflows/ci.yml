@@ -73,8 +73,9 @@ env:
   # commit is authored as "Branch Fixer Bot", and pr-conflict-reconcile.yml
   # carries the identical pair (a test compares them so they cannot drift).
   # The legacy aliases below are TRANSITIONAL: they are kept ONLY so Branch
-  # Fixer commits older than the rolling 24h retry window are still counted,
-  # and are to be removed once every such commit has aged out of the window.
+  # Fixer commits authored under an old name that are still inside the rolling
+  # 24h retry window are counted, and are to be removed once every such commit
+  # has aged out of the window.
   BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
   BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
@@ -1957,6 +1958,11 @@ jobs:
           # break out into code execution. Via env: they are data, never code.
           # (Same pattern as the "Trigger Farna Control Branch Fixer" step below.)
 
+          # Fail-safe default: any unexpected error below leaves the dispatch
+          # suppressed (the dispatch steps also require this step to succeed)
+          # instead of running unbudgeted. Only the allow path sets false.
+          echo "exhausted=true" >> "$GITHUB_OUTPUT"
+
           # Branch Fixer committer identity (FAR-3603): the canonical name and
           # the transitional legacy aliases come from the workflow-level env
           # (shared with pr-conflict-reconcile.yml, pinned by a test), so a
@@ -1972,13 +1978,16 @@ jobs:
           # dead end, so automation resumes automatically as older fixer
           # commits age out of the window. This rolling-window cap of 8 is the
           # OUTER bound; the progress-aware per-signature budget below pauses
-          # a PR earlier when it keeps repeating the SAME failure. Fail SAFE: an
-          # unreadable commit list skips the dispatch and warns rather than
-          # assuming zero fixer commits.
+          # a PR earlier when it keeps repeating the SAME failure. The commit
+          # list is paged so a PR with more than one page of commits cannot
+          # hide recent fixer commits. Fail SAFE: an unreadable commit list
+          # skips the dispatch and warns rather than assuming zero commits.
           COMMITS_RC=0
-          FIX_COUNT=$(gh api "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" \
-            --jq "[.[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
-          if [ "$COMMITS_RC" -ne 0 ] || [ -z "$FIX_COUNT" ]; then
+          COMMIT_PAGES=$(gh api --paginate --slurp "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+          if [ "$COMMITS_RC" -eq 0 ] && [ -n "$COMMIT_PAGES" ]; then
+            FIX_COUNT=$(printf '%s' "$COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+          fi
+          if [ "$COMMITS_RC" -ne 0 ] || [ -z "${FIX_COUNT:-}" ]; then
             ERR=$(head -c 300 /tmp/fixer_commits_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read PR #${PR_NUM} fixer commits (rc=${COMMITS_RC}) to apply the rolling 24h retry window; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
@@ -2026,15 +2035,27 @@ jobs:
           fi
           SIGNATURE=$(printf '%s\n' "${FAILING_CHECKS}" | sed '/^$/d' | LC_ALL=C sort -u | sha256sum | cut -d' ' -f1)
           # Attempts on the SAME signature inside the same rolling 24h window:
-          # the max attempt number recorded by a hidden attempt marker comment
-          # (posted by the dispatch step). A different signature matches no
-          # marker, so a changed failure resets the count automatically.
-          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" '[.comments[]
-            | select((.body // "") | contains("<!-- branch-fixer:attempt signature=" + $sig + " attempt="))
+          # the number of distinct attempt numbers recorded by hidden attempt
+          # marker comments (posted by the dispatch step) whose timestamp is
+          # inside the window. A different signature matches no marker, so a
+          # changed failure resets the count automatically, and attempts whose
+          # markers age out of the window stop counting.
+          ATTEMPT_MARKER_PREFIX="<!-- branch-fixer:attempt signature=${SIGNATURE} attempt="
+          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" '[.comments[]
+            | select((.body // "") | contains($prefix))
             | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))
-            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | max // 0')
-          echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"
-          echo "signature_attempts=$SIGNATURE_ATTEMPTS" >> "$GITHUB_OUTPUT"
+            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | unique | length')
+          # Next attempt number is the highest attempt number ever recorded for
+          # this signature plus one (never reused, so markers stay unique even
+          # after earlier attempts age out of the window).
+          SIGNATURE_NEXT_ATTEMPT=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" '[.comments[]
+            | select((.body // "") | contains($prefix))
+            | (.body | capture("attempt=(?<n>[0-9]+) -->").n | tonumber)] | (max // 0) + 1')
+          {
+            echo "signature=$SIGNATURE"
+            echo "signature_attempts=$SIGNATURE_ATTEMPTS"
+            echo "signature_next_attempt=$SIGNATURE_NEXT_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
           echo "PR #${PR_NUM} failure signature ${SIGNATURE}: ${SIGNATURE_ATTEMPTS} previous attempt(s) on this signature in the last 24h."
 
           if [ "$FIX_COUNT" -ge 8 ]; then
@@ -2129,14 +2150,14 @@ jobs:
       # failure mode (checkout error) even when every guard below suppresses
       # the dispatch and CI is green.
       - name: Check out the dispatch script
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outcome == 'success' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
 
       - name: Trigger Farna Control Branch Fixer
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outcome == 'success' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         env:
           GH_TOKEN: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token }}
           REPO: ${{ github.repository }}
@@ -2147,7 +2168,7 @@ jobs:
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}
           DISPATCH_LABEL: "Farna Control Branch Fixer"
           SIGNATURE: ${{ steps.retry-check.outputs.signature }}
-          SIGNATURE_ATTEMPTS: ${{ steps.retry-check.outputs.signature_attempts }}
+          SIGNATURE_NEXT_ATTEMPT: ${{ steps.retry-check.outputs.signature_next_attempt }}
         shell: bash
         run: |
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -2326,12 +2347,12 @@ jobs:
           fi
           # Record this dispatch against the failure signature (FAR-3609) as a
           # hidden marker comment, so the NEXT failure inside the rolling 24h
-          # window sees one more attempt against the SAME signature. The attempts
-          # count is read as the MAX attempt number, so a duplicate marker can
-          # never inflate the budget; a re-run of this exact dispatch posts the
-          # same next attempt and is a harmless no-op for the count. A marker
-          # write failure is a WARNING only: the dispatch itself was delivered.
-          NEXT_ATTEMPT=$(( ${SIGNATURE_ATTEMPTS:-0} + 1 ))
+          # window sees one more attempt against the SAME signature. The
+          # attempt number is the highest ever recorded for this signature plus
+          # one, so markers stay unique even after older attempts age out; a
+          # re-run re-dispatches and records a new attempt. A marker write
+          # failure is a WARNING only: the dispatch itself was delivered.
+          NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"
           if [ -n "${SIGNATURE:-}" ]; then
             if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->" > /dev/null 2>/tmp/attempt_marker_stderr.txt; then
               ERR=$(head -c 300 /tmp/attempt_marker_stderr.txt 2>/dev/null | tr '\n' ' ' || true)

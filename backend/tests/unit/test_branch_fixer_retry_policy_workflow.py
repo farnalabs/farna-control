@@ -96,9 +96,10 @@ if [ "$1" = "api" ] && [[ "$*" == *"/commits"* ]]; then
     echo "commits API failure" >&2
     exit 1
   fi
-  filter=$(_jq_filter "$@")
-  jq -r "$filter" "${STUB_DIR}/commits.json"
-  exit $?
+  printf '['
+  cat "${STUB_DIR}/commits.json"
+  printf ']'
+  exit 0
 fi
 
 if [ "$1" = "api" ] && [[ "$*" == *"/comments"* ]]; then
@@ -135,6 +136,7 @@ class RetryRun(NamedTuple):
     exhausted: str | None
     signature: str | None
     signature_attempts: str | None
+    signature_next_attempt: str | None
     comments: list[str]
 
 
@@ -304,6 +306,7 @@ def _run_retry_check(
         exhausted=outputs.get("exhausted"),
         signature=outputs.get("signature"),
         signature_attempts=outputs.get("signature_attempts"),
+        signature_next_attempt=outputs.get("signature_next_attempt"),
         comments=_posted_comments(stub_dir / "gh_args.log"),
     )
 
@@ -311,7 +314,7 @@ def _run_retry_check(
 def _run_dispatch_step(
     tmp_path: Path,
     signature: str,
-    signature_attempts: str,
+    signature_next_attempt: str,
 ) -> DispatchRun:
     stub_dir = tmp_path / "stub"
     stub_dir.mkdir()
@@ -327,7 +330,7 @@ def _run_dispatch_step(
     step = _step(DISPATCH_STEP_NAME)
     extra_values = {
         "steps.retry-check.outputs.signature": signature,
-        "steps.retry-check.outputs.signature_attempts": signature_attempts,
+        "steps.retry-check.outputs.signature_next_attempt": signature_next_attempt,
     }
     script = tmp_path / "dispatch.sh"
     script.write_text(_render(str(step["run"]), extra_values), encoding="utf-8")
@@ -374,6 +377,19 @@ def test_counts_only_commits_inside_rolling_24h_window() -> None:
     assert "committer.date" in run, "retry count must read the committer date"
     assert "fromdateiso8601" in run, "retry count must parse committer dates as ISO-8601"
     assert re.search(r"now\s*-\s*86400", run), "retry count must filter to commits within the last 24 hours"
+
+
+def test_commit_list_is_paged_so_recent_fixer_commits_cannot_be_hidden() -> None:
+    run = _retry_run_block()
+    commits_fetch = run.split("/pulls/${PR_NUM}/commits?per_page=100", 1)[0]
+    assert "--paginate --slurp" in commits_fetch.rsplit("gh api", 1)[1], "commit list must be paged (oldest-first endpoint hides recent fixer commits past page one)"
+
+
+def test_exhausted_defaults_to_true_before_any_api_read() -> None:
+    run = _retry_run_block()
+    default_index = run.index('echo "exhausted=true" >> "$GITHUB_OUTPUT"')
+    first_api_index = run.index("gh api")
+    assert default_index < first_api_index, "the step must default exhausted=true before any API read so an unexpected error cannot fail open"
 
 
 def test_cap_is_eight_and_not_the_old_three_ever() -> None:
@@ -428,8 +444,11 @@ def test_failure_signature_uses_sorted_failing_check_runs_with_cancellation() ->
 
 def test_exports_signature_and_signature_attempts() -> None:
     run = _retry_run_block()
-    assert 'echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"' in run, "step must export the failure signature"
-    assert 'echo "signature_attempts=$SIGNATURE_ATTEMPTS" >> "$GITHUB_OUTPUT"' in run, "step must export the attempts already made for this signature"
+    assert 'echo "signature=$SIGNATURE"' in run, "step must export the failure signature"
+    assert 'echo "signature_attempts=$SIGNATURE_ATTEMPTS"' in run, "step must export the in-window attempts for this signature"
+    assert 'echo "signature_next_attempt=$SIGNATURE_NEXT_ATTEMPT"' in run, "step must export the next attempt number"
+    exports = run.split('echo "signature=$SIGNATURE"', 1)[1].split('echo "PR #', 1)[0]
+    assert '} >> "$GITHUB_OUTPUT"' in exports, "the signature outputs must be written to GITHUB_OUTPUT"
 
 
 def test_signature_attempt_cap_is_three() -> None:
@@ -448,19 +467,30 @@ def test_attempt_markers_and_signature_pause_marker_are_present() -> None:
 
 def test_signature_attempts_are_windowed_to_24h() -> None:
     run = _retry_run_block()
-    attempt_filter = run.split("SIGNATURE_ATTEMPTS=", 1)[1].split('echo "signature=', 1)[0]
-    assert "signature=" in attempt_filter, "attempt count must filter markers by the current signature"
+    attempt_filter = run.split("SIGNATURE_ATTEMPTS=$(printf", 1)[1].split("SIGNATURE_NEXT_ATTEMPT=", 1)[0]
+    assert "ATTEMPT_MARKER_PREFIX" in attempt_filter, "attempt count must filter markers by the current signature prefix"
     assert re.search(r"now\s*-\s*86400", attempt_filter), "attempt markers must expire after the 24h window"
+    assert "unique | length" in attempt_filter, "attempt count must be the number of distinct in-window attempts, not the max attempt number"
 
 
 def test_dispatch_step_records_attempt_marker_from_retry_outputs() -> None:
     step = _step(DISPATCH_STEP_NAME)
     env = step.get("env") or {}
     assert env.get("SIGNATURE") == "${{ steps.retry-check.outputs.signature }}", "dispatch step must receive the signature"
-    assert env.get("SIGNATURE_ATTEMPTS") == "${{ steps.retry-check.outputs.signature_attempts }}", "dispatch step must receive the attempt count"
+    assert env.get("SIGNATURE_NEXT_ATTEMPT") == "${{ steps.retry-check.outputs.signature_next_attempt }}", "dispatch step must receive the next attempt number"
     run = str(step.get("run") or "")
     assert "<!-- branch-fixer:attempt signature=" in run, "dispatch step must record the attempt marker when the fixer was dispatched"
-    assert "NEXT_ATTEMPT=$(( ${SIGNATURE_ATTEMPTS:-0} + 1 ))" in run, "next attempt must increment the previous count"
+    assert 'NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"' in run, "dispatch step must use the next attempt number computed by retry-check"
+    assert "re-run re-dispatches and records a new attempt" in run, "the rerun semantics must be documented accurately"
+
+
+def test_dispatch_steps_require_the_retry_check_to_succeed() -> None:
+    steps = _workflow()["jobs"][PR_JOB]["steps"]
+    for name in ("Check out the dispatch script", DISPATCH_STEP_NAME):
+        matches = [step for step in steps if isinstance(step, dict) and step.get("name") == name]
+        assert len(matches) == 1, f"expected one {name!r} step in {PR_JOB!r}"
+        condition = str(matches[0].get("if") or "")
+        assert "steps.retry-check.outcome == 'success'" in condition, f"{name!r} must not run after an errored retry-check (its job `if` includes cancelled(), which disables the implicit success guard)"
 
 
 def test_fail_safe_guards_present_for_api_read_failures() -> None:
@@ -671,7 +701,26 @@ def test_signature_attempts_older_than_24h_age_out(tmp_path: Path) -> None:
 
     assert run.exit_code == 0, run.output
     assert run.signature_attempts == "0", "attempt markers older than 24h must not count"
+    assert run.signature_next_attempt == "4", "the next attempt number must still avoid reusing an aged-out attempt number"
     assert run.exhausted == "false", "the 24h window rolling past the attempts must let automation resume"
+    assert not run.comments
+
+
+def test_aged_out_attempts_do_not_keep_the_pause(tmp_path: Path) -> None:
+    check_runs = [_check_run(FAILING_CHECK_RUN_NAME, "failure")]
+    signature = _expected_signature([FAILING_CHECK_RUN_NAME])
+    comments = [
+        _attempt_marker_comment(signature, 1, 25),
+        _attempt_marker_comment(signature, 2, 25),
+        _attempt_marker_comment(signature, 3, 1),
+    ]
+
+    run = _run_retry_check(tmp_path, check_runs=check_runs, comments=comments)
+
+    assert run.exit_code == 0, run.output
+    assert run.signature_attempts == "1", "only the attempt whose marker is inside the 24h window may count"
+    assert run.signature_next_attempt == "4", "the next attempt number must exceed the highest recorded attempt"
+    assert run.exhausted == "false", "one in-window attempt must not pause even though attempt 3 was once recorded"
     assert not run.comments
 
 
@@ -746,7 +795,7 @@ def test_rolling_window_remains_the_outer_bound_when_signature_attempts_are_low(
 def test_dispatch_records_attempt_marker_with_next_attempt(tmp_path: Path) -> None:
     signature = _expected_signature([FAILING_CHECK_RUN_NAME])
 
-    result = _run_dispatch_step(tmp_path, signature=signature, signature_attempts="2")
+    result = _run_dispatch_step(tmp_path, signature=signature, signature_next_attempt="3")
 
     assert result.exit_code == 0, result.output
     assert len(result.comments) == 1, f"expected exactly one attempt marker comment, got {len(result.comments)}"
@@ -757,7 +806,7 @@ def test_dispatch_records_attempt_marker_with_next_attempt(tmp_path: Path) -> No
 def test_dispatch_records_first_attempt_when_none_recorded(tmp_path: Path) -> None:
     signature = _expected_signature([FAILING_CHECK_RUN_NAME])
 
-    result = _run_dispatch_step(tmp_path, signature=signature, signature_attempts="0")
+    result = _run_dispatch_step(tmp_path, signature=signature, signature_next_attempt="1")
 
     assert result.exit_code == 0, result.output
     assert len(result.comments) == 1
@@ -766,7 +815,7 @@ def test_dispatch_records_first_attempt_when_none_recorded(tmp_path: Path) -> No
 
 
 def test_dispatch_skips_attempt_marker_without_a_signature(tmp_path: Path) -> None:
-    result = _run_dispatch_step(tmp_path, signature="", signature_attempts="0")
+    result = _run_dispatch_step(tmp_path, signature="", signature_next_attempt="1")
 
     assert result.exit_code == 0, result.output
     assert not result.comments, "no attempt marker may be posted when no signature was computed"
