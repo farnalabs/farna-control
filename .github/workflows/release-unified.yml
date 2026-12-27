@@ -4233,6 +4233,10 @@ jobs:
               all-in-one) image_name="ghcr.io/farnalabs/farna-control"; output_name=all_in_one_digest ;;
               backend) image_name="ghcr.io/farnalabs/farna-control/backend"; output_name=backend_digest ;;
               frontend) image_name="ghcr.io/farnalabs/farna-control/frontend"; output_name=frontend_digest ;;
+              *)
+                echo "::error::unsupported image key during publish verification: $img"
+                exit 1
+                ;;
             esac
             RAW="$(docker buildx imagetools inspect "${image_name}:${RC_TAG}" --raw)"
             if ! printf '%s' "$RAW" | jq -e '
