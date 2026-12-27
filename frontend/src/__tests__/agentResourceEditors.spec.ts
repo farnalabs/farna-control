@@ -301,6 +301,7 @@ describe('AgentMcpEditor', () => {
     const vm = wrapper.vm as unknown as {
       serverId: string
       addServer: () => void
+      onServerSelect: (value: unknown) => void
       repinToolsFor: (entry: Record<string, unknown>) => string[]
       toggleRepinTool: (entry: Record<string, unknown>, tool: string, checked: boolean) => void
     }
@@ -314,6 +315,9 @@ describe('AgentMcpEditor', () => {
     expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').text()).toContain('Only approved MCP servers')
     expect(vm.repinToolsFor({})).toEqual([])
     vm.toggleRepinTool({}, 'read', true)
+    vm.onServerSelect(123)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-mcp-editor-server')).toBe('')
     wrapper.unmount()
   })
 
@@ -477,6 +481,14 @@ describe('AgentPermissionsEditor', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null })
     wrapper.unmount()
   })
+
+  it('treats a non-string select value as inherit', () => {
+    const wrapper = mount(AgentPermissionsEditor, { props: { modelValue: { read: 'allow' }, preview } })
+    const vm = wrapper.vm as unknown as { onSelect: (category: string, value: unknown) => void }
+    vm.onSelect('read', null)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: '' })
+    wrapper.unmount()
+  })
 })
 
 describe('AgentInheritanceSummary and AgentResolvedPreview', () => {
@@ -505,8 +517,16 @@ describe('AgentInheritanceSummary and AgentResolvedPreview', () => {
         { field: 'role', targetKey: 'role-base', origin: 'parent' },
         { field: 'guidance', targetKey: 'guide-new', origin: 'version' },
       ],
-      permission: [{ targetKey: 'read', value: 'ask', origin: 'override' }],
-      capability: [{ targetKey: 'harness:opencodev1', origin: 'parent' }],
+      permission: [
+        { targetKey: 'read', value: 'ask', origin: 'override' },
+        { targetKey: 'write' },
+        { origin: 'parent' },
+      ],
+      capability: [
+        { targetKey: 'harness:opencodev1', origin: 'parent' },
+        { targetKey: 'docker' },
+        {},
+      ],
       override: [{ field: 'modelClass', targetKey: 'modelClass', value: 'reviewer', previousValue: 'builder' }],
       removed: [{ field: 'file', targetKey: 'command/old.md' }],
     },
@@ -1157,6 +1177,25 @@ describe('AgentSnippetEditor branch coverage', () => {
     expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('slug-2')
     await choose(wrapper, 'agent-snippet-editor-picker', '')
     await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('clears picker and version selections for non-string select values', async () => {
+    const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog: twoSnippets } })
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
+    await flushPromises()
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
+    await nextTick()
+    const vm = wrapper.vm as unknown as {
+      onPickerSelect: (value: unknown) => void
+      onVersionSelect: (value: unknown) => void
+    }
+    vm.onPickerSelect(null)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-snippet-editor-picker')).toBe('')
+    vm.onVersionSelect(42)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-snippet-editor-version')).toBe('')
     wrapper.unmount()
   })
 })

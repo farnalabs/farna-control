@@ -945,12 +945,19 @@ describe('agent management views', () => {
       compareBaseId: string
       compareTargetId: string
       runCompare: () => Promise<void>
+      onCompareBaseChange: (value: unknown) => void
+      onCompareTargetChange: (value: unknown) => void
     }
     vm.compareBaseId = 'ghost-version'
     vm.compareTargetId = 'version-2'
     await vm.runCompare()
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('Base:')
+    vm.onCompareBaseChange(null)
+    vm.onCompareTargetChange(123)
+    await flushPromises()
+    expect(vm.compareBaseId).toBe('')
+    expect(vm.compareTargetId).toBe('')
     wrapper.unmount()
   })
 })

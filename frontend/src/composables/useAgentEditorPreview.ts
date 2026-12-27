@@ -321,9 +321,9 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     return parentVersion
   }
 
-  async function lookupKnownParent(parentId: string): Promise<void> {
-    const name = ctx.parentAgentName.value || (ctx.parentAgentId.value ?? '').slice(0, 8)
-    const parentVersion = await loadParentContext(parentId, ctx.parentAgentId.value ?? '', name)
+  async function lookupKnownParent(parentId: string, parentAgentId: string): Promise<void> {
+    const name = ctx.parentAgentName.value || parentAgentId.slice(0, 8)
+    const parentVersion = await loadParentContext(parentId, parentAgentId, name)
     if (!parentVersion) {
       parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
     } else if (!parentNewerVersion.value) {
@@ -364,7 +364,7 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
       versions: found.versions,
     }
     parentChecked.value = true
-    setParentNewerFromVersions(candidate.name, found.versions, found.parentVersion.version_no ?? null)
+    setParentNewerFromVersions(candidate.name, found.versions, found.parentVersion.version_no)
     if (!parentNewerVersion.value) {
       parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
     }
@@ -401,7 +401,8 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     parentCheckMessage.value = ''
     parentCheckError.value = false
     try {
-      if (ctx.parentAgentId.value) await lookupKnownParent(parentId)
+      const parentAgentId = ctx.parentAgentId.value
+      if (parentAgentId) await lookupKnownParent(parentId, parentAgentId)
       else await scanLegacyParent(parentId)
     } catch (err) {
       parentCheckError.value = true

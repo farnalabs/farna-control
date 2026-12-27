@@ -115,6 +115,12 @@ describe('agent inheritance helpers', () => {
       { id: 'v4', status: 'published' },
     ]
     expect(findNewerPublishedParent(unordered, 1)?.id).toBe('v3')
+    const missingNumbers = [
+      { id: 'missing-first', status: 'published' },
+      { id: 'one', version_no: 1, status: 'published' },
+      { id: 'missing-last', status: 'published' },
+    ]
+    expect(findNewerPublishedParent(missingNumbers, -1)?.id).toBe('one')
     expect(originLabelKey('parent')).toBe('origin_inherited')
     expect(originLabelKey('override')).toBe('origin_changed_here')
     expect(originLabelKey('version')).toBe('origin_added_here')
@@ -143,7 +149,11 @@ describe('agent inheritance helpers', () => {
         snippet: [{ field: 'guidance' }, { field: 'role', targetKey: 'role-a', snippetVersionId: 'sv-1' }],
         permission: [{}],
         capability: [{}],
-        override: [{ field: 'modelClass', targetKey: 'modelClass' }],
+        override: [
+          { field: 'modelClass', targetKey: 'modelClass' },
+          { field: 'harness', targetKey: 'harness', previousValue: 'old' },
+          {},
+        ],
         removed: [{}],
       },
     })
@@ -172,6 +182,21 @@ describe('agent inheritance helpers', () => {
       'snippet:role-a': 'parent',
     })
     expect(resolvedFieldOrigins({ resolved_json: { provenance: { permission: [{}], capability: [{}], snippet: [{}] } } })).toEqual({})
+    expect(
+      resolvedFieldOrigins({
+        resolved_json: {
+          provenance: {
+            permission: [{ targetKey: 'read' }],
+            capability: [{ targetKey: 'docker' }],
+            snippet: [{ targetKey: 'role-a' }],
+          },
+        },
+      }),
+    ).toEqual({
+      'permission:read': 'parent',
+      'capability:docker': 'parent',
+      'snippet:role-a': 'parent',
+    })
     expect(resolvedFieldOrigins(null)).toEqual({})
   })
 
@@ -183,12 +208,15 @@ describe('agent inheritance helpers', () => {
           permission: [
             { targetKey: 'read', value: 'allow', origin: 'parent' },
             { targetKey: 'shell', value: 'deny', origin: 'override' },
+            { targetKey: 'write', value: 'deny', origin: 'override' },
             { targetKey: 'edit', value: 'ask', origin: 'version' },
             { value: 'allow', origin: 'parent' },
           ],
           override: [
             { field: 'permission', targetKey: 'shell', value: 'deny', previousValue: 'allow' },
             { field: 'permission', targetKey: 'write', value: 'deny', previousValue: null },
+            { field: 'capability', targetKey: 'docker', value: 'x' },
+            { field: 'permission' },
           ],
         },
       }),
@@ -200,6 +228,22 @@ describe('agent inheritance helpers', () => {
     ).toEqual({ read: 'ask', shell: 'deny' })
     expect(inheritedPermissionValues({ resolved_json: { permissions: { read: 'ask' } }, provenance: {} })).toEqual({ read: 'ask' })
     expect(inheritedPermissionValues(null)).toEqual({})
+  })
+
+  it('ignores malformed permission provenance values and sparse overrides', () => {
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: { read: 'ask', bad: 42 as unknown as string } },
+      }),
+    ).toEqual({ read: 'ask' })
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: {} },
+        provenance: {
+          permission: [{ targetKey: 'ghost', value: 7 as unknown as string, origin: 'parent' }],
+        },
+      }),
+    ).toEqual({})
   })
 
   it('derives an inherited allow for a removed inherited permission', () => {

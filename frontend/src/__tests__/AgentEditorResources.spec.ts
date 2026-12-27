@@ -16,6 +16,13 @@ vi.mock('../lib/api/client', () => ({
 import AgentEditorView from '../views/AgentEditorView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import { api } from '../lib/api/client'
+import { initialAgentForm } from '../lib/agentEditorForm'
+import {
+  agentCreateBody,
+  agentUpdateBody,
+  createPreservedSettings,
+  type AgentEditorPayloadContext,
+} from '../lib/agentEditorPayloads'
 
 const apiGET = api.GET as ReturnType<typeof vi.fn>
 const apiPOST = api.POST as ReturnType<typeof vi.fn>
@@ -381,7 +388,7 @@ describe('AgentEditorView resource editors and inheritance', () => {
         return Promise.resolve({ data: { id: 'agent-1', name: 'Child Agent', description: 'D', kind: 'harness', slug: 'child', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true } })
       }
       if (url === '/api/v1/agents') {
-        return Promise.resolve({ data: { items: [{ id: 'source-agent', name: 'Base Agent' }], total: 1 } })
+        return Promise.resolve({ data: { items: [{ id: 'source-agent', name: 'Base Agent' }] } })
       }
       if (url === VERSION_URL) {
         if (init?.params?.path?.agent_id === 'source-agent') {
@@ -1002,6 +1009,7 @@ describe('AgentEditorView resource editors and inheritance', () => {
         expected: 'already declared in this version',
       },
       { overrides: { files: [{ path: 'skill/a/SKILL.md', mode: 'include', content: ' ' }] }, expected: 'Enter the file content' },
+      { overrides: { files: [{ path: 'skill/c/SKILL.md', mode: 'include' }] }, expected: 'Enter the file content' },
       {
         overrides: { snippets: [{ mode: 'include', target_key: '', snippet_version_id: 'sv-1' }] },
         expected: 'Select a snippet and an exact version',
@@ -1241,5 +1249,149 @@ describe('AgentEditorView resource editors and inheritance', () => {
     expect(selectedValue(wrapper, 'agent-editor-kind')).toBe('inline_llm')
     expect(apiGET.mock.calls.filter((call) => call[0] === PREVIEW_URL)).toHaveLength(0)
     wrapper.unmount()
+  })
+
+  it('surfaces a thrown publish error', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish'])
+    const wrapper = await mountEdit()
+    apiPOST.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/publish') {
+        return Promise.reject(new Error('publish threw'))
+      }
+      return Promise.resolve({ data: { id: 'draft-1', version_no: 2, status: 'draft', kind: 'harness' }, error: undefined })
+    })
+    await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain('publish threw')
+    wrapper.unmount()
+  })
+
+  it('covers create-mode parent label fallbacks and parent guards', async () => {
+    route.name = 'agent-create'
+    route.params = {}
+    route.query = { start_from: 'existing' }
+    const sourceAgent = {
+      id: 'source-agent',
+      name: 'Base Agent',
+      description: 'D',
+      kind: 'harness',
+      prompt_template: 'P',
+      model_backend_id: 'mb-1',
+      input_schema_id: 'schema-1',
+      output_schema_id: 'schema-1',
+    }
+    const sourceVersion = draftVersion({
+      id: 'source-v1',
+      version_no: 1,
+      status: 'published',
+      parent_version_id: null,
+      parent_version_no: null,
+    })
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] } })
+      if (url.includes('/model-backends')) {
+        return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'fallback', display_name: '' }] } })
+      }
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [sourceAgent], total: 1 } })
+      if (url === VERSION_URL) return Promise.resolve({ data: { items: [sourceVersion], has_more: false } })
+      if (url === '/api/v1/snippets' || url === '/api/v1/mcp-servers') return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    apiPATCH.mockResolvedValue({ data: { id: 'draft-1' } })
+    const wrapper = mount(AgentEditorView, { global: { plugins: [createPinia()] } })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await flushPromises()
+    expect(optionLabels(wrapper, 'agent-editor-model-backend')).toContain('fallback')
+    const vm = wrapper.vm as unknown as {
+      selectedAgentId: string
+      selectedAgentVersionId: string
+      parentVersionId: string
+      checkParentUpdates: () => Promise<void>
+      recomputeParentNewer: () => void
+      rebaseOntoNewerParent: () => Promise<void>
+    }
+    vm.selectedAgentId = 'missing-agent'
+    await nextTick()
+    vm.selectedAgentVersionId = 'ghost-version'
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-inheritance-no-parent"]').exists()).toBe(true)
+    await choose(wrapper, 'agent-editor-start-agent', 'source-agent')
+    await flushPromises()
+    await choose(wrapper, 'agent-editor-start-version', 'source-v1')
+    await flushPromises()
+    vm.selectedAgentVersionId = 'ghost-version'
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-inheritance-no-parent"]').exists()).toBe(true)
+    vm.parentVersionId = 'ghost-parent'
+    vm.recomputeParentNewer()
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').exists()).toBe(false)
+    await vm.checkParentUpdates()
+    await vm.rebaseOntoNewerParent()
+    expect(apiPATCH).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('guards rebase and parent checks without permission or in-flight state', async () => {
+    const versions = [
+      draftVersion({ id: 'draft-1', version_no: 3, parent_version_id: 'ver-1', parent_version_no: 1 }),
+      { ...draftVersion(), id: 'ver-2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null },
+      { ...draftVersion(), id: 'ver-1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null },
+    ]
+    seedDraftEdit(['agent.list'], versions)
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').exists()).toBe(true)
+    const vm = wrapper.vm as unknown as {
+      parentVersionId: string
+      rebasing: boolean
+      checkParentUpdates: () => Promise<void>
+      rebaseOntoNewerParent: () => Promise<void>
+    }
+    apiPATCH.mockClear()
+    await vm.rebaseOntoNewerParent()
+    expect(apiPATCH).not.toHaveBeenCalled()
+    vm.rebasing = true
+    await vm.rebaseOntoNewerParent()
+    expect(apiPATCH).not.toHaveBeenCalled()
+    vm.rebasing = false
+    vm.parentVersionId = ''
+    await vm.checkParentUpdates()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-message"]').text()).toBe('')
+    wrapper.unmount()
+  })
+})
+
+describe('agent editor payload builders', () => {
+  function payloadContext(): AgentEditorPayloadContext {
+    return {
+      form: initialAgentForm(),
+      originalSchemas: { input_schema_id: null, output_schema_id: null },
+      preservedSettings: createPreservedSettings(),
+      parentVersionId: '',
+      startFromLibraryId: null,
+      canEditSecrets: false,
+      localPermissions: {},
+      snippetOps: [],
+      fileOps: [],
+      mcpOps: [],
+      secretOps: [],
+    }
+  }
+
+  it('defaults empty schema and backend bindings on create', () => {
+    const ctx = payloadContext()
+    const body = agentCreateBody(ctx)
+    expect(body.input_schema_id).toBe('')
+    expect(body.output_schema_id).toBe('')
+    expect(body.model_backend_id).toBe('')
+  })
+
+  it('sends changed schema bindings including clearing them', () => {
+    const cleared = payloadContext()
+    cleared.originalSchemas = { input_schema_id: 'schema-1', output_schema_id: 'schema-2' }
+    const clearedBody = agentUpdateBody(cleared)
+    expect(clearedBody.model_backend_id).toBeNull()
+    expect(clearedBody.input_schema_id).toBeNull()
+    expect(clearedBody.output_schema_id).toBeNull()
   })
 })

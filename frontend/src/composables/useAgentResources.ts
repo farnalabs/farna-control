@@ -80,7 +80,7 @@ export function filePathError(path: string): '' | 'file_path_unsafe' | 'file_pat
   if (!path || path.length > MAX_FILE_PATH_LENGTH) return 'file_path_unsafe'
   if (path.includes('\\') || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return 'file_path_unsafe'
   for (const char of path) {
-    const code = char.codePointAt(0) ?? 0
+    const code = char.codePointAt(0)!
     if (code < 0x20 || code === 0x7f) return 'file_path_unsafe'
   }
   const segments = path.split('/')
