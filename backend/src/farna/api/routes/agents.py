@@ -684,7 +684,7 @@ async def _agent_version_metadata(
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, dict[str, Any]]:
     usage = await _agent_usage_counts(session, org_id=org_id)
-    version_ids: set[uuid.UUID] = {agent.current_version_id for agent in agents if agent.current_version_id is not None}
+    version_ids: set[uuid.UUID] = {current_version_id for agent in agents if (current_version_id := getattr(agent, "current_version_id", None)) is not None}
     versions_by_id = await _agent_versions_by_id(session, org_id=org_id, version_ids=version_ids)
     parent_nos = await _version_numbers_by_id(session, org_id=org_id, version_ids=_parent_version_ids(versions_by_id))
     return {agent.id: _agent_version_fields(agent, versions_by_id=versions_by_id, parent_nos=parent_nos, usage=usage) for agent in agents}
