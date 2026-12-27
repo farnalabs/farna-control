@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
+  "batch_head_sha": "78b215a8df64f35317ffa1de76dce7adb8c1f288",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -35,12 +35,7 @@
       "title": "docs(FAR-3532): Farna Agents operator runbook and .farna schema docs"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3528-agent-ui-b",
       "head_sha": "1042b58f5f379882c1d7d13a08807f339e3f3344",
@@ -55,7 +50,13 @@
       ],
       "number": 4717,
       "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "5498c0cba75534edb5dfcfa83473365bbe109bbb",
@@ -81,6 +82,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T07:48:53Z",
+  "updated_at": "2026-12-27T07:54:55Z",
   "version": 1
 }
