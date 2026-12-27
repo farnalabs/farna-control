@@ -199,8 +199,8 @@
       "title": "fix(FAR-3603, FAR-3606, FAR-3609): canonical Branch Fixer identity, progress-aware retry, push-triggered conflict reconcile"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:00:51Z",
+  "updated_at": "2026-12-27T14:00:55Z",
   "version": 1
 }
