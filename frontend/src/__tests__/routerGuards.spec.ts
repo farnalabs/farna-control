@@ -10,6 +10,7 @@ vi.mock('vue-router', async () => {
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import yaml from 'js-yaml'
+import type { RouteLocationNormalized, RouteMeta } from 'vue-router'
 
 // Unit-test the extracted router guard helpers (FAR: S3776 decomposition) in
 // isolation by mocking their two external dependencies. This deterministically
@@ -119,26 +120,45 @@ it('keeps organisation email settings reachable for a community org admin', asyn
   // the `email_config` capability (which is what would otherwise show the page
   // and then a "Team Feature" lock, with 402s on every call).
   decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
-  const resolved = router.resolve('/settings/email')
-  const route = {
-    name: resolved.name,
-    matched: resolved.matched,
-    path: resolved.path,
-    meta: {} as Record<string, unknown>,
-  }
-
-  hydrateManifestMeta(route as never)
+  const route = hydrateRouteFor('/settings/email')
 
   expect(route.name).toBe('settings-email')
   expect(route.path).toBe('/settings/email')
   expect(route.meta.requiresSystemAdmin).toBeUndefined()
   expect(route.meta.requiredRoles).toEqual(['admin'])
   expect(route.meta.requiredEntitlement).toBeUndefined()
-  await expect(enforceRoleTierVisibility(route as never, adminToken())).resolves.toBe(true)
+  await expect(enforceRoleTierVisibility(route, adminToken())).resolves.toBe(true)
 })
 
-function makeRoute(name: string | undefined, meta: Record<string, unknown> = {}): any {
-  return { name, meta }
+function hydrateRouteFor(path: string): RouteLocationNormalized {
+  const resolved = router.resolve(path)
+  const route: RouteLocationNormalized = {
+    name: resolved.name ?? undefined,
+    path: resolved.path,
+    matched: resolved.matched,
+    fullPath: resolved.fullPath,
+    query: resolved.query,
+    params: resolved.params,
+    hash: resolved.hash,
+    redirectedFrom: resolved.redirectedFrom,
+    meta: {},
+  }
+  hydrateManifestMeta(route)
+  return route
+}
+
+function makeRoute(name: string | undefined, meta: RouteMeta = {}): RouteLocationNormalized {
+  return {
+    name,
+    path: '/',
+    matched: [],
+    fullPath: '/',
+    query: {},
+    params: {},
+    hash: '',
+    redirectedFrom: undefined,
+    meta,
+  }
 }
 
 const planStore = {
@@ -232,16 +252,8 @@ describe('/checks/proposals permission gate (FAR-2621)', () => {
   // dismissing are operator-floor and hidden per-permission inside the view.
   // Drive the guard with the REAL manifest entry so a future edit that drops or
   // widens the read gate fails here.
-  function hydratedProposalsRoute(): any {
-    const resolved = router.resolve('/checks/proposals')
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
-    return route
+  function hydratedProposalsRoute(): RouteLocationNormalized {
+    return hydrateRouteFor('/checks/proposals')
   }
 
   it('declares exactly the read permission the list endpoint enforces', () => {
@@ -286,16 +298,8 @@ describe('Agents editor stays live in normal mode (FAR-3525)', () => {
   // to the dashboard when developer mode is off.
   const EDITOR_PATHS = ['/agents/new', '/agents/agent-1/edit'] as const
 
-  function hydratedRoute(path: string) {
-    const resolved = router.resolve(path)
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
-    return route
+  function hydratedRoute(path: string): RouteLocationNormalized {
+    return hydrateRouteFor(path)
   }
 
   for (const path of EDITOR_PATHS) {
@@ -307,11 +311,11 @@ describe('Agents editor stays live in normal mode (FAR-3525)', () => {
       expect(route.meta.requiredPermissions).toHaveLength(1)
 
       planStore.devMode = false
-      planStore.userPermissions = [...(route.meta.requiredPermissions as string[])]
-      await expect(enforceRoleTierVisibility(route as never, adminToken())).resolves.toBe(true)
+      planStore.userPermissions = [...(route.meta.requiredPermissions ?? [])]
+      await expect(enforceRoleTierVisibility(route, adminToken())).resolves.toBe(true)
 
       const parent = hydratedRoute('/pipelines')
-      await expect(enforceRoleTierVisibility(parent as never, adminToken())).resolves.toBe(true)
+      await expect(enforceRoleTierVisibility(parent, adminToken())).resolves.toBe(true)
     })
   }
 })
@@ -416,20 +420,12 @@ describe('enforceRoleTierVisibility', () => {
     // admin without the Identity entitlement deep-linking /settings/sso must be
     // told it needs Identity, not silently returned to the Dashboard.
     decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
-    const resolved = router.resolve('/settings/sso')
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      fullPath: resolved.fullPath,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
+    const route = hydrateRouteFor('/settings/sso')
 
     planStore.loaded = true
     planStore.hasEntitlement.mockReturnValue(false)
 
-    const result = await enforceRoleTierVisibility(route as never, adminToken())
+    const result = await enforceRoleTierVisibility(route, adminToken())
 
     expect(result).toEqual({
       path: '/locked',
@@ -447,11 +443,16 @@ describe('enforceRoleTierVisibility', () => {
     // describe still lands on the locked page, just without a capability name
     // or entitlement to quote.
     const target = lockedRouteFor({
+      name: undefined,
       path: '/not-in-manifest',
       fullPath: '/not-in-manifest',
       matched: [],
+      params: {},
+      query: {},
+      hash: '',
+      redirectedFrom: undefined,
       meta: {},
-    } as never)
+    })
 
     expect(target).toEqual({
       path: '/locked',
@@ -465,11 +466,16 @@ describe('enforceRoleTierVisibility', () => {
     // generic wording rather than naming an empty list.
     const target = lockedRouteFor(
       {
+        name: undefined,
         path: '/no-roles',
         fullPath: '/no-roles',
         matched: [],
+        params: {},
+        query: {},
+        hash: '',
+        redirectedFrom: undefined,
         meta: {},
-      } as never,
+      },
       'role',
     )
 
@@ -598,16 +604,8 @@ describe('enforceRoleTierVisibility', () => {
 })
 
 describe('/runs/diff unreleased gate (FAR-2248)', () => {
-  function hydratedRunsDiff(): any {
-    const resolved = router.resolve('/runs/diff')
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
-    return route
+  function hydratedRunsDiff(): RouteLocationNormalized {
+    return hydrateRouteFor('/runs/diff')
   }
 
   it('hydrates the runs-diff manifest entry as unreleased, not the run-detail entry', () => {
@@ -638,16 +636,8 @@ describe('/runs/diff unreleased gate (FAR-2248)', () => {
 })
 
 describe('/checks/editor write gate (FAR-2609)', () => {
-  function hydratedCheckEditor(): any {
-    const resolved = router.resolve('/checks/editor')
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
-    return route
+  function hydratedCheckEditor(): RouteLocationNormalized {
+    return hydrateRouteFor('/checks/editor')
   }
 
   // The registry resolves `check.list` to viewer while the editor's save
@@ -695,17 +685,8 @@ describe('/checks/editor write gate (FAR-2609)', () => {
 })
 
 describe('FAR-2687: a role denial lands on the locked page', () => {
-  function hydrated(path: string): any {
-    const resolved = router.resolve(path)
-    const route = {
-      name: resolved.name,
-      matched: resolved.matched,
-      path: resolved.path,
-      fullPath: resolved.fullPath,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(route as never)
-    return route
+  function hydrated(path: string): RouteLocationNormalized {
+    return hydrateRouteFor(path)
   }
 
   it('sends a viewer away from the admin-only /admin/users to the role lock, not the Dashboard', async () => {
@@ -793,18 +774,10 @@ describe('FAR-2687: the locked page cannot loop', () => {
     // itself refused. /locked is deliberately absent from the manifest, so it
     // carries no role/tier/system-admin gate and the guard admits it.
     decodeJwtPayload.mockReturnValue({ org_role: 'viewer' })
-    const route = router.resolve('/locked')
-    const target = {
-      name: route.name,
-      matched: route.matched,
-      path: route.path,
-      fullPath: route.fullPath,
-      meta: {} as Record<string, unknown>,
-    }
-    hydrateManifestMeta(target as never)
+    const target = hydrateRouteFor('/locked')
 
     expect(target.meta.requiredRoles).toBeUndefined()
-    await expect(enforceRoleTierVisibility(target as never, 'tok')).resolves.toBe(true)
+    await expect(enforceRoleTierVisibility(target, 'tok')).resolves.toBe(true)
   })
 
   it('lands a role-denied navigation on /locked with the role copy, and stays there', async () => {

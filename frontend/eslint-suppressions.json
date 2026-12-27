@@ -249,11 +249,6 @@
       "count": 1
     }
   },
-  "src/__tests__/routerGuards.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
   "src/__tests__/routerRoleTierVisibility.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
