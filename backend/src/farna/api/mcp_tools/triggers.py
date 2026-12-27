@@ -538,6 +538,9 @@ async def _create_trigger_impl(
             from farna.core.team_visibility import CONNECTOR_TEAM_MISMATCH
 
             return {"error": CONNECTOR_TEAM_MISMATCH, "detail": str(exc.detail)}
+        pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=pid, org_id=org_id)
+        if pin_err is not None:
+            return pin_err
         next_fire_at, ongoing_err = await _validate_ongoing_trigger_create(s, pid, trigger_type, max_concurrent_runs, daily_spend_limit, config_json)
         if ongoing_err:
             return ongoing_err
@@ -897,6 +900,20 @@ async def _rename_trigger_in_session(s: AsyncSession, trigger: Any, name: str | 
     return None
 
 
+async def _validate_snapshot_pin(
+    s: AsyncSession,
+    config_json: dict[str, Any] | None,
+    *,
+    pipeline_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    from farna.core.trigger_validation import SNAPSHOT_PIN_ERROR, is_valid_snapshot_pin
+
+    if await is_valid_snapshot_pin(s, (config_json or {}).get("snapshot_id"), pipeline_id=pipeline_id, org_id=org_id):
+        return None
+    return {"error": "validation", "field": "config_json.snapshot_id", "detail": SNAPSHOT_PIN_ERROR}
+
+
 async def _validate_trigger_update_config(
     s: AsyncSession,
     org_id: uuid.UUID,
@@ -915,6 +932,9 @@ async def _validate_trigger_update_config(
         _validate_trigger_config_keys(merged_config, context="merged config_json")
     except FastAPIHTTPException as exc:
         return {"error": "validation", "detail": exc.detail}
+    pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=trigger.pipeline_id, org_id=org_id)
+    if pin_err is not None:
+        return pin_err
     # FAR-1595: a NEW connector reference written through the general update
     # path is team-validated too — same shared gate REST's PUT calls, so MCP is
     # not a bypass around it. Judged on the MERGED config and against the

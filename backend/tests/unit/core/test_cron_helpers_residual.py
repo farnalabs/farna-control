@@ -2878,3 +2878,54 @@ async def test_fire_cron_trigger_in_session_missing_trigger_skips(monkeypatch: p
     )
 
     assert result == {"status": "skipped", "reason": "trigger_inactive_or_missing"}
+
+
+async def test_fire_cron_trigger_foreign_snapshot_is_logged_and_skipped():
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    trigger = _make_trigger()
+    session = _MockSession([_lock_result(True), _trigger_result(trigger), _mock_result(scalar_one=0), MagicMock(), MagicMock()])
+    with (
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+        patch.object(ch, "_advance_cron_next_fire_at", new_callable=AsyncMock) as advance,
+        patch("farna.core.run_admission.evaluate_backpressure", new_callable=AsyncMock, return_value=(False, "")),
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=PIPELINE)),
+    ):
+        outcome = await ch.fire_cron_trigger(
+            trigger_id=TRIGGER_A,
+            org_id=ORG,
+            pipeline_id=PIPELINE,
+            cron_expression="*/30 * * * * *",
+            snapshot_id=uuid.uuid4(),
+            factory=_factory_for(session),
+        )
+    assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+    assert log_event.await_args.kwargs["result"] == "validation_failed"
+    advance.assert_awaited_once()
+
+
+async def test_run_poll_fire_foreign_snapshot_is_logged_and_skipped():
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
+    session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
+    connector = MagicMock()
+    connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))
+    with (
+        patch("farna.core.trigger_engine.polling.evaluate_condition", return_value=True),
+        patch.object(ch, "_log_poll_event", new_callable=AsyncMock) as log_event,
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=PIPELINE)),
+    ):
+        outcome = await ch._run_poll_fire(
+            session,
+            trigger=trigger,
+            connector=connector,
+            org_id=ORG,
+            trigger_id=TRIGGER_A,
+            pipeline_id=PIPELINE,
+            poll_query="SELECT 1",
+            condition_expression=None,
+        )
+    assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+    assert log_event.await_args.kwargs["result"] == "validation_failed"

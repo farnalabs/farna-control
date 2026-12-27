@@ -32,6 +32,7 @@ from farna.core.exceptions import (
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
+    SnapshotPipelineMismatchError,
 )
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
@@ -1057,6 +1058,13 @@ async def _enforce_pipeline_state_gate(session: AsyncSession, pipeline_id: uuid.
     )
     if state is not None:
         raise PipelineNotRunnableError(pipeline_id=pipeline_id, state=state)
+
+
+async def _enforce_snapshot_ownership_gate(session: AsyncSession, *, snapshot_id: uuid.UUID, pipeline_id: uuid.UUID) -> None:
+    result = await session.execute(select(PipelineSnapshot.pipeline_id).where(PipelineSnapshot.id == snapshot_id))
+    owning_pipeline_id = result.scalar_one_or_none()
+    if owning_pipeline_id is not None and owning_pipeline_id != pipeline_id:
+        raise SnapshotPipelineMismatchError(pipeline_id=pipeline_id)
 
 
 async def _read_guardrails_kill_switch(session: AsyncSession, org_id: uuid.UUID) -> bool:
@@ -2682,6 +2690,7 @@ async def _enforce_run_creation_gates(
     await enforce_capacity_gate()
 
     await _enforce_pipeline_state_gate(session, pipeline_id, org_id)
+    await _enforce_snapshot_ownership_gate(session, snapshot_id=snapshot_id, pipeline_id=pipeline_id)
     admission_deferred = await _deployment_drain_defers(session, snapshot_id, trigger_type=trigger_type)
     guardrails_kill_switch = await _read_guardrails_kill_switch(session, org_id)
     await _enforce_pause_gate(

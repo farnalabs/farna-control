@@ -15,7 +15,7 @@ from farna.api.constants import (
     MSG_RESOURCE_ALREADY_EXISTS,
     MSG_UNEXPECTED_ERROR,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
@@ -23,7 +23,7 @@ from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
-from farna.core.exceptions import PipelineNotRunnableError
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
 from farna.db.crud.run import get_run
 from farna.db.crud.variant_group import (
     check_pipeline_run_quota,
@@ -623,6 +623,8 @@ async def run_variant(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: variant runs go through the same create_run choke point —
         # an archived/soft-deleted pipeline is refused with 409 Conflict, not
@@ -726,6 +728,8 @@ async def run_batch(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a batch is all-or-nothing through the create_run choke
         # point — an archived/soft-deleted pipeline refuses the whole batch

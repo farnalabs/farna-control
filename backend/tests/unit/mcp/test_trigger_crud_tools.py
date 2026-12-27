@@ -1478,3 +1478,40 @@ class TestUpdateTriggerRename(_AuthContext):
 
         assert result["error"] == "conflict"
         assert trigger.name == "old-name"
+
+
+class TestForeignSnapshotPinRefused(_AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role, _ctx_user_id
+
+        _ctx_role.set("operator")
+        _ctx_user_id.set(uuid.UUID(int=5))
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_trigger_refuses_foreign_snapshot_pin(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        trigger = _make_mock_trigger(config_json={})
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with _patch_fernet_settings(), patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=False)):
+            result = await update_trigger(trigger_id=str(trigger.id), config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert result["field"] == "config_json.snapshot_id"
+        assert not trigger.config_json
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_create_trigger_refuses_foreign_snapshot_pin(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        mock_sesh = _make_add_session()
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=False)):
+            result = await create_trigger(pipeline_id=str(uuid.uuid4()), name="n", config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert result["field"] == "config_json.snapshot_id"
+        mock_sesh.add.assert_not_called()

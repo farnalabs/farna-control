@@ -630,6 +630,8 @@ async def _validate_trigger_declarations_pre_write(
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
         _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        if fields["config_json"].get("snapshot_id"):
+            raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' cannot pin a snapshot_id: the installed pipeline has no snapshot to pin")
         selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
         await _validate_trigger_connector_scope(
             session,

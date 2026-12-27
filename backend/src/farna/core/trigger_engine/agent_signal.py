@@ -21,7 +21,13 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.node_output_split import (
     DEFAULT_NODE_TYPE,
     SPLITTABLE_NODE_TYPES,
@@ -347,6 +353,17 @@ async def _process_trigger(
             }
         ]
 
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("agent_signal trigger %s refused — %s", str_trigger_id, exc)
+        await _log_signal_event(session, trigger, org_id, result="validation_failed", error_detail=str(exc))
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+            }
+        ]
+
     if create_skip is not None:
         return [create_skip]
     if child_run is None:
@@ -482,7 +499,14 @@ async def _create_child_run_in_savepoint(
                 input_payload=input_payload,
                 parent_run_id=source_run_id,
             )
-    except (TriggersPausedError, PipelineNotRunnableError, UnboundSlotError, BindingRefusedError, asyncio.CancelledError):
+    except (
+        TriggersPausedError,
+        PipelineNotRunnableError,
+        SnapshotPipelineMismatchError,
+        UnboundSlotError,
+        BindingRefusedError,
+        asyncio.CancelledError,
+    ):
         raise
     except Exception as exc:
         _log.exception("Failed to create child run for agent signal trigger %s", str_trigger_id)

@@ -10541,6 +10541,7 @@ features:
             - "[x] The cron scheduler fires an active due trigger, creating a run with trigger_type 'cron' that references the trigger, updates last_fired_at, and advances next_fire_at"
             - "[x] A cron trigger whose org/pipeline exceeds its daily spend limit is skipped with reason 'spend_limit' and records a spend_limit_reached TriggerEvent"
             - "[x] A cron trigger's input_template populates the run input payload on fire; snapshot_id pins the fired graph"
+            - "[x] A trigger may pin only a snapshot of its own pipeline: every trigger write (REST, MCP, bundle install) refuses any other snapshot_id, and run creation refuses a snapshot belonging to a different pipeline, recording a validation_failed TriggerEvent for the refused firing"
 
             # Webhook
             - "[x] Webhook delivery is HMAC-SHA256 verified via X-Farna-Control-Webhook-Secret with an X-Farna-Control-Timestamp validated within the ±300s replay window; invalid/missing signature -> 401, missing trigger -> 404, expired timestamp -> 400"

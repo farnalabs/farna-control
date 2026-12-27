@@ -1049,3 +1049,17 @@ class TestInstallationBindingRefusals:
         assert exc_info.value.detail == str(error)
         assert "runtime-repository" in exc_info.value.detail
         assert "typescript-pnpm-vitest" in exc_info.value.detail
+
+
+async def test_snapshot_pipeline_mismatch_maps_to_409() -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    @handle_db_errors("test.snapshot_mismatch")
+    async def fail() -> None:
+        raise SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+    with pytest.raises(HTTPException) as exc:
+        await fail()
+
+    assert exc.value.status_code == 409
+    assert "does not belong to this pipeline" in exc.value.detail

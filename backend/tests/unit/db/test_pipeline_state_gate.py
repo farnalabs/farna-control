@@ -37,7 +37,8 @@ from sqlalchemy import Table, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.exceptions import PipelineNotRunnableError
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
+from farna.core.trigger_validation import is_valid_snapshot_pin
 from farna.db.crud.run import _enforce_pipeline_state_gate, _pipeline_not_runnable_state, create_run
 from farna.db.models.base import Base
 from farna.db.models.check import Check
@@ -372,3 +373,40 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
 
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
     assert await _run_count(session) == 0
+
+
+class TestCreateRunRefusesForeignSnapshot:
+    async def test_snapshot_of_another_pipeline_is_refused(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        await _seed_pipeline(session)
+
+        with pytest.raises(SnapshotPipelineMismatchError) as excinfo:
+            await create_run(
+                session,
+                org_id=_ORG,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=_SNAPSHOT,
+                trigger_type="manual",
+                input_payload={},
+            )
+
+        assert str(_PIPELINE) not in str(excinfo.value)
+        assert await _run_count(session) == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "pipeline_id", "org_id", "expected"),
+    [
+        (None, _PIPELINE, _ORG, True),
+        ("", _PIPELINE, _ORG, True),
+        (str(_SNAPSHOT), _PIPELINE, _ORG, True),
+        ("not-a-uuid", _PIPELINE, _ORG, False),
+        (str(uuid.UUID(int=7)), _PIPELINE, _ORG, False),
+        (str(_SNAPSHOT), uuid.UUID(int=8), _ORG, False),
+        (str(_SNAPSHOT), _PIPELINE, uuid.UUID(int=9), False),
+    ],
+)
+async def test_snapshot_pin_is_valid_only_for_the_owning_pipeline(session: AsyncSession, value: str | None, pipeline_id: uuid.UUID, org_id: uuid.UUID, expected: bool) -> None:
+    await _seed_org(session)
+
+    assert await is_valid_snapshot_pin(session, value, pipeline_id=pipeline_id, org_id=org_id) is expected
