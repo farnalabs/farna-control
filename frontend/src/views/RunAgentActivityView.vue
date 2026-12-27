@@ -16,12 +16,6 @@
       </template>
     </PageHeader>
 
-    <!-- Persistent polite live region: mounted from the first render and left
-         empty until loading starts, so the loading message is announced as a
-         text change inside an existing node (WCAG 4.1.3). Native <output>
-         carries the status role implicitly, so no explicit role="status"
-         (SonarCloud Web:S6819). The visible spinner row below is decorative
-         and mirrors the announced text. -->
     <output
       aria-live="polite"
       data-testid="agent-activity-loading"

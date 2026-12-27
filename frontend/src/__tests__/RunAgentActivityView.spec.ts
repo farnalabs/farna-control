@@ -180,6 +180,7 @@ describe('RunAgentActivityView (RUN-02)', () => {
       params: { path: { run_id: 'run-1' } },
     })
     expect(wrapper.get('[data-testid="agent-activity-title"]').text()).toContain('Agent activity')
+    expect(wrapper.get('[data-testid="agent-activity-title"]').text()).toContain('Review the metadata and configuration captured for this run.')
     expect(wrapper.get('[data-testid="agent-activity-back-to-run"]').attributes('href')).toBe('/runs/run-1')
     expect(wrapper.get('[data-testid="agent-activity-scope"]').text()).toContain('Metadata and configuration only')
     expect(wrapper.get('[data-testid="agent-activity-scope-note"]').text()).toBe('Allowlisted metadata and configuration only.')
@@ -290,8 +291,6 @@ describe('RunAgentActivityView (RUN-02)', () => {
     await flushPromises()
 
     const loading = wrapper.get('[data-testid="agent-activity-loading"]')
-    // Web:S6819: native <output> carries the implicit status role, so no
-    // explicit role="status" attribute is set.
     expect(loading.element.tagName).toBe('OUTPUT')
     expect(loading.attributes('role')).toBeUndefined()
     expect(loading.attributes('aria-live')).toBe('polite')

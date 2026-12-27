@@ -117,10 +117,6 @@ async def get_run_agent_activity_endpoint(
     capability_deltas: list[dict[str, str]] = []
     capability_deltas_unavailable = False
     try:
-        # The capability-delta read is best-effort and runs in its own
-        # transaction so a failed snapshot query cannot abort the capture read
-        # that already committed, and is reported as unavailable rather than
-        # failing the whole endpoint.
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
