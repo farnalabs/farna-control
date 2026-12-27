@@ -509,7 +509,8 @@ async def test_extends_reference_validation_errors(session: AsyncSession) -> Non
 
 
 async def test_parent_lookup_and_composition_context_reject_missing_rows(session: AsyncSession, registry: None) -> None:
-    assert await transfer._effective_parent_model_fields(session, ORG_ID, uuid.uuid4()) == (None, None)
+    with pytest.raises(ValueError, match="does not resolve to an agent version"):
+        await transfer._effective_parent_model_fields(session, ORG_ID, uuid.uuid4())
     with pytest.raises(ValueError, match="does not resolve to an agent version"):
         await transfer._parent_composition_context(session, ORG_ID, uuid.uuid4())
 
@@ -534,8 +535,9 @@ async def test_parent_lookup_and_composition_context_reject_missing_rows(session
     assert await transfer._effective_parent_model_fields(session, ORG_ID, chained_version.id) == ("opencodev1", "builder")
 
 
-async def test_export_parent_extends_returns_none_for_missing_parent_or_agent(session: AsyncSession) -> None:
-    assert await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(parent_version_id=uuid.uuid4())) is None
+async def test_export_parent_extends_rejects_missing_parent_or_agent(session: AsyncSession) -> None:
+    with pytest.raises(ValueError, match="cannot be exported because it is missing"):
+        await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(id=uuid.uuid4(), parent_version_id=uuid.uuid4()))
     parent_version = AgentVersion(
         id=uuid.uuid4(),
         organisation_id=ORG_ID,
@@ -552,7 +554,8 @@ async def test_export_parent_extends_returns_none_for_missing_parent_or_agent(se
     )
     session.add(parent_version)
     await session.flush()
-    assert await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(parent_version_id=parent_version.id)) is None
+    with pytest.raises(ValueError, match="parent agent cannot be exported"):
+        await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(id=uuid.uuid4(), parent_version_id=parent_version.id))
 
 
 def test_reject_non_executable_bindings_covers_node_and_agent_variants() -> None:

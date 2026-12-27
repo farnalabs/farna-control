@@ -284,7 +284,6 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
                 select(Agent).where(
                     Agent.organisation_id == org_id,
                     Agent.id.in_(agent_ids),
-                    Agent.deleted_at.is_(None),
                 )
             )
         )

@@ -42,6 +42,7 @@ from farna.core.agent_composition import (
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.secret_use import SecretUseActor, secret_reference_keys_in_text
 from farna.db.crud.agent_errors import AgentValidationError
+from farna.db.crud.agent_version import get_agent_version
 from farna.db.models.agent import _VALID_SCHEMA_PROFILES, Agent
 from farna.db.models.agent_version import (
     AGENT_VERSION_MCP_MODES,
@@ -253,27 +254,14 @@ async def _effective_parent_model_fields(
     org_id: uuid.UUID,
     parent_version_id: uuid.UUID | None,
 ) -> tuple[str | None, str | None]:
-    harness: str | None = None
-    model_class: str | None = None
-    cursor = parent_version_id
-    seen: set[uuid.UUID] = set()
-    while cursor is not None and cursor not in seen:
-        seen.add(cursor)
-        row = (
-            await session.execute(
-                select(AgentVersion).where(
-                    AgentVersion.id == cursor,
-                    AgentVersion.organisation_id == org_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if row is None:
-            break
-        if harness is None and isinstance(row.harness, str) and row.harness:
-            harness = row.harness
-        if model_class is None and isinstance(row.model_class, str) and row.model_class:
-            model_class = row.model_class
-        cursor = row.parent_version_id
+    if parent_version_id is None:
+        return None, None
+    parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
+    if parent_row is None:
+        raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
+    chain = await avs._load_chain_rows(session, org_id=org_id, version=parent_row)
+    harness = next((row.harness for row in chain if isinstance(row.harness, str) and row.harness), None)
+    model_class = next((row.model_class for row in chain if isinstance(row.model_class, str) and row.model_class), None)
     return harness, model_class
 
 
@@ -973,14 +961,7 @@ async def _parent_composition_context(
 ) -> tuple[dict[str, AgentVersionInput], dict[str, SnippetVersionInput]]:
     if parent_version_id is None:
         return {}, {}
-    parent_row = (
-        await session.execute(
-            select(AgentVersion).where(
-                AgentVersion.id == parent_version_id,
-                AgentVersion.organisation_id == org_id,
-            )
-        )
-    ).scalar_one_or_none()
+    parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
     if parent_row is None:
         raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
     parent_input, parent_ancestors, parent_snippets, _servers = await avs._build_resolver_inputs(
@@ -1683,16 +1664,9 @@ async def _export_parent_extends(
 ) -> dict[str, Any] | None:
     if version.parent_version_id is None:
         return None
-    parent = (
-        await session.execute(
-            select(AgentVersion).where(
-                AgentVersion.id == version.parent_version_id,
-                AgentVersion.organisation_id == org_id,
-            )
-        )
-    ).scalar_one_or_none()
+    parent = await get_agent_version(session, version.parent_version_id, org_id=org_id)
     if parent is None:
-        return None
+        raise ValueError(f"Agent version '{version.id}' parent '{version.parent_version_id}' cannot be exported because it is missing")
     parent_agent = (
         await session.execute(
             select(Agent).where(
@@ -1702,7 +1676,7 @@ async def _export_parent_extends(
         )
     ).scalar_one_or_none()
     if parent_agent is None or not isinstance(parent_agent.slug, str) or not parent_agent.slug:
-        return None
+        raise ValueError(f"Agent version '{version.id}' parent agent cannot be exported because it is missing or has no slug")
     return {"agent": parent_agent.slug, "version": parent.version_no}
 
 
@@ -1725,9 +1699,9 @@ async def export_agent_version_fields(
         harness = version.harness
         permissions = dict(version.permissions_json or {})
         capabilities = list(version.required_environment_capabilities or [])
-        prompt_template = version.prompt_template
-        token_budget = version.token_budget
-        agent_commands = version.agent_commands
+        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
+        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
+        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
     else:
         if resolved_json is not None:
             snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)

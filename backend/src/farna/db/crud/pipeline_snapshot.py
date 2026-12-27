@@ -747,7 +747,10 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
     pinned_agent_ids = {version.agent_id for version in versions_by_id.values() if getattr(version, "agent_id", None) is not None}
     pinned_agents_by_id: dict[uuid.UUID, Agent] = {}
     if pinned_agent_ids:
-        pinned_agents_by_id = {row.id: row for row in (await session.execute(select(Agent).where(Agent.id.in_(pinned_agent_ids)))).scalars().all()}
+        pinned_stmt = select(Agent).where(Agent.id.in_(pinned_agent_ids))
+        if organisation_id is not None:
+            pinned_stmt = pinned_stmt.where(Agent.organisation_id == organisation_id)
+        pinned_agents_by_id = {row.id: row for row in (await session.execute(pinned_stmt)).scalars().all()}
 
     agent_ids = _ids(node.get("agent_id") for node in nodes if node.get("agent_version_id") is None)
     agents: list[Agent] = []

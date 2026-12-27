@@ -121,7 +121,7 @@ def _is_agent_binding_rows_query(stmt: Any) -> bool:
     if not isinstance(stmt, Select):
         return False
     sql = str(stmt)
-    return "FROM agents" in sql and "agents.organisation_id" in sql and "agents.id IN" in sql and "agents.deleted_at IS NULL" in sql
+    return "FROM agents" in sql and "agents.organisation_id" in sql and "agents.id IN" in sql
 
 
 def _is_rls_set_config_query(stmt: Any) -> bool:

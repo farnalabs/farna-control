@@ -1581,21 +1581,6 @@ def _reject_non_executable_bundle_agent_bindings(
             raise ValueError(f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead")
 
 
-def _reject_same_bundle_parent_references(agents_data: list[dict[str, Any]]) -> None:
-    bundle_slugs = {agent.get("slug") for agent in agents_data if isinstance(agent, dict) and isinstance(agent.get("slug"), str) and agent.get("slug")}
-    if not bundle_slugs:
-        return
-    for agent in agents_data:
-        if not isinstance(agent, dict):
-            continue
-        extends = agent.get("extends")
-        if not isinstance(extends, dict):
-            continue
-        parent_slug = extends.get("agent")
-        if isinstance(parent_slug, str) and parent_slug in bundle_slugs:
-            raise ValueError(f"Agent '{agent.get('name') or agent.get('id') or 'agent'}' extends parent '{parent_slug}', which is declared in the same bundle; materialise the parent version before importing the child")
-
-
 async def materialize_import(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1672,7 +1657,6 @@ async def materialize_import(
     # ``strip_declared_policy_gates`` only pops ``policy_gate``.
     graph_nodes = _normalize_graph_nodes(sections.pipeline_info, ctx.warnings)
     _reject_non_executable_bundle_agent_bindings(graph_nodes, sections.agents_data)
-    _reject_same_bundle_parent_references(sections.agents_data)
     _reject_sandbox_only_fields_off_sandbox(graph_nodes)
     # FAR-3512: importer must apply the same per-node/composite environment
     # profile validation as every other graph writer — flag, node type,
