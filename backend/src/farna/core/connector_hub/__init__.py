@@ -1407,6 +1407,10 @@ def _get_cred(creds: dict[str, Any], key: str, type_id: str) -> Any:
         raise ValueError(f"Missing credential key {key!r} for connector type {type_id!r}") from None
 
 
+def _webhook_signing_secret(creds: dict[str, Any]) -> str:
+    return str(creds.get("webhook_signing_secret") or "")
+
+
 def _require_config(config: dict[str, Any] | None, key: str, label: str) -> str:
     """Extract and validate a required config value. Raises ValueError if missing, TypeError if not a string."""
     cfg = config or {}
@@ -1673,14 +1677,14 @@ def _build_connector(
                 api_key=_get_cred(creds, "api_key", type_id),
                 app_key=_get_cred(creds, "application_key", type_id),
                 site=config.get("site", "us"),
-                webhook_signing_secret=str(creds.get("webhook_signing_secret") or ""),
+                webhook_signing_secret=_webhook_signing_secret(creds),
             )
         case "sentry":
             return SentryConnector(
                 token=_get_cred(creds, "token", type_id),
                 organization=config.get("organization", ""),
                 base_url=config.get("base_url", "https://sentry.io"),
-                webhook_signing_secret=str(creds.get("webhook_signing_secret") or ""),
+                webhook_signing_secret=_webhook_signing_secret(creds),
             )
         case "pagerduty":
             return PagerDutyConnector(token=_get_cred(creds, "token", type_id))
