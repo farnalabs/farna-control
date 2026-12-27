@@ -568,16 +568,26 @@ def test_undercounted_redacted_event_count_fails_completeness() -> None:
 
 def test_unredacted_vocabulary_field_fails_completeness() -> None:
     private_pem, public_pem = generate_keypair()
-    pack = _pack_with_exclusion_manifest(
-        private_pem,
-        redacted_fields={"actor_display_name", "error_detail", "delivered_pr_urls", "exporter_identity"},
-        excluded_fields={"node_telemetry", "raw_node_outputs"},
-        redacted_event_count=1,
-    )
-    events = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+    events, record, redacted_fields, changed = _redacted_artifacts()
     events[0]["payload_json"]["raw_output"] = "still-secret"
-    lines = [json.dumps(event, sort_keys=True, separators=(",", ":")) for event in events]
-    pack["files"][AUDIT_EVENTS_FILE]["content_b64"] = base64.b64encode(("\n".join(lines) + "\n").encode("utf-8")).decode("ascii")
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
 
     result = verify_evidence_pack(pack, public_key_pem=public_pem)
 
@@ -633,3 +643,99 @@ def test_old_redacted_pack_without_exclusion_manifest_still_verifies() -> None:
 
     assert result.valid is True, result.errors
     assert result.exclusion_manifest is None
+
+
+def test_excluded_field_nested_in_run_record_fails_completeness() -> None:
+    private_pem, public_pem = generate_keypair()
+    events, record, redacted_fields, changed = _redacted_artifacts()
+    record["run_classification"]["node_telemetry"] = "RAW-TELEMETRY"
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("declares excluded field(s) present" in message for message in result.errors)
+
+
+def test_excluded_field_in_event_payload_fails_completeness() -> None:
+    private_pem, public_pem = generate_keypair()
+    events, record, redacted_fields, changed = _redacted_artifacts()
+    events[1]["payload_json"]["node_telemetry"] = "RAW-TELEMETRY"
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("declares excluded field(s) present" in message for message in result.errors)
+
+
+def test_event_payload_field_provenance_is_scanned_generically() -> None:
+    private_pem, public_pem = generate_keypair()
+    payload = {
+        "status": "ok",
+        "field_provenance": [{"field": "raw_output", "value": "ordinary-text"}],
+    }
+    event = {
+        "id": "evt-fp",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": _RUN_ID,
+        "payload_json": payload,
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(), redacted_event_count=0)
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=[event],
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True, result.errors

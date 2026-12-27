@@ -173,7 +173,7 @@ compatibility alias to the same view.
       recomputed chain, and cross-checks the manifest for completeness against
       the redacted artefacts (rejecting unenumerated redacted fields,
       claimed-but-absent redacted fields, redaction-vocabulary fields left
-      unredacted, excluded fields present in the run record, event-count
+      unredacted, excluded fields present in the artefacts, event-count
       mismatches and disagreement with the signed redaction descriptor), fails
       on tamper, surfaces the redaction note and the exclusion boundary in
       human and JSON output, and never claims completeness beyond the manifest.

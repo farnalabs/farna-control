@@ -685,11 +685,11 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     return _CheckOutcome(ok=True, tampered=False, unavailable=False)
 
 
-def _collect_sentinel_fields(node: Any, fields: set[str]) -> None:
+def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
     """Collect redaction-vocabulary field names whose values are the sentinel."""
     if isinstance(node, Mapping):
         for key, item in node.items():
-            if key == "field_provenance" and isinstance(item, list):
+            if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
                     if isinstance(entry, Mapping) and entry.get("value") == _REDACTED_SENTINEL:
                         field_name = entry.get("field")
@@ -701,17 +701,17 @@ def _collect_sentinel_fields(node: Any, fields: set[str]) -> None:
             if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
             else:
-                _collect_sentinel_fields(item, fields)
+                _collect_sentinel_fields(item, fields, provenance=False)
     elif isinstance(node, list):
         for item in node:
-            _collect_sentinel_fields(item, fields)
+            _collect_sentinel_fields(item, fields, provenance=False)
 
 
-def _collect_unredacted_fields(node: Any, fields: set[str]) -> None:
+def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
     """Collect redaction-vocabulary field names whose values are NOT the sentinel."""
     if isinstance(node, Mapping):
         for key, item in node.items():
-            if key == "field_provenance" and isinstance(item, list):
+            if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
                     if isinstance(entry, Mapping) and entry.get("value") is not None and entry.get("value") != _REDACTED_SENTINEL:
                         field_name = entry.get("field")
@@ -724,10 +724,21 @@ def _collect_unredacted_fields(node: Any, fields: set[str]) -> None:
                 if item != _REDACTED_SENTINEL:
                     fields.add(key)
                 continue
-            _collect_unredacted_fields(item, fields)
+            _collect_unredacted_fields(item, fields, provenance=False)
     elif isinstance(node, list):
         for item in node:
-            _collect_unredacted_fields(item, fields)
+            _collect_unredacted_fields(item, fields, provenance=False)
+
+
+def _collect_keys(node: Any, keys: set[Any]) -> None:
+    """Collect every mapping key present anywhere in *node*."""
+    if isinstance(node, Mapping):
+        for key, item in node.items():
+            keys.add(key)
+            _collect_keys(item, keys)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_keys(item, keys)
 
 
 def _exclusion_manifest_consistency_errors(manifest: Mapping[str, Any], exclusion: Mapping[str, Any]) -> list[str]:
@@ -775,10 +786,11 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
 
     observed: set[str] = set()
     unredacted: set[str] = set()
-    present_keys: set[str] = set()
+    present_keys: set[Any] = set()
     event_sentinel_count = 0
     for event in events:
         payload = event.get("payload_json")
+        _collect_keys(payload, present_keys)
         event_fields: set[str] = set()
         _collect_sentinel_fields(payload, event_fields)
         _collect_unredacted_fields(payload, unredacted)
@@ -797,10 +809,9 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         except (ValueError, RecursionError) as exc:
             errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        if isinstance(record, Mapping):
-            present_keys = set(record.keys())
-        _collect_sentinel_fields(record, observed)
-        _collect_unredacted_fields(record, unredacted)
+        _collect_keys(record, present_keys)
+        _collect_sentinel_fields(record, observed, provenance=True)
+        _collect_unredacted_fields(record, unredacted, provenance=True)
 
     if manifest.get("exporter_identity") == _REDACTED_SENTINEL:
         observed.add("exporter_identity")
@@ -817,7 +828,7 @@ def _exclusion_comparison_outcome(
     declared_excluded: set[str],
     observed: set[str],
     unredacted: set[str],
-    present_keys: set[str],
+    present_keys: set[Any],
     event_sentinel_count: int,
     errors: list[str],
 ) -> _CheckOutcome:
