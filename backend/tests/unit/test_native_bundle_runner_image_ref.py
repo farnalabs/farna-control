@@ -64,9 +64,14 @@ def test_release_exports_the_full_runner_image_ref_for_native_bundles() -> None:
     assert publish_runner["env"]["RUNNER_IMAGE_REF"] == "${{ needs.assemble-runner-image.outputs.runner_image_ref }}"
     # Every all-in-one and backend native build bakes and gates the pinned
     # reference before it builds the image.
+    build_steps = workflow["jobs"]["build-release-images"]["steps"]
     bake = _step(workflow, "build-release-images", "Bake and verify the released runner image reference")
+    assert bake["if"] == "matrix.image != 'frontend'"
     assert "scripts/inject_bundled_runner_image_ref.py" in bake["run"]
     assert "scripts/check_released_runner_image_ref.py" in bake["run"]
+    bake_index = next(index for index, step in enumerate(build_steps) if step.get("name") == "Bake and verify the released runner image reference")
+    build_index = next(index for index, step in enumerate(build_steps) if str(step.get("uses", "")).startswith("docker/build-push-action@"))
+    assert bake_index < build_index
 
     # A resume never rebuilds the runner image, so it must export the ref it
     # proved instead.

@@ -1748,14 +1748,17 @@ def _release_pr_driving_steps() -> list[tuple[str, dict[str, Any]]]:
     return driving
 
 
-def _release_step(name: str) -> dict[str, Any]:
+def _release_step(name: str, *, job_id: str | None = None) -> dict[str, Any]:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    for job_id in ("release-prepare", "release"):
-        steps = workflow["jobs"][job_id]["steps"]
+    job_ids = (job_id,) if job_id is not None else ("release-prepare", "release")
+    matches: list[dict[str, Any]] = []
+    for candidate_job in job_ids:
+        steps = workflow["jobs"][candidate_job]["steps"]
         names = _step_names(steps)
         if name in names:
-            return cast(dict[str, Any], steps[names.index(name)])
-    raise AssertionError(f"no release step named {name!r} in release-prepare or release")
+            matches.append(cast(dict[str, Any], steps[names.index(name)]))
+    assert len(matches) == 1, f"expected exactly one release step named {name!r} in {job_ids}, found {len(matches)}"
+    return matches[0]
 
 
 def _cut_state_script() -> str:
@@ -1776,8 +1779,8 @@ def _schema_wait_budget_seconds(script: str) -> int:
     return int(match.group(1))
 
 
-def _release_job_run(name: str) -> str:
-    run = _release_step(name).get("run")
+def _release_job_run(name: str, *, job_id: str | None = None) -> str:
+    run = _release_step(name, job_id=job_id).get("run")
     assert isinstance(run, str), f"{name!r} must contain a shell run block"
     return run
 
@@ -4643,7 +4646,7 @@ def _run_rc_output_step(
     resume_cut_sha: str = "",
     target_sha: str = "",
 ) -> tuple[dict[str, str], str, subprocess.CompletedProcess[str]]:
-    script = _release_job_run(_RC_OUTPUT_STEP_NAME)
+    script = _release_job_run(_RC_OUTPUT_STEP_NAME, job_id="release-prepare")
     output = tmp_path / "github-output"
     output.write_text("", encoding="utf-8")
     env = {
@@ -4716,6 +4719,69 @@ def test_rc_output_step_fails_closed_without_a_release_candidate_tag(tmp_path: P
     _values, _stdout, result = _run_rc_output_step(tmp_path, mode="cut", cut="", recut="")
     assert result.returncode != 0
     assert "No release candidate tag was produced" in result.stdout + result.stderr
+
+
+def _run_release_rc_output_step(
+    tmp_path: Path,
+    *,
+    output_name: str,
+    rc_tag: str,
+    prepare_target_sha: str,
+    prepare_target_pinned: str,
+    resolved_target_sha: str,
+    resolved_target_pinned: str,
+) -> tuple[dict[str, str], subprocess.CompletedProcess[str]]:
+    script = _release_job_run(_RC_OUTPUT_STEP_NAME, job_id="release")
+    output = tmp_path / output_name
+    output.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output),
+        "RC_TAG": rc_tag,
+        "PREPARE_TARGET_SHA": prepare_target_sha,
+        "PREPARE_TARGET_PINNED": prepare_target_pinned,
+        "RESOLVED_TARGET_SHA": resolved_target_sha,
+        "RESOLVED_TARGET_PINNED": resolved_target_pinned,
+    }
+    result = _run_bash(script, cwd=tmp_path, env=env)
+    values: dict[str, str] = {}
+    for line in output.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        values[key] = value
+    return values, result
+
+
+@pytest.mark.posix_only
+def test_release_rc_output_prefers_the_prepare_target_and_falls_back_to_the_resolved_target(tmp_path: Path) -> None:
+    cut_sha = "a" * 40
+    resolved_sha = "b" * 40
+    cut_values, cut_result = _run_release_rc_output_step(
+        tmp_path,
+        output_name="cut-output",
+        rc_tag="v0.3.324-rc2",
+        prepare_target_sha=cut_sha,
+        prepare_target_pinned="false",
+        resolved_target_sha=resolved_sha,
+        resolved_target_pinned="true",
+    )
+    assert cut_result.returncode == 0, cut_result.stderr
+    assert cut_values["rc_tag"] == "v0.3.324-rc2"
+    assert cut_values["target_sha"] == cut_sha
+    assert cut_values["target_pinned"] == "false"
+
+    promote_values, promote_result = _run_release_rc_output_step(
+        tmp_path,
+        output_name="promote-output",
+        rc_tag="",
+        prepare_target_sha="",
+        prepare_target_pinned="",
+        resolved_target_sha=resolved_sha,
+        resolved_target_pinned="true",
+    )
+    assert promote_result.returncode == 0, promote_result.stderr
+    assert not promote_values["rc_tag"]
+    assert promote_values["target_sha"] == resolved_sha
+    assert promote_values["target_pinned"] == "true"
 
 
 def test_release_rc_tag_callers_read_the_release_job_output() -> None:

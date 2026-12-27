@@ -1980,9 +1980,9 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     release_script = _schema_proof_script("release")
 
     # The exact-commit proof is a real, executable step in both the dedicated
-    # schema-gate job and the release job, and both carry the SAME logic - a fix
-    # applied to one cannot silently skip the other (the preflight gate and the
-    # tagging gate).
+    # schema-gate job and the release-prepare job, and both carry the SAME logic
+    # - a fix applied to one cannot silently skip the other (the preflight gate
+    # and the tagging gate).
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in discovery_script
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in release_script
     assert _schema_proof_python("schema-gate") == _schema_proof_python("release")
@@ -2013,7 +2013,7 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     step = _step(workflow, "schema-gate", _SCHEMA_PROOF_STEPS["schema-gate"])
     assert step["if"] == "inputs.mode != 'dry-run'"
     # FAR-2752: the proof consumes the ONE resolved release target rather than
-    # github.sha, and the release job's proof consumes the same output.
+    # github.sha, and the release-prepare job's proof consumes the same output.
     assert workflow["jobs"]["schema-gate"]["needs"] == ["resolve-target"]
     assert step["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
 
@@ -3258,9 +3258,9 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     assert "inputs.resume != true" in str(publish.get("if", ""))
     # The runner-opencode manifest is assembled first and verified in its own
     # release step. A resume must skip both verification/export steps too: the
-    # cut/recut steps that mint RC_TAG are themselves skipped on a resume, so an
-    # unguarded verification/publish path would act on an empty tag and replace
-    # the existing images the reuse step has to prove.
+    # release-prepare job supplies the proven existing RC tag, so these steps
+    # skip on resume rather than re-verifying or re-publishing over the images
+    # the reuse step has to prove.
     publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
     assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 

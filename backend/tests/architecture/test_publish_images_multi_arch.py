@@ -245,23 +245,37 @@ def test_release_smoke_and_boot_checks_run_per_native_architecture() -> None:
     nginx_frontend = _step_by_name(steps, "Smoke check — nginx -t (frontend)")
     assert nginx_frontend["if"] == "matrix.image == 'frontend'"
     assert "docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx" in str(nginx_frontend["run"])
+    for step in (import_farna, nginx_all_in_one, nginx_frontend):
+        assert step["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
+        assert "|| true" not in str(step["run"])
     boot = _step_by_name(steps, _BOOT_SMOKE_STEP)
     assert boot["if"] == "matrix.image == 'all-in-one'"
+    assert boot["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
+    assert boot["env"]["SMOKE_ARCH"] == "${{ matrix.arch }}"
     run = str(boot["run"])
-    assert "trap cleanup EXIT" in run
-    assert "docker network rm" in run
+    commands = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+    assert "--entrypoint" not in commands
+    assert "docker run -d" in commands
     assert "GITHUB_RUN_ID" in run
     assert "GITHUB_RUN_ATTEMPT" in run
+    assert "trap cleanup EXIT" in run
+    assert "docker rm -f" in commands
+    assert "docker network rm" in commands
+    assert re.search(r"for attempt in \$\(seq 1 [0-9]+\)", run)
+    assert "while true" not in run
+    assert re.search(r"sleep [0-9]+", run)
+    assert "http://127.0.0.1:${HOST_PORT}/healthz" in run
     assert "postgres:16-alpine" in run
     assert "redis:8-alpine" in run
-    assert "--network-alias postgres" in run
-    assert "--network-alias redis" in run
+    assert "--network-alias postgres" in commands
+    assert "--network-alias redis" in commands
     assert "Migrations complete." in run
     assert "Starting supervisord..." in run
     assert "exit 1" in run
-    assert "while true" not in run
     runner_steps = _steps(workflow["jobs"]["build-runner-image"])
     runner_smoke = _step_by_name(runner_steps, "Smoke check — opencode --version")
+    assert "if" not in runner_smoke
+    assert runner_smoke["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
     assert "docker run --rm --entrypoint opencode" in str(runner_smoke["run"])
     assert "|| true" not in str(runner_smoke["run"])
 
@@ -313,6 +327,7 @@ def test_release_consumes_assembled_indexes_and_resume_promote_stay_fail_closed(
         assert "inputs.resume != true" in condition
         assert "needs.release-prepare.result == 'success'" in condition
     assert "needs.build-runner-image.result == 'success'" in str(workflow["jobs"]["assemble-runner-image"]["if"])
+    assert "needs.assemble-runner-image.result == 'success'" in str(workflow["jobs"]["build-release-images"]["if"])
     assert "needs.build-release-images.result == 'success'" in str(workflow["jobs"]["assemble-release-images"]["if"])
     resume = _step_by_name(release_steps, "Reuse the existing RC images after proving them (resume only)")
     resume_run = str(resume["run"])
@@ -327,17 +342,46 @@ def test_release_consumes_assembled_indexes_and_resume_promote_stay_fail_closed(
     # tag is created, so a single-architecture RC cannot repoint latest first.
     assert 'docker buildx imagetools inspect "ghcr.io/$image_name:$RC_TAG" --raw' in retag_run
     assert "refusing to retag GA tags" in retag_run
-    assert retag_run.index("refusing to retag GA tags") < retag_run.index("docker buildx imagetools create")
+    preflight_error = retag_run.index("refusing to retag GA tags")
+    preflight_loop_end = retag_run.index("done", preflight_error)
+    assert preflight_loop_end < retag_run.index("docker buildx imagetools create")
     assert "docker pull" not in retag_run
     assert "docker tag" not in retag_run
     assert "docker push" not in retag_run
     assert "refusing to fall back to a single-architecture pull/tag/push" in retag_run
 
 
+def test_release_image_jobs_declare_least_privilege_permissions() -> None:
+    workflow = _release_workflow()
+    for job_id in ("build-runner-image", "assemble-runner-image", "build-release-images", "assemble-release-images"):
+        assert workflow["jobs"][job_id]["permissions"] == {"contents": "read", "packages": "write"}
+    assert workflow["jobs"]["release-prepare"]["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "actions": "write",
+    }
+    assert workflow["jobs"]["release"]["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "actions": "write",
+        "packages": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+
 def test_release_prepare_tags_before_the_native_builds_consume_the_target() -> None:
     workflow = _release_workflow()
     prepare = workflow["jobs"]["release-prepare"]
     assert prepare["needs"] == ["preflight", "resolve-target"]
+    assert prepare["if"] == "inputs.mode == 'cut' || inputs.mode == 'recut'"
+    assert prepare["outputs"] == {
+        "rc_tag": "${{ steps.rc-output.outputs.rc_tag }}",
+        "early_freeze_sha": "${{ steps.early-freeze.outputs.freeze_sha }}",
+        "target_sha": "${{ steps.rc-output.outputs.target_sha }}",
+        "target_pinned": "${{ steps.rc-output.outputs.target_pinned }}",
+        "publish_sha": "${{ steps.rc-output.outputs.publish_sha }}",
+    }
     steps = _steps(prepare)
     ids = [step.get("id") for step in steps]
     freeze_index = ids.index("early-freeze")
@@ -346,11 +390,11 @@ def test_release_prepare_tags_before_the_native_builds_consume_the_target() -> N
     assert freeze_index < schema_index
     assert schema_index < cut_index
     assert "refs/heads/release-freeze:refs/heads/release-freeze" in str(steps[freeze_index]["run"])
-    assert "publish_sha" in prepare["outputs"]
     for job_id in ("build-runner-image", "assemble-runner-image", "build-release-images", "assemble-release-images"):
         assert "release-prepare" in workflow["jobs"][job_id]["needs"]
-    build_checkout = _steps(workflow["jobs"]["build-release-images"])[0]
-    assert build_checkout["with"]["ref"] == "${{ needs.release-prepare.outputs.publish_sha }}"
+    for job_id in ("build-runner-image", "build-release-images"):
+        checkout = _steps(workflow["jobs"][job_id])[0]
+        assert checkout["with"]["ref"] == "${{ needs.release-prepare.outputs.publish_sha }}"
 
 
 def test_multi_arch_docs_remove_amd64_only_versioned_release_claims() -> None:
@@ -372,6 +416,9 @@ def test_multi_arch_docs_remove_amd64_only_versioned_release_claims() -> None:
     assert "preflight-verifies every source RC manifest contains both architectures before moving any stable tag" in release_process
     assert "fails closed if a source or retagged index is incomplete" in release_process
     assert "its manifest index must contain both `linux/amd64` and `linux/arm64`" in release_process
+    assert "the native image build and manifest-assembly jobs (`build-runner-image`, `assemble-runner-image`, `build-release-images`, `assemble-release-images`) carry `contents: read` and `packages: write`" in release_process
+    assert "The `dry-run` rehearsal job carries only `contents: read`" in release_process
+    assert "jobs that only read add at most the specific read scope they need" in release_process
     assert "are `linux/amd64` **only**" not in release_process
     assert "falling back to pull/tag/push" not in release_process
 
