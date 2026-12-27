@@ -38,7 +38,14 @@ import yaml
 BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 WORKFLOWS = REPO / ".github" / "workflows"
+SCRIPTS = REPO / ".github" / "scripts"
 BASELINE_YML = WORKFLOWS / "sonar-main-baseline.yml"
+CI_YML = WORKFLOWS / "ci.yml"
+MERGE_VALIDATE_YML = WORKFLOWS / "merge-validate.yml"
+INSTALL_SCANNER_SCRIPT = SCRIPTS / "install-sonar-scanner.sh"
+RUN_SONAR_SCAN_SCRIPT = SCRIPTS / "run-sonar-scan.sh"
+INSTALL_SCANNER_CALL = "bash .github/scripts/install-sonar-scanner.sh"
+RUN_SONAR_SCAN_CALL = 'bash .github/scripts/run-sonar-scan.sh "${SCAN_ARGS[@]}"'
 
 #: The only action this workflow needs, pinned to a full commit SHA.
 CHECKOUT_USES = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -325,13 +332,21 @@ def test_requires_and_downloads_both_coverage_artifacts() -> None:
 
 
 def test_scanner_install_is_gpg_verified_pinned_and_exported() -> None:
-    """The scanner install must stay the pinned, GPG-verified flow."""
+    """The scanner install must stay the pinned, GPG-verified shared flow."""
     step = _step("install_scanner")
     env = step.get("env") or {}
     run = _code(step)
+    assert INSTALL_SCANNER_SCRIPT.exists(), f"shared SonarScanner installer missing: {INSTALL_SCANNER_SCRIPT}"
+    script = INSTALL_SCANNER_SCRIPT.read_text(encoding="utf-8")
     violations: list[str] = []
-    if env.get("SONAR_SCANNER_VERSION") != "8.1.0.6389":
-        violations.append(f"  SONAR_SCANNER_VERSION is {env.get('SONAR_SCANNER_VERSION')!r}, expected '8.1.0.6389'")
+    if env:
+        violations.append(f"  install step carries env override(s) {sorted(env)} - the pin lives in the shared installer")
+    if INSTALL_SCANNER_CALL not in run:
+        violations.append(f"  install step does not call the shared installer ({INSTALL_SCANNER_CALL})")
+    if "679F1EE92B19609DE816FDE81DB198F93525EC1A" in run:
+        violations.append("  install step inlines the GPG key instead of using the shared installer")
+    if "8.1.0.6389" not in script:
+        violations.append("  shared installer does not pin the SonarScanner version '8.1.0.6389'")
     for fragment in (
         "679F1EE92B19609DE816FDE81DB198F93525EC1A",
         "gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip",
@@ -339,11 +354,11 @@ def test_scanner_install_is_gpg_verified_pinned_and_exported() -> None:
         'echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"',
         "failing closed (no unverified fallback)",
     ):
-        if fragment not in run:
-            violations.append(f"  install step is missing {fragment!r}")
-    if run.count("$GITHUB_ENV") != 1:
-        violations.append(f"  install step writes $GITHUB_ENV {run.count('$GITHUB_ENV')} time(s), expected only the SCANNER export")
-    assert not violations, "sonar-main-baseline.yml SonarScanner install drifted from the pinned GPG-verified flow:\n" + "\n".join(violations)
+        if fragment not in script:
+            violations.append(f"  shared installer is missing {fragment!r}")
+    if script.count("$GITHUB_ENV") != 1:
+        violations.append(f"  shared installer writes $GITHUB_ENV {script.count('$GITHUB_ENV')} time(s), expected only the SCANNER export")
+    assert not violations, "sonar-main-baseline.yml SonarScanner install drifted from the pinned GPG-verified shared flow:\n" + "\n".join(violations)
 
 
 def test_every_shell_block_is_balanced() -> None:
@@ -365,7 +380,7 @@ def test_every_shell_block_is_balanced() -> None:
 
 
 def test_only_the_scanner_path_is_exported_to_the_environment() -> None:
-    """A step may only add the scanner path to GITHUB_ENV, never a SONAR_* override."""
+    """No workflow step writes GITHUB_ENV directly; only the shared installer does, once."""
     allowed = 'echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"'
     env_lines: list[tuple[str, str]] = []
     violations: list[str] = []
@@ -376,10 +391,10 @@ def test_only_the_scanner_path_is_exported_to_the_environment() -> None:
             if "GITHUB_ENV" in line:
                 env_lines.append((str(step.get("name") or ""), line.strip()))
     for step_name, line in env_lines:
-        if line != allowed:
-            violations.append(f"  step {step_name!r} writes GITHUB_ENV unexpectedly: {line!r}")
-    if len(env_lines) != 1:
-        violations.append(f"  expected exactly one GITHUB_ENV write (the scanner export), found {len(env_lines)}")
+        violations.append(f"  step {step_name!r} writes GITHUB_ENV directly: {line!r} - the shared installer owns the export")
+    script = INSTALL_SCANNER_SCRIPT.read_text(encoding="utf-8")
+    if script.count("$GITHUB_ENV") != 1 or allowed not in script:
+        violations.append("  shared installer must be the single writer of the SCANNER GITHUB_ENV export")
     assert not violations, "sonar-main-baseline.yml can inject SONAR_* properties into later steps through GITHUB_ENV:\n" + "\n".join(violations)
 
 
@@ -413,12 +428,11 @@ def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
     if "SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)" not in run:
         violations.append("  scan does not define SCAN_ARGS containing -Dsonar.branch.name=main")
     assignment = "SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)"
-    invocation = '"$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"'
     if run.count("-Dsonar.branch.name=") != 1:
         violations.append(f"  expected exactly one -Dsonar.branch.name pin, found {run.count('-Dsonar.branch.name=')}")
-    if invocation not in run:
-        violations.append("  scan does not invoke the scanner with SCAN_ARGS")
-    if assignment in run and invocation in run and run.index(assignment) > run.index(invocation):
+    if RUN_SONAR_SCAN_CALL not in run:
+        violations.append(f"  scan does not invoke the shared scanner runner ({RUN_SONAR_SCAN_CALL})")
+    if assignment in run and RUN_SONAR_SCAN_CALL in run and run.index(assignment) > run.index(RUN_SONAR_SCAN_CALL):
         violations.append("  SCAN_ARGS is assigned after the scanner invocation")
     if "sonar.pullrequest." in run:
         violations.append("  scan passes a sonar.pullrequest.* property; the main baseline must not run in PR mode")
@@ -426,12 +440,52 @@ def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
         violations.append("  scan disables the SonarCloud quality gate wait (sonar.qualitygate.wait=false)")
     if "-Dsonar.qualitygate.wait=" in run:
         violations.append("  scan overrides sonar.qualitygate.wait on the command line instead of inheriting sonar-project.properties")
+    assert RUN_SONAR_SCAN_SCRIPT.exists(), f"shared SonarCloud scan runner missing: {RUN_SONAR_SCAN_SCRIPT}"
+    scan_script = RUN_SONAR_SCAN_SCRIPT.read_text(encoding="utf-8")
     for fragment in (
         "NoSuchFileException: .*\\.git/\\.probe-",
         "attempted duplicate abstract class definition",
         "CE Task finished abnormally with status: FAILED",
         "for attempt in 1 2 3; do",
     ):
-        if fragment not in run:
-            violations.append(f"  scan lost the bounded transient-failure handling fragment {fragment!r}")
+        if fragment not in scan_script:
+            violations.append(f"  shared scan runner lost the bounded transient-failure handling fragment {fragment!r}")
     assert not violations, "sonar-main-baseline.yml scan step drifted:\n" + "\n".join(violations)
+
+
+def test_sonar_workflows_share_one_scanner_install_and_scan_implementation() -> None:
+    """ci.yml, merge-validate.yml and sonar-main-baseline.yml call the shared scripts.
+
+    The install flow and the scan + CE-retry loop previously existed as copies in
+    each workflow and had already drifted (CE TASK_ID parsing differed). The
+    version pin, GPG key and transient-failure classification must live only in
+    `.github/scripts/install-sonar-scanner.sh` and
+    `.github/scripts/run-sonar-scan.sh`, with every SonarCloud workflow calling
+    them instead of carrying its own copy.
+    """
+    violations: list[str] = []
+    workflows = {
+        "ci.yml": CI_YML,
+        "merge-validate.yml": MERGE_VALIDATE_YML,
+        "sonar-main-baseline.yml": BASELINE_YML,
+    }
+    for name, path in workflows.items():
+        raw = path.read_text(encoding="utf-8")
+        if INSTALL_SCANNER_CALL not in raw:
+            violations.append(f"  {name}: does not call the shared scanner installer ({INSTALL_SCANNER_CALL})")
+        if "679F1EE92B19609DE816FDE81DB198F93525EC1A" in raw:
+            violations.append(f"  {name}: still inlines the SonarScanner GPG key")
+        if "SONAR_SCANNER_VERSION:" in raw:
+            violations.append(f"  {name}: still pins SONAR_SCANNER_VERSION inline instead of the shared installer")
+    for name, path in workflows.items():
+        if name == "ci.yml":
+            continue
+        raw = path.read_text(encoding="utf-8")
+        if RUN_SONAR_SCAN_CALL not in raw:
+            violations.append(f"  {name}: does not call the shared scanner runner ({RUN_SONAR_SCAN_CALL})")
+        if "for attempt in 1 2 3; do" in raw:
+            violations.append(f"  {name}: still carries its own inline scan retry loop")
+    ci_raw = CI_YML.read_text(encoding="utf-8")
+    if "bash .github/scripts/run-sonar-scan.sh --oneshot" not in ci_raw:
+        violations.append("  ci.yml: PR-tier scan does not call the shared runner in --oneshot mode")
+    assert not violations, "SonarCloud workflows do not share one scanner implementation:\n" + "\n".join(violations)

@@ -123,35 +123,7 @@ jobs:
       - name: Install SonarScanner CLI
         id: install_scanner
         shell: bash
-        env:
-          SONAR_SCANNER_VERSION: "8.1.0.6389"
-          SONAR_SCANNER_BINARIES_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
-        run: |
-          set -euo pipefail
-          ZIP_URL="${SONAR_SCANNER_BINARIES_URL}/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip"
-          INSTALL_DIR="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sonar-scanner-cli/manual"
-          mkdir -p "$INSTALL_DIR"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 300 -o /tmp/sonar-cli.zip "$ZIP_URL"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 60 -o /tmp/sonar-cli.zip.asc "${ZIP_URL}.asc"
-          for attempt in 1 2 3; do
-            if gpg --batch --keyserver hkps://keyserver.ubuntu.com \
-                 --keyserver-options timeout=30 \
-                 --recv-keys 679F1EE92B19609DE816FDE81DB198F93525EC1A; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
-              exit 1
-            fi
-            echo "::warning::gpg keyserver fetch failed (attempt ${attempt}/3); retrying."
-            sleep $((attempt * 5))
-          done
-          gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
-          unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
-          SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
-          test -x "$SCANNER"
-          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
-          "$SCANNER" --version
+        run: bash .github/scripts/install-sonar-scanner.sh
 
       - name: SonarCloud scan (main baseline)
         id: scan
@@ -165,57 +137,7 @@ jobs:
           # the validation scan.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
         run: |
-          set -uo pipefail
-          LOG="$(mktemp)"
-          trap 'rm -f "$LOG"' EXIT
-          CE_FAILURES=0
+          set -euo pipefail
           echo "::notice::SonarCloud analysis is pinned to branch 'main' (main-baseline refresh for ${GITHUB_SHA})."
           SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)
-          for attempt in 1 2 3; do
-            : > "$LOG"
-            set +e
-            "$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"
-            RC=${PIPESTATUS[0]}
-            set -e
-            if [ "$RC" -eq 0 ]; then
-              echo "::notice::SonarCloud main-baseline scan succeeded on attempt ${attempt}/3."
-              exit 0
-            fi
-            if grep -qE "NoSuchFileException: .*\.git/\.probe-|attempted duplicate abstract class definition" "$LOG"; then
-              if [ "$attempt" -lt 3 ]; then
-                echo "::warning::SonarCloud scan hit a known transient scanner failure (attempt ${attempt}/3); retrying."
-                sleep $((attempt * 15))
-              else
-                echo "::warning::SonarCloud scan hit a known transient scanner failure on the final attempt (3/3); not retrying."
-              fi
-              continue
-            fi
-            if grep -qF "CE Task finished abnormally with status: FAILED" "$LOG"; then
-              CE_FAILURES=$((CE_FAILURES + 1))
-              TASK_ID=""
-              if TASK_MATCH="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1)"; then
-                TASK_ID="${TASK_MATCH#*id=}"
-              fi
-              CE_REASON=""
-              if [ -n "$TASK_ID" ]; then
-                CE_JSON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null || true)"
-                CE_REASON="$(printf '%s' "$CE_JSON" | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
-                echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
-              fi
-              if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
-                echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
-                exit 0
-              fi
-              if [ "$CE_FAILURES" -lt 2 ] && [ "$attempt" -lt 3 ]; then
-                echo "::warning::SonarCloud CE task rejected the report server-side (CE attempt ${CE_FAILURES}/2); retrying once."
-                sleep 20
-                continue
-              fi
-              echo "::error::SonarCloud CE task rejected the report server-side on ${CE_FAILURES}/2 attempt(s); not retrying further. Server reason: ${CE_REASON:-<no errorMessage returned>}"
-              exit "$RC"
-            fi
-            echo "::error::SonarCloud scan failed with a non-transient error (neither the .git/.probe-* race, the security-engine duplicate-class LinkageError, nor a server-side CE task rejection); not retrying."
-            exit "$RC"
-          done
-          echo "::error::SonarCloud scan still hit a known transient scanner failure after 3 attempts."
-          exit 1
+          bash .github/scripts/run-sonar-scan.sh "${SCAN_ARGS[@]}"
