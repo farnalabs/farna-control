@@ -61,6 +61,7 @@ from farna.core.run_context.autonomy import (
     should_skip_hitl_review,
 )
 from farna.core.run_context.autonomy_telemetry import (
+    _REVIEW_ID_KEY,
     emit_autonomy_clamp_telemetry,
     emit_autonomy_telemetry,
 )
@@ -68,7 +69,6 @@ from farna.credential_redaction import scrub_credentials
 from farna.db.crud.hitl_review_config import human_only_effective
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
-_REVIEW_ID_KEY = "review_id"
 _OUTPUT_KEY = "output"
 _ARTIFACTS_KEY = "artifacts"
 _STATE_PIPELINE_ID_KEY = "_pipeline_id"
