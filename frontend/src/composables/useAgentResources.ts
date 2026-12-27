@@ -135,8 +135,8 @@ export function uniqueTargetKey(base: string, taken: Set<string>): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '') || 'snippet'
+    .replace(/^-/, '')
+    .replace(/-$/, '') || 'snippet'
   if (!taken.has(normalised)) return normalised
   let index = 2
   while (taken.has(`${normalised}-${index}`)) index += 1
