@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-27T02:45:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798339529-570f45e9::4790": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798339529-570f45e9",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ",\"type\":\"text\",\"text\":\"Resolved all three conflicted paths and removed every conflict marker:\\n\\n- `docs/product-map/core/reference-stack-tuples.md`: kept the TypeScript supported tuple behavior (`reference-stack-tuples-06`) and preserved the new end-to-end test gate as `reference-stack-tuples-07`, with both QA history entries and the combined proof-gate description.\\n- `backend/tests/architecture/behaviour_bindings_baseline.json` and `docs/product-map/unbound-behaviours.md`: regenerated from the merged product map via `scripts/run_behaviour_bindings_baseline.py --write-baseline --write-report`.\\n\\nQuick gates passed: `git diff --check`, JSON parsing, and `python3 -m py_compile` on changed Python files. Ruff was unavailable; no optional tooling was installed.\",\"time\":{\"start\":1798342148804,\"end\":1798342149931}}}\n{\"type\":\"step_finish\",\"timestamp\":1798342149994,\"sessionID\":\"ses_d4a76b9e9ffe32haM37Ns2ZVgF\",\"part\":{\"id\":\"prt_2b58b872e001xcHpGYYQDMWQFq\",\"reason\":\"stop\",\"messageID\":\"msg_2b58b7025001hbh2wn8Jq09CT4\",\"sessionID\":\"ses_d4a76b9e9ffe32haM37Ns2ZVgF\",\"type\":\"step-finish\",\"tokens\":{\"total\":72166,\"input\":366,\"output\":179,\"reasoning\":197,\"cache\":{\"write\":0,\"read\":71424}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-27T03:29:10Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4790,
+      "timed_out": false,
+      "timeout_seconds": 1200.0
+    }
+  },
   "continuation_run_id": "6d2ad4f9-d89d-4fbf-a9b4-96ea3e086173",
   "created_at": "2026-12-27T02:45:29Z",
   "dispatched_at": null,
@@ -74,6 +93,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T03:23:18Z",
+  "updated_at": "2026-12-27T03:29:10Z",
   "version": 1
 }
