@@ -942,7 +942,13 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     def map_agent_path(self, provider_ref: str, path: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
-        return _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
+        control_dir = self._control_dirs.get(provider_ref)
+        input_roots = self._workspace_input_roots.get(provider_ref, {}) if control_dir is not None else {}
+        if input_roots:
+            mapped = _map_registered_input_value(path, workspace_dir, input_roots)
+            if mapped is not None:
+                return mapped
+        return _resolve_workspace_path(workspace_dir, path, control_dir=control_dir)
 
     def _registered_input_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
         return tuple(self._workspace_input_roots.get(provider_ref, {}).items())
@@ -971,9 +977,6 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
-        normalized_mount = dest.strip().replace("\\", "/")
-        if normalized_mount == WORKSPACE_MOUNT or normalized_mount.startswith(WORKSPACE_MOUNT + "/"):
-            return dest
         try:
             canonical = canonicalise_managed_input_dest(dest)
         except InvalidManagedInputDestError as exc:

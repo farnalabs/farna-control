@@ -932,8 +932,7 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(control_dir / "prompt.md")
         assert provider.map_agent_path(ref, "/workspace/src/app.py") == str(folder.resolve() / "src" / "app.py")
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/workspace/repo"
-        assert provider.map_workspace_input_dest(ref, "/workspace/other") == "/workspace/other"
-        for unsafe in ("/home/user", "/home/user/", "/home/user/../escape"):
+        for unsafe in ("/home/user", "/home/user/", "/home/user/../escape", "/workspace/other"):
             with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
                 provider.map_workspace_input_dest(ref, unsafe)
         from types import SimpleNamespace
@@ -1000,6 +999,9 @@ async def test_map_workspace_input_dest_canonicalises_validated_destinations(pro
             with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
                 provider.map_workspace_input_dest(ref, empty)
         assert provider.map_agent_text(ref, "read /home/user/repo/file.txt") == f"read {folder.resolve() / 'repo' / 'file.txt'}"
+        assert provider.map_agent_text(ref, "read /home/user/repo.bak/file.txt") == f"read {control_dir / 'repo.bak' / 'file.txt'}"
+        assert provider.map_agent_path(ref, "/home/user/repo/file.txt") == str(folder.resolve() / "repo" / "file.txt")
+        assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(control_dir / "prompt.md")
         argv = provider.sandbox_shell_argv(ref, "cat /home/user/repo/../other.txt")
         assert str(control_dir / "other.txt") in " ".join(argv)
         assert str(folder.resolve() / "repo" / "other.txt") not in " ".join(argv)

@@ -149,7 +149,7 @@ def rewrite_logical_references(text: str, roots: tuple[tuple[str, str], ...], pl
 
 def map_logical_paths_in_plain_text(text: str, roots: tuple[tuple[str, str], ...], platform: str) -> str:
     ordered_roots = tuple(sorted(roots, key=lambda entry: len(entry[0]), reverse=True))
-    pattern = re.compile(r"(?<![\w/.-])(" + "|".join(re.escape(root) for root, _ in ordered_roots) + r")(?![\w-])((?:/[A-Za-z0-9._@+-]*)*)")
+    pattern = re.compile(r"(?<![\w/.-])(" + "|".join(re.escape(root) for root, _ in ordered_roots) + r")(?![\w@+-]|\.(?=[\w-]))((?:/[A-Za-z0-9._@+-]*)*)")
     return pattern.sub(lambda match: _mapped_plain_reference(match, ordered_roots, platform), text)
 
 
