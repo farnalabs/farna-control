@@ -2068,3 +2068,20 @@ class TestRealMxcExecutor:
                 await provider.list_files(ref, "/")
         finally:
             await provider.destroy_workspace(ref)
+
+
+def test_sandbox_policy_control_dir_is_granted_readwrite_without_changing_cwd(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    control = tmp_path / "control"
+    control.mkdir()
+    request = build_sandbox_request(
+        SandboxPolicy(workspace_dir=str(workspace), control_dir=str(control)),
+        ["echo", "hi"],
+        container_id="control-dir",
+        platform="linux",
+    )
+    assert request["process"]["cwd"] == str(workspace.resolve())
+    readwrite = request["filesystem"]["readwritePaths"]
+    assert str(workspace.resolve()) in readwrite
+    assert str(control.resolve()) in readwrite

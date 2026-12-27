@@ -27,6 +27,7 @@ from farna.core.runtime_provider import (
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.workspace_layout import CONTROL_HOME, WORKSPACE_DIR_ENV, WORKSPACE_MOUNT
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
@@ -51,16 +52,24 @@ _DEFAULT_HARDENING_MEMORY_MB = 1024
 # Read-only rootfs + tmpfs workdir. The bundled runner image's agent HOME
 # (config/session/cache dirs) and /tmp are tmpfs-backed with sizing adequate
 # for an opencode session (verified by the GA opencode scenario).
-_TMPFS_WORKDIR = "/home/user"
+_TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
+# Host-backed runs: /home/user is the per-run private control
+# directory (0700, owned by the container runner user) while the selected host
+# folder is bind-mounted at /workspace. Ephemeral runs keep the historical
+# 1777 workdir tmpfs where /home/user is the workspace root itself.
+_TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
+# Root opt-out images run as uid 0 (capabilities dropped, so a 0700 tmpfs must
+# be root-owned for the process to traverse it).
+_TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
 _TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
 # Container-side mount point for an allowlisted host workspace folder.
 # The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a
 # writable tmpfs for runner control files (prompt/input/output), so a read-only
 # mount still lets the runner operate.
-_HOST_WORKSPACE_MOUNT = "/workspace"
-_WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
+_HOST_WORKSPACE_MOUNT = WORKSPACE_MOUNT
+_WORKSPACE_DIR_ENV = WORKSPACE_DIR_ENV
 # Dropped capabilities + no-new-privileges (no cap_add is granted).
 _CAP_DROP = ["ALL"]
 # FAR-1037: explicit confinement profiles.  Every workspace container gets
@@ -365,6 +374,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
+        private_workdir_tmpfs = _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE if allow_root_user else _TMPFS_WORKDIR_PRIVATE_SIZE
+        workdir_tmpfs = private_workdir_tmpfs if host_workspace_path else _TMPFS_WORKDIR_SIZE
         host_config: dict[str, Any] = {
             "AutoRemove": True,
             "Memory": memory_mb * 1024 * 1024,
@@ -373,7 +384,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "NanoCpus": int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
             "ReadonlyRootfs": True,
             "Tmpfs": {
-                _TMPFS_WORKDIR: _TMPFS_WORKDIR_SIZE,
+                _TMPFS_WORKDIR: workdir_tmpfs,
                 _TMPFS_TMP: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
@@ -411,7 +422,9 @@ class DockerRuntimeProvider(RuntimeProvider):
             # user. umask 0002 makes files this container creates group-writable
             # (0664) so the app user can edit them too; Docker's default 0022
             # would leave them 0644 and app-write fails.
-            host_config["Umask"] = "0002"
+            # Docker's API expects HostConfig.Umask as an unsigned integer
+            # (octal 0002 == 2); a string is rejected by the daemon.
+            host_config["Umask"] = 0o0002
             config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
             config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.

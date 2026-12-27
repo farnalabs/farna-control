@@ -45,7 +45,7 @@ def test_host_workspace_is_the_only_rw_bind_mount(tmp_path: Path) -> None:
     host_config = config["HostConfig"]
     assert isinstance(host_config, dict)
     assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:rw"]
-    assert host_config["Umask"] == "0002"
+    assert host_config["Umask"] == 0o0002
     assert config["WorkingDir"] == "/workspace"
     env = config["Env"]
     assert isinstance(env, list)
@@ -187,7 +187,7 @@ async def test_create_workspace_forwards_read_write_host_workspace(tmp_path: Pat
     host_config = config["HostConfig"]
     assert isinstance(host_config, dict)
     assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:rw"]
-    assert host_config["Umask"] == "0002"
+    assert host_config["Umask"] == 0o0002
     assert config["WorkingDir"] == "/workspace"
 
 
@@ -214,3 +214,51 @@ async def test_create_workspace_forwards_daemon_mapped_host_workspace() -> None:
     env = config["Env"]
     assert isinstance(env, list)
     assert "FARNA_CONTROL_WORKSPACE_DIR=/workspace" in env
+
+
+def test_host_workspace_control_tmpfs_is_private_per_run(tmp_path: Path) -> None:
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    config = _base_config(host_workspace_path=str(folder))
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    tmpfs = host_config["Tmpfs"]
+    assert isinstance(tmpfs, dict)
+    assert tmpfs["/home/user"] == "size=512m,mode=0700,uid=1001,gid=1001"
+    assert config["WorkingDir"] == "/workspace"
+    binds = host_config["Binds"]
+    assert binds == [f"{folder.resolve().as_posix()}:/workspace:rw"]
+    assert all(":/home/user" not in bind for bind in binds)
+
+
+def test_ephemeral_control_tmpfs_keeps_historical_mode() -> None:
+    config = _base_config()
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    tmpfs = host_config["Tmpfs"]
+    assert isinstance(tmpfs, dict)
+    assert tmpfs["/home/user"] == "size=512m,mode=1777"
+
+
+def test_docker_and_local_share_the_workspace_control_contract() -> None:
+    from farna.core.runtime_provider import docker as docker_mod
+    from farna.core.runtime_provider import local as local_mod
+    from farna.core.runtime_provider.workspace_layout import CONTROL_HOME, WORKSPACE_MOUNT
+
+    assert CONTROL_HOME == "/home/user"
+    assert WORKSPACE_MOUNT == "/workspace"
+    assert docker_mod._TMPFS_WORKDIR == CONTROL_HOME
+    assert docker_mod._HOST_WORKSPACE_MOUNT == WORKSPACE_MOUNT
+    assert local_mod.CONTROL_HOME == CONTROL_HOME
+    assert local_mod.WORKSPACE_MOUNT == WORKSPACE_MOUNT
+
+
+def test_host_workspace_control_tmpfs_follows_root_opt_in(tmp_path: Path) -> None:
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    config = _base_config(host_workspace_path=str(folder), allow_root_user=True)
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    tmpfs = host_config["Tmpfs"]
+    assert isinstance(tmpfs, dict)
+    assert tmpfs["/home/user"] == "size=512m,mode=0700,uid=0,gid=0"

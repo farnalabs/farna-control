@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from farna.core.runtime_provider import (
     WorkspaceSpec,
 )
 from farna.core.runtime_provider.local import LocalRuntimeProvider, LocalWorkspaceProvisioningError
+from farna.core.runtime_provider.process_sandbox import SandboxPolicy
 from farna.core.workspace_errors import PendingWorkspaceSelection, WorkspaceFolderRefusedError
 from farna.core.workspace_labels import NODE_ID, RUN_ID
 from farna.core.workspace_paths import SelectedWorkspaceFolder
@@ -100,8 +102,8 @@ async def test_successful_clone_into_host_folder_keeps_folder_and_reads_existing
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder), repo_url="https://example.invalid/repo.git"))
 
     assert calls[0][1] == ["git", "clone", "https://example.invalid/repo.git", "."]
-    await provider.write_file(ref, "/home/user/readme.txt", b"hello")
-    assert await provider.read_file(ref, "/home/user/readme.txt") == b"hello"
+    await provider.write_file(ref, "/workspace/readme.txt", b"hello")
+    assert await provider.read_file(ref, "/workspace/readme.txt") == b"hello"
     await provider.destroy_workspace(ref)
     assert (folder / "readme.txt").read_bytes() == b"hello"
 
@@ -318,3 +320,308 @@ async def test_pending_selection_resolving_none_creates_ephemeral_workspace(
     assert not audits
     await provider.destroy_workspace(ref)
     assert not provider._workspaces
+
+
+class TestHostBackedControlIsolation:
+    """Host-backed runs separate control artefacts from the code workspace."""
+
+    async def test_control_artefacts_stay_private_and_workspace_stays_clean(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        import stat
+        import sys
+
+        folder = tmp_path / "host-workspace"
+        folder.mkdir()
+        marker = folder / "keep.txt"
+        marker.write_text("host data", encoding="utf-8")
+
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        try:
+            control_dir = Path(provider._control_dirs[ref])
+            assert await anyio.Path(control_dir).is_dir()
+            resolved_control = await anyio.Path(control_dir).resolve()
+            assert str(resolved_control) == str(control_dir)
+            assert control_dir != folder.resolve()
+            assert folder.resolve() not in control_dir.parents
+            if sys.platform != "win32":
+                control_stat = await anyio.Path(control_dir).stat()
+                assert stat.S_IMODE(control_stat.st_mode) == 0o700
+
+            # Control artefacts (logical /home/user) go to the private control dir.
+            await provider.write_file(ref, "/home/user/prompt.md", b"PROMPT")
+            await provider.write_file(ref, "/home/user/input.json", b"{}")
+            await provider.write_file(ref, "/home/user/output.json", b'{"status":"ok"}')
+            await provider.write_file(ref, "/home/user/schemas/node/input.active.json", b"{}")
+            await provider.write_file(ref, "/home/user/modulo_bridge.py", b"# bridge")
+            await provider.write_file(ref, "/home/user/agent.log", b"CONTROL_LOG")
+            await provider.write_file(ref, "/home/user/context.md", b"CTX")
+
+            # Workspace content (logical /workspace or relative) goes to the host folder.
+            await provider.write_file(ref, "/workspace/src/app.py", b"print('ok')")
+            await provider.write_file(ref, "relative.txt", b"rel")
+
+            assert (control_dir / "prompt.md").read_bytes() == b"PROMPT"
+            assert (control_dir / "input.json").read_bytes() == b"{}"
+            assert (control_dir / "output.json").read_bytes() == b'{"status":"ok"}'
+            assert (control_dir / "schemas" / "node" / "input.active.json").read_bytes() == b"{}"
+            assert (control_dir / "modulo_bridge.py").read_bytes() == b"# bridge"
+            assert (control_dir / "agent.log").read_bytes() == b"CONTROL_LOG"
+            assert (control_dir / "context.md").read_bytes() == b"CTX"
+
+            assert (folder / "src" / "app.py").read_bytes() == b"print('ok')"
+            assert (folder / "relative.txt").read_bytes() == b"rel"
+            assert sorted(p.name for p in folder.iterdir()) == ["keep.txt", "relative.txt", "src"]
+
+            # Read/list/stat/log-tail route each logical root to its own host dir.
+            assert await provider.read_file(ref, "/home/user/output.json") == b'{"status":"ok"}'
+            assert await provider.read_file(ref, "/workspace/relative.txt") == b"rel"
+            listed_control = await provider.list_files(ref, "/home/user")
+            assert "/home/user/prompt.md" in listed_control
+            listed_workspace = await provider.list_files(ref, "/workspace")
+            assert "/workspace/relative.txt" in listed_workspace
+            info = await provider.get_info(ref, "/workspace/relative.txt")
+            assert info.size == 3
+            assert await provider.read_log_tail(ref, max_bytes=11) == b"CONTROL_LOG"
+
+            # Environment and command mapping follow the same split.
+            mapped_env = provider.map_sandbox_env(
+                ref,
+                {
+                    "FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas",
+                    "WORKSPACE_REF": "/workspace/src",
+                    "PLAIN": "/home/userish/x",
+                },
+            )
+            assert mapped_env["FARNA_CONTROL_SCHEMA_DIR"] == str(control_dir / "schemas")
+            assert mapped_env["WORKSPACE_REF"] == str(folder.resolve() / "src")
+            assert mapped_env["PLAIN"] == "/home/userish/x"
+            assert mapped_env["FARNA_CONTROL_WORKSPACE_DIR"] == str(folder.resolve())
+
+            argv = provider.sandbox_shell_argv(
+                ref,
+                "cat /home/user/prompt.md /workspace/relative.txt",
+                log_path="/home/user/agent.log",
+            )
+            joined = " ".join(argv)
+            assert str(control_dir) in joined
+            assert str(folder.resolve()) in joined
+            assert "/home/user" not in joined
+            assert "/workspace/" not in joined
+        finally:
+            await provider.destroy_workspace(ref)
+
+        assert not await anyio.Path(control_dir).exists()
+        assert folder.is_dir()
+        assert marker.read_text(encoding="utf-8") == "host data"
+        assert (folder / "src" / "app.py").read_bytes() == b"print('ok')"
+
+    async def test_control_artefacts_never_enter_host_folder_on_ephemeral_distinction(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        try:
+            await provider.write_file(ref, "/home/user/prompt.md", b"secret-prompt")
+            assert not (folder / "prompt.md").exists()
+            assert not (folder / "output.json").exists()
+            assert not (folder / "agent.log").exists()
+            assert not (folder / "schemas").exists()
+        finally:
+            await provider.destroy_workspace(ref)
+
+    @pytest.mark.skipif(__import__("sys").platform == "win32", reason="symlink replacement semantics differ on Windows")
+    async def test_destroy_removes_control_dir_and_never_follows_replaced_link(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        import shutil
+
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        marker = folder / "keep.txt"
+        marker.write_text("host data", encoding="utf-8")
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        control_dir = Path(provider._control_dirs[ref])
+        shutil.rmtree(control_dir)
+        await asyncio.to_thread(control_dir.symlink_to, folder, target_is_directory=True)
+        await provider.destroy_workspace(ref)
+        assert folder.is_dir()
+        assert marker.read_text(encoding="utf-8") == "host data"
+        assert not await anyio.Path(control_dir).exists()
+        assert not await anyio.Path(control_dir).is_symlink()
+
+    async def test_destroy_refuses_to_clean_a_control_path_overlapping_host_folder(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        marker = folder / "keep.txt"
+        marker.write_text("host data", encoding="utf-8")
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        control_dir = Path(provider._control_dirs[ref])
+        # Simulate a corrupted registration pointing cleanup at the host folder.
+        provider._control_dirs[ref] = str(folder)
+        await provider.destroy_workspace(ref)
+        assert folder.is_dir()
+        assert marker.read_text(encoding="utf-8") == "host data"
+        assert await anyio.Path(control_dir).exists()  # the real control dir was not cleaned via the wrong path
+
+    async def test_control_path_containment_rejects_traversal_and_symlink_escape(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        outside = tmp_path / "outside.txt"
+        outside.write_text("OUTSIDE", encoding="utf-8")
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        try:
+            for path in ("/home/user/../escape.txt", "/workspace/../escape.txt"):
+                with pytest.raises(RuntimeProviderError, match="escapes the"):
+                    await provider.write_file(ref, path, b"nope")
+            control_link = Path(provider._control_dirs[ref]) / "link.txt"
+            try:
+                control_link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlinks unavailable on this host")
+            with pytest.raises(RuntimeProviderError, match="escapes the control directory"):
+                await provider.read_file(ref, "/home/user/link.txt")
+            assert outside.read_text(encoding="utf-8") == "OUTSIDE"
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_control_dir_inside_selected_host_folder_is_refused(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        marker = folder / "keep.txt"
+        marker.write_text("host data", encoding="utf-8")
+        nested = folder / "nested-control"
+        nested.mkdir()
+        nested_marker = nested / "inside.txt"
+        nested_marker.write_text("nested host data", encoding="utf-8")
+
+        def _inside(*args: object, **kwargs: object) -> str:
+            return str(nested)
+
+        monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _inside)
+        with pytest.raises(RuntimeProviderError, match="inside the selected host workspace"):
+            await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        assert marker.read_text(encoding="utf-8") == "host data"
+        assert nested_marker.read_text(encoding="utf-8") == "nested host data"
+        assert not provider._workspaces
+
+    async def test_control_dir_cleanup_removes_only_private_data(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        (folder / "repo.txt").write_text("repo", encoding="utf-8")
+        ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+        control_dir = Path(provider._control_dirs[ref])
+        await provider.write_file(ref, "/home/user/prompt.md", b"private")
+        await provider.destroy_workspace(ref)
+        assert not await anyio.Path(control_dir).exists()
+        assert (folder / "repo.txt").read_text(encoding="utf-8") == "repo"
+
+    async def test_host_backed_audit_payload_has_no_control_path(
+        self,
+        provider: LocalRuntimeProvider,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "host-folder"
+        folder.mkdir()
+        selection = SelectedWorkspaceFolder(id=uuid.uuid4(), name="Selected", path=str(folder.resolve()), read_only=False)
+        audits: list[dict[str, object]] = []
+
+        async def _resolve(**_kwargs: object) -> SelectedWorkspaceFolder:
+            return selection
+
+        async def _audit(**kwargs: object) -> None:
+            audits.append(kwargs)
+
+        pending = PendingWorkspaceSelection(
+            profile_config={"workspace_folder_id": str(selection.id)},
+            org_id=str(uuid.uuid4()),
+            session_factory=None,
+            resolve=_resolve,
+            audit=_audit,
+        )
+        ref = await provider.create_workspace(_spec(pending_workspace_selection=pending))
+        control_dir = provider._control_dirs[ref]
+        try:
+            assert audits[0]["event_type"] == "runner_workspace_mounted"
+            assert control_dir not in str(audits)
+        finally:
+            await provider.destroy_workspace(ref)
+
+
+async def test_exec_grants_private_control_dir_but_keeps_workspace_as_cwd(tmp_path: Path) -> None:
+    captured: list[SandboxPolicy] = []
+
+    class _SpySandbox:
+        supports_abort = False
+
+        async def discover(self) -> object:
+            return None
+
+        async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+            del command, container_id
+            assert isinstance(policy, SandboxPolicy)
+            captured.append(policy)
+            return ExecResult(exit_code=0, stdout="", stderr="")
+
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        await provider.exec_command(ref, ["echo", "hi"])
+        policy = captured[0]
+        assert policy.workspace_dir == str(folder.resolve())
+        assert policy.control_dir == provider._control_dirs[ref]
+        assert provider._control_dirs[ref] != str(folder.resolve())
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_ephemeral_exec_keeps_no_separate_control_dir() -> None:
+    captured: list[SandboxPolicy] = []
+
+    class _SpySandbox:
+        supports_abort = False
+
+        async def discover(self) -> object:
+            return None
+
+        async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+            del command, container_id
+            assert isinstance(policy, SandboxPolicy)
+            captured.append(policy)
+            return ExecResult(exit_code=0, stdout="", stderr="")
+
+    provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_SpySandbox())  # type: ignore[arg-type]
+    ref = await provider.create_workspace(_spec())
+    try:
+        await provider.exec_command(ref, ["echo", "hi"])
+        policy = captured[0]
+        assert policy.control_dir is None
+        assert ref not in provider._control_dirs
+    finally:
+        await provider.destroy_workspace(ref)

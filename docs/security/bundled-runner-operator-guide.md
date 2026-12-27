@@ -589,11 +589,19 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
 
 ### What it enforces and what it does not
 
-- **Filesystem:** only the workspace directory (read-write), a temp directory
-  (read-write), and any explicitly configured read-only tool paths are granted.
-  A write outside those grants is denied by the OS. A file created before the
-  grant (for example the node's `prompt.md`) is readable inside the sandbox —
-  proven against the real executor (FAR-3279).
+- **Filesystem:** only the workspace directory (read-write), a private per-run
+  control directory on host-backed runs (read-write, mode `0700`, outside the
+  selected host folder), a temp directory (read-write), and any explicitly
+  configured read-only tool paths are granted. A write outside those grants is
+  denied by the OS. On an ephemeral workspace the control files live in the
+  workspace as before; on a host-backed run the selected host folder is the
+  code workspace (`/workspace` logical root and command cwd) and contains none
+  of the control artefacts (prompt, input, output.json, agent.log, schemas,
+  bridge/config or bootstrap files), which stay in the private control
+  directory and are removed at teardown — the host folder is never deleted or
+  recursively cleaned. A file created before the grant (for example the node's
+  `prompt.md`) is readable inside the sandbox — proven against the real
+  executor (FAR-3279).
 - **Network:** **denied by default** via capability-based controls (an empty
   `processContainer.capabilities`, so no `internetClient`). A profile must set
   `network_policy: outbound` as an **explicit opt-in** to allow egress; a
@@ -606,8 +614,11 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   executor process itself (including its discovery probe) gets the same
   scrubbed launcher environment.
 - **Commands:** node_runner asks the provider how to wrap the command and where
-  its log goes. The provider maps the workspace paths (`/home/user/...`) and
-  the log file into the workspace grant and runs the command in a shell the
+  its log goes. The provider maps logical paths into the right grant: on an
+  ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
+  workspace `/home/user/...` (and the log file) maps to the private control
+  directory and `/workspace/...` (plus relative paths / cwd) maps to the
+  selected host folder. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point
@@ -617,8 +628,9 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   commands and the Python-based loop-intercept bridge are not available on the
   Windows local runner.
 - **Path confinement:** every file primitive and the command wrapper confines
-  paths to the workspace root: `..` traversal, absolute host paths and
-  symlinks/junctions resolving outside the workspace are refused.
+  each logical path to its own root (the workspace or the private control
+  directory): `..` traversal, absolute host paths and symlinks/junctions
+  resolving outside that root are refused.
 - **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
   when the isolation requirement is a VM or a separate kernel.
 
