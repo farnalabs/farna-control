@@ -1391,7 +1391,16 @@ including a renamed event, a dropped causal identifier and reordered causal
 records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
-digest. The execution-environment conformance projection derives its manifest,
+digest. The captured-wire fixture component is replayed through
+`backend/src/farna/composition_root/conformance_wire_replay.py` for the low-risk
+rules-projection, tracker (`linear`, `jira`) and source-host (`github`,
+`gitlab`) bindings against the committed synthetic reference fixture files
+through the real composition-root adapters and connectors; the CI cell matrix
+check and architecture suite execute that replay and compare it with the
+committed evidence block, and `scripts/generate_ci_cell_matrix.py --write`
+records the results with synthetic reference fixture provenance, making no live
+provider call and claiming no live parity.
+The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
 wire replays from the real `RuntimeProviderAdapter` and its provider; the
@@ -1434,7 +1443,8 @@ read and branch-create resources for the source-host port). Each adapter exposes
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for all four named bindings with synthetic reference
+absent. The conformance kit runs for all four tracker and source-host named
+bindings with synthetic reference
 wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
 for the Beta bindings, `jira_reference_wire_fixtures.json` and
 `gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
@@ -1479,10 +1489,12 @@ builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
 (not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match. Each added named binding (`jira` tracker, `gitlab` source host)
-also has a single-seam swap cell resolved through the production configured-
-connector resolver and swapped through the same snapshot builder with no
-pipeline change; no live parity is claimed for these low-risk ports.
+fields match. The added low-risk named bindings (`jira` tracker, `gitlab`
+source host) also have single-seam swap cells resolved through the production
+configured-connector resolver and swapped through the same snapshot builder with
+no pipeline change; no live parity is claimed for these low-risk ports. The
+agent-runtime and model-endpoint named bindings record separate local live
+parity evidence as described above.
 
 ### Governed ticket-to-PR loop
 
@@ -1587,8 +1599,38 @@ whose binding swap moves no binding or a non-swapped port, whose pipeline node
 outcomes do not match the executed definition and bindings, or whose cell is
 missing. The proof covers a reference-derived alternate contract-reference
 fixture and does not claim an independently implemented alternate adapter. The
-pairwise, live parity and negative-control cell executions remain separate
-deliveries.
+live parity evidence is recorded in `docs/ci-cell-matrix.md` by
+`backend/src/farna/ci_cell_matrix/live_parity.py` and executed and checked by
+`scripts/generate_ci_cell_matrix.py` and the architecture suite: one real second
+binding per load-bearing seam is named in `farna.reference_bindings`, recorded
+as an additional named binding in `backend/src/farna/version_manifest/manifest.yaml`,
+and assembled by the composition root. The runtime seam uses the local-process
+agent-runtime adapter (`farna.adapters.agent_runtime`), which creates sessions
+and executes each task in a real local subprocess; the gateway seam uses the
+HTTP model-endpoint adapter (`farna.adapters.model_endpoint`), which issues real
+HTTP requests to an in-process loopback OpenAI-compatible model-endpoint target.
+Each binding passes the conformance kit, executes a canonical workload defined by
+the contract-reference canonical workload specification
+(`farna.core.conformance_kit.workloads`), and its observed output is compared
+with the contract-reference canonical workload output. The loopback target
+computes its deterministic completion in its own gateway implementation rather
+than importing the contract-reference helper, so a unilateral drift between the
+two implementations fails parity. These
+targets are local (the runtime executes a local subprocess and the gateway
+target is an in-process loopback HTTP service); no external sandbox, external
+model provider, external network or credential is exercised, and each recorded
+result states that limitation. A
+recorded result is validated against the contract-reference binding identifier,
+digest and canonical workload output digest. Captured-wire fixture replay
+results for the low-risk rules-projection, tracker and source-host bindings are
+recorded for synthetic reference wire fixtures replayed through the real
+adapters and connectors; they make no live provider call and claim no live
+parity, and a claim of live parity for a low-risk port is rejected by the matrix
+evidence check. `scripts/generate_ci_cell_matrix.py --write` regenerates both the
+generated cells and the live parity and captured-wire evidence block, and its
+check mode drift-checks both. The architecture suite also executes and
+drift-checks the recorded live parity and captured-wire evidence. The pairwise
+and negative-control cell executions remain separate deliveries.
 
 ### Repository probe for named stack tuples
 

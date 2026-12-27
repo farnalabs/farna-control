@@ -152,6 +152,14 @@ bindings:
     adapter: python-workspace-rules
     role: beta_proof
     contract_version: "1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    role: additional_named
+    contract_version: "1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    role: additional_named
+    contract_version: "1.0"
 capabilities:
   - port: tracker
     adapter: linear
@@ -210,6 +218,36 @@ capabilities:
     optional: []
     status: supported
     proof: "conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    contract_version: "1.0"
+    required:
+      - artifact.read
+      - log.tail
+      - session.cancel
+      - session.create
+      - session.execute
+      - session.stream
+      - session.teardown
+      - tool.call
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:agent_runtime:sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3:1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    contract_version: "1.0"
+    required:
+      - completion.invoke
+      - completion.stream
+      - completion.structured
+      - embeddings.create
+      - health.probe
+      - model.list
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0"
 capability_deltas:
   - port: tracker
     adapter: linear

@@ -6,11 +6,13 @@ code:
   - backend/src/farna/core/conformance_kit/
   - backend/src/farna/core/capability_manifest/
   - backend/src/farna/composition_root/execution_environment.py
+  - backend/src/farna/composition_root/conformance_wire_replay.py
 unit-tests:
   - backend/tests/unit/core/conformance_kit/test_kit_runner.py
   - backend/tests/unit/core/conformance_kit/test_registration.py
   - backend/tests/unit/core/conformance_kit/test_kit_conformance.py
   - backend/tests/unit/core/conformance_kit/test_contract_compat.py
+  - backend/tests/unit/core/conformance_kit/test_conformance_wire_replay.py
 bdd: []
 depends-on:
   - feat-core-capability-manifest
@@ -81,9 +83,11 @@ claim capability support before a recorded passing proof. Infra-only surface wit
 
 ## Known Gaps
 
-- Concrete reference-stack adapters for the remaining ports are registered by the binding tickets that follow. The execution-environment, tracker (`linear`, with synthetic reference wire fixtures), source-host (`github`, with synthetic reference wire fixtures) and rules-projection (`python-workspace-rules`, with synthetic reference wire fixtures) adapters are registered; the low-risk tracker, source-host and rules-projection bindings use synthetic reference fixtures, not recorded live captures, and claim no live parity.
+- Concrete adapters for the remaining ports are registered by the binding tickets that follow. The execution-environment, agent-runtime (`local-process-runtime`, local-subprocess live target), model-endpoint (`loopback-http-model-endpoint`, loopback HTTP live target), tracker (`linear`, with synthetic reference wire fixtures), source-host (`github`, with synthetic reference wire fixtures) and rules-projection (`python-workspace-rules`, with synthetic reference wire fixtures) adapters are registered; the agent-runtime and model-endpoint bindings are recorded as additional named bindings and the low-risk tracker (`linear`, `jira`), source-host (`github`, `gitlab`) and rules-projection bindings use synthetic reference fixtures, not recorded live captures, and claim no live parity. Their captured-wire fixture replay (`backend/src/farna/composition_root/conformance_wire_replay.py`) replays each synthetic fixture set through the real adapters and connectors when the CI matrix check and architecture suite run, and `scripts/generate_ci_cell_matrix.py --write` records the results in `docs/ci-cell-matrix.md` without a live provider call or live parity claim.
 
 ## QA History
+
+- 2026-12-25: Added captured-wire fixture replay for the low-risk rules-projection, tracker (`linear`, `jira`) and source-host (`github`, `gitlab`) bindings through the real adapters and connectors, recording deterministic synthetic-fixture replay results with no live parity claim in the CI cell matrix evidence; unit and architecture proofs reject drift and low-risk live parity claims.
 
 - 2026-12-18: Added the redaction and credential conformance check, zero-fill provenance validation, the full CONF-02 negative-control mutation set (renamed event, dropped and reordered causal records, zero-filled and collapsed provenance, credential leak in event field and error message, capability overclaim), per-control mutation tests and the broken-fake registration refusal proof.
 

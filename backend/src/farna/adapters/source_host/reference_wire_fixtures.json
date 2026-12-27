@@ -120,7 +120,8 @@
         "title": "Tracker bindings",
         "head": "feature/tracker",
         "base": "main",
-        "body": "Adds tracker bindings"
+        "body": "Adds tracker bindings",
+        "draft": true
       },
       "request": {
         "exchanges": [
@@ -131,7 +132,8 @@
               "title": "Tracker bindings",
               "head": "feature/tracker",
               "base": "main",
-              "body": "Adds tracker bindings"
+              "body": "Adds tracker bindings",
+              "draft": true
             }
           }
         ]

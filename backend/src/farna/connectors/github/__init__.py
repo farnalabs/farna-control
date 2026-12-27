@@ -42,6 +42,7 @@ from farna.connectors.base import (
     validate_code_source_number,
     validate_code_source_ref,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
 
@@ -629,9 +630,11 @@ class GitHubConnector(ConnectorBase):
         *,
         circuit_failure_threshold: int = _CIRCUIT_FAILURE_THRESHOLD,
         circuit_cooldown_seconds: float = _CIRCUIT_COOLDOWN_SECONDS,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._token = token
         self._base_url = base_url
+        self._transport = transport
         self._redactor = CredentialRedactor([token])
         if circuit_failure_threshold < 1:
             raise ValueError("circuit_failure_threshold must be >= 1")
@@ -812,6 +815,13 @@ class GitHubConnector(ConnectorBase):
         }
 
     def _client(self) -> httpx.AsyncClient:
+        if self._transport is not None:
+            return injected_transport_client(
+                self._transport,
+                base_url=self._base_url,
+                headers=self._headers(),
+                timeout=30,
+            )
         # PINNED TRANSPORT (FAR-512): validate + resolve the base_url's host and
         # pin the validated IP onto the transport so the connection never
         # re-resolves at connect time (closes DNS-rebind). The `_base_url` is
