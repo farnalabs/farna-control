@@ -3511,3 +3511,17 @@ async def test_materialize_rejects_graph_node_bound_to_non_executable_bundle_age
     )
     with pytest.raises(ValueError, match="non-executable blueprint agent"):
         await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_reject_non_executable_bundle_agent_bindings_covers_node_shapes() -> None:
+    agents: list[dict[str, Any]] = [
+        {"id": "bp", "name": "Blueprint", "is_executable": False},
+        {"id": "ex", "name": "Executable", "is_executable": True},
+    ]
+    mod._reject_non_executable_bundle_agent_bindings(
+        ["not-a-node", {"id": "no-agent"}, {"id": "exec-bound", "agent_id": "ex"}],
+        agents,
+    )
+    with pytest.raises(ValueError, match="Blueprint") as exc_info:
+        mod._reject_non_executable_bundle_agent_bindings([{"id": "bp-bound", "agent_id": "bp"}], agents)
+    assert "bp-bound" in str(exc_info.value)

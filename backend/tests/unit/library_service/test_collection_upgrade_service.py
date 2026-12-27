@@ -851,6 +851,37 @@ class TestReconcileAgentEntity:
         assert agent.output_schema_id == sid
         assert warnings == []
 
+    async def test_non_boolean_is_executable_is_left_unchanged(self) -> None:
+        eid = uuid.uuid4()
+        org = uuid.uuid4()
+        warnings: list[str] = []
+        agent = SimpleNamespace(
+            organisation_id=org,
+            prompt_template="old",
+            description="old",
+            is_executable=True,
+            connector_type_refs=[],
+            checks=None,
+            retry_policy={},
+            token_budget=None,
+            input_schema_id=None,
+            output_schema_id=None,
+        )
+        session = _session(get_map={(Agent, eid): agent})
+        content = {
+            "prompt_template": "new-prompt",
+            "description": "new-desc",
+            "is_executable": "false",
+        }
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()),
+        ):
+            ok = await _reconcile_agent_entity(session, org, eid, content, {}, warnings)
+        assert ok is True
+        assert agent.is_executable is True
+        assert warnings == []
+
     async def test_unmapped_schema_slugs_leave_refs(self) -> None:
         eid = uuid.uuid4()
         org = uuid.uuid4()
