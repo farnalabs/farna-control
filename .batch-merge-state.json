@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "80b713d972c2a0f61dc546ae0105873538fdf8e0",
-  "batch_head_sha": "3f3a12eafe42bf0005900768bbcaa70243f1a118",
+  "batch_head_sha": "eefdd648774952975966ff29fa7fb35ca37074dd",
   "batch_id": "1798380038-fd0fd6a4",
   "branch": "batch/1798380038-fd0fd6a4",
   "checkpointed_at": "2026-12-27T14:00:51Z",
@@ -87,13 +87,7 @@
       ],
       "number": 4798,
       "title": "docs(FAR-3532): Farna Agents operator runbook and .farna schema docs"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-planstore-spec",
       "head_sha": "5fecf89ab854941a698f9880d0507d529ba9b84d",
@@ -106,7 +100,13 @@
       ],
       "number": 4801,
       "title": "test(FAR-3175) [partial]: type planStore.spec.ts"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3293-further",
       "head_sha": "d92914a89824a2c25147d1cb0749ffe6a1e5d152",
@@ -203,6 +203,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:09:23Z",
+  "updated_at": "2026-12-27T14:13:29Z",
   "version": 1
 }
