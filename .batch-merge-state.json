@@ -1,5 +1,125 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-27T19:16:48Z",
+  "attempt": 0,
+  "base_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
+  "batch_head_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
+  "batch_id": "1798399054-b97139c2",
+  "branch": "batch/1798399054-b97139c2",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-27T19:17:34Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "ed429fe983311904a51df1b29c10811f629a9ba8",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3398-postmerge-fixes",
+      "head_sha": "c9c64dfc8da293dae4922bbc22de1aab58668a9e",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "batch-carry-forward"
+      ],
+      "number": 4815,
+      "title": "fix(FAR-3398): land post-merge conformance matrix CI fixes"
+    },
+    {
+      "head_ref": "deliver/far-3625-autonomy-fail-closed",
+      "head_sha": "c73e3b2cea7f4f08c492f6d826cda8bff2b96929",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4813,
+      "title": "fix(FAR-3625): require a human when autonomy state cannot be read"
+    },
+    {
+      "head_ref": "deliver/far-2343-release-multiarch",
+      "head_sha": "d421d1c6d4e86507bdba295f82867e04b92c200c",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4819,
+      "title": "feat(FAR-2343): build multi-arch versioned release images"
+    },
+    {
+      "head_ref": "deliver/far-3558-isolate-runner-control-files",
+      "head_sha": "294b92ab8ef70f50ed37c8d4be5cc4c2ae2176e3",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4820,
+      "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
+    },
+    {
+      "head_ref": "deliver/far-3636-digitalocean",
+      "head_sha": "d57c2e2545bb783869bac48649c9e32047d03406",
+      "labels": [
+        "documentation",
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4821,
+      "title": "docs(FAR-3636): add DigitalOcean DOKS and Droplet operator paths"
+    },
+    {
+      "head_ref": "dist/far-3411-capability-delta",
+      "head_sha": "15568c1e2a3c99e2cc87aa77855996908cccdbc0",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4824,
+      "title": "feat(FAR-3411): enforce required-capability refusal audit and optional-capability deltas"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-27T19:17:34Z",
   "version": 1
 }
