@@ -44,14 +44,6 @@ class SentryConnector(ConnectorBase):
         return self._redactor.secrets
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
-        """Verify ``Sentry-Hook-Signature`` against the integration Client Secret.
-
-        Sentry computes an HMAC-SHA256 hex digest over the exact request body
-        bytes using the Internal Integration Client Secret as the key. That
-        secret is carried in the connector's dedicated ``webhook_signing_secret``
-        credential; the REST ``token`` is never used as the signing key. A
-        connector without a signing secret rejects every delivery.
-        """
         if not self._webhook_signing_secret:
             return False
         signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)

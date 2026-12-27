@@ -56,16 +56,6 @@ class DatadogConnector(ConnectorBase):
         return self._redactor.secrets
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
-        """Verify ``X-Datadog-Webhook-Signature`` against the dedicated signing secret.
-
-        Datadog's webhook integration can send a custom header carrying a hidden
-        custom-variable value, but it does not compute a body HMAC; ``DD-API-KEY``
-        is the REST API credential. The header may therefore be the dedicated
-        ``webhook_signing_secret`` itself (constant-time shared-secret match for a
-        native Datadog custom header), or an HMAC-SHA256 hex digest of the raw
-        body with that secret (bare or ``sha256=`` prefixed) from a signing relay.
-        A connector without a signing secret rejects every delivery.
-        """
         if not self._webhook_signing_secret:
             return False
         signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
