@@ -21,7 +21,7 @@ from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
-from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_message
+from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 _log = logging.getLogger(__name__)
 _P = ParamSpec("_P")
@@ -293,7 +293,7 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
 
 def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
     """Build the fail-closed 409 response for a run-creation binding refusal."""
-    detail = (exc.detail or binding_refusal_message(exc.decision)) if isinstance(exc, BindingRefusedError) else str(exc)
+    detail = binding_refusal_error_message(exc) if isinstance(exc, BindingRefusedError) else str(exc)
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 

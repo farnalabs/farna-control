@@ -112,6 +112,7 @@ def _human_gate_refusal(
     binding: dict[str, Any] | None = None,
     earned_live: str | None = None,
     gating_enabled: bool = False,
+    unavailable_reason: str | None = None,
 ) -> str | None:
     """Reason the decision may not be posted yet, or ``None`` when it may.
 
@@ -138,12 +139,14 @@ def _human_gate_refusal(
         run_context,
         earned_live=earned_live,
         gating_enabled=gating_enabled,
+        state_unavailable=unavailable_reason is not None,
     ).effective
     if effective is not AutonomyLevel.MANUAL_APPROVAL:
         return None
     decision = state.get("_hitl_decision")
     if not (isinstance(decision, dict) and decision.get("action") in {"approved", "deliver_manual"}):
-        return "review decision is human-gated (manual_approval) but no human approval is recorded"
+        refusal = "review decision is human-gated (manual_approval) but no human approval is recorded"
+        return refusal if unavailable_reason is None else f"{refusal}: {unavailable_reason}"
     stamped_gate = decision.get("review_id")
     accepted_stamps = {node_id} | _configured_gate_ids(binding or {})
     if stamped_gate is not None and str(stamped_gate) in accepted_stamps:
@@ -152,7 +155,8 @@ def _human_gate_refusal(
         "publish_review.foreign_gate_approval_ignored",
         extra={"node_id": node_id, "decision_review_id": stamped_gate},
     )
-    return "review decision is human-gated (manual_approval) but the approval is stamped for a different gate"
+    refusal = "review decision is human-gated (manual_approval) but the approval is stamped for a different gate"
+    return refusal if unavailable_reason is None else f"{refusal}: {unavailable_reason}"
 
 
 def _resolve_inputs(binding: dict[str, Any], state: dict[str, Any]) -> ReviewPublishInput:
@@ -217,16 +221,12 @@ async def _run_publish_review_node(
         node_def=node_def,
     )
 
-    # FAR-3208: resolve autonomy exactly as the HITL gate does. The flag is
-    # resolved first (fail-open, default OFF), so a default deployment pays no
-    # extra SELECT and resolves byte-identically to base autonomy; only with
-    # ``autonomy_gating`` ON is the live earned level read and combined with the
-    # run's pinned-at-start value inside resolve_autonomy (a demotion bites this
-    # decision point; a promotion cannot loosen an in-flight run).
-    gating_enabled, earned_live = await node_runner._resolve_live_autonomy(
+    gating_enabled, earned_live, unavailable_reason = await node_runner._resolve_live_autonomy(
         org_id=state.get("_org_id"),
         session_factory=session_factory,
         pipeline_id=state.get("_pipeline_id"),
+        run_id=state.get("_run_id"),
+        decision_point=node_id,
     )
     refusal = _human_gate_refusal(
         state,
@@ -234,6 +234,7 @@ async def _run_publish_review_node(
         binding=binding,
         earned_live=earned_live,
         gating_enabled=gating_enabled,
+        unavailable_reason=unavailable_reason,
     )
     if refusal is not None:
         return _failed(node_id, refusal)

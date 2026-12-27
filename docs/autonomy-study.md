@@ -54,6 +54,12 @@ because it must change between runs without a pipeline edit. Behind the
   approves it, capped at `max_autonomy_level`, and it applies only to runs
   created after the approval. In-flight runs keep the lower level: the gate
   resolves `min(pinned-at-run-start, live earned)`.
+- **Unreadable state requires a human** - if the flag or the live earned level
+  cannot be read, the gate resolves `manual_approval` and interrupts, and a
+  publish-review step refuses to post without a recorded approval. The reason
+  is logged and added to the gate's `run.autonomy_level_applied` event. This
+  also applies to installations with the flag off when the flag read itself
+  fails, because whether gating is on is then unknown.
 
 The manual surfaces are `POST /api/v1/pipelines/{id}/autonomy/demote` and
 `.../promote` (plus the MCP `demote_pipeline_autonomy` /

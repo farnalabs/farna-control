@@ -362,6 +362,7 @@ def build_request(
     allow_network: bool = False,
     readonly_paths: Sequence[str] = (),
     temp_dir: str | None = None,
+    control_dir: str | None = None,
     extra_env: Sequence[tuple[str, str]] = (),
     child_env: Sequence[str] | None = None,
     platform: str | None = None,
@@ -390,6 +391,10 @@ def build_request(
     timeout_ms = max(0, int(timeout_seconds * 1000))
     workspace_abs = str(Path(workspace_dir).resolve())
     readwrite = [workspace_abs]
+    if control_dir is not None:
+        abs_control = str(Path(control_dir).resolve())
+        if abs_control not in readwrite:
+            readwrite.append(abs_control)
     abs_temp = str(Path(temp_dir or workspace_dir).resolve())
     if abs_temp not in readwrite:
         readwrite.append(abs_temp)

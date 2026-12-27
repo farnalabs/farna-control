@@ -677,6 +677,29 @@ def test_get_run_returns_current_status(client: TestClient) -> None:
     assert resp.json()["status"] == "complete"
 
 
+def test_get_run_carries_the_read_time_governance_posture(client: TestClient) -> None:
+    run = _make_run(status="complete")
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_binding_snapshot", new_callable=AsyncMock, return_value=None),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    posture = body["governance_posture"]
+    assert posture["schema_version"] == "1"
+    assert posture["run_id"] == str(_RUN_ID)
+    assert posture["requested_target"]["provenance_class"] == "unavailable"
+    assert posture["credential_scope"]["provenance_class"] == "unavailable"
+    assert posture["egress_posture"]["provenance_class"] == "unavailable"
+    assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
+    model = runs_module.RunResponse.model_validate(body)
+    assert model.governance_posture is not None
+
+
 def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:
     """SNAP-02: the run record renders the snapshot values the loader resolved."""
     run = _make_run(status="complete")
