@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
-  "batch_head_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
+  "batch_head_sha": "b2848af545011b73a66808a2eaa8aded271d685c",
   "batch_id": "1798349307-6e1ae400",
   "branch": "batch/1798349307-6e1ae400",
-  "checkpointed_at": "2026-12-27T05:28:40Z",
+  "checkpointed_at": "2026-12-27T05:28:44Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-27T05:28:44Z",
+      "head_sha": "b2848af545011b73a66808a2eaa8aded271d685c",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4677
+    }
+  ],
   "created_at": "2026-12-27T05:28:27Z",
   "dispatched_at": null,
   "excluded": [
@@ -35,12 +43,7 @@
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3527-agent-ui",
       "head_sha": "8903b1f5dcb8235e9713aa7925cd6a94c3569838",
@@ -55,7 +58,13 @@
       ],
       "number": 4677,
       "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/branch-fixer-retry-window",
       "head_sha": "7e1ca62011da05b40cd5b015622006a065230b66",
@@ -99,6 +108,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T05:28:40Z",
+  "updated_at": "2026-12-27T05:28:44Z",
   "version": 1
 }
