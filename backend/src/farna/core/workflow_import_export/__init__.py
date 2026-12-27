@@ -2467,6 +2467,9 @@ def _base_agent_args(
     if capabilities is not None and (not isinstance(capabilities, list) or any(not isinstance(item, str) for item in capabilities)):
         ctx.warnings.append(f"Agent '{aname}' declares malformed required_environment_capabilities (expected a list of strings). The capabilities will be omitted.")
         capabilities = None
+    is_executable = ad.get("is_executable", True)
+    if not isinstance(is_executable, bool):
+        raise ValueError(f"Agent '{aname}' is_executable must be a boolean")
     return {
         "session": ctx.session,
         "org_id": ctx.org_id,
@@ -2482,6 +2485,7 @@ def _base_agent_args(
         "kind": ad.get("kind", "inline_llm"),
         "schema_profile": schema_profile,
         "required_environment_capabilities": capabilities,
+        "is_executable": is_executable,
     }
 
 

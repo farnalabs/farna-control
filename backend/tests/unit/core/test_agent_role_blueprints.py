@@ -11,9 +11,11 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.core import agent_version_transfer as transfer
+from farna.core import workflow_import_export
 from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.agent_version_transfer import export_agent_version_fields, materialize_agent_version, plan_agent_version_import
 from farna.core.environment_profile_pinning import AgentVersionBindingError
@@ -35,6 +37,9 @@ from tests.unit.api.farna_agents_db import (
     ORG_ID,
     create_test_engine,
     seed_agent,
+    seed_mcp_server,
+    seed_model_backend,
+    seed_secret,
     session_factory,
 )
 
@@ -281,6 +286,9 @@ async def test_proof_specialization_extends_blueprint_inherits_and_overrides_wit
     assert exported["extends"] == {"agent": "reviewer-base", "version": 1}
     assert exported["is_executable"] is True
     assert exported["agent_commands"] == ["run the stack check"]
+    exported_targets = {ref["target_key"] for ref in exported["snippet_refs"]}
+    assert exported_targets == {"python-reviewer-role", "python-review-guidance", "reviewer-verdict-contract"}
+    assert "agent-work-contract" not in exported_targets
     base_exported = await export_agent_version_fields(session, base_agent, base_version, [], [])
     assert base_exported["is_executable"] is False
     assert base_exported["parent_version_id"] is None
@@ -594,9 +602,314 @@ async def test_non_executable_blueprint_cannot_be_bound_or_minted(session: Async
         "agent_id": str(base_agent.id),
         "agent_commands": ["run"],
     }
+    with pytest.raises(AgentVersionBindingError) as plain_save_exc:
+        await validate_node_agent_version_bindings(session, [plain_node], ORG_ID)
+    assert plain_save_exc.value.error_code == "agent_not_executable"
+    executable_agent = await seed_agent(session, name="Executable Agent", slug="executable-agent", kind="harness")
+    await validate_node_agent_version_bindings(
+        session,
+        [{"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": str(executable_agent.id)}],
+        ORG_ID,
+    )
+    await validate_node_agent_version_bindings(
+        session,
+        [{"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": "not-a-uuid"}],
+        ORG_ID,
+    )
     with pytest.raises(AgentVersionBindingError) as pinned_mint_exc:
         await _materialize_agent_fields(session, [pinned_node], organisation_id=ORG_ID)
     assert pinned_mint_exc.value.error_code == "agent_not_executable"
     with pytest.raises(AgentVersionBindingError) as plain_mint_exc:
         await _materialize_agent_fields(session, [plain_node], organisation_id=ORG_ID)
     assert plain_mint_exc.value.error_code == "agent_not_executable"
+
+
+def _published_parent_ad(slug: str, server_id: uuid.UUID) -> dict[str, Any]:
+    return {
+        "kind": "harness",
+        "agent_version": 1,
+        "agent_version_source": "library",
+        "agent_version_status": "published",
+        "slug": slug,
+        "is_executable": False,
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "prompt_template": "Parent role prompt.",
+        "agent_commands": ["run parent"],
+        "permissions_json": {"read": "allow", "mcp": "ask"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": [
+            {"slug": "parent-role", "kind": "role", "version": 1, "name": "Parent Role", "body": "Parent role body.\n", "config_json": {}},
+            {"slug": "parent-guidance", "kind": "guidance", "version": 1, "name": "Parent Guidance", "body": "Parent guidance body.\n", "config_json": {}},
+        ],
+        "snippet_refs": [
+            {"slug": "parent-role", "version": 1, "mode": "include", "target_key": "parent-role", "ordinal": 0},
+            {"slug": "parent-guidance", "version": 1, "mode": "include", "target_key": "parent-guidance", "ordinal": 1},
+        ],
+        "files": [
+            {
+                "path": "skill/parent/SKILL.md",
+                "mode": "include",
+                "content": "---\nkind: skill\nid: parent\ndescription: Parent.\n---\n\nParent file.\n",
+            }
+        ],
+        "mcp_servers": [{"mcp_server_id": str(server_id), "mode": "include", "tools_hash": "a" * 64, "allowed_tools": ["read"]}],
+        "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY", "purpose": "model"}],
+    }
+
+
+def _specialized_child_ad(parent_slug: str, server_id: uuid.UUID) -> dict[str, Any]:
+    return {
+        "kind": "harness",
+        "agent_version": 1,
+        "agent_version_source": "library",
+        "agent_version_status": "published",
+        "slug": "specialized-child",
+        "is_executable": True,
+        "extends": {"agent": parent_slug, "version": 1},
+        "prompt_template": "Child role prompt.",
+        "agent_commands": ["run child"],
+        "permissions_json": {"shell": "deny"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": [
+            {"slug": "child-role", "kind": "role", "version": 1, "name": "Child Role", "body": "Child role body.\n", "config_json": {}},
+            {"slug": "child-guidance", "kind": "guidance", "version": 1, "name": "Child Guidance", "body": "Child guidance body.\n", "config_json": {}},
+            {"slug": "parent-guidance-override", "kind": "guidance", "version": 1, "name": "Parent Guidance Override", "body": "Overridden parent guidance body.\n", "config_json": {}},
+        ],
+        "snippet_refs": [
+            {"slug": "child-role", "version": 1, "mode": "include", "target_key": "child-role", "ordinal": 0},
+            {"slug": "child-guidance", "version": 1, "mode": "include", "target_key": "child-guidance", "ordinal": 1},
+            {"slug": "parent-guidance-override", "version": 1, "mode": "override", "target_key": "parent-guidance", "ordinal": 2},
+        ],
+        "files": [
+            {
+                "path": "skill/child/SKILL.md",
+                "mode": "include",
+                "content": "---\nkind: skill\nid: child\ndescription: Child.\n---\n\nChild file.\n",
+            },
+            {
+                "path": "skill/parent/SKILL.md",
+                "mode": "override",
+                "content": "---\nkind: skill\nid: parent\ndescription: Parent override.\n---\n\nOverridden parent file.\n",
+            },
+        ],
+        "mcp_servers": [{"mcp_server_id": str(server_id), "mode": "override", "tools_hash": "a" * 64, "allowed_tools": ["read", "write"]}],
+        "secret_refs": [{"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"}],
+    }
+
+
+async def test_specialization_export_round_trips_child_operations(session: AsyncSession, registry: None) -> None:
+    server = await seed_mcp_server(session, tools_hash="a" * 64)
+    await seed_secret(session, "API_KEY")
+    parent_agent = await seed_agent(session, name="Parent Blueprint", slug="parent-blueprint", kind="harness")
+    parent_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=parent_agent,
+        ad=_published_parent_ad("parent-blueprint", server.id),
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert parent_version is not None
+    child_agent = await seed_agent(session, name="Specialized Child", slug="specialized-child", kind="harness")
+    child_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=child_agent,
+        ad=_specialized_child_ad("parent-blueprint", server.id),
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert child_version is not None
+    assert child_version.parent_version_id == parent_version.id
+
+    exported = await export_agent_version_fields(session, child_agent, child_version, [], [])
+    assert exported["parent_version_id"] == str(parent_version.id)
+    assert exported["extends"] == {"agent": "parent-blueprint", "version": 1}
+    assert {ref["target_key"] for ref in exported["snippet_refs"]} == {"child-role", "child-guidance", "parent-guidance"}
+    refs_by_target = {ref["target_key"]: ref for ref in exported["snippet_refs"]}
+    assert refs_by_target["parent-guidance"]["mode"] == "override"
+    assert "parent-role" not in refs_by_target
+    files_by_path = {item["path"]: item for item in exported["files"]}
+    assert files_by_path["skill/child/SKILL.md"]["mode"] == "include"
+    assert files_by_path["skill/parent/SKILL.md"]["mode"] == "override"
+    assert exported["mcp_servers"] == [
+        {
+            "mcp_server_id": str(server.id),
+            "mode": "override",
+            "tools_hash": "a" * 64,
+            "allowed_tools": ["read", "write"],
+            "mcp_server_name": server.name,
+        }
+    ]
+    assert exported["secret_refs"] == [{"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY", "purpose": "child model"}]
+
+    await validate_node_agent_version_bindings(
+        session,
+        [{"id": str(uuid.uuid4()), "node_type": "sandbox_agent", "agent_version_id": str(child_version.id)}],
+        ORG_ID,
+    )
+    imported_agent = await seed_agent(session, name="Specialized Child Imported", slug="specialized-child-import", kind="harness")
+    imported_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=imported_agent,
+        ad=exported,
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert imported_version is not None
+    assert imported_version.status == "published"
+    assert imported_version.parent_version_id == parent_version.id
+    assert imported_agent.is_executable is True
+    original_resolved = child_version.resolved_json or {}
+    imported_resolved = imported_version.resolved_json or {}
+    for key in ("roleSnippets", "guidanceSnippets"):
+        original_items = {item["targetKey"]: item["body"] for item in original_resolved[key]}
+        imported_items = {item["targetKey"]: item["body"] for item in imported_resolved[key]}
+        assert imported_items == original_items
+    original_files = {item["path"]: item["content"] for item in original_resolved["files"]}
+    imported_files = {item["path"]: item["content"] for item in imported_resolved["files"]}
+    assert imported_files == original_files
+    assert [item["mcpServerId"] for item in imported_resolved["mcpServers"]] == [item["mcpServerId"] for item in original_resolved["mcpServers"]]
+    assert imported_resolved["mcpServers"][0]["allowedTools"] == ["read", "write"]
+    original_secrets = {item["envVar"]: (item["reference"], item["purpose"]) for item in original_resolved["secretRefs"]}
+    imported_secrets = {item["envVar"]: (item["reference"], item["purpose"]) for item in imported_resolved["secretRefs"]}
+    assert imported_secrets == original_secrets
+    assert imported_resolved["permissions"] == original_resolved["permissions"]
+    assert imported_resolved["harness"] == original_resolved["harness"]
+    assert imported_resolved["model"]["modelClass"] == original_resolved["model"]["modelClass"]
+
+    from farna.db.models.snippet import Snippet
+
+    deleted_snippet = (await session.execute(select(Snippet).where(Snippet.slug == "child-role"))).scalar_one()
+    deleted_snippet.deleted_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await session.flush()
+    after_delete = await export_agent_version_fields(session, child_agent, child_version, [], [])
+    assert "child-role" not in {ref["target_key"] for ref in after_delete["snippet_refs"]}
+    assert "child-guidance" in {ref["target_key"] for ref in after_delete["snippet_refs"]}
+
+
+async def test_legacy_bundle_import_preserves_non_executable_agent() -> None:
+    engine = await _create_full_import_engine()
+    try:
+        factory = session_factory(engine)
+        async with factory() as session, session.begin():
+            export_agent_id = str(uuid.uuid4())
+            bundle = {
+                "format_version": workflow_import_export.BUNDLE_FORMAT_VERSION,
+                "pipeline": {
+                    "name": "Legacy Blueprint Import",
+                    "description": "d",
+                    "graph_nodes_json": [],
+                    "retry_policy": {},
+                    "node_timeout_seconds": 300,
+                    "run_context_defaults": {},
+                },
+                "agents": [
+                    {
+                        "id": export_agent_id,
+                        "name": "Legacy Blueprint",
+                        "prompt_template": "Base role.",
+                        "kind": "inline_llm",
+                        "is_executable": False,
+                    }
+                ],
+                "schemas": [],
+                "model_backends": [],
+                "edges": [],
+            }
+            result = await workflow_import_export.materialize_import(session, ORG_ID, ACCOUNT_ID, bundle)
+            agent_id = uuid.UUID(result["agents"][export_agent_id])
+            agent = (await session.execute(select(Agent).where(Agent.id == agent_id))).scalar_one()
+            assert agent.is_executable is False
+    finally:
+        await engine.dispose()
+
+
+async def test_legacy_bundle_import_rejects_non_boolean_is_executable() -> None:
+    engine = await _create_full_import_engine()
+    try:
+        factory = session_factory(engine)
+        async with factory() as session, session.begin():
+            bundle = {
+                "format_version": workflow_import_export.BUNDLE_FORMAT_VERSION,
+                "pipeline": {
+                    "name": "Invalid Flag Import",
+                    "description": "d",
+                    "graph_nodes_json": [],
+                    "retry_policy": {},
+                    "node_timeout_seconds": 300,
+                    "run_context_defaults": {},
+                },
+                "agents": [
+                    {
+                        "id": str(uuid.uuid4()),
+                        "name": "Broken Flag Agent",
+                        "prompt_template": "Base role.",
+                        "kind": "inline_llm",
+                        "is_executable": "no",
+                    }
+                ],
+                "schemas": [],
+                "model_backends": [],
+                "edges": [],
+            }
+            with pytest.raises(ValueError, match="is_executable must be a boolean"):
+                await workflow_import_export.materialize_import(session, ORG_ID, ACCOUNT_ID, bundle)
+    finally:
+        await engine.dispose()
+
+
+async def _create_full_import_engine() -> AsyncEngine:
+    from farna.db.models import Base
+
+    engine = await create_test_engine()
+    extra_tables = ("pipeline_edges", "library_primitives", "teams", "connector_instances")
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[Base.metadata.tables[name] for name in extra_tables],
+            )
+        )
+    return engine
+
+
+async def test_template_companion_agent_preserves_non_executable(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from farna.api.routes import library as library_routes
+
+    backend = await seed_model_backend(session)
+    primitive = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Legacy Template Blueprint",
+        slug="legacy-template-blueprint",
+        description="Template blueprint.",
+        content_json={
+            "kind": "inline_llm",
+            "is_executable": False,
+            "prompt_template": "Base role.",
+        },
+    )
+    monkeypatch.setattr(library_routes, "get_primitive_by_slug", AsyncMock(return_value=primitive))
+    monkeypatch.setattr(library_routes, "get_library_primitive", AsyncMock(return_value=None))
+    monkeypatch.setattr(library_routes, "_select_template_agent_model_backend", AsyncMock(return_value=backend.id))
+    monkeypatch.setattr(library_routes, "append_audit_event", AsyncMock())
+    agent_id = await library_routes._materialise_template_agent(
+        session,
+        org_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        slug="legacy-template-blueprint",
+    )
+    assert agent_id is not None
+    agent = (await session.execute(select(Agent).where(Agent.id == agent_id))).scalar_one()
+    assert agent.is_executable is False

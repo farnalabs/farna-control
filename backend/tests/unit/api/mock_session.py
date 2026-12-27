@@ -117,6 +117,14 @@ def _is_guardrail_rows_query(stmt: Any) -> bool:
     return _GUARDRAIL_ROWS_SNIPPET in str(stmt)
 
 
+def _is_agent_binding_rows_query(stmt: Any) -> bool:
+    """Matches the org-scoped agent rows read by ``validate_node_agent_version_bindings``."""
+    if not isinstance(stmt, Select):
+        return False
+    sql = str(stmt)
+    return "FROM agents" in sql and "agents.organisation_id" in sql and "agents.id IN" in sql and "agents.deleted_at IS NULL" in sql
+
+
 def _is_rls_set_config_query(stmt: Any) -> bool:
     # set_config is issued via sqlalchemy text(), not select() — match the SQL text.
     return _RLS_SET_CONFIG_SNIPPET in str(stmt)
@@ -273,6 +281,10 @@ def configure_mock_session(session: AsyncMock, *, allow_empty_execute: bool = Fa
                 guardrail_result = MagicMock()
                 guardrail_result.scalars.return_value.all.return_value = []
                 return guardrail_result
+            if _is_agent_binding_rows_query(args[0] if args else None):
+                agent_binding_result = MagicMock()
+                agent_binding_result.scalars.return_value.all.return_value = []
+                return agent_binding_result
             if _is_rls_set_config_query(args[0] if args else None):
                 rls_result = MagicMock()
                 rls_result.scalar.return_value = None

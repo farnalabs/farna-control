@@ -251,27 +251,46 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
 
     declared: list[tuple[Any, bool]] = []
     version_ids: set[uuid.UUID] = set()
+    agent_only_nodes: list[tuple[Any, uuid.UUID]] = []
+    agent_ids: set[uuid.UUID] = set()
     for node, require_uuid in all_nodes:
         raw_version = _node_field(node, "agent_version_id")
-        if raw_version is None:
+        if raw_version is not None:
+            declared.append((node, require_uuid))
+            parsed = _parse_uuid_text(raw_version)
+            if parsed is not None:
+                version_ids.add(parsed)
             continue
-        declared.append((node, require_uuid))
-        parsed = _parse_uuid_text(raw_version)
-        if parsed is not None:
-            version_ids.add(parsed)
-    if not declared:
+        parsed_agent = _parse_uuid_text(_node_field(node, "agent_id"))
+        if parsed_agent is not None:
+            agent_only_nodes.append((node, parsed_agent))
+            agent_ids.add(parsed_agent)
+    if not declared and not agent_only_nodes:
         return
-    versions_by_id = await load_agent_versions(session, org_id, version_ids)
+    versions_by_id: dict[uuid.UUID, AgentVersion] = {}
+    if version_ids:
+        versions_by_id = await load_agent_versions(session, org_id, version_ids)
     for node, require_uuid in declared:
         _validate_one_binding(node, versions_by_id, require_uuid_node_id=require_uuid)
-    agent_ids: set[uuid.UUID] = set()
     for version_row in versions_by_id.values():
         parsed_version_agent_id = _parse_uuid_text(getattr(version_row, "agent_id", None))
         if parsed_version_agent_id is not None:
             agent_ids.add(parsed_version_agent_id)
     if not agent_ids:
         return
-    agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
+    agent_rows = (
+        (
+            await session.execute(
+                select(Agent).where(
+                    Agent.organisation_id == org_id,
+                    Agent.id.in_(agent_ids),
+                    Agent.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     agents_by_id = {row.id: row for row in agent_rows}
     for node, _require_uuid in declared:
         node_id = str(_node_field(node, "id") or "")
@@ -280,6 +299,11 @@ async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph bin
         agent_id = _parse_uuid_text(getattr(pinned_version, "agent_id", None)) if pinned_version is not None else None
         if agent_id is None:
             continue
+        agent_row = agents_by_id.get(agent_id)
+        if agent_row is not None and getattr(agent_row, "is_executable", True) is False:
+            raise _binding_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent_id}'")
+    for node, agent_id in agent_only_nodes:
+        node_id = str(_node_field(node, "id") or "")
         agent_row = agents_by_id.get(agent_id)
         if agent_row is not None and getattr(agent_row, "is_executable", True) is False:
             raise _binding_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent_id}'")

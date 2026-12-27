@@ -1362,21 +1362,7 @@ async def _export_resolved_snippets(
         parsed = _schema_id(entry.get("snippetVersionId"))
         if parsed is not None:
             version_ids.add(parsed)
-    rows_by_id: dict[uuid.UUID, tuple[SnippetVersion, Snippet]] = {}
-    if version_ids:
-        rows = (
-            await session.execute(
-                select(SnippetVersion, Snippet)
-                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
-                .where(
-                    SnippetVersion.id.in_(version_ids),
-                    SnippetVersion.organisation_id == org_id,
-                    Snippet.organisation_id == org_id,
-                    Snippet.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        rows_by_id = {sv.id: (sv, snippet) for sv, snippet in rows}
+    rows_by_id = await _load_export_snippet_versions(session, org_id, version_ids)
     definitions: dict[uuid.UUID, dict[str, Any]] = {}
     refs: list[dict[str, Any]] = []
     for ordinal, entry in enumerate(entries):
@@ -1384,17 +1370,7 @@ async def _export_resolved_snippets(
         if parsed is None or parsed not in rows_by_id:
             continue
         sv, snippet = rows_by_id[parsed]
-        definitions[parsed] = {
-            "snippet_version_id": str(sv.id),
-            "id": str(snippet.id),
-            "slug": snippet.slug,
-            "kind": snippet.kind,
-            "version": sv.version_no,
-            "body": sv.body,
-            "body_sha256": sv.body_sha256,
-            "config_json": dict(sv.config_json or {}),
-            "name": snippet.name,
-        }
+        definitions[parsed] = _export_snippet_definition(sv, snippet)
         refs.append(
             {
                 "snippet_version_id": str(sv.id),
@@ -1456,6 +1432,98 @@ def _export_direct_snippets(refs: list[Any], snippets: list[dict[str, Any]]) -> 
     return list(defs_by_version.values()), exported_refs
 
 
+def _export_snippet_definition(sv: SnippetVersion, snippet: Snippet) -> dict[str, Any]:
+    return {
+        "snippet_version_id": str(sv.id),
+        "id": str(snippet.id),
+        "slug": snippet.slug,
+        "kind": snippet.kind,
+        "version": sv.version_no,
+        "body": sv.body,
+        "body_sha256": sv.body_sha256,
+        "config_json": dict(sv.config_json or {}),
+        "name": snippet.name,
+    }
+
+
+async def _load_export_snippet_versions(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, tuple[SnippetVersion, Snippet]]:
+    if not version_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(SnippetVersion, Snippet)
+            .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+            .where(
+                SnippetVersion.id.in_(version_ids),
+                SnippetVersion.organisation_id == org_id,
+                Snippet.organisation_id == org_id,
+                Snippet.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    return {sv.id: (sv, snippet) for sv, snippet in rows}
+
+
+async def _export_child_snippets(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Export only the child version's own snippet operations, never inherited entries."""
+    rows = (
+        (
+            await session.execute(
+                select(AgentVersionSnippet)
+                .where(
+                    AgentVersionSnippet.organisation_id == org_id,
+                    AgentVersionSnippet.agent_version_id == version.id,
+                )
+                .order_by(AgentVersionSnippet.ordinal, AgentVersionSnippet.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    rows_by_id = await _load_export_snippet_versions(session, org_id, {row.snippet_version_id for row in rows})
+    definitions: dict[uuid.UUID, dict[str, Any]] = {}
+    refs: list[dict[str, Any]] = []
+    for row in rows:
+        pair = rows_by_id.get(row.snippet_version_id)
+        if pair is None:
+            continue
+        sv, snippet = pair
+        definitions[sv.id] = _export_snippet_definition(sv, snippet)
+        refs.append(
+            {
+                "snippet_version_id": str(sv.id),
+                "slug": snippet.slug,
+                "kind": snippet.kind,
+                "version": sv.version_no,
+                "mode": row.mode or "include",
+                "target_key": row.target_key,
+                "ordinal": row.ordinal,
+            }
+        )
+    return list(definitions.values()), refs
+
+
+async def _db_files(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    rows = (await session.execute(select(AgentVersionFile).where(AgentVersionFile.organisation_id == org_id, AgentVersionFile.agent_version_id == version.id).order_by(AgentVersionFile.path))).scalars().all()
+    return [
+        {
+            "path": row.path,
+            "mode": row.mode or "include",
+            "content": row.content,
+            "sha256": row.sha256,
+        }
+        for row in rows
+    ]
+
+
 async def _export_files(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion, resolved_json: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     resolved_files = resolved_json.get("files") if isinstance(resolved_json, dict) else None
     if isinstance(resolved_files, list):
@@ -1469,16 +1537,7 @@ async def _export_files(session: AsyncSession, org_id: uuid.UUID, version: Agent
             sha = item.get("sha256") if isinstance(item.get("sha256"), str) else _sha256_text(content)
             files.append({"path": str(item.get("path") or ""), "mode": "include", "content": content, "sha256": sha})
         return files
-    rows = (await session.execute(select(AgentVersionFile).where(AgentVersionFile.organisation_id == org_id, AgentVersionFile.agent_version_id == version.id).order_by(AgentVersionFile.path))).scalars().all()
-    return [
-        {
-            "path": row.path,
-            "mode": row.mode or "include",
-            "content": row.content,
-            "sha256": row.sha256,
-        }
-        for row in rows
-    ]
+    return await _db_files(session, org_id, version)
 
 
 def _resolved_mcp_rows(resolved_mcp: list[Any]) -> list[dict[str, Any]]:
@@ -1533,6 +1592,13 @@ def _attach_mcp_server_names(raw_rows: list[dict[str, Any]], names: Mapping[uuid
             row["mcp_server_name"] = names[parsed]
 
 
+async def _db_export_mcp_servers(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    raw_rows = await _db_mcp_rows(session, org_id, version)
+    names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
+    _attach_mcp_server_names(raw_rows, names)
+    return raw_rows
+
+
 async def _export_mcp_servers(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1542,11 +1608,23 @@ async def _export_mcp_servers(
     resolved_mcp = resolved_json.get("mcpServers") if isinstance(resolved_json, dict) else None
     if isinstance(resolved_mcp, list):
         raw_rows = _resolved_mcp_rows(resolved_mcp)
-    else:
-        raw_rows = await _db_mcp_rows(session, org_id, version)
-    names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
-    _attach_mcp_server_names(raw_rows, names)
-    return raw_rows
+        names = await _mcp_server_names(session, org_id, _mcp_row_ids(raw_rows))
+        _attach_mcp_server_names(raw_rows, names)
+        return raw_rows
+    return await _db_export_mcp_servers(session, org_id, version)
+
+
+async def _db_secret_refs(session: AsyncSession, org_id: uuid.UUID, version: AgentVersion) -> list[dict[str, Any]]:
+    rows_db = (await session.execute(select(AgentVersionSecretRef).where(AgentVersionSecretRef.organisation_id == org_id, AgentVersionSecretRef.agent_version_id == version.id).order_by(AgentVersionSecretRef.env_var))).scalars().all()
+    return [
+        {
+            "env_var": row.env_var,
+            "mode": row.mode or "include",
+            "secret_key": row.secret_key,
+            "purpose": row.purpose,
+        }
+        for row in rows_db
+    ]
 
 
 async def _export_secret_refs(
@@ -1571,16 +1649,7 @@ async def _export_secret_refs(
                 }
             )
         return rows
-    rows_db = (await session.execute(select(AgentVersionSecretRef).where(AgentVersionSecretRef.organisation_id == org_id, AgentVersionSecretRef.agent_version_id == version.id).order_by(AgentVersionSecretRef.env_var))).scalars().all()
-    return [
-        {
-            "env_var": row.env_var,
-            "mode": row.mode or "include",
-            "secret_key": row.secret_key,
-            "purpose": row.purpose,
-        }
-        for row in rows_db
-    ]
+    return await _db_secret_refs(session, org_id, version)
 
 
 def _export_resolved_overrides(
@@ -1648,14 +1717,28 @@ async def export_agent_version_fields(
     """Project a published/archived agent version into portable bundle fields."""
     org_id = agent.organisation_id
     resolved_json = version.resolved_json if isinstance(version.resolved_json, Mapping) else None
-    if resolved_json is not None:
-        snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
+    if version.parent_version_id is not None:
+        # A specialization carries only its own operations; the parent is
+        # referenced by extends/parent_version_id and re-resolved on import.
+        # Exporting the flattened resolved composition here would collide with
+        # the parent's inherited include targets.
+        snippet_defs, snippet_refs = await _export_child_snippets(session, org_id, version)
+        files = await _db_files(session, org_id, version)
+        mcp_servers = await _db_export_mcp_servers(session, org_id, version)
+        secret_refs = await _db_secret_refs(session, org_id, version)
+        model_class = version.model_class
+        harness = version.harness
+        permissions = dict(version.permissions_json or {})
+        capabilities = list(version.required_environment_capabilities or [])
     else:
-        snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
-    files = await _export_files(session, org_id, version, resolved_json)
-    mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
-    secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
-    model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
+        if resolved_json is not None:
+            snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
+        else:
+            snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
+        files = await _export_files(session, org_id, version, resolved_json)
+        mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
+        secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
+        model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
     prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
     token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
     fields: dict[str, Any] = {
