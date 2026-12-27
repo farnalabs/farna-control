@@ -152,7 +152,7 @@ starts. Every failure is fail-closed and recorded on the run as a typed
 `backend/src/farna/core/pipeline_engine/error_codes.py` and the operational
 meaning is in [docs/operations/farna-agents.md](farna-agents.md) section 6.1.
 
-Alert on the security-class codes as paging (they indicate a tampered or
+Page on the two critical security-class codes (they indicate a tampered or
 mis-pinned artefact, not a transient fault):
 
 | Code | Error class | Alert severity | Retryable |
@@ -160,6 +160,10 @@ mis-pinned artefact, not a transient fault):
 | `bootstrap.digest_mismatch` | security | critical | no |
 | `agent_bundle.digest_mismatch` | security | critical | no |
 | `agent_bundle.auth_failed` | security | warning | no |
+
+`agent_bundle.auth_failed` is security-class but `warning` severity in the
+registry (a refused, expired or revoked grant), so it is an operator signal
+rather than a paging alert; page only on the two `digest_mismatch` codes.
 
 The config/sandbox-class bootstrap codes (`bootstrap.runtime_missing`,
 `bootstrap.version_incompatible`, `bootstrap.compile_failed`,

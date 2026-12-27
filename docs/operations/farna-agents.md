@@ -29,7 +29,8 @@ pins an exact version UUID and verifies its digest.
   (`sandbox_agent` node). This is the new capability.
 - Agent version: one immutable revision (`draft` → `published` → `archived`),
   the unit pinned into snapshots. A published version row is frozen at the
-  database level; only `published → archived` is allowed (section 6).
+  database level; only `published → archived` is allowed (section 7; enforced
+  by migration `0402_agent_version_purge_triggers` in section 8).
 
 Every factual claim below was checked against the code on this branch. The
 `kind`/slug/current-version identity columns live in
@@ -138,7 +139,7 @@ and records:
 The table FK — not the JSON — is what enforces the replay RESTRICT contract.
 Per-node runner profiles are pinned separately in
 `pipeline_snapshots.environment_profile_pins_json` (migration
-`0392_node_environment_profile_pins`; section 3.1).
+`0392_node_environment_profile_pins`; flag semantics in section 3.1).
 
 **Two digests.** `resolved_digest` is SHA-256 over the canonical internal
 resolved model (governance/masking view, includes reference-only secret
@@ -205,13 +206,13 @@ fail closed (return `False`) on any read error.
 
 ### 3.2 Rollout sequence
 
-1. Upgrade to this release. Migrations `0399`–`0404` (section 6) run: schema,
+1. Upgrade to this release. Migrations `0399`–`0404` (section 8) run: schema,
    backfill v1, pins, grants, grandfather stamps, capability backfill. No
    behaviour changes for orgs with both flags OFF.
 2. Confirm `0404_bundled_runner_capabilities` ran: existing seeded Docker
    (`provider_type = 'runner_docker'`) and `Kubernetes Runner` profiles now
    advertise `harness:opencodev1` and `bootstrapper:farna-bootstrapper` (see
-   the verification query in section 3.4).
+   the verification query in section 3.3).
 3. Verify runner images. The first-party Bundled Runner image
    (`deploy/docker/runner-opencode.Dockerfile`) pins Node 22.22.0,
    `farna-bootstrapper` 0.5.1 and the wrapper; preflight it (section 5).
@@ -221,7 +222,7 @@ fail closed (return `False`) on any read error.
    non-default pins before a later worker downgrade (section 3.3).
 5. Turn `farna_agents` ON per org (org admin) or instance-wide; soak the
    versioned read/write path. Publish a `harness` agent version, pin it on a
-   `sandbox_agent` node, run it end-to-end (section 3.4).
+   `sandbox_agent` node, run it end-to-end (verification queries in section 3.3).
 6. Confirm run detail `agent_provenance` shows the pinned version, both digests,
    and separated derived/observed/reported blocks.
 7. After soak, migrate dogfood pipelines off `npx --yes farna-bootstrapper`
@@ -250,7 +251,7 @@ Verification through the product: `GET /api/v1/agents/{id}/versions` lists
 backfilled/published versions; `GET /api/v1/agents/{id}/versions/{vid}/preview`
 returns the resolved bundle digest; run detail returns `agent_provenance`;
 `GET /api/v1/agent-versions/{vid}/bundle` returns 403 unless a live `abg_`
-grant is presented (section 5).
+grant is presented (section 6).
 
 Rollback:
 
@@ -280,8 +281,10 @@ profile, required capabilities) into the immutable version. The agent id is
 preserved so existing `agent_id` node references stay valid;
 `agents.current_version_id` points at the new v1 row; missing slugs are assigned
 collision-safely per org before the update (an existing slug is never
-rewritten). `prompt_version_history` is treated as legacy read-only data — it
-is neither copied into versions nor used to fabricate earlier versions. The
+rewritten). The backfill treats `prompt_version_history` as legacy read-only
+input — it is neither copied into versions nor used to fabricate earlier
+versions. It is not frozen, though: the retained legacy prompt routes remain
+active this release and still append to and rewrite it (section 7). The
 backfill is idempotent (rows with `current_version_id` set are skipped, an
 existing published v1 is only linked, slugs written only where NULL) and runs
 as parameterised DML on the migration's own transaction, never importing a live
@@ -414,8 +417,8 @@ bootstrap failure writes a typed error envelope and never manufactures
 
 ### 6.1 Typed bootstrap/bundle error codes
 
-All fail closed before the harness starts. The registry entries and
-class/severity/retryability are in
+All fail closed before the harness starts. For the codes in the table below,
+the registry entries and class/severity/retryability are in
 `backend/src/farna/core/pipeline_engine/error_codes.py`.
 
 | Code | Class | Severity | Retryable | Meaning |
@@ -432,8 +435,15 @@ class/severity/retryability are in
 | `bootstrap.path_collision` | config | warning | no | Generated profile collided with a tracked path |
 | `bootstrap.manifest_invalid` | config | warning | no | Wrapper manifest malformed |
 | `bootstrap.control_url_missing` / `bootstrap.control_url_invalid` | config | warning | no | Control URL absent or invalid inside the runner |
-| `node_environment_profile_invalid` / `pipeline_environment_profile_invalid` | config | warning | no | Declared per-node/composite/pipeline profile missing, foreign, invisible or incompatible |
 | `environment_profile_pin_mismatch` | config | warning | no | Pinned profile runtime digest changed or profile deleted after mint |
+
+Two environment-profile binding faults are not `ERROR_CODE_REGISTRY` entries:
+`node_environment_profile_invalid` and `pipeline_environment_profile_invalid`
+are write/mint API validation codes defined in
+`backend/src/farna/core/environment_profile_pinning.py` (raised as
+`EnvironmentProfileBindingError` when a declared per-node/composite/pipeline
+profile is missing, foreign, invisible or incompatible). They carry no
+registry class, alert severity or retryability.
 
 ## 7. Legacy prompt deprecation plan
 
@@ -443,10 +453,11 @@ JSONB column and the prompt endpoints under `/api/v1/agents/{agent_id}/prompts..
 `GET /{agent_id}/prompts`, `GET /{agent_id}/prompts/{version}`,
 `POST /{agent_id}/prompts/{version}/optimize`,
 `POST /{agent_id}/prompts/{version}/apply`,
-`POST /{agent_id}/prompts/rollback/{version}`,
-`POST /{agent_id}/prompts/diff`. They are compatibility routes;
-`prompt_version_history` is frozen as legacy read-only data after backfill
-(section 4), not migrated into runnable versions.
+`PUT /{agent_id}/prompts/rollback/{version}`,
+`POST /{agent_id}/prompts/diff`. They are compatibility routes and remain
+active this release (not gated by `farna_agents`); `prompt_version_history` is
+not migrated into runnable versions (section 4) and is still appended to and
+rewritten by these legacy prompt routes.
 
 **New surface.** Versioned agents use `/api/v1/agents/{agent_id}/versions`
 (list/create), `/versions/{version_id}` (get/patch draft),
