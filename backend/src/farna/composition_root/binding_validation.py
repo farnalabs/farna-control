@@ -56,6 +56,8 @@ CAPABILITY_BINDING_REFUSAL_AUDIT_RETRY_DELAY_SECONDS = 0.1
 _PENDING_AUDITS_KEY = "_farna_pending_capability_refusal_audits"
 _DEFERRED_AUDIT_TASKS_KEY = "_farna_deferred_capability_refusal_audit_tasks"
 _TRANSACTION_HOOK_KEY = "_farna_capability_refusal_audit_hook_installed"
+_AUDIT_FIELD_ORG_ID = "org_id"
+_AUDIT_FIELD_PIPELINE_ID = "pipeline_id"
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,7 @@ def defer_capability_binding_refusal_audit(
       after the transaction closes.
     """
     payload_json = {
-        "pipeline_id": str(pipeline_id),
+        _AUDIT_FIELD_PIPELINE_ID: str(pipeline_id),
         "attempted_snapshot_id": str(snapshot_id),
         "trigger_type": trigger_type,
         "port": error.decision.port,
@@ -195,20 +197,26 @@ async def _emit_deferred_refusal_audit(item: _DeferredRefusalAudit) -> bool:
     except asyncio.CancelledError:
         _log.error(
             "run.binding_capability_refused.audit_cancelled",
-            extra={"org_id": str(item.org_id), "pipeline_id": str(item.pipeline_id)},
+            extra={
+                _AUDIT_FIELD_ORG_ID: str(item.org_id),
+                _AUDIT_FIELD_PIPELINE_ID: str(item.pipeline_id),
+            },
         )
         raise
     except Exception:
         _log.exception(
             "run.binding_capability_refused.audit_emit_failed",
-            extra={"org_id": str(item.org_id), "pipeline_id": str(item.pipeline_id)},
+            extra={
+                _AUDIT_FIELD_ORG_ID: str(item.org_id),
+                _AUDIT_FIELD_PIPELINE_ID: str(item.pipeline_id),
+            },
         )
         return False
     _log.error(
         "run.binding_capability_refused.audit_lost",
         extra={
-            "org_id": str(item.org_id),
-            "pipeline_id": str(item.pipeline_id),
+            _AUDIT_FIELD_ORG_ID: str(item.org_id),
+            _AUDIT_FIELD_PIPELINE_ID: str(item.pipeline_id),
             "attempts": CAPABILITY_BINDING_REFUSAL_AUDIT_MAX_ATTEMPTS,
         },
     )
