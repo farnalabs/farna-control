@@ -52,7 +52,7 @@ DUPLICATE_PY_PREFIXES = ("backend/src/", "scripts/", ".github/scripts/")
 
 DUPLICATE_LITERAL_MIN_LENGTH = 6
 DUPLICATE_LITERAL_THRESHOLD = 3
-_WORD_ONLY_LITERAL = re.compile(r"[A-Za-z0-9_]+")
+_WORD_ONLY_LITERAL = re.compile(r"\w+", re.ASCII)
 
 
 def _git_diff_names(repo_root: Path, base: str) -> list[str]:
