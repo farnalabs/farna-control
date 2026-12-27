@@ -589,11 +589,30 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
 
 ### What it enforces and what it does not
 
-- **Filesystem:** only the workspace directory (read-write), a temp directory
-  (read-write), and any explicitly configured read-only tool paths are granted.
-  A write outside those grants is denied by the OS. A file created before the
-  grant (for example the node's `prompt.md`) is readable inside the sandbox —
-  proven against the real executor (FAR-3279).
+- **Filesystem:** only the workspace directory (read-write), a private per-run
+  control directory on host-backed runs (read-write, mode `0700`, outside the
+  selected host folder), a temp directory (read-write), and any explicitly
+  configured read-only tool paths are granted. A write outside those grants is
+  denied by the OS. On an ephemeral workspace the control files live in the
+  workspace as before; on a host-backed run the selected host folder is the
+  code workspace (`/workspace` logical root and command cwd) and contains none
+  of the control artefacts (prompt, input, output.json, agent.log, schemas,
+  bridge/config or bootstrap files), which stay in the private control
+  directory and are removed at teardown — the host folder is never deleted or
+  recursively cleaned. Managed workspace-input destinations are canonicalised
+  with the save-time rules (whitespace trimmed, relative destinations resolved
+  under `/home/user`, dot segments normalised) before mapping, and references
+  to a registered destination resolve after normalising the logical path.
+  Reserved control artefact names (`prompt.md`, `input.json`, `output.json`,
+  `agent.log`, `schemas`, `.farna`, `.git`, `.gitconfig`, `.git-policy`, `.ssh`,
+  `agent_command.sh`, the loop-intercept bridge files and the runner-bundle
+  manifest/command files) are rejected as workspace-input destinations, and the
+  `/home/user` control mapping takes precedence over registered input roots, so
+  a destination cannot shadow a control path. Inputs configured under
+  `/home/user/...` are cloned under `/workspace/...` in the selected host folder
+  and survive teardown there. A file created
+  before the grant (for example the node's `prompt.md`) is readable inside
+  the sandbox — proven against the real executor (FAR-3279).
 - **Network:** **denied by default** via capability-based controls (an empty
   `processContainer.capabilities`, so no `internetClient`). A profile must set
   `network_policy: outbound` as an **explicit opt-in** to allow egress; a
@@ -606,8 +625,31 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   executor process itself (including its discovery probe) gets the same
   scrubbed launcher environment.
 - **Commands:** node_runner asks the provider how to wrap the command and where
-  its log goes. The provider maps the workspace paths (`/home/user/...`) and
-  the log file into the workspace grant and runs the command in a shell the
+  its log goes. The provider maps logical paths into the right grant: on an
+  ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
+  workspace `/home/user/...` (and the log file) maps to the private control
+  directory and `/workspace/...` (plus relative paths / cwd) maps to the
+  selected host folder. Agent-visible paths follow the same mapping on
+  host-backed local runs: schema paths injected into the prompt, the runner
+  manifest `prompt_path`, environment values and the command text (including
+  the loop-intercept bridge and runner-bundle command files) carry the mapped
+  host paths, and an `output.json` written at that mapped control path or
+  relative to the workspace cwd lands in the private control directory and is
+  read back from there. On a Docker host-backed run a cwd-relative
+  `output.json` newly written under `/workspace` is likewise moved into
+  `/home/user/output.json` after a command execution, leaving a pre-existing
+  file or symlink untouched; the Docker file primitives (`read_file`,
+  `write_file`, `list_files`, `get_info`) use a container-exec path that does
+  not probe for or harvest `output.json`, so watchdog log reads cannot claim
+  an in-progress output file. On a host-backed run managed workspace-input
+  destinations under `/home/user/...` are canonicalised and cloned under
+  `/workspace/...` in the selected host folder (surviving teardown there), and
+  references to those registered destinations in the prompt, environment and
+  command text map to the matching `/workspace/...` path; a destination-
+  prefixed reference that normalises outside its destination (for example
+  `/home/user/repo/../other.txt`) normalises and maps to the control path
+  (`/home/user/other.txt`) on both runners. Ephemeral containers keep
+  `/home/user/...` as the workspace root. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point
@@ -617,8 +659,9 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   commands and the Python-based loop-intercept bridge are not available on the
   Windows local runner.
 - **Path confinement:** every file primitive and the command wrapper confines
-  paths to the workspace root: `..` traversal, absolute host paths and
-  symlinks/junctions resolving outside the workspace are refused.
+  each logical path to its own root (the workspace or the private control
+  directory): `..` traversal, absolute host paths and symlinks/junctions
+  resolving outside that root are refused.
 - **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
   when the isolation requirement is a VM or a separate kernel.
 

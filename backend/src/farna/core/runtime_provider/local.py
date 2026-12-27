@@ -5,7 +5,8 @@ FAR-3279: this provider now runs every command through an OS sandbox
 Microsoft Execution Containers). It is **not** an unsandboxed host-process
 runner any more:
 
-- the workspace is the only read-write grant; a temp dir is the only other one,
+- the workspace is the read-write code grant; a host-backed run also grants its
+  private per-run control directory (never the selected host folder itself);
   plus explicitly configured read-only tool paths;
 - network is **denied by default** via capability-based controls (an explicit
   profile setting may allow it);
@@ -18,10 +19,14 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-File-I/O primitives are overridden to operate on the workspace directory
-**directly** (the trusted backend writes the prompt before the grant and reads
-``output.json`` after the run), mapping the container-shaped ``/home/user/...``
-paths the node runner uses onto the workspace. A file created before the
+File-I/O primitives operate on the host directories **directly** (the trusted
+backend writes the prompt before the grant and reads ``output.json`` after the
+run). On an ephemeral workspace the container-shaped ``/home/user/...`` paths
+map onto the workspace root. On a host-backed run they follow the
+shared workspace/control contract: ``/home/user/...`` maps to the private
+per-run control directory (prompt/input/output/log/schema/bridge artefacts,
+never repository content) and ``/workspace/...`` plus relative paths map to
+the selected host folder (the code workspace). A file created before the
 sandbox grant is read inside the sandbox — proven against the real executor
 (RISK 1, FAR-3279).
 """
@@ -29,11 +34,12 @@ sandbox grant is read inside the sandbox — proven against the real executor
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
-import shlex
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -42,7 +48,7 @@ import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from farna.core.runtime_provider import (
     WORKSPACE_DIR_PREFIX,
@@ -63,6 +69,27 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.core.runtime_provider.workspace_layout import (
+    CONTROL_HOME,
+    WORKSPACE_DIR_ENV,
+    WORKSPACE_MOUNT,
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+    is_managed_input_root,
+    is_reserved_control_path,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    map_logical_paths_in_plain_text as _map_logical_paths_in_plain_text,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    normalise_logical_path as _normalise_logical_path,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    rewrite_logical_references as _rewrite_logical_references,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    select_logical_root as _select_logical_root,
+)
 from farna.core.workspace_labels import NODE_ID, RUN_ID
 from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.settings import effective_local_concurrency
@@ -72,6 +99,9 @@ _log = logging.getLogger(__name__)
 _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
+_CONTROL_DIR_PREFIX = "farna-control-data-"
+_SANDBOX_WORKSPACE_LABEL = "sandbox workspace"
+_WORKSPACE_OUTPUT_FILENAME = "output.json"
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
@@ -278,166 +308,229 @@ def _resolve_workspace_directory(
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
-def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
-    """Resolve a workspace path (``/home/user/...`` or relative) INSIDE the workspace.
+def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
+    if value == SANDBOX_HOME or value.startswith(SANDBOX_HOME + "/"):
+        return True
+    return bool(host_backed and (value == WORKSPACE_MOUNT or value.startswith(WORKSPACE_MOUNT + "/")))
 
-    Every file primitive (read/write/list/stat) and the command wrapper route
-    through here. The rules:
 
-    - ``/home/user`` and ``/home/user/<rest>`` map under the workspace root;
-    - a relative path is joined onto the workspace root;
-    - any OTHER absolute path (POSIX ``/etc/...``, Windows ``C:\\...``, UNC) is
-      rejected — an existing host path is never returned as-is;
-    - the resolved path (with ``..`` collapsed and symlinks/junctions followed)
-      MUST equal the workspace root or sit inside it. A traversal that escapes
-      or a symlink whose target leaves the workspace raises
-      :class:`RuntimeProviderError`.
-    """
-    if not isinstance(path, str) or "\x00" in path:
-        raise RuntimeProviderError(f"Invalid workspace path {path!r}")
+def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
+    normalized = _normalise_logical_path(value)
+    if is_reserved_control_path(normalized):
+        return None
+    matched = _select_logical_root(normalized, tuple(input_roots.items()))
+    if matched is None:
+        return None
+    logical_root, host_root = matched
     workspace = Path(workspace_dir).resolve()
-    normalized = path.replace("\\", "/")
-    if normalized == SANDBOX_HOME:
-        relative = Path()
-    elif normalized.startswith(SANDBOX_HOME + "/"):
-        relative = Path(normalized[len(SANDBOX_HOME) + 1 :])
-    else:
-        if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(path).is_absolute():
-            raise RuntimeProviderError(f"Path {path!r} is outside the sandbox workspace; only /home/user/... or workspace-relative paths are allowed")
-        relative = Path(path)
-    candidate = workspace / relative
+    host_relative = Path(host_root).resolve().relative_to(workspace)
+    suffix = normalized[len(logical_root) :].lstrip("/")
+    relative = host_relative / suffix if suffix else host_relative
+    return _resolve_relative_within_root(workspace, relative, value, label=_SANDBOX_WORKSPACE_LABEL)
+
+
+def _require_control_root(control_dir: str) -> Path:
+    path = Path(control_dir)
+    try:
+        status = os.lstat(path)
+    except OSError as exc:
+        raise RuntimeProviderError("Private control directory is unavailable") from exc
+    if stat.S_ISLNK(status.st_mode) or path.is_junction() or not stat.S_ISDIR(status.st_mode):
+        raise RuntimeProviderError("Private control directory is not a real directory")
+    return path
+
+
+def _resolve_relative_within_root(root: Path, relative: Path, original_path: str, *, label: str) -> str:
+    candidate = root / relative
     try:
         resolved = candidate.resolve()
     except OSError as exc:
-        raise RuntimeProviderError(f"Path {path!r} could not be resolved inside the workspace: {exc}") from exc
+        raise RuntimeProviderError(f"Path {original_path!r} could not be resolved inside the workspace: {exc}") from exc
     try:
         if resolved.exists() or resolved.is_symlink():
-            # The shared containment primitive: resolves symlinks so a link
-            # inside the workspace cannot escape it.
-            return str(validate_path_within_root(resolved, workspace))
+            return str(validate_path_within_root(resolved, root))
     except WorkspacePathValidationError as exc:
-        raise RuntimeProviderError(f"Path {path!r} escapes the sandbox workspace") from exc
-    if resolved != workspace and workspace not in resolved.parents:
-        raise RuntimeProviderError(f"Path {path!r} escapes the sandbox workspace")
+        raise RuntimeProviderError(f"Path {original_path!r} escapes the {label}") from exc
+    if resolved != root and root not in resolved.parents:
+        raise RuntimeProviderError(f"Path {original_path!r} escapes the {label}")
     return str(resolved)
 
 
-_HOME_FOLLOW_CHARS = frozenset("/\\ \t\r\n\"'`;|&()<>")
-_WINDOWS_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
-_POSIX_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
+def _resolve_logical_root_path(normalized: str, original_path: str, workspace: Path, control: Path | None) -> str | None:
+    if control is not None:
+        if normalized == CONTROL_HOME:
+            return _resolve_relative_within_root(control, Path(), original_path, label="control directory")
+        if normalized.startswith(CONTROL_HOME + "/"):
+            return _resolve_relative_within_root(control, Path(normalized[len(CONTROL_HOME) + 1 :]), original_path, label="control directory")
+        if normalized == WORKSPACE_MOUNT:
+            return _resolve_relative_within_root(workspace, Path(), original_path, label=_SANDBOX_WORKSPACE_LABEL)
+        if normalized.startswith(WORKSPACE_MOUNT + "/"):
+            return _resolve_relative_within_root(workspace, Path(normalized[len(WORKSPACE_MOUNT) + 1 :]), original_path, label=_SANDBOX_WORKSPACE_LABEL)
+        return None
+    if normalized == SANDBOX_HOME:
+        return _resolve_relative_within_root(workspace, Path(), original_path, label=_SANDBOX_WORKSPACE_LABEL)
+    if normalized.startswith(SANDBOX_HOME + "/"):
+        return _resolve_relative_within_root(workspace, Path(normalized[len(SANDBOX_HOME) + 1 :]), original_path, label=_SANDBOX_WORKSPACE_LABEL)
+    return None
 
 
-def _home_reference_boundary_ok(text: str, index: int) -> bool:
-    """True when ``/home/user`` at *index* is a standalone path reference."""
-    if index > 0 and (text[index - 1].isalnum() or text[index - 1] in "_/.-"):
-        return False
-    end = index + len(SANDBOX_HOME)
-    return end >= len(text) or text[end] in _HOME_FOLLOW_CHARS
+def _resolve_workspace_path(workspace_dir: str, path: str, *, control_dir: str | None = None) -> str:
+    if not isinstance(path, str) or "\x00" in path:
+        raise RuntimeProviderError(f"Invalid workspace path {path!r}")
+    normalized = path.replace("\\", "/")
+    workspace = Path(workspace_dir).resolve()
+    control = _require_control_root(control_dir) if control_dir is not None else None
+    logical = _resolve_logical_root_path(normalized, path, workspace, control)
+    if logical is not None:
+        return logical
+    if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(path).is_absolute():
+        allowed = f"{CONTROL_HOME}/..., {WORKSPACE_MOUNT}/... or workspace-relative" if control is not None else f"{SANDBOX_HOME}/... or workspace-relative"
+        raise RuntimeProviderError(f"Path {path!r} is outside the sandbox workspace; only {allowed} paths are allowed")
+    return _resolve_relative_within_root(workspace, Path(path), path, label=_SANDBOX_WORKSPACE_LABEL)
 
 
-def _home_token_end(text: str, start: int, delimiters: frozenset[str]) -> int:
-    end = start
-    while end < len(text) and text[end] not in delimiters:
-        end += 1
-    return end
-
-
-def _mapped_home_path(workspace_path: str, suffix: str, platform: str) -> str:
-    if not suffix:
-        return workspace_path
-    if platform == "win32":
-        return workspace_path.rstrip("\\/") + suffix.replace("/", "\\")
-    return workspace_path.rstrip("/") + suffix
-
-
-def _escape_posix_double_quoted(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-
-
-def _advance_posix_quote_state(text: str, index: int, quote: str | None) -> tuple[str | None, int]:
-    """Advance POSIX quote parsing at *index*, returning ``(quote, next_index)``."""
-    char = text[index]
-    if quote == "'":
-        return (None if char == "'" else quote), index + 1
-    if quote == '"':
-        if char == "\\" and index + 1 < len(text):
-            return quote, index + 2
-        return (None if char == '"' else quote), index + 1
-    if char in ("'", '"'):
-        return char, index + 1
-    return quote, index + 1
-
-
-def _advance_quote_state(text: str, index: int, quote: str | None, platform: str) -> tuple[str | None, int]:
-    """Advance shell quote parsing at *index* for the target platform."""
-    if platform == "win32":
-        char = text[index]
-        if char == '"':
-            return (None if quote == '"' else '"'), index + 1
-        return quote, index + 1
-    return _advance_posix_quote_state(text, index, quote)
-
-
-def _replace_home_reference(text: str, index: int, workspace_path: str, platform: str, quote: str | None) -> tuple[str, int]:
-    """Map one ``/home/user`` reference at *index* for the active shell quote."""
-    suffix_start = index + len(SANDBOX_HOME)
-    if platform == "win32":
-        token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
-        mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
-        return (mapped if quote == '"' else f'"{mapped}"'), token_end
-    token_end = _home_token_end(text, suffix_start, _POSIX_TOKEN_DELIMITERS)
-    mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
-    if quote == '"':
-        replaced = _escape_posix_double_quoted(mapped)
-    elif quote == "'":
-        replaced = mapped.replace("'", "'\\''")
-    else:
-        replaced = shlex.quote(mapped)
-    return replaced, token_end
-
-
-def _rewrite_home_references(text: str, workspace_path: str, platform: str) -> str:
-    """Rewrite ``/home/user`` references with quote-aware path quoting.
-
-    A reference inside an existing quote is replaced by the mapped path (with
-    the appropriate in-quote escaping); an unquoted reference consumes the
-    whole path token and is emitted quoted so spaces and shell metacharacters
-    in the workspace path cannot split the token.
-    """
-    result: list[str] = []
-    index = 0
-    length = len(text)
-    quote: str | None = None
-    while index < length:
-        new_quote, new_index = _advance_quote_state(text, index, quote, platform)
-        quote = new_quote
-        if new_index > index + 1:
-            result.append(text[index:new_index])
-            index = new_index
-            continue
-        if text.startswith(SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
-            replaced, index = _replace_home_reference(text, index, workspace_path, platform, quote)
-            result.append(replaced)
-            continue
-        result.append(text[index])
-        index += 1
-    return "".join(result)
-
-
-def _map_logical_paths_in_text(workspace_dir: str, text: str, *, platform: str | None = None) -> str:
-    """Rewrite ``/home/user`` path references in a command string to the host workspace.
-
-    Used by the local shell wrapper so an agent command authored against the
-    container-shaped home (``/home/user/prompt.md``) addresses the real
-    workspace on this host. The workspace path is emitted natively (POSIX
-    forward slashes, Windows backslashes), quoted for the target shell so a
-    workspace path containing spaces (or non-ASCII) survives intact.
-    """
-    if SANDBOX_HOME not in text:
-        return text
+def _map_logical_paths_in_text(
+    workspace_dir: str,
+    text: str,
+    *,
+    platform: str | None = None,
+    control_dir: str | None = None,
+    extra_roots: tuple[tuple[str, str], ...] = (),
+) -> str:
     workspace_path = str(Path(workspace_dir).resolve())
+    roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
     target_platform = sys.platform if platform is None else platform
-    return _rewrite_home_references(text, workspace_path, target_platform)
+    return _rewrite_logical_references(text, roots + extra_roots, target_platform)
+
+
+def _create_private_control_dir(profile_id: str, workspace_dir: str) -> str:
+    try:
+        created = tempfile.mkdtemp(prefix=f"{_CONTROL_DIR_PREFIX}{profile_id}-")
+    except OSError as exc:
+        raise RuntimeError(f"Failed to create private control directory for profile {profile_id}: {type(exc).__name__}") from exc
+    control = Path(created).resolve()
+    workspace = Path(workspace_dir).resolve()
+    if control == workspace or workspace in control.parents or control in workspace.parents:
+        if workspace in control.parents:
+            with contextlib.suppress(OSError):
+                control.rmdir()
+        raise RuntimeProviderError("Refused to create a private control directory inside the selected host workspace; choose a workspace outside the temp root or configure TMPDIR outside it.")
+    try:
+        control.chmod(0o700)
+    except OSError as exc:
+        shutil.rmtree(control, ignore_errors=True)
+        raise RuntimeError(f"Failed to secure private control directory for profile {profile_id}: {type(exc).__name__}") from exc
+    return str(control)
+
+
+def _remove_control_link(path: Path, status: os.stat_result) -> bool:
+    if stat.S_ISLNK(status.st_mode):
+        try:
+            path.unlink()
+        except OSError:
+            _log.warning("Private control directory link cleanup failed; leaving it in place")
+        return True
+    if path.is_junction():
+        try:
+            path.rmdir()
+        except OSError:
+            _log.warning("Private control directory junction cleanup failed; leaving it in place")
+        return True
+    return False
+
+
+def _resolve_control_cleanup_paths(path: Path, workspace_dir: str) -> tuple[Path, Path | None] | None:
+    try:
+        resolved_control = path.resolve()
+        resolved_workspace = Path(workspace_dir).resolve() if workspace_dir else None
+    except OSError:
+        _log.warning("Private control directory could not be resolved during cleanup; leaving it in place")
+        return None
+    return resolved_control, resolved_workspace
+
+
+def _remove_private_control_dir(control_dir: str, workspace_dir: str) -> None:
+    path = Path(control_dir)
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        _log.warning("Private control directory could not be inspected during cleanup; leaving it in place")
+        return
+    if _remove_control_link(path, status):
+        return
+    resolved = _resolve_control_cleanup_paths(path, workspace_dir)
+    if resolved is None:
+        return
+    resolved_control, resolved_workspace = resolved
+    if resolved_workspace is not None and (resolved_control == resolved_workspace or resolved_control in resolved_workspace.parents or resolved_workspace in resolved_control.parents):
+        _log.warning("Refusing to clean a private control directory that overlaps the selected host workspace")
+        return
+    if not stat.S_ISDIR(status.st_mode):
+        try:
+            path.unlink()
+        except OSError:
+            _log.warning("Private control directory cleanup failed; leaving it in place")
+        return
+    try:
+        shutil.rmtree(resolved_control)
+    except OSError:
+        _log.warning("Private control directory cleanup failed; leaving it in place")
+
+
+def _workspace_output_exists(workspace_dir: str) -> bool:
+    return (Path(workspace_dir).resolve() / _WORKSPACE_OUTPUT_FILENAME).exists()
+
+
+def _workspace_output_preexists_best_effort(workspace_dir: str) -> bool:
+    try:
+        return _workspace_output_exists(workspace_dir)
+    except Exception:
+        _log.warning("local.host_workspace_output_preexist_check_failed", exc_info=True)
+        return True
+
+
+def _harvest_workspace_output(workspace_dir: str, control_dir: str, preexisting: bool) -> None:
+    if preexisting:
+        return
+    target = _require_control_root(control_dir) / _WORKSPACE_OUTPUT_FILENAME
+    if target.exists():
+        return
+    source = Path(workspace_dir).resolve() / _WORKSPACE_OUTPUT_FILENAME
+    if not source.exists():
+        return
+    if source.is_symlink() or not source.is_file():
+        return
+    shutil.move(str(source), str(target))
+
+
+async def _harvest_workspace_output_best_effort(workspace_dir: str, control_dir: str, preexisting: bool) -> None:
+    try:
+        await asyncio.to_thread(_harvest_workspace_output, workspace_dir, control_dir, preexisting)
+    except Exception:
+        _log.warning("local.host_workspace_output_harvest_failed", exc_info=True)
+
+
+def _workspace_run_context(spec: WorkspaceSpec) -> tuple[str, str, str]:
+    metadata = spec.workspace_metadata or {}
+    run_id = str(metadata.get(RUN_ID) or (spec.run_id if spec.run_id is not None else ""))
+    node_id = str(metadata.get(NODE_ID) or "")
+    profile_id = str(spec.environment_profile_id) if spec.environment_profile_id is not None else ""
+    return run_id, node_id, profile_id
+
+
+def _workspace_selection_context(spec: WorkspaceSpec, pending: Any | None) -> tuple[str, Any | None]:
+    if pending is None:
+        return str(spec.organisation_id), None
+    org_id = pending.org_id if pending.org_id is not None else str(spec.organisation_id)
+    return org_id, pending.session_factory
+
+
+def _host_workspace_target(spec: WorkspaceSpec, selected: SelectedWorkspaceFolder | None) -> tuple[str, bool]:
+    if selected is not None:
+        return selected.path, selected.read_only
+    return (spec.host_workspace_path or "").strip(), spec.host_workspace_read_only
 
 
 class LocalRuntimeProvider(RuntimeProvider):
@@ -452,9 +545,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         self._max_concurrency = max_concurrency
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
-        # Refs backed by an allowlisted host folder. destroy_workspace
-        # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
         self._host_workspaces: set[str] = set()
+        self._control_dirs: dict[str, str] = {}
+        self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
@@ -493,7 +586,11 @@ class LocalRuntimeProvider(RuntimeProvider):
         host as the workspace root (the historical behaviour). With a selected
         host folder the folder itself is the run workspace: the sandbox works
         directly in the allowlisted folder, so writes are live on the host
-        (never copied back), and ``destroy_workspace`` never deletes it.
+        (never copied back), and ``destroy_workspace`` never deletes it. A
+        private per-run control directory (mode 0700, outside the selected
+        folder) holds prompt/input/output/log/schema/bridge control artefacts,
+        matching the Docker runner's workspace/control split;
+        ``destroy_workspace`` removes only that control directory.
 
         The route-applied profile selection is resolved against the
         organisation's CURRENT allowlist and the folder revalidated immediately
@@ -506,13 +603,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         sandbox; that single provisioning step is granted network access because
         the operator asked to clone a repository (it is not agent execution).
         """
-        metadata = spec.workspace_metadata or {}
-        run_id = str(metadata.get(RUN_ID) or (spec.run_id if spec.run_id is not None else ""))
-        node_id = str(metadata.get(NODE_ID) or "")
-        profile_id = str(spec.environment_profile_id) if spec.environment_profile_id is not None else ""
+        run_id, node_id, profile_id = _workspace_run_context(spec)
         pending = spec.pending_workspace_selection
-        org_id = pending.org_id if pending is not None and pending.org_id is not None else str(spec.organisation_id)
-        session_factory = pending.session_factory if pending is not None else None
+        org_id, session_factory = _workspace_selection_context(spec, pending)
         selected = await _resolve_workspace_selection(
             pending,
             org_id=org_id,
@@ -521,11 +614,9 @@ class LocalRuntimeProvider(RuntimeProvider):
             node_id=node_id,
             profile_id=profile_id,
         )
-        host_workspace_path = (spec.host_workspace_path or "").strip()
-        host_workspace_read_only = spec.host_workspace_read_only
-        if selected is not None:
-            host_workspace_path = selected.path
-            host_workspace_read_only = selected.read_only
+        host_workspace_path, host_workspace_read_only = _host_workspace_target(spec, selected)
+        workspace_dir = ""
+        control_dir: str | None = None
         try:
             workspace_dir, host_backed = _resolve_workspace_directory(
                 spec,
@@ -533,6 +624,8 @@ class LocalRuntimeProvider(RuntimeProvider):
                 host_workspace_path,
                 host_workspace_read_only,
             )
+            if host_backed:
+                control_dir = _create_private_control_dir(str(spec.environment_profile_id), workspace_dir)
             ref = str(uuid.uuid4())
             config = _config_from_spec(spec)
             await self._clone_repo_if_requested(spec, workspace_dir, config, host_backed=host_backed)
@@ -540,7 +633,12 @@ class LocalRuntimeProvider(RuntimeProvider):
             self._configs[ref] = config
             if host_backed:
                 self._host_workspaces.add(ref)
-        except Exception:
+                self._control_dirs[ref] = cast(str, control_dir)
+        except BaseException as exc:
+            if control_dir is not None:
+                _remove_private_control_dir(control_dir, workspace_dir)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             await _audit_selected_workspace(
                 pending,
                 selected,
@@ -605,15 +703,21 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
             raise ValueError(f"Unknown workspace: {provider_ref}")
+        control_dir = self._control_dirs.get(provider_ref)
+        preexisting_output = control_dir is not None and _workspace_output_preexists_best_effort(workspace_dir)
         abort, finished = self._register_active_run(provider_ref)
         try:
-            return await self._run_in_sandbox(
+            result = await self._run_in_sandbox(
                 workspace_dir,
                 command,
                 config=self._configs.get(provider_ref, _WorkspaceSandboxConfig()),
                 cmd_timeout=cmd_timeout,
                 abort_event=abort,
+                control_dir=control_dir,
             )
+            if control_dir is not None:
+                await _harvest_workspace_output_best_effort(workspace_dir, control_dir, preexisting_output)
+            return result
         finally:
             finished.set()
             self._unregister_active_run(provider_ref, abort, finished)
@@ -649,6 +753,8 @@ class LocalRuntimeProvider(RuntimeProvider):
 
         channels: asyncio.Queue[ExecStreamChunk | None] = asyncio.Queue()
         abort, finished = self._register_active_run(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        preexisting_output = control_dir is not None and _workspace_output_preexists_best_effort(workspace_dir)
 
         async def _kill() -> None:
             """Abort the streaming command and wait for its process tree to exit."""
@@ -656,30 +762,58 @@ class LocalRuntimeProvider(RuntimeProvider):
             await finished.wait()
 
         process = ExecProcess(self._drain(channels), _kill)
-
-        async def _run() -> None:
-            try:
-                result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort)
-            except RuntimeProviderError as exc:
-                process.error = str(exc)
-            except Exception as exc:
-                process.error = f"{type(exc).__name__}: {exc}"
-            else:
-                if result.stdout:
-                    await channels.put(ExecStreamChunk(stream="stdout", data=result.stdout))
-                if result.stderr:
-                    await channels.put(ExecStreamChunk(stream="stderr", data=result.stderr))
-                process.exit_code = result.exit_code
-            finally:
-                await channels.put(None)
-                process.done.set()
-                finished.set()
-                self._unregister_active_run(provider_ref, abort, finished)
-
-        task = asyncio.create_task(_run())
+        task = asyncio.create_task(
+            self._run_stream(
+                process,
+                channels,
+                abort,
+                finished,
+                provider_ref,
+                workspace_dir,
+                command,
+                config,
+                cmd_timeout,
+                control_dir,
+                preexisting_output,
+            )
+        )
         self._exec_tasks.add(task)
         task.add_done_callback(self._exec_tasks.discard)
         return process
+
+    async def _run_stream(
+        self,
+        process: ExecProcess,
+        channels: asyncio.Queue[ExecStreamChunk | None],
+        abort: asyncio.Event,
+        finished: asyncio.Event,
+        provider_ref: str,
+        workspace_dir: str,
+        command: list[str],
+        config: _WorkspaceSandboxConfig,
+        cmd_timeout: int | None,
+        control_dir: str | None,
+        preexisting_output: bool,
+    ) -> None:
+        try:
+            result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort, control_dir=control_dir)
+            if control_dir is not None:
+                await _harvest_workspace_output_best_effort(workspace_dir, control_dir, preexisting_output)
+        except RuntimeProviderError as exc:
+            process.error = str(exc)
+        except Exception as exc:
+            process.error = f"{type(exc).__name__}: {exc}"
+        else:
+            if result.stdout:
+                await channels.put(ExecStreamChunk(stream="stdout", data=result.stdout))
+            if result.stderr:
+                await channels.put(ExecStreamChunk(stream="stderr", data=result.stderr))
+            process.exit_code = result.exit_code
+        finally:
+            await channels.put(None)
+            process.done.set()
+            finished.set()
+            self._unregister_active_run(provider_ref, abort, finished)
 
     def _register_active_run(self, provider_ref: str) -> tuple[asyncio.Event, asyncio.Event]:
         abort = asyncio.Event()
@@ -698,21 +832,26 @@ class LocalRuntimeProvider(RuntimeProvider):
             yield item
 
     async def destroy_workspace(self, provider_ref: str) -> None:
-        """Stop any live command for the workspace, then remove its temp dir.
+        """Stop any live command for the workspace, then remove private state.
 
-        A workspace backed by an allowlisted host folder is detached
-        only — its directory is NEVER deleted (the folder belongs to the host
-        operator, not the sandbox). Ephemeral mkdtemp workspaces are removed.
+        A workspace backed by an allowlisted host folder is detached only — the
+        host folder is NEVER deleted (it belongs to the host operator, not the
+        sandbox). Only its private per-run control directory is removed.
+        Ephemeral mkdtemp workspaces are removed in full.
 
         State is only forgotten after the wait succeeds: on timeout the
-        registration (workspace path, config and active runs) is kept intact so
-        a retry or ``close()`` can still find and remove the temp directory.
+        registration (workspace path, config, control dir and active runs) is
+        kept intact so a retry or ``close()`` can still find and remove it.
         """
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
+            self._workspace_input_roots.pop(provider_ref, None)
+            control_dir = self._control_dirs.pop(provider_ref, None)
             self._configs.pop(provider_ref, None)
             self._active_runs.pop(provider_ref, None)
             self._host_workspaces.discard(provider_ref)
+            if control_dir is not None:
+                await asyncio.to_thread(_remove_private_control_dir, control_dir, "")
             return
         active = list(self._active_runs.get(provider_ref, set()))
         for abort, _finished in active:
@@ -723,12 +862,16 @@ class LocalRuntimeProvider(RuntimeProvider):
             except TimeoutError as exc:
                 raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
         host_backed = provider_ref in self._host_workspaces
+        self._workspace_input_roots.pop(provider_ref, None)
+        control_dir = self._control_dirs.pop(provider_ref, None)
         self._workspaces.pop(provider_ref, None)
         self._configs.pop(provider_ref, None)
         self._active_runs.pop(provider_ref, None)
         self._host_workspaces.discard(provider_ref)
         if host_backed:
-            _log.info("Local workspace %s is host-folder backed; detaching without deleting the host folder", provider_ref)
+            if control_dir is not None:
+                await asyncio.to_thread(_remove_private_control_dir, control_dir, workspace_dir)
+            _log.info("Local workspace %s is host-folder backed; detached control data without touching the host folder", provider_ref)
             return
         try:
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
@@ -779,7 +922,7 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     async def read_file(self, provider_ref: str, path: str) -> bytes:
         workspace_dir = self._require_workspace(provider_ref)
-        resolved = _resolve_workspace_path(workspace_dir, path)
+        resolved = _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
         try:
             return await asyncio.to_thread(_read_bytes, resolved)
         except OSError as exc:
@@ -787,7 +930,7 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
         workspace_dir = self._require_workspace(provider_ref)
-        resolved = _resolve_workspace_path(workspace_dir, path)
+        resolved = _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
         try:
             await asyncio.to_thread(_write_bytes, resolved, data)
         except OSError as exc:
@@ -795,7 +938,7 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     async def list_files(self, provider_ref: str, path: str) -> list[str]:
         workspace_dir = self._require_workspace(provider_ref)
-        resolved = _resolve_workspace_path(workspace_dir, path)
+        resolved = _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
         try:
             names = await asyncio.to_thread(os.listdir, resolved)
         except OSError as exc:
@@ -805,19 +948,22 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     async def get_info(self, provider_ref: str, path: str) -> WorkspaceFileInfo:
         workspace_dir = self._require_workspace(provider_ref)
-        resolved = _resolve_workspace_path(workspace_dir, path)
+        resolved = _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
         try:
-            stat = await asyncio.to_thread(os.stat, resolved)
+            file_stat = await asyncio.to_thread(os.stat, resolved)
         except OSError as exc:
             raise RuntimeProviderError(f"get_info failed for {path!r}: {exc}") from exc
-        import stat as stat_module
-
-        return WorkspaceFileInfo(path=path, size=int(stat.st_size), is_dir=stat_module.S_ISDIR(stat.st_mode))
+        return WorkspaceFileInfo(path=path, size=int(file_stat.st_size), is_dir=stat.S_ISDIR(file_stat.st_mode))
 
     async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
-        """Return the newest ``max_bytes`` characters of the workspace agent log."""
+        """Return the newest ``max_bytes`` characters of the run's agent log.
+
+        On a host-backed run ``/home/user/agent.log`` resolves into the private
+        per-run control directory; on an ephemeral workspace it resolves into
+        the workspace root (historical behaviour).
+        """
         workspace_dir = self._require_workspace(provider_ref)
-        resolved = _resolve_workspace_path(workspace_dir, "/home/user/agent.log")
+        resolved = _resolve_workspace_path(workspace_dir, "/home/user/agent.log", control_dir=self._control_dirs.get(provider_ref))
         try:
             data = await asyncio.to_thread(_read_bytes, resolved)
         except FileNotFoundError:
@@ -834,15 +980,82 @@ class LocalRuntimeProvider(RuntimeProvider):
     # ------------------------------------------------------------------
 
     def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
-        """Map container-shaped ``/home/user/...`` env VALUES to host workspace paths."""
+        """Map logical control/workspace env VALUES to host paths.
+
+        On an ephemeral workspace only ``/home/user/...`` values are mapped
+        (onto the workspace root, historical behaviour). On a host-backed run
+        ``/home/user/...`` values map to the private control directory and
+        ``/workspace/...`` values map to the selected host workspace folder;
+        registered managed workspace-input destinations resolve to their
+        selected host-folder subdirectories before the control-root mapping
+        applies, and ``FARNA_CONTROL_WORKSPACE_DIR`` is injected when absent so
+        the run environment carries the workspace root like the Docker runner.
+        """
         workspace_dir = self._require_workspace(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
-            if isinstance(value, str) and (value == SANDBOX_HOME or value.startswith(SANDBOX_HOME + "/")):
-                mapped[key] = _resolve_workspace_path(workspace_dir, value)
+            if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
+                normalized_value = _normalise_logical_path(value)
+                input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
+                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
             else:
                 mapped[key] = value
+        if control_dir is not None:
+            mapped.setdefault(WORKSPACE_DIR_ENV, str(Path(workspace_dir).resolve()))
         return mapped
+
+    def map_agent_path(self, provider_ref: str, path: str) -> str:
+        workspace_dir = self._require_workspace(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
+        if input_roots:
+            mapped = _map_registered_input_value(path, workspace_dir, input_roots)
+            if mapped is not None:
+                return mapped
+        return _resolve_workspace_path(workspace_dir, path, control_dir=control_dir)
+
+    def _registered_input_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        return tuple((logical_root, target_root) for logical_root, target_root in self._workspace_input_roots.get(provider_ref, {}).items() if is_managed_input_root(logical_root))
+
+    def _logical_roots(self, provider_ref: str, workspace_path: str, control_dir: str | None) -> tuple[tuple[str, str], ...]:
+        roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
+        return roots + self._registered_input_roots(provider_ref)
+
+    def map_agent_text(self, provider_ref: str, text: str) -> str:
+        workspace_dir = self._require_workspace(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        workspace_path = str(Path(workspace_dir).resolve())
+        roots = self._logical_roots(provider_ref, workspace_path, control_dir)
+        return _map_logical_paths_in_plain_text(text, roots, self._platform_name())
+
+    def map_agent_command(self, provider_ref: str, text: str) -> str:
+        workspace_dir = self._require_workspace(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        return _map_logical_paths_in_text(
+            workspace_dir,
+            text,
+            platform=self._platform_name(),
+            control_dir=control_dir,
+            extra_roots=self._registered_input_roots(provider_ref),
+        )
+
+    def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
+        workspace_dir = self._require_workspace(provider_ref)
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+        relative = canonical[len(CONTROL_HOME) + 1 :]
+        if any(_WINDOWS_DRIVE_RE.match(part) for part in relative.split("/")):
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
+        if self._control_dirs.get(provider_ref) is None:
+            return canonical
+        workspace = Path(workspace_dir).resolve()
+        target = _resolve_relative_within_root(workspace, Path(relative), dest, label=_SANDBOX_WORKSPACE_LABEL)
+        self._workspace_input_roots.setdefault(provider_ref, {})[canonical] = target
+        return f"{WORKSPACE_MOUNT}/{relative}"
 
     def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
         """Build the host-shell argv for *command*, optionally redirecting to a log.
@@ -850,9 +1063,13 @@ class LocalRuntimeProvider(RuntimeProvider):
         This is the provider half of the node-runner command contract:
         node_runner asks the provider how to wrap the command and where its log
         goes instead of hardcoding ``bash -c`` and a ``/home/user`` redirect.
-        The log path (when supplied) is mapped INSIDE the workspace grant,
-        ``/home/user`` references in the command are mapped to the workspace,
-        and the shell is one the platform actually ships:
+        The log path (when supplied) is mapped INSIDE the run's control
+        directory on a host-backed workspace (never the selected host folder)
+        or the workspace grant on an ephemeral one. Logical path references in
+        the command are mapped accordingly: ``/home/user`` to the control
+        directory and ``/workspace`` to the workspace on host-backed runs (the
+        whole ``/home/user`` root maps to the workspace on ephemeral runs). The
+        shell is one the platform actually ships:
 
         - Windows: the mapped command line is passed directly to
           ``cmd.exe /d /s /c`` (no wrapper file is written anywhere — not in
@@ -862,8 +1079,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         """
         platform = self._platform_name()
         workspace_dir = self._require_workspace(provider_ref)
-        host_log = _resolve_workspace_path(workspace_dir, log_path) if log_path is not None else None
-        mapped_command = _map_logical_paths_in_text(workspace_dir, command, platform=platform)
+        control_dir = self._control_dirs.get(provider_ref)
+        host_log = _resolve_workspace_path(workspace_dir, log_path, control_dir=control_dir) if log_path is not None else None
+        mapped_command = self.map_agent_command(provider_ref, command)
         if platform == "win32":
             return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
         return _build_posix_shell_argv(mapped_command, host_log)
@@ -886,10 +1104,14 @@ class LocalRuntimeProvider(RuntimeProvider):
         config: _WorkspaceSandboxConfig,
         cmd_timeout: int | None = None,
         abort_event: asyncio.Event | None = None,
+        control_dir: str | None = None,
     ) -> ExecResult:
         effective_timeout = cmd_timeout if cmd_timeout is not None else config.timeout_seconds
+        if control_dir is not None:
+            _require_control_root(control_dir)
         policy = SandboxPolicy(
             workspace_dir=workspace_dir,
+            control_dir=control_dir,
             readonly_paths=config.readonly_paths,
             allow_network=config.allow_network,
             command_timeout_seconds=float(effective_timeout),

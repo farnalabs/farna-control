@@ -177,6 +177,61 @@ async def test_cancellation_is_never_swallowed() -> None:
         )
 
 
+async def test_lock_timeout_is_bounded_on_postgres_and_skipped_on_sqlite() -> None:
+    postgres_session = MagicMock()
+    postgres_session.execute = AsyncMock()
+    postgres_session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    with (
+        patch.object(background, "set_rls_org", new=AsyncMock()),
+        patch.object(background, "append_audit_event", new=AsyncMock()),
+    ):
+        ok = await background.append_background_audit_event(
+            _factory(postgres_session),
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=1000,
+        )
+    assert ok is True
+    postgres_session.execute.assert_awaited_once()
+    assert postgres_session.execute.await_args.args[1] == {"val": "1000ms"}
+
+    sqlite_session = MagicMock()
+    sqlite_session.execute = AsyncMock()
+    sqlite_session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    with (
+        patch.object(background, "set_rls_org", new=AsyncMock()),
+        patch.object(background, "append_audit_event", new=AsyncMock()),
+    ):
+        await background.append_background_audit_event(
+            _factory(sqlite_session),
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=1000,
+        )
+    sqlite_session.execute.assert_not_awaited()
+
+
+async def test_non_positive_lock_timeout_is_rejected_before_any_write() -> None:
+    factory = _factory()
+    with pytest.raises(ValueError, match="lock_timeout_ms must be positive"):
+        await background.append_background_audit_event(
+            factory,
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=0,
+        )
+    factory.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # record_run_state_change_audits
 # ---------------------------------------------------------------------------

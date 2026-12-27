@@ -2897,3 +2897,62 @@ class TestUpgradeCollectionDbErrors:
                 f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade",
             )
         assert resp.status_code == expected
+
+
+class TestLibrarySecretUsePermissionMapping:
+    def test_install_collection_permission_denied_is_403(self, client: TestClient) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        with patch(
+            "farna.api.routes.library.install_collection",
+            new_callable=AsyncMock,
+            side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
+        assert resp.status_code == 403
+        assert "secret.use" in resp.json()["detail"]
+
+    def test_upgrade_collection_permission_denied_is_403(self, client: TestClient) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        with patch(
+            "farna.api.routes.library.upgrade_collection",
+            new_callable=AsyncMock,
+            side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade")
+        assert resp.status_code == 403
+        assert "secret.use" in resp.json()["detail"]
+
+
+def test_batch_install_permission_denied_is_403(client: TestClient) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    with patch(
+        "farna.api.routes.library.install_collection_batch",
+        new_callable=AsyncMock,
+        side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/collections/batch-install",
+            json={"collection_ids": [str(uuid.uuid4())]},
+        )
+    assert resp.status_code == 403
+    assert "secret.use" in resp.json()["detail"]
+
+
+def test_batch_install_with_owner_team_validates_team_and_forwards_secret_use(client: TestClient) -> None:
+    batch_service = AsyncMock(return_value=[])
+    validate_team = AsyncMock()
+    with (
+        patch("farna.api.routes.library.install_collection_batch", batch_service),
+        patch("farna.api.routes.library.validate_owner_team_for_create", validate_team),
+        patch("farna.api.routes.library._set_rls_context", new_callable=AsyncMock),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/collections/batch-install",
+            json={"collection_ids": [str(uuid.uuid4())], "owner_team_id": str(_TEAM_A)},
+        )
+    assert resp.status_code == 200, resp.text
+    validate_team.assert_awaited_once()
+    assert batch_service.await_args.kwargs["secret_use_allowed"] is True

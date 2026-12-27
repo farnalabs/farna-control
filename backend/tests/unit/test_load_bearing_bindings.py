@@ -41,6 +41,8 @@ from farna.ci_cell_matrix.local_model_gateway import MAX_INPUT_CHARS as TARGET_M
 from farna.ci_cell_matrix.local_model_gateway import MAX_PROMPT_CHARS as TARGET_MAX_PROMPT_CHARS
 from farna.composition_root import build_agent_runtime_adapter, build_model_endpoint_adapter
 
+pytestmark = pytest.mark.transport_allow_live_http
+
 
 def test_runtime_adapter_manifest_probe_and_capability_manifest() -> None:
     adapter = build_agent_runtime_adapter()
@@ -307,6 +309,37 @@ def test_gateway_adapter_completion_cache_returns_independent_usage_copies() -> 
     assert calls == 1
     assert third["usage"]["prompt_tokens"] == 2
     assert third["content"].startswith("local-completion:")
+
+
+def test_gateway_adapter_completion_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_model_endpoint_adapter("http://example.test")
+    prompts: list[str] = []
+
+    def _request(_method: str, _path: str, **kwargs: Any) -> Any:
+        json_body = kwargs.get("json_body")
+        prompt = str(json_body["messages"][0]["content"]) if isinstance(json_body, dict) else ""
+        prompts.append(prompt)
+        return {
+            "model": "m",
+            "choices": [{"message": {"content": f"reply:{prompt}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    monkeypatch.setattr(adapter, "_request", _request)
+    max_entries = model_endpoint_module._COMPLETION_CACHE_MAX_ENTRIES
+    for index in range(max_entries):
+        adapter.complete(f"prompt-{index}")
+    assert len(prompts) == max_entries
+    adapter.complete("prompt-0")
+    assert len(prompts) == max_entries
+    adapter.complete(f"prompt-{max_entries}")
+    assert len(prompts) == max_entries + 1
+    assert len(adapter._completion_cache) == max_entries
+    adapter.complete("prompt-0")
+    assert len(prompts) == max_entries + 1
+    adapter.complete("prompt-1")
+    assert len(prompts) == max_entries + 2
+    assert len(adapter._completion_cache) == max_entries
 
 
 def test_gateway_adapter_rejects_invalid_endpoint_urls() -> None:
@@ -649,20 +682,25 @@ def test_local_model_gateway_handler_writes_and_drop_logging() -> None:
     handler = object.__new__(_GatewayHandler)
     handler.wfile = io.BytesIO()
     handler.statuses = []
+    handler.headers_sent = []
     handler.send_response = handler.statuses.append
-    handler.send_header = lambda _name, _value: None
+    handler.send_header = lambda name, value: handler.headers_sent.append((name, value))
     handler.end_headers = lambda: None
     handler.wfile.write(b"")
     handler.send_response(200)
     handler.statuses.clear()
+    handler.headers_sent.clear()
     handler.wfile = io.BytesIO()
     _GatewayHandler._send_json(handler, 200, {"ok": True})
     assert handler.statuses == [200]
+    assert ("X-Content-Type-Options", "nosniff") in handler.headers_sent
     assert handler.wfile.getvalue() == b'{"ok":true}'
     handler.statuses.clear()
+    handler.headers_sent.clear()
     handler.wfile = io.BytesIO()
     _GatewayHandler._send_event_stream(handler, {"choices": [{"message": {"content": "chunk"}}]})
     assert handler.statuses == [200]
+    assert ("X-Content-Type-Options", "nosniff") in handler.headers_sent
     assert b"data: " in handler.wfile.getvalue()
 
     handler.statuses.clear()

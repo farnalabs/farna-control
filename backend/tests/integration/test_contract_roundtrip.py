@@ -74,6 +74,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
@@ -383,6 +384,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
         "seed": "run_attempt",
     },
+    {
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -566,6 +573,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3527 made ``get_agent_endpoint`` return the current-version
+        # metadata (version no/status/digest/parent/harness and used_by_count).
+        # The read needs an existing agent row, which the fixed-sample harness
+        # cannot seed without a per-route fixture, so the wire shape is pinned
+        # deterministically against ``AgentResponse``.
         "path": "/api/v1/agents/{agent_id}",
         "method": "get",
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
@@ -812,6 +824,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
     },
     {
+        # The payload-mismatch fix changed ``publish_primitive_v2`` to sign and
+        # checksum the versioned canonical payload. A live call writes to the
+        # process-global in-memory registry and needs a valid Ed25519 signature,
+        # so pin its response wire shape deterministically against
+        # ``PublishResponseV2``.
+        "path": "/api/v1/registry/publish",
+        "method": "post",
+        "operation_id": "publish_primitive_v2_api_v1_registry_publish_post",
+    },
+    {
+        # The same fix changed ``verify_registry_primitive_v2`` to rebuild the
+        # versioned canonical payload for both the PEM and hex key paths. A live
+        # call needs an authenticated principal (``registry.pull``), so pin the
+        # response wire shape deterministically against ``VerifyResponseV2``.
+        "path": "/api/v1/registry/verify/{slug}",
+        "method": "get",
+        "operation_id": "verify_registry_primitive_v2_api_v1_registry_verify__slug__get",
+    },
+    {
         # FAR-2960 added the tracker event intake route. A live call needs a
         # seeded trigger with a provider secret and a signed body, so the wire
         # shape is pinned deterministically against ``TrackerIntakeResponse``.
@@ -829,6 +860,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/libraries/import/upload-zip",
         "method": "post",
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
+    },
+    {
+        # FAR-3531 changed ``confirm_import_endpoint`` (secret-use actor and
+        # PermissionDenied arm). A live call needs a real bundle plus seeded
+        # org state to confirm, so its response wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/libraries/import/confirm",
+        "method": "post",
+        "operation_id": "confirm_import_endpoint_api_v1_libraries_import_confirm_post",
     },
     {
         # FAR-2938 added the triage fallback-rate read. A live call needs a
@@ -1692,6 +1732,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_tag_endpoint_api_v1_tags_post",
         "status": "201",
     },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
 
 
@@ -2347,6 +2412,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "verified": True,
         "integrity_ok": True,
     },
+    "/api/v1/registry/publish": {
+        "slug": "example/example-primitive",
+        "version": "1.0",
+        "checksum_sha256": "a" * 64,
+        "ed25519_signature_hex": "b" * 128,
+        "signing_key_fingerprint": "c" * 16,
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----",
+        "trust_anchor_verified": False,
+        "verified": True,
+    },
+    "/api/v1/registry/verify/{slug}": {
+        "slug": "example/example-primitive",
+        "verified": True,
+        "signing_key_fingerprint": "c" * 16,
+        "publisher_status": "community",
+        "trust_tier": "green",
+        "publisher_name": "Example Publisher",
+        "trust_anchor_verified": False,
+    },
     "/api/v1/api-keys/{key_id}": {
         "id": "00000000-0000-0000-0000-000000000021",
         "name": "Contract Roundtrip API Key",
@@ -2727,6 +2811,57 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "total": 1,
     },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
+    },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
             {
@@ -2811,6 +2946,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "resolved_model_backends": [],
         "name_conflicts": [],
         "available_teams": [],
+    },
+    "/api/v1/libraries/import/confirm": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Imported pipeline",
+        "primitive_id": "00000000-0000-0000-0000-000000000005",
+        "agent_count": 0,
+        "edge_count": 0,
+        "schema_count": 0,
+        "agents": {},
+        "schemas": {},
+        "warnings": [],
+        "connector_bindings": [],
     },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
@@ -3925,13 +4072,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
-        "current_version_id": None,
-        "current_version_no": None,
-        "current_version_status": None,
-        "current_version_digest": None,
-        "current_version_parent_no": None,
-        "current_version_harness": None,
-        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -4209,6 +4349,22 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "format": "farna",
         "bundle_digest": "b" * 64,
         "files": [],
+        "provenance": {
+            "source": "authored",
+            "agent_version": {"id": "00000000-0000-0000-0000-000000000061", "version": 1},
+            "snippets": [{"id": "00000000-0000-0000-0000-000000000072", "version": 1}],
+        },
+        "snippets": [
+            {
+                "id": "00000000-0000-0000-0000-000000000072",
+                "slug": "review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "body": "Review changes carefully.\n",
+                "body_sha256": "c" * 64,
+                "config_json": {},
+            }
+        ],
     },
     "/api/v1/agent-versions/{version_id}/bundle": {
         "schemaVersion": 1,
@@ -5936,7 +6092,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run", "run_attempt"}:
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -5951,6 +6107,35 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
                 )
         if seed == "run_attempt":
             from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -6250,6 +6435,18 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert item["author"] == "harness-runner"
         assert item["source_kind"] == "in_harness_hook"
         assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(

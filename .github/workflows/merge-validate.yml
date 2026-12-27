@@ -283,6 +283,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  backend-lint:
+    name: "Validation: backend lint"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Backend lint
+        run: |
+          bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
+          uv run --no-build --no-sync ruff check .
+          uv run --no-build --no-sync mypy src/farna/
+          uv run --no-build --no-sync bandit -r src/farna/ -ll
+
   backend-unit:
     # The unit suite, split into six deterministic shards. It used to run
     # unsharded on one runner with a retry, and `timeout-minutes: 60` fired on
@@ -1063,6 +1088,10 @@ jobs:
         env:
           E2E_TARGET: local
         run: pnpm exec playwright test mobile-nav-flash mobile-nav-usable
+      - name: Run the Agents catalogue route spec
+        env:
+          E2E_TARGET: local
+        run: pnpm exec playwright test tests/e2e/agent-catalogue.spec.ts --reporter=line
       # FAR-2017: the visual/token/layout slice runs on every train validation.
       # These specs previously ran ONLY in the post-deploy staging @regression
       # gate, so a token/CSS regression passed every PR check, landed on main
@@ -1380,35 +1409,8 @@ jobs:
             exit 1
           fi
       - name: Install SonarScanner CLI
-        env:
-          SONAR_SCANNER_VERSION: "8.1.0.6389"
-          SONAR_SCANNER_BINARIES_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
-        run: |
-          set -euo pipefail
-          ZIP_URL="${SONAR_SCANNER_BINARIES_URL}/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip"
-          INSTALL_DIR="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sonar-scanner-cli/manual"
-          mkdir -p "$INSTALL_DIR"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 300 -o /tmp/sonar-cli.zip "$ZIP_URL"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 60 -o /tmp/sonar-cli.zip.asc "${ZIP_URL}.asc"
-          for attempt in 1 2 3; do
-            if gpg --batch --keyserver hkps://keyserver.ubuntu.com \
-                 --keyserver-options timeout=30 \
-                 --recv-keys 679F1EE92B19609DE816FDE81DB198F93525EC1A; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
-              exit 1
-            fi
-            echo "::warning::gpg keyserver fetch failed (attempt ${attempt}/3); retrying."
-            sleep $((attempt * 5))
-          done
-          gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
-          unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
-          SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
-          test -x "$SCANNER"
-          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
-          "$SCANNER" --version
+        shell: bash
+        run: bash .github/scripts/install-sonar-scanner.sh
       - name: SonarCloud scan
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -1430,17 +1432,17 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_BRANCH: ${{ inputs.ref }}
           BASE_BRANCH: ${{ inputs.base_ref }}
-          # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
-          # cut, and nothing dispatches this workflow with `ref: main`
-          # automatically (the batch merge pipeline dispatches ci.yml on main
-          # and calls this workflow with the candidate branch). So the main baseline
-          # and coverage badge update only on a MANUAL dispatch with `ref: main`
-          # until a scheduled/dispatch path exists. For that case the scanner is
-          # told the branch EXPLICITLY, because its own SCM detection follows the
-          # CALLER's ref (a train branch, or a detached dispatch ref) and the
-          # report would otherwise land as a feature-branch analysis that never
-          # touches the main baseline. Any other ref is left to the scanner's
-          # default (a branch analysis, never main).
+          # MAIN-branch analysis. ci.yml has no push trigger (the batch merge
+          # pipeline dispatches ci.yml on main and calls this workflow with the
+          # candidate branch), so the main baseline updates on a MANUAL dispatch
+          # with `ref: main` and, after a merge to main, via the automatic
+          # push-to-main refresh in sonar-main-baseline.yml (which runs only the
+          # scanner on the landed commit). For a dispatch with `ref: main` the
+          # scanner is told the branch EXPLICITLY, because its own SCM detection
+          # follows the CALLER's ref (a train branch, or a detached dispatch
+          # ref) and the report would otherwise land as a feature-branch
+          # analysis. Any other ref is left to the scanner's default (a branch
+          # analysis, never main).
           #
           # NOT named SONAR_*: SonarScanner maps SONAR_<NAME> environment
           # variables onto sonar.<name> analysis properties, so a SONAR_-prefixed
@@ -1449,9 +1451,6 @@ jobs:
           MERGE_TIER_SONAR_BRANCH: ${{ (inputs.ref == 'main' || inputs.ref == 'refs/heads/main') && 'main' || '' }}
         run: |
           set -uo pipefail
-          LOG="$(mktemp)"
-          trap 'rm -f "$LOG"' EXIT
-          CE_FAILURES=0
           # Mode selection:
           #   * main ref -> pin sonar.branch.name=main (existing behaviour).
           #   * non-main ref + pr_number -> pull-request analysis for the draft
@@ -1496,50 +1495,7 @@ jobs:
           else
             echo "::notice::SonarCloud analysis is running as a branch analysis for '${PR_BRANCH:-<unknown>}' (no pr_number). SonarCloud FREE organisations reject non-main branch analysis; supply pr_number for a draft validation PR to run pull-request mode."
           fi
-          for attempt in 1 2 3; do
-            : > "$LOG"
-            set +e
-            "$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"
-            RC=${PIPESTATUS[0]}
-            set -e
-            if [ "$RC" -eq 0 ]; then
-              echo "::notice::SonarCloud scan succeeded on attempt ${attempt}/3."
-              exit 0
-            fi
-            if grep -qE "NoSuchFileException: .*\.git/\.probe-|attempted duplicate abstract class definition" "$LOG"; then
-              if [ "$attempt" -lt 3 ]; then
-                echo "::warning::SonarCloud scan hit a known transient scanner failure (attempt ${attempt}/3); retrying."
-                sleep $((attempt * 15))
-              else
-                echo "::warning::SonarCloud scan hit a known transient scanner failure on the final attempt (3/3); not retrying."
-              fi
-              continue
-            fi
-            if grep -qF "CE Task finished abnormally with status: FAILED" "$LOG"; then
-              CE_FAILURES=$((CE_FAILURES + 1))
-              TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//')"
-              CE_REASON=""
-              if [ -n "$TASK_ID" ]; then
-                CE_REASON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
-                echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
-              fi
-              if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
-                echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
-                exit 0
-              fi
-              if [ "$CE_FAILURES" -lt 2 ] && [ "$attempt" -lt 3 ]; then
-                echo "::warning::SonarCloud CE task rejected the report server-side (CE attempt ${CE_FAILURES}/2); retrying once."
-                sleep 20
-                continue
-              fi
-              echo "::error::SonarCloud CE task rejected the report server-side on ${CE_FAILURES}/2 attempt(s); not retrying further. Server reason: ${CE_REASON:-<no errorMessage returned>}"
-              exit "$RC"
-            fi
-            echo "::error::SonarCloud scan failed with a non-transient error (neither the .git/.probe-* race, the security-engine duplicate-class LinkageError, nor a server-side CE task rejection); not retrying."
-            exit "$RC"
-          done
-          echo "::error::SonarCloud scan still hit a known transient scanner failure after 3 attempts."
-          exit 1
+          bash .github/scripts/run-sonar-scan.sh "${SCAN_ARGS[@]}"
 
   sonar-new-issues:
     # The PR-scoped blocking count gate, re-homed here on 2026-11-27.
@@ -1960,7 +1916,7 @@ jobs:
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
+    needs: [train-shard-plan, backend-lint, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1974,6 +1930,7 @@ jobs:
         shell: bash
         env:
           R_TRAIN_SHARD_PLAN: ${{ needs.train-shard-plan.result }}
+          R_BACKEND_LINT: ${{ needs.backend-lint.result }}
           R_BACKEND_UNIT: ${{ needs.backend-unit.result }}
           R_BACKEND_NON_UNIT: ${{ needs.backend-non-unit.result }}
           R_INTEGRATION: ${{ needs.integration.result }}
@@ -2003,6 +1960,7 @@ jobs:
             fi
           }
           record train-shard-plan "$R_TRAIN_SHARD_PLAN"
+          record backend-lint "$R_BACKEND_LINT"
           record backend-unit "$R_BACKEND_UNIT"
           record backend-non-unit "$R_BACKEND_NON_UNIT"
           record integration "$R_INTEGRATION"

@@ -75,7 +75,7 @@ function guardrailBlockedRun() {
     run_id: 'test-run-id',
     pipeline_id: 'test-pipeline',
     status: 'check_failed',
-    error_code: 'check_blocked',
+    error_code: 'check.blocked',
     error_detail: 'Blocked by guardrail block_credit_card',
     guardrail_summary: {
       evaluated: 3,
@@ -262,6 +262,16 @@ describe('RunDetailView guardrail summary + override', () => {
     await flush()
 
     expect(wrapper.find('[data-testid="run-detail-warnings-strip-guardrail-override"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps legacy check_blocked compatibility for the override panel', async () => {
+    const legacy = { ...guardrailBlockedRun(), error_code: 'check_blocked' }
+    const wrapper = mountView(legacy)
+    await flush()
+
+    expect(wrapper.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="run-detail-override-guardrail"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

@@ -212,6 +212,34 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   `frontend/src/__tests__/components/FirstRunWizardModal.spec.ts` and the
   `run-detail-logs` anchor assertion in `frontend/src/__tests__/RunDetailView.spec.ts`.
 
+## Reusable workspace-folder selector
+
+The environment-profile form is the current production call site of the
+reusable host-workspace selection contract, which the onboarding source step can
+consume unchanged when it offers the local filesystem as a first-class source:
+
+- `frontend/src/composables/workspaceFolderSelection.ts` exposes
+  `useWorkspaceCapability()` (loads and retries
+  `GET /api/v1/runners/workspaces/capability`; path-free folder summaries plus
+  runner capability flags, never a host path), `supportsWorkspaceSelection()`
+  (`local` and `runner_docker` only), `providerSupportsReadOnly()` and
+  `workspaceSelectionIssue()` (the save-time guard that mirrors backend
+  validation: stale allowlist entry, missing on disk, read-only unsupported,
+  unloaded/unverified capability).
+- `frontend/src/components/runners/WorkspaceFolderSelector.vue` is the
+  presentational control: it renders loading, error-with-retry, empty, stale,
+  missing-on-disk, read-only-unsupported and selected-folder states and emits
+  `update:modelValue` (folder id or `null`) and `retry`.
+- `EnvironmentProfileForm.vue` uses it for providers that support host workspace
+  selection and persists/clears `config_json.workspace_folder_id` while
+  preserving the rest of the stored config. Save-time create/update validation
+  lives in `backend/src/farna/api/routes/environment_profiles.py` backed by
+  `validate_profile_workspace_selection` in
+  `backend/src/farna/core/workspace_selection.py`, returning typed path-free
+  refusals. Nothing in the onboarding wizard renders this selector yet; the
+  contract is documented here so the source step can adopt it without a second
+  implementation.
+
 ## Known Gaps
 
 - **No PRD section reference**: onboarding has no single PRD section mapped in code

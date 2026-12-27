@@ -1209,16 +1209,24 @@ def _get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 @asynccontextmanager
 async def _session(org_id: uuid.UUID) -> AsyncGenerator[AsyncSession, None]:
+    from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
+
     factory = _get_session_factory()
-    async with factory() as s, s.begin():
-        await set_rls_org(s, org_id)
-        try:
-            uid = _ctx_user_id_val()
-            role = _ctx_role_val() or ""
-            await set_rls_user_context(s, uid, role)
-        except (LookupError, ValueError):
-            _log.warning("mcp.session_user_context_failed", exc_info=True)
-        yield s
+    closed_session: AsyncSession | None = None
+    try:
+        async with factory() as s, s.begin():
+            closed_session = s
+            await set_rls_org(s, org_id)
+            try:
+                uid = _ctx_user_id_val()
+                role = _ctx_role_val() or ""
+                await set_rls_user_context(s, uid, role)
+            except (LookupError, ValueError):
+                _log.warning("mcp.session_user_context_failed", exc_info=True)
+            yield s
+    finally:
+        if closed_session is not None:
+            await drain_pending_capability_refusal_audits(closed_session)
 
 
 @asynccontextmanager

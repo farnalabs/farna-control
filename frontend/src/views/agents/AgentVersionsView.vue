@@ -10,48 +10,101 @@
       :title="$t('views.AgentVersionsView.empty_title')"
       :description="$t('views.AgentVersionsView.empty_description')"
     />
-    <div v-else class="mt-6 space-y-3" data-testid="agent-versions-list">
-      <BaseCard v-for="version in versions" :key="version.id" as="article" :data-testid="`agent-version-${version.id}`">
-        <CardHeader
-          heading-level="h2"
-          header-class="mb-3!"
-          :title="$t('views.AgentVersionsView.version_number', { version: version.version_no })"
-          :description="`${label('status', version.status)} · ${label('source', version.source)}`"
-        >
-          <template #actions>
-            <Button
-              v-if="version.status === 'draft' && canPublish"
-              data-testid="agent-version-publish"
-              :loading="publishing === version.id"
-              :aria-label="$t('views.AgentVersionsView.publish_version', { version: version.version_no })"
-              @click="publish(version)"
-            >
-              {{ $t('views.AgentVersionsView.publish') }}
-            </Button>
-            <span v-else-if="version.status === 'draft' && permissionsReady" class="self-center text-sm text-muted-foreground" data-testid="agent-version-read-only">
-              {{ $t('views.AgentVersionsView.publish_read_only') }}
-            </span>
-          </template>
-        </CardHeader>
-        <dl class="grid gap-2 text-xs sm:grid-cols-3">
+    <template v-else>
+      <BaseCard v-if="versions.length > 1" padding="md" class="mt-6" data-testid="agent-versions-compare-controls">
+        <h2 class="text-sm font-semibold">{{ $t('views.AgentVersionsView.compare_title') }}</h2>
+        <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AgentVersionsView.compare_note') }}</p>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
           <div>
-            <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.harness') }}</dt>
-            <dd>{{ version.harness || $t('common.not_available') }}</dd>
+            <label for="agent-versions-compare-base" class="mb-1 block text-xs font-medium">
+              {{ $t('views.AgentVersionsView.compare_base') }}
+            </label>
+            <AppSelect
+              :model-value="compareBaseId"
+              input-id="agent-versions-compare-base"
+              :aria-label="$t('views.AgentVersionsView.compare_base')"
+              :options="compareVersionOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
+              data-testid="agent-versions-compare-base"
+              @update:model-value="onCompareBaseChange"
+            />
           </div>
           <div>
-            <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.digest') }}</dt>
-            <dd class="break-all font-mono">{{ version.bundle_digest || version.resolved_digest || $t('common.not_available') }}</dd>
+            <label for="agent-versions-compare-target" class="mb-1 block text-xs font-medium">
+              {{ $t('views.AgentVersionsView.compare_target') }}
+            </label>
+            <AppSelect
+              :model-value="compareTargetId"
+              input-id="agent-versions-compare-target"
+              :aria-label="$t('views.AgentVersionsView.compare_target')"
+              :options="compareVersionOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
+              data-testid="agent-versions-compare-target"
+              @update:model-value="onCompareTargetChange"
+            />
           </div>
-          <div>
-            <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.based_on') }}</dt>
-            <dd class="font-mono">
-              {{ version.parent_version_no != null ? $t('views.AgentVersionsView.version_number', { version: version.parent_version_no }) : $t('common.not_available') }}
-            </dd>
-          </div>
-        </dl>
-        <pre v-if="version.prompt_template" class="mt-3 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(version.prompt_template) }}</pre>
+        </div>
       </BaseCard>
-    </div>
+
+      <AgentVersionCompare
+        v-if="compareActive"
+        class="mt-4"
+        :base="compareBasePreview"
+        :compare="compareTargetPreview"
+        :base-label="compareBaseLabel"
+        :compare-label="compareTargetLabel"
+        :loading="compareLoading"
+        :error="compareError"
+        :on-retry="runCompare"
+      />
+
+      <div class="mt-6 space-y-3" data-testid="agent-versions-list">
+        <BaseCard v-for="version in versions" :key="version.id" as="article" :data-testid="`agent-version-${version.id}`">
+          <CardHeader
+            heading-level="h2"
+            header-class="mb-3!"
+            :title="$t('views.AgentVersionsView.version_number', { version: version.version_no })"
+            :description="`${label('status', version.status)} · ${label('source', version.source)}`"
+          >
+            <template #actions>
+              <Button
+                v-if="version.status === 'draft' && canPublish"
+                data-testid="agent-version-publish"
+                :loading="publishing === version.id"
+                :aria-label="$t('views.AgentVersionsView.publish_version', { version: version.version_no })"
+                @click="publish(version)"
+              >
+                {{ $t('views.AgentVersionsView.publish') }}
+              </Button>
+              <span v-else-if="version.status === 'draft' && permissionsReady" class="self-center text-sm text-muted-foreground" data-testid="agent-version-read-only">
+                {{ $t('views.AgentVersionsView.publish_read_only') }}
+              </span>
+            </template>
+          </CardHeader>
+          <dl class="grid gap-2 text-xs sm:grid-cols-3">
+            <div>
+              <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.harness') }}</dt>
+              <dd>{{ version.harness || $t('common.not_available') }}</dd>
+            </div>
+            <div>
+              <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.digest') }}</dt>
+              <dd class="break-all font-mono">{{ version.bundle_digest || version.resolved_digest || $t('common.not_available') }}</dd>
+            </div>
+            <div>
+              <dt class="text-muted-foreground">{{ $t('views.AgentVersionsView.based_on') }}</dt>
+              <dd class="font-mono">
+                {{ version.parent_version_no != null ? $t('views.AgentVersionsView.version_number', { version: version.parent_version_no }) : $t('common.not_available') }}
+              </dd>
+            </div>
+          </dl>
+          <pre v-if="version.prompt_template" class="mt-3 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(version.prompt_template) }}</pre>
+        </BaseCard>
+      </div>
+    </template>
     <div v-if="hasMore && !loading" class="mt-4 flex justify-center">
       <Button
         variant="secondary"
@@ -82,7 +135,10 @@ import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { usePlanStore } from '../../stores/planStore'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
+import { asAgentPreviewView, type AgentPreviewView } from '../../composables/useAgentInheritance'
 import BackLink from '../../components/BackLink.vue'
+import AgentVersionCompare from '../../components/agents/AgentVersionCompare.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
@@ -108,6 +164,84 @@ const nextCursor = ref<string | null>(null)
 const hasMore = ref(false)
 const publishing = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+const compareBaseId = ref('')
+const compareTargetId = ref('')
+const compareBasePreview = ref<AgentPreviewView | null>(null)
+const compareTargetPreview = ref<AgentPreviewView | null>(null)
+const compareLoading = ref(false)
+const compareError = ref<string | null>(null)
+const compareActive = computed(() => Boolean(compareBaseId.value && compareTargetId.value))
+const compareVersionOptions = computed(() => [
+  { value: '', label: t('views.AgentVersionsView.compare_placeholder') },
+  ...versions.value.map((version) => ({
+    value: version.id,
+    label: t('views.AgentVersionsView.compare_option', {
+      version: version.version_no,
+      status: label('status', version.status),
+    }),
+  })),
+])
+const compareBaseLabel = computed(() => versionLabel(compareBaseId.value))
+const compareTargetLabel = computed(() => versionLabel(compareTargetId.value))
+
+function versionLabel(versionId: string): string {
+  const version = versions.value.find((item) => item.id === versionId)
+  if (!version) return ''
+  return t('views.AgentVersionsView.version_number', { version: version.version_no })
+}
+
+function onCompareBaseChange(value: unknown): void {
+  compareBaseId.value = typeof value === 'string' ? value : ''
+  onCompareChange()
+}
+
+function onCompareTargetChange(value: unknown): void {
+  compareTargetId.value = typeof value === 'string' ? value : ''
+  onCompareChange()
+}
+
+function onCompareChange(): void {
+  void runCompare()
+}
+
+async function runCompare(): Promise<void> {
+  const baseId = compareBaseId.value
+  const targetId = compareTargetId.value
+  compareError.value = null
+  if (!baseId || !targetId) {
+    compareBasePreview.value = null
+    compareTargetPreview.value = null
+    return
+  }
+  if (baseId === targetId) {
+    compareBasePreview.value = null
+    compareTargetPreview.value = null
+    compareError.value = t('views.AgentVersionsView.compare_self')
+    return
+  }
+  compareLoading.value = true
+  try {
+    const path = { agent_id: String(route.params.id) }
+    const [baseResponse, targetResponse] = await Promise.all([
+      api.GET('/api/v1/agents/{agent_id}/versions/{version_id}/preview', {
+        params: { path: { ...path, version_id: baseId } },
+      }),
+      api.GET('/api/v1/agents/{agent_id}/versions/{version_id}/preview', {
+        params: { path: { ...path, version_id: targetId } },
+      }),
+    ])
+    if (baseResponse.error) throw new Error(formatApiError(baseResponse.error))
+    if (targetResponse.error) throw new Error(formatApiError(targetResponse.error))
+    compareBasePreview.value = asAgentPreviewView(baseResponse.data)
+    compareTargetPreview.value = asAgentPreviewView(targetResponse.data)
+  } catch (err) {
+    compareError.value = formatApiError(err)
+    compareBasePreview.value = null
+    compareTargetPreview.value = null
+  } finally {
+    compareLoading.value = false
+  }
+}
 function noticeFromQuery(): string | null {
   const published = route.query.published
   if (typeof published !== 'string' || !published) return null

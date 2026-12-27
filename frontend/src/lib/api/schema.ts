@@ -6133,6 +6133,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/agent-activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Agent Activity Endpoint
+         * @description Return the run's allowlisted metadata and configuration activity.
+         *
+         *     The run is resolved through the shared org-scoped loader (team boundary
+         *     included), so a missing or out-of-scope run answers 404 and never an empty
+         *     view. Stored capture rows are re-validated through the closed allowlist on
+         *     read; a non-allowlisted or degraded record is withheld and reported as
+         *     capture-degraded. Capability deltas come from the run's frozen binding
+         *     snapshot rows, never from live configuration. A failed capability-delta read
+         *     is reported as unavailable, distinct from a run with no deltas.
+         */
+        get: operations["get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/detection-only-outputs": {
         parameters: {
             query?: never;
@@ -8992,9 +9020,10 @@ export interface paths {
          * Publish Primitive V2
          * @description Publish a primitive to the registry (v2 protocol).
          *
-         *     Accepts a signed payload — the client signs the primitive data with
-         *     their Ed25519 private key and sends the signature + public key.
-         *     The server verifies the signature before accepting.
+         *     Accepts a signed payload — the client signs the canonical primitive payload
+         *     (``author``, ``name``, ``version``, ``primitive_type``, ``description``,
+         *     ``tags``, ``content_json``) with their Ed25519 private key and sends the
+         *     signature + public key. The server verifies the signature before accepting.
          */
         post: operations["publish_primitive_v2_api_v1_registry_publish_post"];
         delete?: never;
@@ -12965,6 +12994,84 @@ export interface components {
             /** Affected */
             affected: boolean;
         };
+        /**
+         * AgentActivityCaptureRecord
+         * @description One allowlisted capture record rendered in the Agent activity view.
+         */
+        AgentActivityCaptureRecord: {
+            /** Capture Class */
+            capture_class: string;
+            /** Captured At */
+            captured_at?: string | null;
+            /** Schema Version */
+            schema_version: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /** Provenance */
+            provenance?: string | null;
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * AgentActivityResponse
+         * @description The run's metadata-only Agent activity, grouped by allowlisted class.
+         */
+        AgentActivityResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Capture Scope
+             * @default metadata_and_configuration
+             * @constant
+             */
+            capture_scope: "metadata_and_configuration";
+            /**
+             * Scope Note
+             * @default Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded.
+             */
+            scope_note: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
+            /** Configuration Snapshots */
+            configuration_snapshots?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Governance Events */
+            governance_events?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Tool Calls */
+            tool_calls?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Model Calls */
+            model_calls?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Approvals */
+            approvals?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Policy Decisions */
+            policy_decisions?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[];
+            /**
+             * Capability Deltas Unavailable
+             * @default false
+             */
+            capability_deltas_unavailable: boolean;
+        };
         /** AgentBindingListResponse */
         AgentBindingListResponse: {
             /** Items */
@@ -13183,6 +13290,34 @@ export interface components {
             /** Content */
             content: string;
         };
+        /** AgentExportProvenance */
+        AgentExportProvenance: {
+            /** Source */
+            source: string;
+            agent_version: components["schemas"]["AgentExportProvenanceVersion"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportProvenanceSnippet"][];
+        };
+        /** AgentExportProvenanceSnippet */
+        AgentExportProvenanceSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** AgentExportProvenanceVersion */
+        AgentExportProvenanceVersion: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** AgentExportResponse */
         AgentExportResponse: {
             /**
@@ -13203,6 +13338,31 @@ export interface components {
             bundle_digest: string;
             /** Files */
             files: components["schemas"]["AgentExportFile"][];
+            provenance: components["schemas"]["AgentExportProvenance"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportSnippet"][];
+        };
+        /** AgentExportSnippet */
+        AgentExportSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Slug */
+            slug: string;
+            /** Kind */
+            kind: string;
+            /** Version */
+            version: number;
+            /** Body */
+            body: string;
+            /** Body Sha256 */
+            body_sha256: string;
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -13480,6 +13640,10 @@ export interface components {
             current_version_digest?: string | null;
             /** Current Version Parent No */
             current_version_parent_no?: number | null;
+            /** Current Version Parent Agent Id */
+            current_version_parent_agent_id?: string | null;
+            /** Current Version Parent Agent Name */
+            current_version_parent_agent_name?: string | null;
             /** Current Version Harness */
             current_version_harness?: string | null;
             /** Used By Count */
@@ -13716,6 +13880,10 @@ export interface components {
             parent_version_id?: string | null;
             /** Parent Version No */
             parent_version_no?: number | null;
+            /** Parent Agent Id */
+            parent_agent_id?: string | null;
+            /** Parent Agent Name */
+            parent_agent_name?: string | null;
             /** Harness */
             harness?: string | null;
             /** Model Class */
@@ -23340,6 +23508,12 @@ export interface components {
             author: string;
             /** Name */
             name: string;
+            /**
+             * Version
+             * @description Primitive version covered by the signature
+             * @default 1.0
+             */
+            version: string;
             /** Primitive Type */
             primitive_type: string;
             /**
@@ -24335,6 +24509,25 @@ export interface components {
             /** Events */
             events: components["schemas"]["RunEventItem"][];
         };
+        /**
+         * RunGovernancePosture
+         * @description The per-field provenance-typed governance posture of one run.
+         */
+        RunGovernancePosture: {
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: string;
+            /** Run Id */
+            run_id?: string | null;
+            requested_target: components["schemas"]["ProvenanceRecord"];
+            credential_scope: components["schemas"]["ProvenanceRecord"];
+            run_scope: components["schemas"]["ProvenanceRecord"];
+            launched_config_verification: components["schemas"]["ProvenanceRecord"];
+            egress_posture: components["schemas"]["ProvenanceRecord"];
+            node_start_conformance_revalidation: components["schemas"]["ProvenanceRecord"];
+        };
         /** RunIOResponse */
         RunIOResponse: {
             /**
@@ -24534,6 +24727,7 @@ export interface components {
             /** Field Provenance */
             field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
             agent_provenance?: components["schemas"]["RunAgentProvenance"] | null;
+            governance_posture?: components["schemas"]["RunGovernancePosture"] | null;
             binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
@@ -28183,6 +28377,8 @@ export interface components {
             read_only: boolean;
             /** Is Default */
             is_default: boolean;
+            /** Exists On Disk */
+            exists_on_disk?: boolean | null;
         };
         /**
          * WorkspaceRuleRepositorySource
@@ -41692,6 +41888,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentActivityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };

@@ -19,6 +19,7 @@ import pytest
 
 from farna.core.agent_bundle_grants import (
     AGENT_BUNDLE_DIGEST_ENV,
+    AGENT_BUNDLE_ERROR_ENV,
     AGENT_BUNDLE_PATH_ENV,
     AGENT_BUNDLE_TOKEN_ENV,
     AGENT_BUNDLE_VERSION_ENV,
@@ -404,6 +405,86 @@ class TestIssuerAndBootstrap:
         assert recorded["mapped_for"] == "sbx-1"
         assert environment[AGENT_BUNDLE_PATH_ENV] == "/mapped/agent-bundle.json"
         assert command[:2] == ["python3", "-c"]
+
+    async def test_run_bootstrap_fetch_maps_env_once_for_prefix_host_paths(self) -> None:
+        bootstrap = _bootstrap()
+        bootstrap.fetch_env[AGENT_BUNDLE_ERROR_ENV] = "/home/user/.farna/bootstrap-error.json"
+        bootstrap.fetch_env["HOME"] = "/home/user"
+        recorded: dict[str, object] = {}
+
+        class _Process:
+            exit_code = 0
+            error = None
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    yield SimpleNamespace(data="ok")
+
+                return _gen()
+
+        class _Provider:
+            def map_sandbox_env(self, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
+                mapped: dict[str, str] = {}
+                for key, value in environment.items():
+                    if value == "/home/user":
+                        mapped[key] = "/workspace/host-home"
+                    elif value.startswith("/home/user/"):
+                        mapped[key] = "/workspace/host-home" + value[len("/home/user") :]
+                    elif value.startswith("/workspace/"):
+                        mapped[key] = "/workspace/host-home" + value[len("/workspace") :]
+                    else:
+                        mapped[key] = value
+                return mapped
+
+            async def exec_command_stream(self, provider_ref: str, command: list[str], *, environment: dict[str, str] | None = None):
+                recorded["environment"] = dict(environment or {})
+                return _Process()
+
+        await run_agent_bundle_bootstrap_fetch(_Provider(), "sbx-prefix", bootstrap)
+        environment = recorded["environment"]
+        assert environment[AGENT_BUNDLE_PATH_ENV] == "/workspace/host-home/.farna/agent-bundle.json"
+        assert environment["HOME"] == "/workspace/host-home"
+        assert bootstrap.fetch_env[AGENT_BUNDLE_PATH_ENV] == "/workspace/host-home/.farna/agent-bundle.json"
+        assert bootstrap.fetch_env["HOME"] == "/workspace/host-home"
+        assert bootstrap.fetch_env[AGENT_BUNDLE_ERROR_ENV] == "/workspace/host-home/.farna/bootstrap-error.json"
+
+    async def test_run_bootstrap_fetch_error_read_uses_persisted_mapped_error_path(self) -> None:
+        bootstrap = _bootstrap()
+        bootstrap.fetch_env[AGENT_BUNDLE_ERROR_ENV] = "/home/user/.farna/bootstrap-error.json"
+        seen: list[str] = []
+
+        class _ExitProcess:
+            exit_code = 3
+            error = None
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    yield SimpleNamespace(data="failed")
+
+                return _gen()
+
+        class _Provider:
+            def map_sandbox_env(self, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
+                mapped: dict[str, str] = {}
+                for key, value in environment.items():
+                    if value.startswith("/home/user/"):
+                        mapped[key] = "/workspace/host-home" + value[len("/home/user") :]
+                    else:
+                        mapped[key] = value
+                return mapped
+
+            async def exec_command_stream(self, provider_ref: str, command: list[str], *, environment: dict[str, str] | None = None):
+                return _ExitProcess()
+
+            async def exec_command(self, provider_ref: str, command: list[str], *, cmd_timeout: int | None = None):
+                seen.append(" ".join(command))
+                return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+        with pytest.raises(AgentBundleGrantError, match="exit 3"):
+            await run_agent_bundle_bootstrap_fetch(_Provider(), "sbx-prefix", bootstrap)
+        assert any("/workspace/host-home/.farna/bootstrap-error.json" in command for command in seen)
 
     async def test_run_bootstrap_fetch_failure_branches(self) -> None:
         bootstrap = _bootstrap()

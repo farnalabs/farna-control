@@ -27,6 +27,22 @@ from farna.core.runtime_provider import (
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.workspace_layout import (
+    CONTROL_HOME,
+    WORKSPACE_DIR_ENV,
+    WORKSPACE_MOUNT,
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+    is_managed_input_root,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    map_logical_paths_in_plain_text,
+    map_logical_value,
+    mapped_path,
+    normalise_logical_path,
+    rewrite_logical_references,
+    select_logical_root,
+)
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
@@ -51,16 +67,23 @@ _DEFAULT_HARDENING_MEMORY_MB = 1024
 # Read-only rootfs + tmpfs workdir. The bundled runner image's agent HOME
 # (config/session/cache dirs) and /tmp are tmpfs-backed with sizing adequate
 # for an opencode session (verified by the GA opencode scenario).
-_TMPFS_WORKDIR = "/home/user"
+_TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
+_TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
+_TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
 _TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
 # Container-side mount point for an allowlisted host workspace folder.
 # The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a
 # writable tmpfs for runner control files (prompt/input/output), so a read-only
 # mount still lets the runner operate.
-_HOST_WORKSPACE_MOUNT = "/workspace"
-_WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
+_HOST_WORKSPACE_MOUNT = WORKSPACE_MOUNT
+_WORKSPACE_DIR_ENV = WORKSPACE_DIR_ENV
+_WORKSPACE_OUTPUT_PATH = f"{WORKSPACE_MOUNT}/output.json"
+_CONTROL_OUTPUT_PATH = f"{CONTROL_HOME}/output.json"
+_OUTPUT_PREEXISTS_SCRIPT = f"if [ -e {_WORKSPACE_OUTPUT_PATH} ]; then printf 1; fi"
+_OUTPUT_HARVEST_SCRIPT = f"if [ -e {_CONTROL_OUTPUT_PATH} ]; then exit 0; fi; if [ -L {_WORKSPACE_OUTPUT_PATH} ]; then exit 0; fi; if [ -f {_WORKSPACE_OUTPUT_PATH} ]; then mv {_WORKSPACE_OUTPUT_PATH} {_CONTROL_OUTPUT_PATH}; fi"
+_OUTPUT_HARVEST_TIMEOUT_S = 30
 # Dropped capabilities + no-new-privileges (no cap_add is granted).
 _CAP_DROP = ["ALL"]
 # FAR-1037: explicit confinement profiles.  Every workspace container gets
@@ -211,6 +234,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
+        self._host_workspaces: set[str] = set()
+        self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
     # ------------------------------------------------------------------
     # Hub integration
@@ -365,6 +390,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
+        private_workdir_tmpfs = _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE if allow_root_user else _TMPFS_WORKDIR_PRIVATE_SIZE
+        workdir_tmpfs = private_workdir_tmpfs if host_workspace_path else _TMPFS_WORKDIR_SIZE
         host_config: dict[str, Any] = {
             "AutoRemove": True,
             "Memory": memory_mb * 1024 * 1024,
@@ -373,7 +400,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "NanoCpus": int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
             "ReadonlyRootfs": True,
             "Tmpfs": {
-                _TMPFS_WORKDIR: _TMPFS_WORKDIR_SIZE,
+                _TMPFS_WORKDIR: workdir_tmpfs,
                 _TMPFS_TMP: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
@@ -411,7 +438,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             # user. umask 0002 makes files this container creates group-writable
             # (0664) so the app user can edit them too; Docker's default 0022
             # would leave them 0644 and app-write fails.
-            host_config["Umask"] = "0002"
+            host_config["Umask"] = 0o0002
             config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
             config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.
@@ -534,6 +561,8 @@ class DockerRuntimeProvider(RuntimeProvider):
             raise
 
         self._workspaces[ref] = container.id
+        if spec.host_workspace_path:
+            self._host_workspaces.add(ref)
         return ref
 
     @staticmethod
@@ -549,6 +578,20 @@ class DockerRuntimeProvider(RuntimeProvider):
         cmd_timeout: int | None = None,
     ) -> ExecResult:
         """Run a command inside the workspace container."""
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
+        result = await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+        if host_backed:
+            await self._harvest_workspace_output(provider_ref, preexisting_output)
+        return result
+
+    async def _run_container_command(
+        self,
+        provider_ref: str,
+        command: list[str],
+        *,
+        cmd_timeout: int | None = None,
+    ) -> ExecResult:
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -579,6 +622,35 @@ class DockerRuntimeProvider(RuntimeProvider):
             stderr=stderr_bytes.decode("utf-8", errors="replace"),
             duration_ms=duration,
         )
+
+    async def _run_file_io_command(self, provider_ref: str, command: list[str], *, cmd_timeout: int) -> ExecResult:
+        return await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+
+    async def _workspace_output_preexists(self, provider_ref: str) -> bool:
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_PREEXISTS_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_preexist_check_failed", exc_info=True)
+            return True
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_preexist_check_failed exit=%s", result.exit_code)
+            return True
+        return result.stdout.strip() == "1"
+
+    async def _harvest_workspace_output(self, provider_ref: str, preexisting_output: bool) -> None:
+        if preexisting_output:
+            return
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_HARVEST_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_harvest_failed", exc_info=True)
+            return
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_harvest_failed exit=%s stderr=%s", result.exit_code, (result.stderr or "")[:200])
 
     async def _run_exec_with_timeout(
         self,
@@ -704,6 +776,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         zero exit code) — the dispatch layer routes that to a retryable
         failure.
         """
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -714,21 +788,23 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         async def _chunks() -> AsyncIterator[ExecStreamChunk]:
             exit_code: int | None = None
+            stream_finished = False
             try:
                 async for stream_name, data in self._read_stream_frames(stream, process):
                     yield ExecStreamChunk(stream=stream_name, data=data)
+                stream_finished = True
                 # Only a healthy stream end inspects the exec; a stream
                 # ERROR must never be followed by an exit-code fabrication.
                 if process.error is None:
                     exit_code = await self._inspect_exit_code(exec_instance, process)
             finally:
                 process.exit_code = exit_code
-                process.done.set()
-                # Release the hijacked exec stream on EVERY exit path - natural
-                # end, stream error, or the consumer breaking out early. Only
-                # ``process.kill()`` used to close it, so a normally-completed
-                # stream leaked until GC (``Unclosed ExecStream``).
-                await self._close_stream(stream)
+                try:
+                    if host_backed and stream_finished and process.error is None:
+                        await self._harvest_workspace_output(provider_ref, preexisting_output)
+                finally:
+                    process.done.set()
+                    await self._close_stream(stream)
 
         process.chunks = _chunks()
 
@@ -737,6 +813,65 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         process._kill = _kill
         return process
+
+    def _workspace_input_roots_for(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return tuple((logical_root, target_root) for logical_root, target_root in self._workspace_input_roots.get(provider_ref, {}).items() if is_managed_input_root(logical_root))
+
+    def _host_mapping_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return ((CONTROL_HOME, CONTROL_HOME), *self._workspace_input_roots_for(provider_ref))
+
+    def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
+        self._get_container_id(provider_ref)
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+        if provider_ref not in self._host_workspaces:
+            return canonical
+        relative = canonical[len(CONTROL_HOME) + 1 :]
+        target = f"{WORKSPACE_MOUNT}/{relative}"
+        self._workspace_input_roots.setdefault(provider_ref, {})[canonical] = target
+        return target
+
+    def map_agent_text(self, provider_ref: str, text: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return text
+        return map_logical_paths_in_plain_text(text, roots, "linux")
+
+    def map_agent_command(self, provider_ref: str, text: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return text
+        return rewrite_logical_references(text, roots, "linux")
+
+    def map_agent_path(self, provider_ref: str, path: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return path
+        normalized = normalise_logical_path(path)
+        matched = select_logical_root(normalized, roots)
+        if matched is None:
+            return path
+        logical_root, target_root = matched
+        return mapped_path(target_root, normalized[len(logical_root) :], "linux")
+
+    def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return dict(env)
+        mapped: dict[str, str] = {}
+        for key, value in env.items():
+            if isinstance(value, str):
+                target = map_logical_value(value, roots, "linux")
+                mapped[key] = target if target is not None else value
+            else:
+                mapped[key] = value
+        return mapped
 
     async def destroy_workspace(self, provider_ref: str) -> None:
         """Stop and remove the workspace container.
@@ -751,6 +886,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         Best-effort: if the container is already gone (e.g. due to
         ``AutoRemove``) the error is logged and swallowed.
         """
+        self._host_workspaces.discard(provider_ref)
+        self._workspace_input_roots.pop(provider_ref, None)
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return

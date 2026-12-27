@@ -421,6 +421,21 @@ routes:
         <<: *community
         deprecated: false
 
+    /runs/:id/activity:
+        name: run-agent-activity
+        breadcrumb: Agent activity
+        parent: /runs/:id
+        product_map: [feat-runs]
+        sidebar_group: runs
+        sidebar_order: 9
+        type: detail_page
+        pattern: /runs/:id/activity
+        dynamic_params:
+          - id
+        required_permissions: [runs.agent_activity.read]
+        <<: *community
+        deprecated: false
+
     /composites/:id/editor:
         name: composite-editor
         breadcrumb: Composite Editor
@@ -5305,6 +5320,42 @@ elements:
       - testid: envprofile-form-tier-badge
         type: element
         dynamic_testid: false
+      - testid: workspace-folder-selector
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-load-error
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-folder-stale-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-missing-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-note
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-options
+        type: radiogroup
+        dynamic_testid: false
+      - testid: workspace-folder-selected
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-unverified-warning
+        type: element
+        dynamic_testid: false
       - testid: envprofile-form-image
         type: input
         dynamic_testid: false
@@ -5353,6 +5404,42 @@ elements:
         type: select
         dynamic_testid: false
       - testid: envprofile-form-tier-badge
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-selector
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-load-error
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-folder-stale-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-missing-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-note
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-options
+        type: radiogroup
+        dynamic_testid: false
+      - testid: workspace-folder-selected
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-unverified-warning
         type: element
         dynamic_testid: false
       - testid: envprofile-form-image
@@ -7055,6 +7142,9 @@ elements:
       - testid: run-detail-compare-output
         type: link
         dynamic_testid: false
+      - testid: run-detail-agent-activity-link
+        type: link
+        dynamic_testid: false
       - testid: run-detail-export-evidence-pack
         type: button
         dynamic_testid: false
@@ -7323,6 +7413,24 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-governance-posture
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-row
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-class
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-qualifier
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-value
         type: element
         dynamic_testid: false
       - testid: run-detail-agent-provenance
@@ -7647,6 +7755,76 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-detail-deadline-triage-entry
+        type: element
+        dynamic_testid: false
+    /runs/:id/activity:
+      - testid: agent-activity-title
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-back-to-run
+        type: link
+        dynamic_testid: false
+      - testid: agent-activity-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-retry
+        type: button
+        dynamic_testid: false
+      - testid: agent-activity-capture-degraded
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capture-degraded-classes
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-scope
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-scope-note
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-section
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-section-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas-unavailable
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-delta-row
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-provenance
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-degraded
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-withheld
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-no-fields
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-fields
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-field
         type: element
         dynamic_testid: false
     /runs/diff:
@@ -9135,6 +9313,87 @@ elements:
       - testid: agent-detail-read-only
         type: element
         dynamic_testid: false
+      - testid: agent-inheritance-summary
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-based-on
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-no-parent
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-parent
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-pinned-note
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-message
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-parent-newer
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-rebase
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-removed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-refresh
+        type: button
+        dynamic_testid: false
+      - testid: agent-resolved-preview-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-digests
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-resolved-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-bundle-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-permissions
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-role-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-guidance-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-files-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-mcp-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-secrets-list
+        type: element
+        dynamic_testid: false
     /agents/:id/versions:
       - testid: agent-versions-back-link
         type: link
@@ -9169,6 +9428,19 @@ elements:
       - testid: agent-versions-load-more-error
         type: element
         dynamic_testid: false
+      - {testid: agent-versions-compare-controls, type: element, dynamic_testid: false}
+      - {testid: agent-versions-compare-base, type: select, dynamic_testid: false}
+      - {testid: agent-versions-compare-target, type: select, dynamic_testid: false}
+      - {testid: agent-version-compare, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-version-compare-loading, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-error, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-base, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-target, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-added, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-removed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-changed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-no-changes, type: element, dynamic_testid: false}
     /agents/catalogue:
       - testid: agent-catalogue
         type: element
@@ -9348,6 +9620,94 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
       - testid: agent-editor-catalogue-source
         type: element
         dynamic_testid: false
@@ -9445,6 +9805,94 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
       - testid: agent-editor-catalogue-source
         type: element
         dynamic_testid: false
@@ -10167,13 +10615,14 @@ features:
         behaviours:
             - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes under /agents, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The four routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation); /agents/new and /agents/:id/edit stay live. FAR-3527 part A delivers the management UIs for /agents, /agents/:id and /agents/:id/versions; FAR-3526 delivers the snippet library at /agents/snippets"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
-            - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.update; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
+            - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.create; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
             - "[x] The /agents/snippets snippet library lists snippets with simple folder navigation and folder creation, debounced search and tag filter chips backed by URL query state, and reloads when the route query changes externally (back/forward or deep link) without duplicate requests for its own replace; a monotonic request token plus AbortController drops stale responses so an older filter response never overwrites a newer one (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/__tests__/AgentSnippetsView.spec.ts)"
             - "[x] The snippet viewer renders the latest version as escaped plain-text source with no v-html, and the editor creates and edits snippets with folder and comma-separated tag assignment, saving a new immutable version only when the body changed; the delete dialog warns that a snippet referenced by an agent version cannot be deleted and surfaces the server's usage conflict inside the dialog, while load, save, folder and delete failures each render in their own assertive error region and success renders in a polite live region with all visible copy translated under views.AgentSnippetsView; empty-library, empty-folder and no-match states plus loading and retry states are distinct, and static testids are registered in the product map (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/AgentSnippetsView.spec.ts, frontend/src/manifest.yaml)"
             - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
             - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
             - "Agent management UI part B (inheritance inherited/changed display, preview/diff and skills/MCP/secret/permission editors) is delivered by FAR-3528"
+            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
@@ -10258,6 +10707,7 @@ features:
         status: covered
         behaviours:
             - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
+            - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and secret-named argument values) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
             - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
@@ -10311,6 +10761,10 @@ features:
             - "[x] The run detail page renders the attempt history (RunAttemptHistory.vue) as a STATIC record, deliberately NOT an aria-live region: 1-based attempt numbers over the 0-based wire index, started time, duration (an OPEN attempt reads as running and an unparseable interval as a dash, never a fabricated duration), terminal reason translated from the closed vocabulary (an unrecognised value reads as a translated Unknown, never the raw enum), model and error code; loading, empty (older runs with no recorded attempts) and an inline unavailable + Retry state are all handled without breaking the rest of the page (a 404 or generic fetch failure degrades to unavailable), a monotonic request id discards a stale response when the run id changes mid-flight, and a truncation note appears when total exceeds the returned items (frontend/src/components/runs/RunAttemptHistory.vue, frontend/src/views/RunDetailView.vue, frontend/src/__tests__/RunAttemptHistory.spec.ts)"
             # FAR-3530: run detail and evidence provenance for Farna Agent pins
             - "[x] Run detail and the signed evidence-pack run record expose Farna Agent pin provenance for the run's frozen snapshot (FAR-3530): the run detail response carries agent_provenance with three separate blocks (derived snapshot pins from agent_pins_json and environment_profile_pins_json — agent name/id/version id/version_no, parent version, resolved_digest, bundle_digest, harness, model class/id, bootstrapper requirement/target, effective environment profile id/scope/digest, capabilities and snippet/file/MCP summaries with no secret references or values; observed run status/error code, typed bootstrap failure code/stage and observed runner exit codes from telemetry; reported agent output.json status/summary/pr_url with author agent, secret values masked), and the evidence run-record.json carries the derived pins and run-level observed status/error/bootstrap failure (empty exit-code and reported-output lists because the evidence path loads neither telemetry nor outputs; omitted for pin-less runs) and canonical error code; the release-evidence record_sha256 matches that signed record; the run-detail Dispatched with card renders the three classes with distinct provenance badges, links to the viewer-permitted Agent Version read view (/agents/:id/version?version=...) when the caller holds agent.list and shows the exact pinned version id, shows typed bootstrap/mismatch codes and stages, and never styles agent-reported output as observed (backend/src/farna/core/run_field_provenance.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/audit.py, backend/src/farna/api/routes/agent_versions.py, backend/src/farna/core/evidence_pack/run_record.py, backend/src/farna/core/release_evidence/collect.py, frontend/src/components/runs/RunAgentProvenance.vue, frontend/src/views/RunDetailView.vue, frontend/src/views/AgentVersionView.vue, backend/tests/unit/core/test_run_agent_provenance.py, backend/tests/unit/api/test_runs_agent_provenance.py, backend/tests/unit/api/test_agent_version_read_endpoint.py, backend/tests/integration/test_run_agent_provenance_e2e.py, backend/tests/unit/core/release_evidence/test_collect.py, frontend/src/__tests__/RunAgentProvenance.spec.ts, frontend/src/__tests__/AgentVersionView.spec.ts)"
+            - "[x] The metadata-only Agent activity view reads GET /api/v1/runs/{run_id}/agent-activity behind the dedicated non-delegable runs.agent_activity.read permission key (admin floor; viewer, runner and operator denied): the org-scoped run loader resolves missing/out-of-scope runs to 404, stored observation_captures rows are re-validated through the closed capture allowlist on read and grouped into configuration snapshots, governance events, tool-call and model-call metadata, approvals and policy decisions (a stored capture_degraded row or any non-allowlisted/forbidden/raw field is withheld with empty fields and marks the view capture-degraded, never emitted), capability deltas come from the run's frozen binding snapshot rows (a failed capability-delta read surfaces as unavailable, distinct from no deltas recorded), and the response is metadata and configuration only with no raw capture store; today run creation writes only the configuration snapshot capture while the other allowlisted classes are rendered when recorded and have no production writer yet (backend/src/farna/capture/activity.py, backend/src/farna/api/routes/agent_activity.py, backend/src/farna/db/crud/observation_capture.py, backend/src/farna/auth/permissions.py, backend/tests/unit/core/test_agent_activity_capture_scope.py, backend/tests/unit/api/test_agent_activity_endpoint.py, backend/tests/architecture/test_agent_activity_copy.py)"
+            - "[x] The /runs/:id/activity route renders RunAgentActivityView.vue with a linked entry from run detail (run-detail-agent-activity-link, admin only): loading, error-with-retry and empty states, a metadata-and-configuration-only scope card, a capture-degraded warning naming affected capture classes, per-section record cards with provenance labels and allowlisted fields, withheld degraded records, and frozen capability deltas; interface copy never uses the excluded phrase \"see every internals\" or any equivalent raw-internals claim, enforced by the copy/architecture check (frontend/src/views/RunAgentActivityView.vue, frontend/src/components/runs/AgentActivityRecord.vue, frontend/src/views/RunDetailView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/RunAgentActivityView.spec.ts, backend/tests/architecture/test_agent_activity_copy.py)"
+            # FAR-1706: per-run governance posture record (read-time composed)
+            - "[x] Run detail, MCP get_run_status and the signed evidence-pack run-record.json carry a read-time governance_posture record composed by one shared composer from the frozen snapshot pins and rendered binding snapshot (no persistence, write path or migration): every fact is a per-field provenance-typed ProvenanceRecord (observed, derived with method, reported with author, unavailable with reason) with queryable typed values — credential_scope from the frozen agent connector grants and bound connector surfaces (registry-gated agents carry no grant), run_scope from the granted connector types, bound connector instance ids and registry-gated agent ids, launched_config_verification from the frozen snapshot pins plus binding snapshot identity with a consistent/mismatch/unverifiable state (never a fabricated verified state), egress_posture from the frozen environment profile network policy and runtime tier through the FAR-1690 typed posture resolver (stating node-level overrides are not in the binding snapshot), requested_target unavailable because ADR 055 records no authorized_targets run-fact on this release, and node_start_conformance_revalidation unavailable because node-start re-validation writes run-scoped audit events and no outcome on the run-record read contract; run detail renders the fields with provenance badges and method/reason qualifiers (backend/src/farna/core/governance_posture.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/mcp_tools/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/governancePosture.ts, frontend/src/views/RunDetailView.vue; backend/tests/unit/core/test_governance_posture.py, backend/tests/unit/mcp/test_mcp_governance_posture.py, frontend/src/__tests__/RunGovernancePosture.spec.ts, frontend/src/__tests__/RunDetailGovernancePosture.spec.ts)"
     feat-runtime:
         description: Runtime configuration, rate limits, retention, sandbox concurrency, and the Runners page (D5)
         status: covered

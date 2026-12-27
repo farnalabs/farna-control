@@ -18,6 +18,7 @@ from typing import Any
 
 from farna.binding_decision import decide_binding
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
+from farna.binding_snapshot.agent_components import AGENT_COMPONENTS_KEY, build_agent_components
 from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
     BindingSnapshotValidationError,
@@ -695,6 +696,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     source_host_binding: Any = None,
     policy_bundle_pin: PolicyBundlePin | None = None,
     compiled_rules_digest: str | None = None,
+    agent_versions: Mapping[uuid.UUID, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
@@ -814,6 +816,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
+        if slot == Port.AGENT_RUNTIME.value:
+            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         if slot == Port.MODEL_ENDPOINT.value:
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
