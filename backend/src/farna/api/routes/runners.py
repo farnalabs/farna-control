@@ -40,7 +40,13 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_feature, require_permission, require_permission_any_credential
+from farna.api.dependencies import (
+    get_db_session,
+    require_feature,
+    require_feature_any_credential,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import air_gap_provider_type_filter
@@ -111,7 +117,6 @@ LocalExecutionPath = Literal["local_sandboxed", "local_sandboxed_unproven", "eng
 router = APIRouter(
     prefix="/api/v1/runners",
     tags=["runners"],
-    dependencies=[require_feature("environment_profiles")],
 )
 
 
@@ -332,7 +337,7 @@ async def _list_all_profiles_for_status(
         page += 1
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[require_feature("environment_profiles")])
 @handle_db_errors(_CODE_RUNNERS_STATUS)
 async def get_runners_status(
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -510,7 +515,10 @@ def _apply_response(p: EnvironmentProfile) -> ApplyTemplateResponse:
 
 @router.post(
     "/profiles/{profile_id}/apply-template",
-    dependencies=[Depends(audited("environment_profile_template_applied", "environment_profile", principal_dep=get_current_tenant_user))],
+    dependencies=[
+        require_feature("environment_profiles"),
+        Depends(audited("environment_profile_template_applied", "environment_profile", principal_dep=get_current_tenant_user)),
+    ],
 )
 @handle_db_errors(_CODE_RUNNERS_APPLY_TEMPLATE)
 async def apply_template(
@@ -650,7 +658,7 @@ async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> 
     )
 
 
-@router.get("/workspaces")
+@router.get("/workspaces", dependencies=[require_feature_any_credential("environment_profiles")])
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def list_runner_workspace_folders_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -680,7 +688,7 @@ async def list_runner_workspace_folders_route(
     )
 
 
-@router.get("/workspaces/capability")
+@router.get("/workspaces/capability", dependencies=[require_feature_any_credential("environment_profiles")])
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def get_runner_workspace_capability(
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -715,13 +723,14 @@ async def get_runner_workspace_capability(
     "/workspaces",
     status_code=status.HTTP_201_CREATED,
     dependencies=[
+        require_feature("environment_profiles"),
         Depends(
             audited(
                 "api_access_post",
                 "runner_workspace_folder",
                 principal_dep=get_current_tenant_user,
             )
-        )
+        ),
     ],
 )
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
@@ -769,13 +778,14 @@ async def add_runner_workspace_folder_route(
 @router.delete(
     "/workspaces/{folder_id}",
     dependencies=[
+        require_feature("environment_profiles"),
         Depends(
             audited(
                 "api_access_delete",
                 "runner_workspace_folder",
                 principal_dep=get_current_tenant_user,
             )
-        )
+        ),
     ],
 )
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
