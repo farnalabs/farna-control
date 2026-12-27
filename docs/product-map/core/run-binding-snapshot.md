@@ -42,6 +42,7 @@ unit-tests:
   - backend/tests/unit/core/test_model_class_resolution.py
   - backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py
   - backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py
+  - backend/tests/unit/core/binding_snapshot/test_agent_components.py
   - backend/tests/unit/db/test_run_binding_snapshot.py
   - backend/tests/unit/core/bundled_runner/test_dispatch_route_snapshot.py
   - backend/tests/unit/pipeline_engine/test_error_codes.py
@@ -149,6 +150,22 @@ error code) before any workspace or job is created (a selected live provider is
 probed only, never provisioned). Changing the live environment binding after
 mint leaves the pinned execution-environment snapshot unchanged.
 
+The `agent_runtime` slot records no bound adapter, but its frozen binding
+configuration carries `agent_components`: for each `sandbox_agent` node, the
+skills and MCP servers that the node's pinned agent bundle offers (FAR-3612).
+A skill has its source (`agent_bundle`), revision (the bundle digest), declaring
+version ids and a `derived` content digest over its bundled files. An MCP server
+has its transport and bundle id; its implementation content and revision are
+`unavailable`, the delivered client configuration digest is `derived`, and the
+tool-definition digest is `reported` because Farna receives it from whoever
+submits the tool observation. Endpoints, commands, arguments, headers and
+environment values are not recorded. A node with no pinned version, or whose
+bundle cannot be verified against its published digest, is `not_observed` with a
+reason. Use of a skill or server, and anything configured by the sandbox image,
+workspace repository or node commands, is recorded as not observed. Snapshots
+minted before this record have an empty configuration on the slot and are
+rendered and verified unchanged.
+
 ## Behaviors
 
 - [x] Each run records an immutable binding snapshot per slot with contract version, adapter identifier, version and digest, manifest digest, resolved capabilities derived from the real bound adapter/provider/model backend with named capability deltas for absent capabilities (the execution-environment slot pins the bound profile's provider, or the default provider adapter for a profile-less run; an honest unbound state with no claimed capabilities covers slots with no concrete adapter, including tracker and source-host slots unless an active graph-bound configured connector supplies the adapter and probe facts), and model requested classes and identities (unjoined) with per-field provenance while served identity is resolved at mint for requested model classes (or recorded unavailable with a reason when no class is resolved); a minted snapshot row cannot be updated; a base-cell run shows populated fields for every slot
@@ -167,6 +184,8 @@ mint leaves the pinned execution-environment snapshot unchanged.
       run's binding snapshot: a historical run keeps rendering its original
       snapshot provenance after its key is rotated or revoked
       <!-- behaviour: run-binding-snapshot-06 | tests: backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_key_rotation_revokes_previous_key_immediately -->
+- [x] The agent runtime slot records each sandbox agent node's offered skills and MCP servers with source, revision, provenance class and content digest or an explicit unavailable value, a changed skill yields a different digest, no MCP endpoint is recorded, and the signed evidence pack carrying the record verifies offline
+      <!-- behaviour: run-binding-snapshot-08 | tests: backend/tests/unit/core/binding_snapshot/test_agent_components.py::test_changed_skill_yields_a_different_digest, backend/tests/unit/core/binding_snapshot/test_agent_components.py::test_mcp_server_content_is_unavailable_and_tool_definitions_are_reported, backend/tests/unit/core/binding_snapshot/test_agent_components.py::test_unpinned_node_is_not_observed, backend/tests/unit/core/binding_snapshot/test_agent_components.py::test_signed_pack_lists_components_without_endpoints_and_verifies_offline -->
 
 ## Known Gaps
 
@@ -174,6 +193,7 @@ mint leaves the pinned execution-environment snapshot unchanged.
 
 ## QA History
 
+- 2026-12-27: Recorded the skills and MCP servers offered by pinned agent bundles in the `agent_runtime` slot configuration, with content digests or explicit not-observed values (FAR-3612).
 - 2026-12-23: The `policy_decision` and `policy_enforcement` slots now pin the read-only baked control-plane policy bundle (identity, version, canonical digest and read-only marker) instead of recording an unbound state; the policy decision and enforcement boundary proof covers historical invariance after a bundle change and rejection of in-workspace writes (FAR-3361 / FLOOR-05 / FLOOR-06).
 - 2026-12-22: Pinned the execution-environment slot fields (adapter identity, digest, contract version, resolved capabilities and named degrades), added fail-closed dispatch capability checks for the pinned snapshot and the selected live provider with the named `SandboxCapabilityRefusedError`, and added the integration proof that a live environment-binding change after mint leaves the historical snapshot unchanged.
 - 2026-12-22: Added the snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and its per-field provenance to the rendered binding-snapshot payload (SNAP-05), sealed over the masked rendered snapshot bytes and resealed after evidence redaction; rendered the identity and provenance on the run record and first-run receipt; added the real-Postgres evidence-export + separate-process offline-verification proof (identity/provenance match the run record; tampering either fails offline verification; redacted pack stays verifiable and credential-free) plus unit proofs for the digest, masking and provenance classes.

@@ -18,6 +18,7 @@ from typing import Any
 
 from farna.binding_decision import decide_binding
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
+from farna.binding_snapshot.agent_components import AGENT_COMPONENTS_KEY, build_agent_components
 from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
     BindingSnapshotValidationError,
@@ -695,6 +696,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     source_host_binding: Any = None,
     policy_bundle_pin: PolicyBundlePin | None = None,
     compiled_rules_digest: str | None = None,
+    agent_versions: Mapping[uuid.UUID, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
@@ -702,7 +704,9 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     control-plane policy bundle identity, version and digest. The tracker and
     source-host slots record the named Beta adapters only when a bound adapter is
     supplied; with no bound adapter they record the same honest unbound state as
-    every other unbound slot, never claiming the reference capability surface.
+    every other unbound slot, never claiming the reference capability surface. The
+    agent runtime slot freezes the skills and MCP servers offered to sandbox
+    agent nodes by their pinned agent versions.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
     resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
@@ -818,6 +822,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
+        elif slot == Port.AGENT_RUNTIME.value:
+            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         elif slot == Port.RULES_PROJECTION.value:
             binding_config = {"compiled_artefact_digest": compiled_rules_digest}
         snapshots.append(
