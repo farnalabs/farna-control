@@ -63,7 +63,8 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)  # NOSONAR pythonsecurity:S5131 - loopback test gateway returns JSON with an explicit Content-Type, never HTML
+            # Loopback test gateway returns canonical JSON, not HTML.
+            self.wfile.write(raw)  # NOSONAR
         except OSError as exc:
             _log.warning("loopback gateway response dropped: %s", exc)
 
@@ -76,7 +77,8 @@ class _GatewayHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)  # NOSONAR pythonsecurity:S5131 - loopback test gateway returns SSE with an explicit Content-Type, never HTML
+            # Loopback test gateway returns a text event stream, not HTML.
+            self.wfile.write(raw)  # NOSONAR
         except OSError as exc:
             _log.warning("loopback gateway stream response dropped: %s", exc)
 

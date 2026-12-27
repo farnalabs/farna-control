@@ -651,20 +651,25 @@ def test_local_model_gateway_handler_writes_and_drop_logging() -> None:
     handler = object.__new__(_GatewayHandler)
     handler.wfile = io.BytesIO()
     handler.statuses = []
+    handler.headers_sent = []
     handler.send_response = handler.statuses.append
-    handler.send_header = lambda _name, _value: None
+    handler.send_header = lambda name, value: handler.headers_sent.append((name, value))
     handler.end_headers = lambda: None
     handler.wfile.write(b"")
     handler.send_response(200)
     handler.statuses.clear()
+    handler.headers_sent.clear()
     handler.wfile = io.BytesIO()
     _GatewayHandler._send_json(handler, 200, {"ok": True})
     assert handler.statuses == [200]
+    assert ("X-Content-Type-Options", "nosniff") in handler.headers_sent
     assert handler.wfile.getvalue() == b'{"ok":true}'
     handler.statuses.clear()
+    handler.headers_sent.clear()
     handler.wfile = io.BytesIO()
     _GatewayHandler._send_event_stream(handler, {"choices": [{"message": {"content": "chunk"}}]})
     assert handler.statuses == [200]
+    assert ("X-Content-Type-Options", "nosniff") in handler.headers_sent
     assert b"data: " in handler.wfile.getvalue()
 
     handler.statuses.clear()
