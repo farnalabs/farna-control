@@ -34,6 +34,9 @@ _log = logging.getLogger(__name__)
 _ENV_URL = "FARNA_CONTROL_URL"
 _ENV_API_KEY = "FARNA_CONTROL_API_KEY"
 
+_BLOCKED = "blocked"
+_CHANGE = "change"
+
 
 def run_apply(
     config: ApplyConfig,
@@ -65,7 +68,7 @@ def _http_error_message(exc: ApplyHttpError) -> str:
     return str(exc)
 
 
-_GATE_CHANGE_VERBS = {"added": "add", "changed": "change", "removed": "remove"}
+_GATE_CHANGE_VERBS = {"added": "add", "changed": _CHANGE, "removed": "remove"}
 
 
 def _render_policy_gate_change(entry: dict[str, Any], *, scope: str | None) -> str:
@@ -75,8 +78,8 @@ def _render_policy_gate_change(entry: dict[str, Any], *, scope: str | None) -> s
     named node with its action, so an operator never has to infer a gate change
     from a generic "graph updated".
     """
-    verb = _GATE_CHANGE_VERBS.get(str(entry.get("change")), str(entry.get("change")))
-    detail = f"{entry.get('previous_action')}->{entry.get('action')}" if entry.get("change") == "changed" else f"{entry.get('action')}, check {entry.get('check_id')}"
+    verb = _GATE_CHANGE_VERBS.get(str(entry.get(_CHANGE)), str(entry.get(_CHANGE)))
+    detail = f"{entry.get('previous_action')}->{entry.get('action')}" if entry.get(_CHANGE) == "changed" else f"{entry.get('action')}, check {entry.get('check_id')}"
     return f"gate {verb} pipeline {scope!r} node {entry.get('node')} ({detail})"
 
 
@@ -91,22 +94,27 @@ def _render_policy_gate_changes(entries: Iterable[dict[str, Any]], *, scope: str
     return [_render_policy_gate_change(entry, scope=scope if scope is not None else entry.get("pipeline")) for entry in entries]
 
 
+def _entry_label(entry: dict[str, Any]) -> str:
+    return f"{entry['kind']} {entry['name']!r}"
+
+
 def _render_change_lines(report: dict[str, Any], *, drift_mode: bool) -> list[str]:
     """Create/update/block/fail/unchanged lines for a plan, apply or drift report."""
+    prefix = "drift " if drift_mode else ""
     verbs = {
-        "created": "drift create" if drift_mode else "create",
-        "updated": "drift update" if drift_mode else "update",
-        "blocked": "block",
+        "created": f"{prefix}create",
+        "updated": f"{prefix}update",
+        _BLOCKED: "block",
     }
     lines: list[str] = []
     for status, verb in verbs.items():
         for entry in report.get(status, []):
-            line = f"{verb} {entry['kind']} {entry['name']!r}"
-            if status == "blocked":
+            line = f"{verb} {_entry_label(entry)}"
+            if status == _BLOCKED:
                 line += f" ({entry['reason']})"
             lines.append(line)
-    lines.extend(f"fail {entry['kind']} {entry['name']!r}: {entry['error']}" for entry in report.get("failed", []))
-    lines.extend(f"unchanged {entry['kind']} {entry['name']!r}" for entry in report.get("unchanged", []))
+    lines.extend(f"fail {_entry_label(entry)}: {entry['error']}" for entry in report.get("failed", []))
+    lines.extend(f"unchanged {_entry_label(entry)}" for entry in report.get("unchanged", []))
     return lines
 
 
@@ -156,8 +164,9 @@ def render_table(report: dict[str, Any]) -> str:
     drift_mode = report.get("mode") == "drift"
     lines = _render_change_lines(report, drift_mode=drift_mode)
     lines.extend(_render_drift_detail(report))
-    counts = {s: len(report.get(s, [])) for s in ("created", "updated", "unchanged", "blocked", "failed")}
-    label = "drift summary" if drift_mode else "summary"
+    counts = {s: len(report.get(s, [])) for s in ("created", "updated", "unchanged", _BLOCKED, "failed")}
+    prefix = "drift " if drift_mode else ""
+    label = f"{prefix}summary"
     lines.append(f"{label}: {counts['created']} created, {counts['updated']} updated, {counts['unchanged']} unchanged, {counts['blocked']} blocked, {counts['failed']} failed")
     return "\n".join(lines)
 
