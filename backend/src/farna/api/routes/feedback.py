@@ -1045,6 +1045,8 @@ async def _spawn_correction_run(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the correction run goes through the create_run choke point
         # — an archived/soft-deleted pipeline is refused with 409 Conflict,

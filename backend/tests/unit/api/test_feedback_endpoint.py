@@ -915,6 +915,24 @@ class TestReviewFeedback:
             )
         assert resp.status_code == 404
 
+    def test_create_correction_run_with_foreign_snapshot_returns_409(self, client: TestClient) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run") as mock_spawn,
+        ):
+            mock_get.return_value = _make_mock_record(feedback_status="pending")
+            mock_spawn.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "create_correction_run"},
+            )
+
+        assert resp.status_code == 409
+
     def test_create_correction_run_returns_404_when_original_run_missing(self, client: TestClient) -> None:
         """A missing original run is a specific, narrowed 404 — not the broad base-class catch."""
         from farna.core.feedback_manager import FeedbackRecordRunNotFoundError
