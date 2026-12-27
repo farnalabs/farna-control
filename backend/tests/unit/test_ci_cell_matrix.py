@@ -681,6 +681,7 @@ def test_load_generated_matrix_defaults_and_explicit_paths(tmp_path: Path) -> No
     assert default_matrix == explicit_matrix
 
 
+@pytest.mark.transport_allow_live_http
 def test_generator_main_passes_on_real_tree_and_fails_on_hand_edit(tmp_path: Path) -> None:
     assert GENERATOR.main([]) == 0
 
@@ -693,6 +694,7 @@ def test_generator_main_passes_on_real_tree_and_fails_on_hand_edit(tmp_path: Pat
     assert GENERATOR.main(["--docs", str(edited_path)]) == 0
 
 
+@pytest.mark.transport_allow_live_http
 def test_generator_main_reports_bad_inputs_and_unreadable_docs(tmp_path: Path) -> None:
     assert GENERATOR.main(["--docs", str(tmp_path / "missing.md")]) == 1
     assert GENERATOR.main(["--write", "--docs", str(tmp_path / "missing.md")]) == 1
@@ -736,6 +738,7 @@ def test_generator_write_document_reports_write_error(tmp_path: Path, monkeypatc
     assert "cannot write" in problems[0]
 
 
+@pytest.mark.transport_allow_live_http
 def test_generator_main_reports_meta_check_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     definition, manifest, _matrix = _generated_matrix()
 
