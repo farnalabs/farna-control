@@ -26,6 +26,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -47,6 +48,7 @@ __all__ = [
     "WorkspaceFolderLimitError",
     "add_runner_workspace_folder",
     "default_workspace_folder_id",
+    "folder_exists_on_disk",
     "get_runner_workspace_folder",
     "list_runner_workspace_folders",
     "parse_workspace_folders",
@@ -96,6 +98,15 @@ class RunnerWorkspaceFolder:
 def default_workspace_folder_id(org_id: uuid.UUID, path: str) -> uuid.UUID:
     """Deterministic id of the auto-seeded default folder for an organisation."""
     return uuid.uuid5(uuid.NAMESPACE_URL, f"farna-control:default-workspace:{org_id}:{path}")
+
+
+def folder_exists_on_disk(folder: RunnerWorkspaceFolder) -> bool:
+    """Report whether an allowlisted folder currently exists as a directory.
+
+    The capability read exposes only this path-free boolean (never the host
+    path) so a selector can show and block a missing folder before save or run.
+    """
+    return Path(folder.path).is_dir()
 
 
 def _serialise(folder: RunnerWorkspaceFolder) -> dict[str, Any]:

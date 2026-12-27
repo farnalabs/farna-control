@@ -729,3 +729,23 @@ async def load_agent_versions(
         stmt = stmt.where(AgentVersion.organisation_id == org_id)
     rows = (await session.execute(stmt)).scalars().all()
     return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+
+
+async def agent_names_by_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    agent_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, str]:
+    """Resolve agent ids to names within one organisation."""
+    if not agent_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Agent.id, Agent.name).where(
+                Agent.organisation_id == org_id,
+                Agent.id.in_(agent_ids),
+            )
+        )
+    ).all()
+    return {row[0]: row[1] for row in rows}

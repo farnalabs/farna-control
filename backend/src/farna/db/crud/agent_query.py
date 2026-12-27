@@ -21,7 +21,7 @@ async def list_agents_by_kind(
     cursor: str | None = None,
     catalogue_only: bool = False,
 ) -> PageResult[Agent]:
-    """List organisation agents with an optional kind filter and cursor pagination."""
+    """List organisation agents with optional kind/catalogue filters and cursor pagination."""
     return await list_agents(
         session,
         org_id=org_id,

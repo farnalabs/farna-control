@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.capture.contract import CAPTURE_SCHEMA_VERSION, validate_capture_payload
@@ -24,6 +25,7 @@ from farna.db.models.observation_capture import ObservationCapture
 __all__ = [
     "capture_record",
     "configuration_snapshot_payload",
+    "list_observation_captures",
 ]
 
 _log = logging.getLogger(__name__)
@@ -106,3 +108,17 @@ def capture_record(
     )
     session.add(row)
     return row
+
+
+async def list_observation_captures(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+) -> list[ObservationCapture]:
+    """Return the run's capture rows in deterministic capture order.
+
+    Callers resolve and authorise the org-scoped run first (RLS context set);
+    this read is keyed to that run and never spans organisations.
+    """
+    result = await session.execute(select(ObservationCapture).where(ObservationCapture.run_id == run_id).order_by(ObservationCapture.captured_at.asc(), ObservationCapture.id.asc()))
+    return list(result.scalars().all())
