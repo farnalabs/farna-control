@@ -456,12 +456,10 @@ def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
 def test_sonar_workflows_share_one_scanner_install_and_scan_implementation() -> None:
     """ci.yml, merge-validate.yml and sonar-main-baseline.yml call the shared scripts.
 
-    The install flow and the scan + CE-retry loop previously existed as copies in
-    each workflow and had already drifted (CE TASK_ID parsing differed). The
-    version pin, GPG key and transient-failure classification must live only in
-    `.github/scripts/install-sonar-scanner.sh` and
-    `.github/scripts/run-sonar-scan.sh`, with every SonarCloud workflow calling
-    them instead of carrying its own copy.
+    The version pin, GPG key, CE TASK_ID parsing and transient-failure
+    classification live only in `.github/scripts/install-sonar-scanner.sh` and
+    `.github/scripts/run-sonar-scan.sh`; every SonarCloud workflow calls them
+    instead of carrying a copy that can drift.
     """
     violations: list[str] = []
     workflows = {

@@ -1403,19 +1403,17 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_BRANCH: ${{ inputs.ref }}
           BASE_BRANCH: ${{ inputs.base_ref }}
-          # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
-          # cut, and nothing dispatches this workflow with `ref: main`
-          # automatically (the batch merge pipeline dispatches ci.yml on main
-          # and calls this workflow with the candidate branch). The main baseline
-          # updates on a MANUAL dispatch with `ref: main` and, after a merge to
-          # main, via the automatic push-to-main refresh in
-          # sonar-main-baseline.yml (which runs only the scanner on the landed
-          # commit). For a dispatch with `ref: main` the scanner is told the
-          # branch EXPLICITLY, because its own SCM detection follows the CALLER's
-          # ref (a train branch, or a detached dispatch ref) and the report
-          # would otherwise land as a feature-branch analysis that never touches
-          # the main baseline. Any other ref is left to the scanner's default (a
-          # branch analysis, never main).
+          # MAIN-branch analysis. ci.yml has no push trigger (the batch merge
+          # pipeline dispatches ci.yml on main and calls this workflow with the
+          # candidate branch), so the main baseline updates on a MANUAL dispatch
+          # with `ref: main` and, after a merge to main, via the automatic
+          # push-to-main refresh in sonar-main-baseline.yml (which runs only the
+          # scanner on the landed commit). For a dispatch with `ref: main` the
+          # scanner is told the branch EXPLICITLY, because its own SCM detection
+          # follows the CALLER's ref (a train branch, or a detached dispatch
+          # ref) and the report would otherwise land as a feature-branch
+          # analysis. Any other ref is left to the scanner's default (a branch
+          # analysis, never main).
           #
           # NOT named SONAR_*: SonarScanner maps SONAR_<NAME> environment
           # variables onto sonar.<name> analysis properties, so a SONAR_-prefixed
