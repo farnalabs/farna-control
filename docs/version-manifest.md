@@ -115,6 +115,8 @@ The `beta-reference-stack` reference stack (version `1.0.0`) binds every closed 
 | beta_proof | source_host | github | 1.0 |
 | additional_named | source_host | gitlab | 1.0 |
 | beta_proof | rules_projection | python-workspace-rules | 1.0 |
+| additional_named | agent_runtime | local-process-runtime | 1.0 |
+| additional_named | model_endpoint | loopback-http-model-endpoint | 1.0 |
 
 ### Adapter capability manifests
 
@@ -125,6 +127,8 @@ The `beta-reference-stack` reference stack (version `1.0.0`) binds every closed 
 | source_host | github | 1.0 | branch.create, commit.create, pull_request.create, pull_request.read, repo.read | repo.write | supported | conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0 |
 | source_host | gitlab | 1.0 | branch.create, commit.create, pull_request.create, pull_request.read, repo.read | repo.write | supported | conformance-kit:source_host:sha256:c17866920dbae22c2afd428d0a643e04ae7f503340aa262c70213826bf850b8a:1.0 |
 | rules_projection | python-workspace-rules | 1.0 | rules.compile, rules.digest.pin, rules.drift.detect, rules.project | - | supported | conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0 |
+| agent_runtime | local-process-runtime | 1.0 | artifact.read, log.tail, session.cancel, session.create, session.execute, session.stream, session.teardown, tool.call, usage.report | - | supported | conformance-kit:agent_runtime:sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3:1.0 |
+| model_endpoint | loopback-http-model-endpoint | 1.0 | completion.invoke, completion.stream, completion.structured, embeddings.create, health.probe, model.list, usage.report | - | supported | conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0 |
 
 ### Capability deltas
 

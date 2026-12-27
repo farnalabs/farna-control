@@ -170,7 +170,7 @@ Post-node automated quality checks. Runs before any HITL gate check on the same 
 | `model_judge` | LLM-as-judge – passes agent output to a model for scoring (soft signal only, never a correctness gate) |
 | `regex` | Pattern match against output (shape only) |
 | `json_schema` | Validate output against a JSON Schema (shape only) |
-| `custom_function` | User-defined Python function |
+| `custom_function` | User-defined Python function or a built-in deterministic operator resolved by name (e.g. `set_relation`) |
 | `guardrail` | Deterministic data-safety check on the input payload (not routed through `CheckEngine`) |
 | `human_set` | Registered, versioned, human-authored assertion set (the trustworthy correctness path) |
 
@@ -400,11 +400,13 @@ Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versi
 
 ### Agents catalogue (`farna/core/agent_catalogue.py`)
 
-The buyer-facing Agents catalogue (`/agents`) lists a small set of prebuilt runtime and persona bundles. `GET /api/v1/agents/catalogue` reads the in-code bundles; `POST /api/v1/agents/catalogue/{identifier}/copy` creates an editable `Agent` entity from a bundle through the shared `create_agent` CRUD and stores immutable "based on" provenance (bundle identifier, exact version and content digest) in `agents.catalogue_source`; `AgentResponse.diverged_from_source` re-hashes the live Agent configuration against that digest to report divergence after the first edit. `POST /api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}` creates the same `Agent` entity and appends an `agent` node through the shared locked graph-write and snapshot path. The catalogue has no ratings, purchasing, listing or commerce surface, and copy/navigation use the plural label "Agents" only for this catalogue; the existing `Agent` entity is described as an "Agent definition" where plural copy could collide.
+The buyer-facing Agents catalogue (`/agents/catalogue`) lists a small set of prebuilt runtime and persona bundles. `GET /api/v1/agents/catalogue` reads the in-code bundles; `POST /api/v1/agents/catalogue/{identifier}/copy` creates an editable `Agent` entity from a bundle through the shared `create_agent` CRUD and stores immutable "based on" provenance (bundle identifier, exact version and content digest) in `agents.catalogue_source`; `AgentResponse.diverged_from_source` re-hashes the live Agent configuration against that digest to report divergence after the first edit. `POST /api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}` creates the same `Agent` entity and appends an `agent` node through the shared locked graph-write and snapshot path. The catalogue has no ratings, purchasing, listing or commerce surface, and copy/navigation use the plural label "Agents" only for this catalogue; the existing `Agent` entity is described as an "Agent definition" where plural copy could collide.
 
 ### Library Service (`farna/core/library_service/`)
 
 Manages the local library of reusable primitives (agents, schemas, workflows, integrations). Copy-to-adapt via `CopyToAdaptWizard` UI component (ownership picker + optional binding step).
+
+Versioned agents and snippets travel through the library and workflow bundles as pinned definitions: an agent primitive or bundle entry carries its `kind`, immutable `agent_version`, source provenance, harness/model class/profile/capability settings, embedded immutable snippet definitions with slug+version pins, files, MCP references and reference-only (`secretref://`) secret bindings — never literal credentials. Library install and workflow import materialise the snippet versions, agent version row and write-once child rows under the target organisation, publishing a harness version only after the target's model-class registry, approved MCP servers and vault keys resolve; inline legacy agents import with kind `inline_llm` and versioned inline entries stay drafts because there is no inline publish path. Library/bundle imports carrying agent secret references require the caller's effective `secret.use` permission and fail closed otherwise; the minimal `secret.use` key/dependency added on this branch is reconciled with the fuller sibling FAR-3523 definition at integration. Preflight runs the same versioned-agent planner, composition validation (snippet/file/MCP/secret operation modes and targets, snippet kinds) and git-content pin gate used by import and agent materialisation, plus definition checks (pinned snippet/version refs, files, schema_profile/harness/model_class, MCP references, vault-backed secret references) and declared node environment-profile bindings, without writing, so unsatisfiable or unpinned agent definitions are refused before install. The built-in catalogue includes a minimal draft harness starter agent (`harness-agent-starter`) with role and guidance snippets plus one skill file. No community marketplace is introduced by this surface.
 
 Pipeline-template materialisation (the seeded/library install path, `POST /api/v1/pipelines/from-template/{id}` and `POST /api/v1/libraries/{id}/create-pipeline`) copies every live graph-node and graph-edge field the template declares onto the installed pipeline: connector bindings, router/HITL config, sandbox fields, conditional-edge `condition_expression` and ports. Because every node id is regenerated on install, node-id references nested inside that config – a Router rule's `target`/`target_port` and a HITL config's `reject_target`/`correction_target` – are remapped onto the new ids (a value that is not a known template node id is left unchanged, exactly as edge endpoints are), so a Router or HITL kick-back never routes to a dangling node. Two deliberate exceptions are `policy_gate` (checks and gates are not cloned, so a declared block is stripped with a recorded warning, FAR-1666) and `agent_id` (a template binds agents by `agent_index`, never by an instance-scoped id). A template **cannot materialise triggers**: any accepted primitive whose content declares a non-empty `triggers` list – including a `workflow` export bundle (`content.bundle`, `content.pipeline`) and a collection's nested pins – is refused before any write, rather than installed silently without a trigger that would never fire – create the trigger after install, or use `farna-control apply`. A template's `connector_binding` names a connector **type** (`connector_type_id`), not a live instance, so materialisation resolves that type to an ACTIVE connector instance in the installing organisation and rewrites the persisted binding to the live `ConnectorBinding` shape (`type` + the local `instance_id`, preserving `operation`/`dispatch_action`/`resource`/`filters`/`data`); a type with no active local instance, or no type at all, is refused loudly (422) rather than persisted as an unresolvable binding. The same binding is then subject to the connector team-visibility gate every graph save enforces (a team-private connector owned by another team is the named 409).
 
@@ -1391,7 +1393,16 @@ including a renamed event, a dropped causal identifier and reordered causal
 records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
-digest. The execution-environment conformance projection derives its manifest,
+digest. The captured-wire fixture component is replayed through
+`backend/src/farna/composition_root/conformance_wire_replay.py` for the low-risk
+rules-projection, tracker (`linear`, `jira`) and source-host (`github`,
+`gitlab`) bindings against the committed synthetic reference fixture files
+through the real composition-root adapters and connectors; the CI cell matrix
+check and architecture suite execute that replay and compare it with the
+committed evidence block, and `scripts/generate_ci_cell_matrix.py --write`
+records the results with synthetic reference fixture provenance, making no live
+provider call and claiming no live parity.
+The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
 wire replays from the real `RuntimeProviderAdapter` and its provider; the
@@ -1434,7 +1445,8 @@ read and branch-create resources for the source-host port). Each adapter exposes
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for all four named bindings with synthetic reference
+absent. The conformance kit runs for all four tracker and source-host named
+bindings with synthetic reference
 wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
 for the Beta bindings, `jira_reference_wire_fixtures.json` and
 `gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
@@ -1479,10 +1491,12 @@ builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
 (not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match. Each added named binding (`jira` tracker, `gitlab` source host)
-also has a single-seam swap cell resolved through the production configured-
-connector resolver and swapped through the same snapshot builder with no
-pipeline change; no live parity is claimed for these low-risk ports.
+fields match. The added low-risk named bindings (`jira` tracker, `gitlab`
+source host) also have single-seam swap cells resolved through the production
+configured-connector resolver and swapped through the same snapshot builder with
+no pipeline change; no live parity is claimed for these low-risk ports. The
+agent-runtime and model-endpoint named bindings record separate local live
+parity evidence as described above.
 
 ### Governed ticket-to-PR loop
 
@@ -1587,8 +1601,38 @@ whose binding swap moves no binding or a non-swapped port, whose pipeline node
 outcomes do not match the executed definition and bindings, or whose cell is
 missing. The proof covers a reference-derived alternate contract-reference
 fixture and does not claim an independently implemented alternate adapter. The
-pairwise, live parity and negative-control cell executions remain separate
-deliveries.
+live parity evidence is recorded in `docs/ci-cell-matrix.md` by
+`backend/src/farna/ci_cell_matrix/live_parity.py` and executed and checked by
+`scripts/generate_ci_cell_matrix.py` and the architecture suite: one real second
+binding per load-bearing seam is named in `farna.reference_bindings`, recorded
+as an additional named binding in `backend/src/farna/version_manifest/manifest.yaml`,
+and assembled by the composition root. The runtime seam uses the local-process
+agent-runtime adapter (`farna.adapters.agent_runtime`), which creates sessions
+and executes each task in a real local subprocess; the gateway seam uses the
+HTTP model-endpoint adapter (`farna.adapters.model_endpoint`), which issues real
+HTTP requests to an in-process loopback OpenAI-compatible model-endpoint target.
+Each binding passes the conformance kit, executes a canonical workload defined by
+the contract-reference canonical workload specification
+(`farna.core.conformance_kit.workloads`), and its observed output is compared
+with the contract-reference canonical workload output. The loopback target
+computes its deterministic completion in its own gateway implementation rather
+than importing the contract-reference helper, so a unilateral drift between the
+two implementations fails parity. These
+targets are local (the runtime executes a local subprocess and the gateway
+target is an in-process loopback HTTP service); no external sandbox, external
+model provider, external network or credential is exercised, and each recorded
+result states that limitation. A
+recorded result is validated against the contract-reference binding identifier,
+digest and canonical workload output digest. Captured-wire fixture replay
+results for the low-risk rules-projection, tracker and source-host bindings are
+recorded for synthetic reference wire fixtures replayed through the real
+adapters and connectors; they make no live provider call and claim no live
+parity, and a claim of live parity for a low-risk port is rejected by the matrix
+evidence check. `scripts/generate_ci_cell_matrix.py --write` regenerates both the
+generated cells and the live parity and captured-wire evidence block, and its
+check mode drift-checks both. The architecture suite also executes and
+drift-checks the recorded live parity and captured-wire evidence. The pairwise
+and negative-control cell executions remain separate deliveries.
 
 ### Repository probe for named stack tuples
 

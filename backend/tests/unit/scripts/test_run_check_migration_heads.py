@@ -104,12 +104,37 @@ class TestChangedNames:
 
         def _fake_run(cmd, **_kwargs):
             calls.append(list(cmd))
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(1, stdout="")
             return _Completed(0, stdout=stdout)
 
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
 
         assert mod._changed_names(None) == ["0062_add_widget.py", "0063_fix.py"]
-        assert calls[0] == ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+        assert calls[1] == ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+
+    def test_merge_commit_reads_branch_owned_migrations_against_merge_head(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        merge_diff = "backend/src/farna/db/migrations/versions/0400_ours.py\n"
+        calls: list[list[str]] = []
+
+        def _fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "rev-parse", "-q"]:
+                return _Completed(0, stdout="deadbeef\n")
+            return _Completed(0, stdout=merge_diff)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        assert mod._changed_names(None) == ["0400_ours.py"]
+        assert calls[1] == [
+            "git",
+            "diff",
+            "--cached",
+            "--name-only",
+            "--diff-filter=ACMR",
+            "MERGE_HEAD",
+            "--",
+            "backend/src/farna/db/migrations/versions/",
+        ]
 
     def test_merge_commit_unions_changed_files_from_both_parents(self, monkeypatch: pytest.MonkeyPatch) -> None:
         staged = "backend/src/farna/db/migrations/versions/0393_dup_main.py\n"
@@ -172,7 +197,28 @@ class TestChangedNames:
         monkeypatch.setattr(mod.subprocess, "run", _fake_run)
 
         assert mod._changed_names("main...HEAD") == ["0062_add_widget.py"]
-        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "main...HEAD"]
+        assert calls[0] == ["git", "diff", "--name-only", "--diff-filter=ACMR", "--end-of-options", "main...HEAD"]
+
+    def test_subprocess_os_error_fails_closed(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        def _boom(*_a, **_k):
+            raise OSError("git unavailable")
+
+        monkeypatch.setattr(mod.subprocess, "run", _boom)
+        with pytest.raises(SystemExit) as excinfo:
+            mod._staged_migration_names()
+        assert excinfo.value.code == 1
+        assert "failed to run git" in capsys.readouterr().err
+
+    def test_diff_range_git_failure_fails_closed(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        monkeypatch.setattr(
+            mod.subprocess,
+            "run",
+            lambda *_a, **_k: _Completed(128, stderr="fatal: bad revision 'main...NOPE'"),
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            mod._changed_names("main...NOPE")
+        assert excinfo.value.code == 1
+        assert "bad revision" in capsys.readouterr().err
 
     def test_invalid_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         def _forbidden_run(*_args, **_kwargs):
@@ -182,6 +228,18 @@ class TestChangedNames:
 
         with pytest.raises(SystemExit) as excinfo:
             mod._changed_names("main...HEAD; rm -rf /")
+
+        assert excinfo.value.code == 1
+        assert "invalid --diff-range" in capsys.readouterr().err
+
+    def test_option_like_diff_range_exits_without_shelling_out(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        def _forbidden_run(*_args, **_kwargs):
+            raise AssertionError("git must not run for an option-like --diff-range")
+
+        monkeypatch.setattr(mod.subprocess, "run", _forbidden_run)
+
+        with pytest.raises(SystemExit) as excinfo:
+            mod._changed_names("--name-only")
 
         assert excinfo.value.code == 1
         assert "invalid --diff-range" in capsys.readouterr().err
@@ -245,6 +303,15 @@ class TestMainSkips:
         assert mod._main([]) == 0
         assert "versions dir not found" in capsys.readouterr().err
 
+    def test_merge_commit_with_only_inherited_migrations_skips_whole_tree_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: True)
+        _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
+        _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
+
+        assert mod._main([]) == 0
+        assert "no migration files differ from MERGE_HEAD" in capsys.readouterr().err
+
 
 class TestMainClean:
     def test_clean_tree_passes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -305,6 +372,7 @@ class TestMainCollisions:
 
     def test_falls_back_to_all_files_when_nothing_staged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         versions = _prepare(tmp_path, monkeypatch, changed=[])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: False)
         _write_migration(versions, "0062_a.py", "rev_a", "0061_x")
         _write_migration(versions, "0062_b.py", "rev_b", "0061_y")
 
@@ -387,6 +455,62 @@ class TestMainDiffRange:
 
         assert mod._main(["--diff-range", "main...HEAD"]) == 0
         assert "no migration files changed" in capsys.readouterr().err
+
+
+class TestMainMergeCommit:
+    def test_merge_with_branch_owned_collision_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        versions = _prepare(tmp_path, monkeypatch, changed=["0393_ours.py"])
+        monkeypatch.setattr(mod, "_merge_head_present", lambda: True)
+        _write_migration(versions, "0393_main.py", "rev_main", "0392_x")
+        _write_migration(versions, "0393_ours.py", "rev_ours", "0392_y")
+
+        assert mod._main([]) == 1
+        assert "duplicate migration number '0393'" in capsys.readouterr().err
+
+    def test_real_git_merge_checks_branch_owned_migration_collision(self, tmp_path: Path) -> None:
+        import shutil
+        import subprocess
+        import sys
+
+        git_bin = shutil.which("git")
+        assert git_bin is not None
+        versions = _versions_dir(tmp_path)
+
+        def git(*args: str) -> None:
+            subprocess.run(  # noqa: S603 - test-local git invocation
+                [git_bin, "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+                cwd=tmp_path,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        git("init", "-b", "main")
+        _write_migration(versions, "0392_base.py", "rev_base", None)
+        git("add", ".")
+        git("commit", "-m", "base")
+        git("checkout", "-b", "feature")
+        _write_migration(versions, "0393_ours.py", "rev_ours", "rev_base")
+        git("add", ".")
+        git("commit", "-m", "ours")
+        git("checkout", "main")
+        _write_migration(versions, "0393_main.py", "rev_main", "rev_base")
+        git("add", ".")
+        git("commit", "-m", "main")
+        git("checkout", "feature")
+        git("merge", "--no-commit", "main")
+
+        completed = subprocess.run(  # noqa: S603 - fixed argv invoking the repo script
+            [sys.executable, str(script_path)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert completed.returncode == 1
+        assert "duplicate migration number '0393'" in completed.stderr
 
 
 class TestMainAlembicProbe:

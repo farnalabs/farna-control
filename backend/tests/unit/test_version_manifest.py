@@ -796,14 +796,47 @@ def test_manifest_names_beta_proof_tracker_and_source_host_bindings() -> None:
 def test_manifest_names_additional_tracker_and_source_host_bindings() -> None:
     manifest = load_manifest()
     additional = {(binding.port, binding.adapter): binding for binding in manifest.bindings if binding.role == "additional_named"}
-    assert set(additional) == {("tracker", "jira"), ("source_host", "gitlab")}
+    assert set(additional) == {
+        ("tracker", "jira"),
+        ("source_host", "gitlab"),
+        ("agent_runtime", "local-process-runtime"),
+        ("model_endpoint", "loopback-http-model-endpoint"),
+    }
     assert additional[("tracker", "jira")].contract_version == "1.0"
     assert additional[("source_host", "gitlab")].contract_version == "1.0"
+    assert additional[("agent_runtime", "local-process-runtime")].contract_version == "1.0"
+    assert additional[("model_endpoint", "loopback-http-model-endpoint")].contract_version == "1.0"
     capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
     assert capabilities[("tracker", "jira")].status == "supported"
     assert capabilities[("tracker", "jira")].proof.startswith("conformance-kit:tracker:sha256:")
     assert capabilities[("source_host", "gitlab")].status == "supported"
     assert capabilities[("source_host", "gitlab")].proof.startswith("conformance-kit:source_host:sha256:")
+    assert capabilities[("agent_runtime", "local-process-runtime")].status == "supported"
+    assert capabilities[("agent_runtime", "local-process-runtime")].proof.startswith("conformance-kit:agent_runtime:sha256:")
+    assert capabilities[("model_endpoint", "loopback-http-model-endpoint")].status == "supported"
+    assert capabilities[("model_endpoint", "loopback-http-model-endpoint")].proof.startswith("conformance-kit:model_endpoint:sha256:")
+
+
+def test_manifest_records_both_second_bindings_with_matching_adapter_manifests() -> None:
+    from farna.composition_root.agent_runtime import build_agent_runtime_adapter
+    from farna.composition_root.model_endpoint import build_model_endpoint_adapter
+
+    manifest = load_manifest()
+    bindings = {(binding.port, binding.adapter): binding for binding in manifest.bindings if binding.role == "additional_named"}
+    capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
+    adapters = {
+        ("agent_runtime", "local-process-runtime"): build_agent_runtime_adapter(),
+        ("model_endpoint", "loopback-http-model-endpoint"): build_model_endpoint_adapter("http://127.0.0.1:1"),
+    }
+    for key, adapter in adapters.items():
+        port, adapter_identifier = key
+        assert key in bindings
+        adapter_manifest = adapter.manifest()
+        assert adapter_manifest.adapter.identifier == adapter_identifier
+        capability = capabilities[key]
+        assert capability.status == "supported"
+        assert capability.required == tuple(sorted(adapter_manifest.required_capabilities))
+        assert capability.proof == f"conformance-kit:{port}:{adapter_manifest.adapter.digest}:{adapter_manifest.contract_version}"
 
 
 def test_manifest_requires_beta_proof_tracker_and_source_host_bindings() -> None:
@@ -873,10 +906,14 @@ def test_generated_block_renders_beta_proof_bindings_and_capability_delta() -> N
     assert "| beta_proof | source_host | github | 1.0 |" in rendered
     assert "| additional_named | source_host | gitlab | 1.0 |" in rendered
     assert "| beta_proof | rules_projection | python-workspace-rules | 1.0 |" in rendered
+    assert "| additional_named | agent_runtime | local-process-runtime | 1.0 |" in rendered
+    assert "| additional_named | model_endpoint | loopback-http-model-endpoint | 1.0 |" in rendered
     assert "| tracker | linear | work_item.list | optional |" in rendered
     assert "conformance-kit:tracker:" in rendered
     assert "conformance-kit:source_host:" in rendered
     assert "conformance-kit:rules_projection:" in rendered
+    assert "conformance-kit:agent_runtime:" in rendered
+    assert "conformance-kit:model_endpoint:" in rendered
 
 
 def _write_manifest(data: dict[str, Any], tmp_path: Path) -> Path:

@@ -66,6 +66,20 @@ def _make_result(scalar_one_value=None, scalar_value=None, all_value=None) -> Ma
     return m
 
 
+def _mock_session_for_create() -> AsyncMock:
+    mock_pipeline = MagicMock()
+    mock_pipeline.id = _PIPELINE_ID
+    session = _make_mock_session()
+    session.execute.side_effect = [
+        _make_result(),
+        _make_result(scalar_value=None),
+        _make_result(scalar_value=None),
+        _make_result(scalar_value=None),
+        _make_result(scalar_one_value=mock_pipeline),
+    ]
+    return session
+
+
 class TestCheckDefinitionJudgeDisplay:
     def test_typed_judge_exposes_the_composed_display(self) -> None:
         from farna.api.routes.checks import _check_def_to_dict
@@ -289,6 +303,54 @@ class TestCreateCheckDefinition:
         assert data["suite_id"] == "suite-1"
         assert data["config_json"] == {"pattern": r"\d+"}
         assert data["version"] == 1
+
+    def test_create_set_relation_operator_round_trips_frontend_payload(self, admin_client: TestClient) -> None:
+        mock_session = _mock_session_for_create()
+        mock_session.add = MagicMock()
+        mock_session.flush = AsyncMock()
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        seeded_config = {
+            "function": "set_relation",
+            "function_config": {"left_field": "expected", "right_field": "actual", "relation": "subset"},
+        }
+        resp = admin_client.post(
+            self.URL,
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "name": "Set Relation",
+                "check_type": "custom_function",
+                "config_json": seeded_config,
+            },
+        )
+        assert resp.status_code == 201
+        assert resp.json()["check_type"] == "custom_function"
+        assert resp.json()["config_json"] == seeded_config
+
+    def test_create_malformed_set_relation_config_returns_422(self, admin_client: TestClient) -> None:
+        mock_session = _mock_session_for_create()
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        resp = admin_client.post(
+            self.URL,
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "name": "Bad Set Relation",
+                "check_type": "custom_function",
+                "config_json": {
+                    "function": "set_relation",
+                    "function_config": {"left_field": "expected", "relation": "subset"},
+                },
+            },
+        )
+        assert resp.status_code == 422
+        assert "right_field" in resp.json()["detail"]
 
     def test_create_policy_gate_binding_violation_returns_400(self, admin_client: TestClient) -> None:
         mock_pipeline = MagicMock()

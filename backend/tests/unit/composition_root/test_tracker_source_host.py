@@ -672,12 +672,15 @@ def test_composition_root_fails_closed_with_named_errors_for_unbindable_bindings
 
 
 def test_reference_binding_helpers_reject_ports_without_a_named_binding() -> None:
+    assert reference_adapter_identifier(Port.AGENT_RUNTIME) == "local-process-runtime"
+    assert reference_capability_declarations(Port.AGENT_RUNTIME)[0]
+    assert reference_binding_payload(Port.MODEL_ENDPOINT)["adapter"]["identifier"] == "loopback-http-model-endpoint"
     with pytest.raises(ReferenceBindingError):
-        reference_adapter_identifier(Port.AGENT_RUNTIME)
+        reference_adapter_identifier(Port.POLICY_DECISION)
     with pytest.raises(ReferenceBindingError):
-        reference_capability_declarations(Port.AGENT_RUNTIME)
+        reference_capability_declarations(Port.POLICY_ENFORCEMENT)
     with pytest.raises(ReferenceBindingError):
-        reference_binding_payload(Port.MODEL_ENDPOINT)
+        reference_binding_payload(Port.POLICY_DECISION)
 
 
 def test_tracker_probe_does_not_claim_capabilities_the_adapter_does_not_use() -> None:

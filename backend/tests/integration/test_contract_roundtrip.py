@@ -566,6 +566,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -824,6 +829,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/libraries/import/upload-zip",
         "method": "post",
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
+    },
+    {
+        # FAR-3531 changed ``confirm_import_endpoint`` (secret-use actor and
+        # PermissionDenied arm). A live call needs a real bundle plus seeded
+        # org state to confirm, so its response wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/libraries/import/confirm",
+        "method": "post",
+        "operation_id": "confirm_import_endpoint_api_v1_libraries_import_confirm_post",
     },
     {
         # FAR-2938 added the triage fallback-rate read. A live call needs a
@@ -2807,6 +2821,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "name_conflicts": [],
         "available_teams": [],
     },
+    "/api/v1/libraries/import/confirm": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Imported pipeline",
+        "primitive_id": "00000000-0000-0000-0000-000000000005",
+        "agent_count": 0,
+        "edge_count": 0,
+        "schema_count": 0,
+        "agents": {},
+        "schemas": {},
+        "warnings": [],
+        "connector_bindings": [],
+    },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
     },
@@ -3920,6 +3946,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "current_version_id": None,
+        "current_version_no": None,
+        "current_version_status": None,
+        "current_version_digest": None,
+        "current_version_parent_no": None,
+        "current_version_harness": None,
+        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -4197,6 +4230,22 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "format": "farna",
         "bundle_digest": "b" * 64,
         "files": [],
+        "provenance": {
+            "source": "authored",
+            "agent_version": {"id": "00000000-0000-0000-0000-000000000061", "version": 1},
+            "snippets": [{"id": "00000000-0000-0000-0000-000000000072", "version": 1}],
+        },
+        "snippets": [
+            {
+                "id": "00000000-0000-0000-0000-000000000072",
+                "slug": "review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "body": "Review changes carefully.\n",
+                "body_sha256": "c" * 64,
+                "config_json": {},
+            }
+        ],
     },
     "/api/v1/agent-versions/{version_id}/bundle": {
         "schemaVersion": 1,

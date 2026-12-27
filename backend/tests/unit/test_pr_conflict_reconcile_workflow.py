@@ -132,11 +132,25 @@ def test_no_inert_gh_run_list_dedup() -> None:
     assert "gh run list --workflow" not in raw, "Inert gh run list --workflow dedup still present (FAR-807)"
 
 
-def test_references_fixer_commit_signal() -> None:
-    """The fixer commits as 'modulo-branch-fixer' — the workflow must use this
-    committer name as the dedup signal."""
+def _fixer_date_lookup_block() -> str:
+    """Raw text of the FIXER_DATE lookup command (the last-fixer-commit query)."""
     raw = _raw()
-    assert "modulo-branch-fixer" in raw, "Workflow must reference 'modulo-branch-fixer' committer name for dedup"
+    marker = "FIXER_DATE=$(gh api"
+    start = raw.index(marker)
+    rest = raw[start:]
+    end = rest.index("2>/dev/null")
+    return rest[:end]
+
+
+def test_references_fixer_commit_signal() -> None:
+    """The fixer commits as 'Branch Fixer Bot' (live prompt), with
+    'modulo-branch-fixer' and 'Branch Fixer' on historic runs — the dedup
+    query must match all three canonical committer names."""
+    block = _fixer_date_lookup_block()
+    assert '.commit.committer.name == "Branch Fixer Bot"' in block, "Dedup query must match the live 'Branch Fixer Bot' committer name"
+    assert '.commit.committer.name == "modulo-branch-fixer"' in block, "Dedup query must keep the 'modulo-branch-fixer' committer name"
+    assert '.commit.committer.name == "Branch Fixer"' in block, "Dedup query must keep the 'Branch Fixer' committer name"
+    assert "committer.date" in block, "Dedup query must still read the fixer commit's committer date"
 
 
 def test_recency_window_constant_present() -> None:

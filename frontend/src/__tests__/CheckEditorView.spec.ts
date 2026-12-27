@@ -211,6 +211,32 @@ describe('CheckEditorView', () => {
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.model_judge')
   })
 
+  it('seeds the custom function deterministic config with the set_relation operator', async () => {
+    const wrapper = mount(CheckEditorView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+
+    const vm = wrapper.vm as unknown as {
+      onDeterministicTypeChange: (value: string) => void
+      form: { check_type: string; config_json: string }
+    }
+    vm.onDeterministicTypeChange('custom_function')
+    await nextTick()
+
+    expect(vm.form.check_type).toBe('custom_function')
+    const seeded = JSON.parse(vm.form.config_json) as {
+      function: string
+      function_config: { left_field: string; right_field: string; relation: string }
+    }
+    expect(seeded.function).toBe('set_relation')
+    expect(seeded.function_config.left_field).toBe('expected')
+    expect(seeded.function_config.right_field).toBe('actual')
+    expect(seeded.function_config.relation).toBe('subset')
+  })
+
   it('renders the derivation warning through the shared Notice danger variant (FAR-2766)', async () => {
     const wrapper = mount(CheckEditorView, {
       global: {

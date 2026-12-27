@@ -13183,6 +13183,34 @@ export interface components {
             /** Content */
             content: string;
         };
+        /** AgentExportProvenance */
+        AgentExportProvenance: {
+            /** Source */
+            source: string;
+            agent_version: components["schemas"]["AgentExportProvenanceVersion"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportProvenanceSnippet"][];
+        };
+        /** AgentExportProvenanceSnippet */
+        AgentExportProvenanceSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** AgentExportProvenanceVersion */
+        AgentExportProvenanceVersion: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** AgentExportResponse */
         AgentExportResponse: {
             /**
@@ -13203,6 +13231,31 @@ export interface components {
             bundle_digest: string;
             /** Files */
             files: components["schemas"]["AgentExportFile"][];
+            provenance: components["schemas"]["AgentExportProvenance"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportSnippet"][];
+        };
+        /** AgentExportSnippet */
+        AgentExportSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Slug */
+            slug: string;
+            /** Kind */
+            kind: string;
+            /** Version */
+            version: number;
+            /** Body */
+            body: string;
+            /** Body Sha256 */
+            body_sha256: string;
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -13472,6 +13525,18 @@ export interface components {
             slug?: string | null;
             /** Current Version Id */
             current_version_id?: string | null;
+            /** Current Version No */
+            current_version_no?: number | null;
+            /** Current Version Status */
+            current_version_status?: string | null;
+            /** Current Version Digest */
+            current_version_digest?: string | null;
+            /** Current Version Parent No */
+            current_version_parent_no?: number | null;
+            /** Current Version Harness */
+            current_version_harness?: string | null;
+            /** Used By Count */
+            used_by_count?: number | null;
             /**
              * Created By
              * Format: uuid
@@ -13702,6 +13767,8 @@ export interface components {
             kind: string;
             /** Parent Version Id */
             parent_version_id?: string | null;
+            /** Parent Version No */
+            parent_version_no?: number | null;
             /** Harness */
             harness?: string | null;
             /** Model Class */
