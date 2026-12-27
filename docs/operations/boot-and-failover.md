@@ -1,4 +1,4 @@
-# Boot time and HA failover readiness (FAR-3028)
+# Boot time and node replacement readiness (FAR-3028)
 
 **Status:** Measured and instrumented; Beta targets set
 **Date:** 2026-12-20
@@ -6,10 +6,13 @@
 bootstrap ordering), FAR-3318 (MXC executor in native bundles), FAR-2667
 (pre-upgrade snapshot), FAR-3132 / ADR 072 (migration ownership and alignment)
 
-Product boot time is a customer-facing metric and the input HA failover logic is
-designed around. This document records the per-phase instrumentation delivered
-on every boot, the measured cold-install and simulated node-replacement numbers,
-the Beta targets, and the remaining optimisation opportunities.
+Product boot time is a customer-facing metric and the input node-replacement
+logic is designed around. Higher-availability and multi-host topologies are
+deferred design work (PKG-10) and are not a Beta or v1 supported topology; this
+document is design evidence for the single-host Beta shape and records the
+per-phase instrumentation delivered on every boot, the measured cold-install
+and simulated node-replacement numbers, the Beta targets, and the remaining
+optimisation opportunities.
 
 ## Instrumentation
 
@@ -231,9 +234,9 @@ remained. Both queues were live throughout.
 There is no connection-pooler component (PgBouncer or similar) deployed in the
 Compose or Helm deployment shapes; the app connects directly to Postgres. The
 database path was verified through the readiness `database` and `checkpointer`
-checks (both `ok`; `database` latency ~135 ms at failover readiness and
+checks (both `ok`; `database` latency ~135 ms at replacement readiness and
 ~61 ms in the native run). If a pooler is introduced later it must be included
-in failover timing.
+in replacement timing.
 
 ## Beta targets (targets, not measurements)
 
@@ -244,7 +247,7 @@ host, so these targets deliberately leave headroom.
 | Target | Value | Basis and reasoning |
 |---|---|---|
 | **T1 — Compose cold install to ready** | **≤ 180 s p95** | from the first package command (`./init-env.sh`) to `/healthz/ready` 200, fresh volumes, excluding host OS/Docker setup and registry image pull. Measured 59 s on 16 vCPU; ~3x headroom for a 4 vCPU host. Registry pull (2.2 GB image) is additional and should be budgeted separately (~3 min at 100 Mbps). |
-| **T2 — Compose/HA node replacement to ready** | **≤ 120 s p95** | from the replacement start command to `/healthz/ready` 200 with the same data, all queues live and `dispatcher_reconcile`/`runner_health_probe` ok. Measured 50.0 s start-command→ready (51.1 s kill→ready) on 16 vCPU; ~2.4x headroom for a slower node. Stretch goal: ≤ 60 s once the no-op entrypoint migration chain and Python import cost are reduced. |
+| **T2 — Compose node replacement to ready** | **≤ 120 s p95** | from the replacement start command to `/healthz/ready` 200 with the same data, all queues live and `dispatcher_reconcile`/`runner_health_probe` ok. Measured 50.0 s start-command→ready (51.1 s kill→ready) on 16 vCPU; ~2.4x headroom for a slower node. Stretch goal: ≤ 60 s once the no-op entrypoint migration chain and Python import cost are reduced. |
 | **T3 — Native Linux cold install to ready** | **≤ 300 s p95** | from the first install command to `/healthz/ready` 200 on a clean host. Measured 357 s with the v0.4.10 bundle's own installer (299 s install + 57.8 s start-to-ready). The bootstrap-ordering fix in this change should remove ~18.9 s from first boot; reaching 300 s also requires cutting the 299 s install step (see proposals). |
 | **T4 — Native Linux start (installed) to ready** | **≤ 60 s p95** | `farna-control start --detach` → `/healthz/ready` 200 (installed bundle, fresh data). Measured 57.8 s on 16 vCPU; the bootstrap-ordering fix is expected to bring the same path to ~39 s. |
 

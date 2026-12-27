@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -91,6 +91,19 @@ class SecretBinding:
     @property
     def identity(self) -> tuple[str, str]:
         return (self.target, self.secret_key)
+
+
+@dataclass(frozen=True)
+class SecretUsePolicy:
+    """Outcome-affecting flags for a graph secret-use enforcement call."""
+
+    is_new_resource: bool = False
+    copy_or_import: bool = False
+    never_grandfather: bool = False
+    always_required_reason: str | None = None
+
+
+_DEFAULT_SECRET_USE_POLICY = SecretUsePolicy()
 
 
 def actor_from_principal(principal: Any, *, surface: str = "rest") -> SecretUseActor:
@@ -665,6 +678,22 @@ async def record_secret_ref_stamps(
     await session.flush()
 
 
+class EnforceGraphSecretUseOptions(TypedDict, total=False):
+    """Keyword-only options accepted by :func:`enforce_graph_secret_use` (python:S107).
+
+    Grouped behind ``**options: Unpack[EnforceGraphSecretUseOptions]`` so the
+    function stays inside the S107 parameter budget without changing a single
+    caller: every option keeps its exact name, type and default, and mypy still
+    type-checks each keyword at the call site. ``total=False`` models the
+    defaults; the body applies them via ``options.get(name, default)``.
+    """
+
+    pipeline_default_profile_id: Any
+    stored_pipeline_default_profile_id: Any
+    policy: SecretUsePolicy
+    audit_context: Mapping[str, Any] | None
+
+
 async def enforce_graph_secret_use(
     session: AsyncSession,
     *,
@@ -674,17 +703,18 @@ async def enforce_graph_secret_use(
     resource_id: uuid.UUID | None,
     incoming_nodes: Sequence[Any],
     stored_nodes: Sequence[Any] | None,
-    pipeline_default_profile_id: Any = None,
-    stored_pipeline_default_profile_id: Any = _UNSET,
     operation: str,
     resource_type: str,
-    is_new_resource: bool = False,
-    copy_or_import: bool = False,
-    never_grandfather: bool = False,
-    always_required_reason: str | None = None,
-    audit_context: Mapping[str, Any] | None = None,
+    **options: Unpack[EnforceGraphSecretUseOptions],
 ) -> set[SecretBinding]:
     """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
+    pipeline_default_profile_id = options.get("pipeline_default_profile_id")
+    stored_pipeline_default_profile_id = options.get("stored_pipeline_default_profile_id", _UNSET)
+    policy = options.get("policy", _DEFAULT_SECRET_USE_POLICY)
+    audit_context = options.get("audit_context")
+    unknown_options = set(options) - set(EnforceGraphSecretUseOptions.__annotations__)
+    if unknown_options:
+        raise TypeError(f"unexpected enforce_graph_secret_use options: {sorted(unknown_options)}")
     incoming = await graph_secret_bindings(
         session,
         org_id=org_id,
@@ -695,7 +725,7 @@ async def enforce_graph_secret_use(
     stored_default_profile_id = pipeline_default_profile_id if stored_pipeline_default_profile_id is _UNSET else stored_pipeline_default_profile_id
     stored = (
         set()
-        if is_new_resource or stored_nodes is None
+        if policy.is_new_resource or stored_nodes is None
         else await graph_secret_bindings(
             session,
             org_id=org_id,
@@ -713,10 +743,10 @@ async def enforce_graph_secret_use(
         resource_id=resource_id,
         incoming=incoming,
         stored=stored,
-        is_new_resource=is_new_resource,
-        copy_or_import=copy_or_import,
-        never_grandfather=never_grandfather,
-        always_required_reason=always_required_reason,
+        is_new_resource=policy.is_new_resource,
+        copy_or_import=policy.copy_or_import,
+        never_grandfather=policy.never_grandfather,
+        always_required_reason=policy.always_required_reason,
         audit_context=audit_context,
     )
     if resource_id is not None and (incoming or stored):

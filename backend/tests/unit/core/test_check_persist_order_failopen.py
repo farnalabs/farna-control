@@ -35,6 +35,7 @@ from farna.core.pipeline_engine import check_persist_order
 from farna.core.pipeline_engine.check_persist_order import (
     CheckDefDTO,
     _classify_persistence_failure,
+    _persist_check_outcome,
     _persist_decision_row,
     _record_decision_persist_failure,
     run_checks_persist_before_decide,
@@ -633,3 +634,51 @@ class TestHumanGovernedCheckSkip:
             )
 
         compute.assert_not_called()
+
+
+class TestPersistCheckOutcomeScrub:
+    """OBS-02: check result persistence scrubs detail and judge_result_json."""
+
+    async def test_scrubs_detail_and_judge_result_json_before_persist(self) -> None:
+        from farna.core.check_engine.typed_judge import JudgeOutcome, JudgeVerdict
+
+        seeded = "ghp_" + ("a" * 40)
+        session = _ok_session()
+        added: list[object] = []
+        session.add = MagicMock(side_effect=added.append)
+
+        @asynccontextmanager
+        async def _factory():
+            yield session
+
+        check_def = CheckDefDTO(id=uuid.uuid4(), org_id=org_id, node_id=None, name="judge", check_type="model_judge", failure_behaviour="warn")
+        result = EngineCheckResult(
+            run_id=run_id,
+            node_id="n1",
+            check_id=check_def.id,
+            passed=True,
+            outcome=JudgeOutcome.PASS,
+            score=1.0,
+            detail=("x" * 1995) + seeded,
+            judge_verdict=JudgeVerdict(outcome=JudgeOutcome.PASS, score=1.0, detail=f"judge saw {seeded}"),
+        )
+        with (
+            patch.object(check_persist_order, "set_rls_org", new=AsyncMock()),
+            patch.object(check_persist_order, "set_rls_execution_context", new=AsyncMock()),
+        ):
+            await _persist_check_outcome(
+                check_def,
+                result,
+                session_factory=_factory,
+                org_id=org_id,
+                run_id=run_id,
+                node_id="n1",
+            )
+
+        rows = [row for row in added if getattr(row, "__tablename__", None) == "check_results"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert seeded not in str(row.detail)
+        assert seeded not in str(row.judge_result_json)
+        assert row.judge_result_json is not None
+        assert "\u2022" in str(row.judge_result_json)

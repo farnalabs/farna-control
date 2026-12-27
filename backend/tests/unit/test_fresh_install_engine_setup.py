@@ -148,6 +148,7 @@ async def test_kubernetes_enabled_install_seeds_matching_profile_and_mints(monke
     assert seeded.image_ref == BUNDLED_RUNNER_IMAGE_REF
     assert seeded.persistence_policy == "ephemeral"
     assert seeded.visibility == "org"
+    assert seeded.capabilities_json == ["harness:opencodev1", "bootstrapper:farna-bootstrapper"]
 
     hub = build_hub()
     try:

@@ -382,7 +382,7 @@ async def seed_topology(
     await conn.execute(
         "INSERT INTO organisations (id, name, slug, settings_json) VALUES ($1, $2, $3, $4::json)",
         org_id,
-        "Helm Runner Replica Proof Org",
+        "Helm Runner Replica Rehearsal Org",
         slug,
         json.dumps({"sandbox_concurrency_limit": cap}),
     )
@@ -402,7 +402,7 @@ async def seed_topology(
         "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, max_node_seconds, config_json, network_policy, initialisation_strategy, secret_refs_json, persistence_policy, status, account_id, visibility) VALUES ($1, $2, $3, 'runner_docker', $4, '[]'::json, 300, $5::json, 'outbound', 'managed_inputs', '[]'::json, 'ephemeral', 'active', $6, 'org')",
         profile_id,
         org_id,
-        "Helm Runner Proof Docker",
+        "Helm Runner Rehearsal Docker",
         SANDBOX_IMAGE,
         json.dumps({"workspace_network": workspace_network}),
         account_id,
@@ -411,7 +411,7 @@ async def seed_topology(
         "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) VALUES ($1, $2, $3, $4, $5, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org')",
         pipeline_id,
         org_id,
-        "Helm Runner Replica Proof",
+        "Helm Runner Replica Rehearsal",
         account_id,
         profile_id,
     )
@@ -1911,7 +1911,7 @@ def main() -> int:
     try:
         evidence = asyncio.run(run_distinct_engines_proof()) if command == "distinct-engines" else asyncio.run(run_proof(tls_mode=command == "proof-tls"))
     except EvidenceError as exc:
-        print(f"Helm runner replica proof failed: {exc}", file=sys.stderr)
+        print(f"Helm runner replica rehearsal failed: {exc}", file=sys.stderr)
         return 1
     print(f"{EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True, default=list)}", flush=True)
     return 0

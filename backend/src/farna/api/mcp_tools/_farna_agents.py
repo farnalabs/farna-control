@@ -11,7 +11,7 @@ from functools import wraps
 from typing import Any, ParamSpec
 
 from fastapi import HTTPException
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from farna.auth.permissions import PermissionDenied, resolve_required
 from farna.core.agent_bundle import AgentBundleError
@@ -165,6 +165,8 @@ def agent_mcp_tool(tool_name: str, failure_message: str) -> Callable[[Callable[_
                     kwargs=dict(kwargs),
                 )
                 return {"error": "insufficient_scope", "detail": str(exc)}
+            except OperationalError:
+                raise
             except ProgrammingError:
                 _log.exception(f"{tool_name} failed")
                 return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

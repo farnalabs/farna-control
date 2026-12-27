@@ -116,6 +116,9 @@ backend/src/farna/connectors/ci_runner/github_actions.py	1
 backend/src/farna/connectors/rest/__init__.py	1
 backend/src/farna/connectors/rest/rest_metrics.py	6
 backend/src/farna/connectors/shell/__init__.py	4
+# FAR-3421: the reserved internal payload key `_modulo.work_item` is an
+# internal identifier preserved by the credential scrubber, not brand copy.
+backend/src/farna/credential_redaction.py	1
 backend/src/farna/core/__init__.py	2
 backend/src/farna/core/analytics/builder.py	2
 backend/src/farna/core/analytics/maintenance.py	1
@@ -843,6 +846,9 @@ frontend/src/components/onboarding/OnboardingBanner.vue	1
 frontend/src/components/settings/McpOauthClientsCard.vue	1
 frontend/src/components/variants/VariantGroupBuilder.vue	1
 frontend/src/composables/useLoginPrefs.ts	2
+# FAR-3293: the localStorage key `modulo.pipeline.layoutOwnership` is an internal
+# identifier, not brand copy; it moved here from PipelineEditorView.vue.
+frontend/src/composables/usePipelineEditorLayout.ts	1
 frontend/src/config/flagCache.ts	1
 frontend/src/config/runtime.ts	1
 frontend/src/lib/api/auth.ts	8
@@ -878,7 +884,7 @@ frontend/src/views/GovernanceStackView.vue	1
 frontend/src/views/LibraryView.vue	1
 frontend/src/views/LoginView.vue	1
 frontend/src/views/OrgLoginView.vue	1
-frontend/src/views/PipelineEditorView.vue	2
+frontend/src/views/PipelineEditorView.vue	1
 frontend/src/views/PipelineListView.vue	1
 frontend/src/views/RunDetailView.vue	3
 frontend/src/views/RunsListView.vue	1
@@ -1071,3 +1077,8 @@ backend/tests/integration/test_checkpointer_ddl_setup.py	9
 # class name imported by the test and named at its call sites - an internal
 # identifier, not brand copy. Count frozen at the five occurrences in that file.
 backend/tests/integration/test_key_lifecycle_snapshot.py	5
+
+# Added for FAR-3367 (HA claim scan): `plugins/modulo/skills/install/SKILL.md`
+# is a tracked repository path asserted by the test, an internal identifier, not
+# brand copy. Count frozen at the one occurrence in that file.
+backend/tests/architecture/test_high_availability_copy.py	1

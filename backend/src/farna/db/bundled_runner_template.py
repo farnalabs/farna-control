@@ -81,6 +81,12 @@ BUNDLED_RUNNER_LEGACY_IMAGE_NAME = "modulo-runner:opencode"
 
 BUNDLED_RUNNER_PROVIDER_TYPE = "runner_docker"
 
+BUNDLED_RUNNER_HARNESS_CAPABILITY = "harness:opencodev1"
+BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY = "bootstrapper:farna-bootstrapper"
+BUNDLED_RUNNER_CAPABILITIES: tuple[str, ...] = (
+    BUNDLED_RUNNER_HARNESS_CAPABILITY,
+    BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY,
+)
 KUBERNETES_RUNNER_PROVIDER_TYPE = "kubernetes"
 KUBERNETES_RUNNER_PROFILE_NAME = "Kubernetes Runner"
 
@@ -279,7 +285,7 @@ def build_bundled_runner_profile_values() -> dict[str, Any]:
         "description": ("The Bundled Runner: first-party ghcr.io/farnalabs/farna-control/runner-opencode workspace executed on this deployment's Docker engine via the filtered socket proxy. Persistence is locked to ephemeral."),
         "provider_type": BUNDLED_RUNNER_PROVIDER_TYPE,
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
-        "capabilities_json": [],
+        "capabilities_json": list(BUNDLED_RUNNER_CAPABILITIES),
         "config_json": TEMPLATE_CONFIG_JSON,
         "network_policy": "outbound",
         "initialisation_strategy": "git_clone",
@@ -302,7 +308,7 @@ def build_kubernetes_runner_profile_values() -> dict[str, Any]:
         "description": ("Run agent workspaces as Kubernetes pods in this cluster using the first-party runner-opencode image (provider_type 'kubernetes')."),
         "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
-        "capabilities_json": [],
+        "capabilities_json": list(BUNDLED_RUNNER_CAPABILITIES),
         "config_json": KUBERNETES_TEMPLATE_CONFIG_JSON,
         "network_policy": "outbound",
         "initialisation_strategy": "git_clone",

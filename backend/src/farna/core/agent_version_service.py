@@ -49,6 +49,7 @@ from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.core.secret_use import (
     SURFACE_AGENT_VERSION_SECRET_REF,
     SecretUseActor,
+    actor_has_secret_use,
     agent_delivery_digest,
     agent_secret_bindings,
     enforce_secret_use,
@@ -330,10 +331,11 @@ async def _clean_schema_fields(  # NOSONAR S3776 - one schema reference cleaning
         version_present = version_key in payload
         if not id_present and not version_present:
             continue
-        raw_id = payload.get(id_key, getattr(existing, id_key) if existing is not None else None)
+        existing_id = getattr(existing, id_key) if existing is not None else None
+        existing_version = getattr(existing, version_key) if existing is not None else None
+        raw_id = payload.get(id_key, existing_id)
         schema_id = uuid.UUID(str(raw_id)) if raw_id is not None else None
-        raw_version = payload.get(version_key, getattr(existing, version_key) if existing is not None else None)
-        version = raw_version if version_present or id_present else (getattr(existing, version_key) if existing is not None else None)
+        version = payload.get(version_key, existing_version)
         resolved_id, resolved_version = await _validate_schema_pair(
             session,
             org_id=org_id,
@@ -646,16 +648,7 @@ def _secret_refs_written(
     return any(row.mode != "remove" for row in existing_children.secret_refs)
 
 
-def _enforce_secret_use_permission(
-    payload: Mapping[str, Any],
-    secret_use_allowed: bool,
-    *,
-    existing_children: AgentVersionChildren | None = None,
-    denial: PermissionDenied | None = None,
-) -> None:
-    """Fail closed when secret references are written without effective ``secret.use``."""
-    if secret_use_allowed or not _secret_refs_written(payload, existing_children):
-        return
+def _raise_secret_use_permission_denied(denial: PermissionDenied | None) -> None:
     if denial is not None:
         raise denial
     raise PermissionDenied(
@@ -664,6 +657,59 @@ def _enforce_secret_use_permission(
         actual_role=None,
         reason="not_granted",
     )
+
+
+async def _enforce_secret_use_permission(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID | None,
+    payload: Mapping[str, Any],
+    prepared: Mapping[str, Any],
+    secret_use_allowed: bool,
+    operation: str,
+    resource_id: uuid.UUID | None = None,
+    existing_children: AgentVersionChildren | None = None,
+    stored_bindings: set[Any] | None = None,
+    denial: PermissionDenied | None = None,
+    actor: SecretUseActor | None = None,
+    audit_context: Mapping[str, Any] | None = None,
+) -> None:
+    """Fail closed when secret references are written without effective ``secret.use``."""
+    if secret_use_allowed:
+        return
+    clearing = "secret_refs" in payload and not payload.get("secret_refs") and existing_children is not None and any(row.mode != "remove" for row in existing_children.secret_refs)
+    if not _secret_refs_written(payload, existing_children):
+        return
+    incoming_map = {row["env_var"]: row["secret_key"].removeprefix("secretref://") for row in prepared.get("secret_refs") or [] if row.get("mode") != "remove" and row.get("secret_key")}
+    stored_map = {binding.target: binding.secret_key for binding in (stored_bindings or set())}
+    echo = False
+    if existing_children is not None and incoming_map:
+        echo = True
+        for env_var, key in incoming_map.items():
+            if stored_map.get(env_var) != key:
+                echo = False
+                break
+    if not clearing and actor is not None and not actor_has_secret_use(actor):
+        if echo:
+            return
+        digest = next(iter(stored_bindings)).delivery_digest if stored_bindings else ""
+        bindings = agent_secret_bindings(incoming_map, delivery_digest=digest)
+        await enforce_secret_use(
+            session,
+            actor=actor,
+            surface=SURFACE_AGENT_VERSION_SECRET_REF,
+            operation=operation,
+            resource_type="agent_version",
+            resource_id=resource_id,
+            incoming=bindings,
+            stored=set(stored_bindings or set()),
+            is_new_resource=resource_id is None,
+            audit_context=audit_context,
+        )
+        _raise_secret_use_permission_denied(denial)
+        return
+    _raise_secret_use_permission_denied(denial)
 
 
 async def _audit(
@@ -858,8 +904,19 @@ async def create_draft_version_service(
         raise _validation("source is invalid")
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
-    _enforce_secret_use_permission(payload, secret_use_allowed, denial=secret_use_denial)
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
+    await _enforce_secret_use_permission(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        payload=payload,
+        prepared=prepared,
+        secret_use_allowed=secret_use_allowed,
+        operation="agent_version.create",
+        denial=secret_use_denial,
+        actor=secret_use_actor,
+        audit_context={"agent_id": str(agent_id)},
+    )
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
     created = await create_agent_version(
         session,
@@ -943,12 +1000,6 @@ async def update_draft_version_service(
     existing_children = await children_for_version(session, org_id=org_id, version_id=version.id)
     cleaned = await _clean_scalar_payload(session, org_id=org_id, agent=agent, payload=payload, existing=version)
     parent_id = cleaned.get("parent_version_id", version.parent_version_id)
-    _enforce_secret_use_permission(
-        payload,
-        secret_use_allowed,
-        existing_children=existing_children,
-        denial=secret_use_denial,
-    )
     prepared = await _prepare_children(
         session,
         org_id=org_id,
@@ -956,9 +1007,24 @@ async def update_draft_version_service(
         payload=payload,
         existing_children=existing_children,
     )
+    await _enforce_secret_use_permission(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        payload=payload,
+        prepared=prepared,
+        secret_use_allowed=secret_use_allowed,
+        operation="agent_version.update",
+        resource_id=version.id,
+        existing_children=existing_children,
+        stored_bindings=stored_bindings,
+        denial=secret_use_denial,
+        actor=secret_use_actor,
+        audit_context={"agent_id": str(agent_id), "version_id": str(version.id)},
+    )
     if cleaned:
         updates = {key: value for key, value in cleaned.items() if key != "kind"}
-        await update_agent_version_fields(version, updates)
+        update_agent_version_fields(version, updates)
     await replace_agent_version_children(
         session,
         org_id=org_id,

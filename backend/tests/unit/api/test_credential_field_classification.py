@@ -94,9 +94,10 @@ def test_every_credential_field_is_classified_sensitive_or_proven_identifier(fie
     gap cannot silently reopen as connectors are added.
 
     Remediation on failure: if the field carries an opaque credential blob, add
-    it to ``SENSITIVE_CREDENTIAL_FIELD_NAMES`` in ``farna/core/secret_patterns.py``;
-    if it is genuinely an identifier, add it to ``_IDENTIFIER_CREDENTIAL_FIELDS``
-    with a one-line reason.
+    it to ``SENSITIVE_CREDENTIAL_FIELD_NAMES`` in
+    ``farna/credential_redaction.py`` (re-exported by
+    ``farna/core/secret_patterns.py``); if it is genuinely an identifier, add it
+    to ``_IDENTIFIER_CREDENTIAL_FIELDS`` with a one-line reason.
     """
     assert is_sensitive_key(field_name) or field_name in _IDENTIFIER_CREDENTIAL_FIELDS, f"registry credential field {field_name!r} is neither sensitive-classified nor a proven identifier. Classify it as a sensitive credential field, or add it to _IDENTIFIER_CREDENTIAL_FIELDS with a reason."
 

@@ -365,7 +365,7 @@ _BEARER_MENTION_PATTERN = re.compile(r"(?i)Bearer\s+([^\s\"'}]+)")
 # characters, never when it is a substring of a credential-shaped value (e.g.
 # ``ghp_<20>redacted<12>``), so the canonical secret-value patterns still see
 # the full credential and mask it. Keep this a superset of the body character
-# classes in ``farna.core.secret_patterns.SECRET_VALUE_PATTERNS`` so a future
+# classes in ``farna.credential_redaction.SECRET_VALUE_PATTERNS`` so a future
 # pattern cannot silently embed a marker substring.
 _REDACTION_MARKER_TOKEN_CHARS = r"A-Za-z0-9_.\-/\+="
 _REDACTION_PLACEHOLDER_PATTERN = re.compile(

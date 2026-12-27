@@ -34,6 +34,7 @@ from farna.core.audit_logger import (
     stream_export_chain,
     verify_chain,
 )
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
@@ -179,6 +180,27 @@ class TestAppendAuditEvent:
             event_type="second.event",
         )
         assert event.previous_hash == h
+
+    async def test_append_scrubs_credentials_before_persisting(self, session):
+        token = "ghp_" + ("a" * 40)
+
+        async def _execute(*a, **kw):
+            r = MagicMock()
+            r.scalar_one_or_none = MagicMock(return_value=None)
+            return r
+
+        session.execute = _execute
+        event = await append_audit_event(
+            session,
+            org_id=uuid.uuid4(),
+            event_type="test.event",
+            payload_json={"api_key": "opaque-api-secret", "detail": f"token {token}"},
+        )
+        stored = event.payload_json
+        assert stored["api_key"] == REDACTED_VALUE
+        assert "opaque-api-secret" not in str(stored)
+        assert token not in str(stored)
+        assert session.add.call_count >= 2
 
 
 class TestVerifyChain:
