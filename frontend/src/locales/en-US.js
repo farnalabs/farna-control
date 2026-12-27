@@ -5836,7 +5836,7 @@ export default {
     },
     "RunAgentActivityView": {
       "title": "Agent activity",
-      "subtitle": "Review the metadata and configuration captured for this run.",
+      "subtitle": "Check which tools and models this run called, and what it was configured with.",
       "back_to_run": "Back to run",
       "scope_label": "Metadata and configuration only",
       "scope_note": "Only allowlisted capture records are shown: configuration snapshot, governance events, tool-call and model-call metadata, approvals and policy decisions. Non-allowlisted fields are never captured, stored or shown.",

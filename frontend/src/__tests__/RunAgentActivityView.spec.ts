@@ -180,7 +180,7 @@ describe('RunAgentActivityView (RUN-02)', () => {
       params: { path: { run_id: 'run-1' } },
     })
     expect(wrapper.get('[data-testid="agent-activity-title"]').text()).toContain('Agent activity')
-    expect(wrapper.get('[data-testid="agent-activity-title"]').text()).toContain('Review the metadata and configuration captured for this run.')
+    expect(wrapper.get('[data-testid="agent-activity-title"]').text()).toContain('Check which tools and models this run called, and what it was configured with.')
     expect(wrapper.get('[data-testid="agent-activity-back-to-run"]').attributes('href')).toBe('/runs/run-1')
     expect(wrapper.get('[data-testid="agent-activity-scope"]').text()).toContain('Metadata and configuration only')
     expect(wrapper.get('[data-testid="agent-activity-scope-note"]').text()).toBe('Allowlisted metadata and configuration only.')
