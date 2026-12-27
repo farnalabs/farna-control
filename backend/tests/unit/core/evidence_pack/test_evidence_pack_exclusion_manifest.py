@@ -1022,3 +1022,51 @@ def test_event_payload_field_provenance_value_is_redacted_and_verified() -> None
     assert result.valid is True, result.errors
     assert "SECRET-EVENT-CONFIG" not in decoded
     assert REDACTED_SENTINEL in decoded
+
+
+def test_deeply_nested_event_payload_reads_unchecked_not_crash(tmp_path: Path) -> None:
+    """A pathologically nested artefact is unchecked (exit 2), never a traceback."""
+    private_pem, public_pem = generate_keypair()
+    nested: Any = "leaf"
+    for _ in range(1500):
+        nested = {"n": nested}
+    event = {
+        "id": "evt-deep",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": _RUN_ID,
+        "payload_json": {"nested": nested},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(PACK_EXCLUDED_FIELDS), redacted_event_count=0)
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=[event],
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    pack_path = tmp_path / "deep-pack.json"
+    key_path = tmp_path / "key.pem"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    key_path.write_text(public_pem, encoding="utf-8")
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+    invocation = CliRunner().invoke(evidence_cli, ["verify", str(pack_path), "--public-key", str(key_path), "--json"])
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_UNCHECKED
+    assert any("nesting exceeds the supported depth" in message for message in result.errors)
+    assert invocation.exit_code == 2, invocation.output
+    assert "Traceback" not in invocation.output
+    payload = json.loads(invocation.output)
+    assert payload["outcome"] == "unchecked"
+    assert payload["errors"] == list(result.errors)

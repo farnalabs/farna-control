@@ -598,8 +598,31 @@ class _CheckOutcome:
 # ---------------------------------------------------------------------------
 
 
+_NESTING_UNCHECKED_ERROR = "verification could not be completed: the artefact nesting exceeds the supported depth"
+
+
 def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> OfflineVerificationResult:
-    """Verify *pack* against the pre-published *public_key_pem*. Never raises."""
+    """Verify *pack* against the pre-published *public_key_pem*. Never raises.
+
+    A pathologically nested artefact that exhausts the recursive walkers reads
+    ``unchecked``, never a traceback.
+    """
+    try:
+        return _verify_evidence_pack(pack, public_key_pem=public_key_pem)
+    except RecursionError:
+        return OfflineVerificationResult(
+            valid=False,
+            manifest_ok=False,
+            authorship_ok=False,
+            files_ok=False,
+            chain_ok=False,
+            errors=(_NESTING_UNCHECKED_ERROR,),
+            outcome=OUTCOME_UNCHECKED,
+        )
+
+
+def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> OfflineVerificationResult:
+    """The verification body; :func:`verify_evidence_pack` adds the crash guard."""
     errors: list[str] = []
 
     if not isinstance(pack, Mapping):

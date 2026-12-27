@@ -446,6 +446,47 @@ def _fixture_redacted_exclusion_manifest_missing_real_field() -> tuple[str, str,
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_deeply_nested_event_payload() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: a pathologically nested artefact reads unchecked in both verifiers."""
+    from farna.core.evidence_pack.redaction import (
+        PACK_EXCLUDED_FIELDS,
+        PACK_REDACTION_CLASSES,
+        build_exclusion_manifest,
+        build_redaction_descriptor,
+    )
+
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    nested: Any = "leaf"
+    for _ in range(1500):
+        nested = {"n": nested}
+    event = {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": "run-1",
+        "payload_json": {"nested": nested},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(PACK_EXCLUDED_FIELDS), redacted_event_count=0)
+    pack = api.build_evidence_pack(
+        organisation_id=ORG,
+        events=[event],
+        run_ids=["run-1"],
+        exporter_identity="analyst",
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_wrong_supplied_key() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, _ = api.generate_keypair()
@@ -546,6 +587,7 @@ _CASES = [
     pytest.param(_fixture_redacted_exclusion_manifest_object_item, id="redacted-exclusion-object-item"),
     pytest.param(_fixture_redacted_exclusion_manifest_array_item, id="redacted-exclusion-array-item"),
     pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, id="redacted-exclusion-missing-real-field"),
+    pytest.param(_fixture_deeply_nested_event_payload, id="deeply-nested-event-payload"),
     pytest.param(_fixture_wrong_supplied_key, id="wrong-supplied-key"),
     pytest.param(_fixture_embedded_key_mismatch, id="embedded-key-mismatch"),
     pytest.param(_fixture_unsigned, id="unsigned"),
@@ -808,6 +850,7 @@ def test_supported_pack_version_set_matches_the_platform_supported_set() -> None
         pytest.param(_fixture_redacted_exclusion_manifest_object_item, "unchecked", id="redacted-exclusion-object-item"),
         pytest.param(_fixture_redacted_exclusion_manifest_array_item, "unchecked", id="redacted-exclusion-array-item"),
         pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, "tampered", id="redacted-exclusion-missing-real-field"),
+        pytest.param(_fixture_deeply_nested_event_payload, "unchecked", id="deeply-nested-event-payload"),
     ],
 )
 def test_redacted_parity_fixtures_have_expected_verdicts(build_fixture: Any, expected_outcome: str) -> None:
