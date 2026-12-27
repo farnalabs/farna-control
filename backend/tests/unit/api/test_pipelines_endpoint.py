@@ -3062,12 +3062,14 @@ async def test_graph_references_resolve_tenant_owned_agents_and_schemas() -> Non
     )
     agent_result = MagicMock()
     agent_result.scalars.return_value = [agent]
+    agent_binding_result = MagicMock()
+    agent_binding_result.scalars.return_value = [agent]
     schema_result = MagicMock()
     schema_result.scalars.return_value = [manual_schema_id]
     backend_result = MagicMock()
     backend_result.scalars.return_value.all.return_value = []
     session = configure_mock_session(AsyncMock())
-    session.execute = AsyncMock(side_effect=[agent_result, schema_result, backend_result])
+    session.execute = AsyncMock(side_effect=[agent_result, agent_binding_result, schema_result, backend_result])
     nodes = [
         PipelineGraphNode.model_validate(
             {
