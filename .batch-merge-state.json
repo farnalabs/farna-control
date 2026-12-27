@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "198f7635c305137000cd4fae7845eb162061fb38",
   "batch_head_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
   "batch_id": "1798404514-ea06e6d5",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-27T20:48:46Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "86591153-7e8d-487e-a451-a915937c4bab",
   "created_at": "2026-12-27T20:48:34Z",
   "deterministic_repair": {
     "at": "2026-12-27T21:18:06Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-27T20:53:37Z",
+  "dispatched_at": "2026-12-27T21:21:57Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -54,37 +53,6 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "failed_at": "2026-12-27T21:17:32Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161322532089,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161331548381,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161322532089,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161331548381,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52169964638
-  },
   "included": [
     {
       "head_ref": "dist/far-3423-operator-view-key",
@@ -116,8 +84,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52169964638
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -131,25 +101,8 @@
     }
   ],
   "repair_commit": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 52169964638
-  },
-  "run_id": 52169964638,
-  "updated_at": "2026-12-27T21:21:54Z",
-  "validation_conclusion": "failure",
+  "run_id": 52173394444,
+  "updated_at": "2026-12-27T21:22:28Z",
   "validation_pr_number": 4831,
   "version": 1
 }
