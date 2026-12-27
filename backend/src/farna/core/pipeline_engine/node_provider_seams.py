@@ -758,6 +758,13 @@ def _map_agent_text_for_provider(provider: "RuntimeProvider | None", provider_re
     return text
 
 
+def _map_agent_command_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+    mapper = getattr(type(provider), "map_agent_command", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, text))
+    return text
+
+
 def _map_agent_path_for_provider(provider: "RuntimeProvider | None", provider_ref: str, path: str) -> str:
     mapper = getattr(type(provider), "map_agent_path", None)
     if callable(mapper):

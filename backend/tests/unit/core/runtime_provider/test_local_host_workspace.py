@@ -954,6 +954,60 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         joined = " ".join(argv)
         assert str(folder.resolve() / "registered" / "file.txt") in joined
         assert "/home/user" not in joined
+        mapped_env = provider.map_sandbox_env(
+            ref,
+            {
+                "INPUT_DIR": "/home/user/registered",
+                "INPUT_FILE": "/home/user/registered/file.txt",
+                "CONTROL": "/home/user/schemas",
+                "WORKSPACE": "/workspace/registered",
+                "SIMILAR_NAME": "/home/user/registered-other/file.txt",
+            },
+        )
+        assert mapped_env["INPUT_DIR"] == str(folder.resolve() / "registered")
+        assert mapped_env["INPUT_FILE"] == str(folder.resolve() / "registered" / "file.txt")
+        assert mapped_env["CONTROL"] == str(control_dir / "schemas")
+        assert mapped_env["WORKSPACE"] == str(folder.resolve() / "registered")
+        assert mapped_env["SIMILAR_NAME"] == str(control_dir / "registered-other" / "file.txt")
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_map_agent_text_trims_trailing_sentence_punctuation(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        mapped = provider.map_agent_text(ref, "wrote /home/user/output.json. Then /home/user/schemas/x... and see /home/user.")
+        assert f"{control_dir / 'output.json'}." in mapped
+        assert f"{control_dir / 'schemas' / 'x'}..." in mapped
+        assert f"{control_dir}." in mapped
+        assert "/home/user/output.json." not in mapped
+        assert "/home/user/schemas/x..." not in mapped
+        dot_segment = provider.map_agent_text(ref, "path /home/user/.")
+        assert "/home/user/." not in dot_segment
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_map_workspace_input_dest_rejects_drive_segments_and_escaping_links(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        for unsafe in ("/home/user/C:/escape", "/home/user/C:relative", "/home/user/nested/D:/other"):
+            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+                provider.map_workspace_input_dest(ref, unsafe)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        link = folder / "link"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable on this host")
+        with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+            provider.map_workspace_input_dest(ref, "/home/user/link")
     finally:
         await provider.destroy_workspace(ref)
 
@@ -965,6 +1019,11 @@ async def test_map_agent_text_and_workspace_input_dest_on_ephemeral_workspace(pr
         assert provider.map_agent_text(ref, "read /home/user/schemas/x and /workspace/other") == f"read {workspace_dir / 'schemas' / 'x'} and /workspace/other"
         assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(workspace_dir / "prompt.md")
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/home/user/repo"
+        mapped_env = provider.map_sandbox_env(ref, {"PROMPT": "/home/user/prompt.md", "WORKSPACE": "/workspace/other", "PLAIN": "/home/userish/x"})
+        assert mapped_env["PROMPT"] == str(workspace_dir / "prompt.md")
+        assert mapped_env["WORKSPACE"] == "/workspace/other"
+        assert mapped_env["PLAIN"] == "/home/userish/x"
+        assert "FARNA_CONTROL_WORKSPACE_DIR" not in mapped_env
     finally:
         await provider.destroy_workspace(ref)
 
@@ -1097,7 +1156,7 @@ async def test_schema_contract_prompt_injection_is_mapped_for_host_backed_agent(
         await provider.destroy_workspace(ref)
 
 
-async def test_real_executor_host_backed_command_keeps_control_files_private(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+async def test_fake_executor_host_backed_command_keeps_control_files_private(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
     import sys
 
     from farna.core.pipeline_engine.node_runner import (
@@ -1150,6 +1209,107 @@ async def test_real_executor_host_backed_command_keeps_control_files_private(pro
     assert folder.is_dir()
     assert (folder / "keep.txt").read_text(encoding="utf-8") == "host data"
     assert not await anyio.Path(control_dir).exists()
+
+
+async def test_bridge_command_file_maps_logical_paths_for_host_backed_agent(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from farna.core.pipeline_engine.sandbox_agent import execution
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        server = SimpleNamespace(start=AsyncMock(return_value=47891), close=AsyncMock())
+        monkeypatch.setattr(
+            "farna.core.guardrails.loop_intercept.load_loop_intercept_guardrails",
+            AsyncMock(return_value=[object()]),
+        )
+        monkeypatch.setattr(
+            "farna.core.guardrails.loop_intercept.LoopInterceptCallbackServer",
+            lambda **_kwargs: server,
+        )
+        config = SimpleNamespace(enabled=True, model_dump=lambda **_kwargs: {"enabled": True})
+        state = SimpleNamespace(sandbox_id=ref, dispatch_provider=provider, bridge_server=None)
+        envs: dict[str, str] = {}
+        wrapped = await execution._sandbox_wrap_command_with_bridge(
+            state,
+            node_id="n1",
+            run_id="r1",
+            org_id="o1",
+            session_factory=None,
+            state={"_org_id": "o1", "_pipeline_id": "p1"},
+            rendered_agent_command="opencode run --auto < /home/user/prompt.md && cat /workspace/app.py",
+            loop_intercept_config=config,  # type: ignore[arg-type]
+            sandbox_envs=envs,
+            _resolved_provider="local",
+        )
+        assert wrapped == "python3 /home/user/modulo_bridge.py --wrap -- bash /home/user/.modulo_bridge_cmd.sh"
+        content = (await provider.read_file(ref, "/home/user/.modulo_bridge_cmd.sh")).decode("utf-8")
+        assert str(control_dir / "prompt.md") in content
+        assert str(folder.resolve() / "app.py") in content
+        assert "/home/user/prompt.md" not in content
+        assert "/workspace/app.py" not in content
+        assert envs["FARNA_CONTROL_BRIDGE_CONFIG"] == "/home/user/modulo_bridge_config.json"
+        mapped_env = provider.map_sandbox_env(ref, envs)
+        assert mapped_env["FARNA_CONTROL_BRIDGE_CONFIG"] == str(control_dir / "modulo_bridge_config.json")
+        assert state.bridge_server is server
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_bundle_runner_command_file_maps_logical_paths_for_host_backed_agent(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from farna.core.bundled_runner.runner_wrapper import RUNNER_COMMAND_PATH
+    from farna.core.pipeline_engine.sandbox_agent import execution
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        bootstrap = SimpleNamespace(
+            grant=SimpleNamespace(
+                agent_version_id=uuid.uuid4(),
+                bundle_digest="a" * 64,
+                agent_harness="opencodev1",
+                agent_persona="builder",
+                model_id="deepseek",
+            )
+        )
+        monkeypatch.setattr(
+            execution._provider_seams,
+            "_exec_command_via_provider",
+            AsyncMock(return_value=SimpleNamespace(exit_code=0)),
+        )
+        state = SimpleNamespace(agent_bundle_bootstrap=bootstrap, sandbox_id=ref, dispatch_provider=provider)
+        wrapped = await execution._maybe_wrap_agent_bundle_command(
+            state,
+            "opencode run --auto < /home/user/prompt.md && cat /workspace/app.py",
+            _resolved_provider="local",
+        )
+        assert wrapped.startswith("/usr/local/bin/farna-runner-wrapper --manifest ")
+        content = (await provider.read_file(ref, RUNNER_COMMAND_PATH)).decode("utf-8")
+        assert str(control_dir / "prompt.md") in content
+        assert str(folder.resolve() / "app.py") in content
+        assert "/home/user/prompt.md" not in content
+        assert "/workspace/app.py" not in content
+        manifest = (await provider.read_file(ref, "/home/user/.farna/runner-manifest.json")).decode("utf-8")
+        assert str(control_dir / "prompt.md") in manifest
+    finally:
+        await provider.destroy_workspace(ref)
 
 
 async def test_host_backed_command_absolute_control_output_is_read_back(provider: LocalRuntimeProvider, tmp_path: Path) -> None:

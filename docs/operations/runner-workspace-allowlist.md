@@ -163,12 +163,15 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   the agent log map there, while relative and `/workspace/...` references map
   to the selected host folder. Agent-visible paths are mapped to those host
   locations too: schema paths injected into the prompt, the runner manifest
-  `prompt_path` / `FARNA_AGENT_PROMPT_PATH` and the command environment carry
-  the mapped control-directory paths, and an `output.json` written either at
-  the mapped absolute control path or relative to the workspace cwd is read
+  `prompt_path` / `FARNA_AGENT_PROMPT_PATH`, the command text (including the
+  loop-intercept bridge and runner-bundle command files) and the command
+  environment carry the mapped host paths, and an `output.json` written either
+  at the mapped absolute control path or relative to the workspace cwd is read
   from (and claimed into) the private control directory. Managed workspace
   inputs configured under `/home/user/...` are cloned under
-  `/workspace/...` in the selected host folder and survive teardown there.
+  `/workspace/...` in the selected host folder and survive teardown there;
+  environment values referencing a registered input destination map to that
+  selected-folder subdirectory.
   Writes to the workspace are live on the host folder (no copy-back; nothing
   is lost). Teardown removes only the private control directory and **never
   deletes** the host folder.
@@ -188,7 +191,11 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   inside the workspace container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
   is exported in the container and the working directory is `/workspace`. No
   host root or sibling folder is mounted; `/home/user` is the container's
-  private per-run control tmpfs, never a bind mount.
+  private per-run control tmpfs, never a bind mount. A cwd-relative
+  `output.json` newly written under `/workspace` is moved into
+  `/home/user/output.json` before the output is read (a pre-existing file and
+  a symlink are left untouched), matching the local runner's output contract
+  so the control artefact never lingers in the selected host folder.
 
 ### Platform notes
 

@@ -293,6 +293,19 @@ def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
     return bool(host_backed and (value == WORKSPACE_MOUNT or value.startswith(WORKSPACE_MOUNT + "/")))
 
 
+def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
+    normalized = value.replace("\\", "/")
+    for logical_root, host_root in sorted(input_roots.items(), key=lambda entry: len(entry[0]), reverse=True):
+        if normalized != logical_root and not normalized.startswith(logical_root + "/"):
+            continue
+        workspace = Path(workspace_dir).resolve()
+        host_relative = Path(host_root).resolve().relative_to(workspace)
+        suffix = normalized[len(logical_root) :].lstrip("/")
+        relative = host_relative / suffix if suffix else host_relative
+        return _resolve_relative_within_root(workspace, relative, value, label="sandbox workspace")
+    return None
+
+
 def _require_control_root(control_dir: str) -> Path:
     path = Path(control_dir)
     try:
@@ -476,7 +489,12 @@ def _map_logical_paths_in_plain_text(text: str, roots: tuple[tuple[str, str], ..
 
 
 def _mapped_plain_reference(match: re.Match[str], roots_by_literal: dict[str, str], platform: str) -> str:
-    return _mapped_home_path(roots_by_literal[match.group(1)], str(match.group(2)), platform)
+    root = match.group(1)
+    suffix = str(match.group(2))
+    trimmed = suffix.rstrip(".")
+    if not trimmed or trimmed.endswith("/"):
+        return _mapped_home_path(roots_by_literal[root], suffix, platform)
+    return _mapped_home_path(roots_by_literal[root], trimmed, platform) + suffix[len(trimmed) :]
 
 
 def _create_private_control_dir(profile_id: str, workspace_dir: str) -> str:
@@ -993,16 +1011,20 @@ class LocalRuntimeProvider(RuntimeProvider):
         On an ephemeral workspace only ``/home/user/...`` values are mapped
         (onto the workspace root, historical behaviour). On a host-backed run
         ``/home/user/...`` values map to the private control directory and
-        ``/workspace/...`` values map to the selected host workspace folder,
-        and ``FARNA_CONTROL_WORKSPACE_DIR`` is injected when absent so the run
-        environment carries the workspace root like the Docker runner.
+        ``/workspace/...`` values map to the selected host workspace folder;
+        registered managed workspace-input destinations resolve to their
+        selected host-folder subdirectories before the control-root mapping
+        applies, and ``FARNA_CONTROL_WORKSPACE_DIR`` is injected when absent so
+        the run environment carries the workspace root like the Docker runner.
         """
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
+        input_roots = self._workspace_input_roots.get(provider_ref, {}) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
             if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
-                mapped[key] = _resolve_workspace_path(workspace_dir, value, control_dir=control_dir)
+                input_mapped = _map_registered_input_value(value, workspace_dir, input_roots)
+                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, value, control_dir=control_dir)
             else:
                 mapped[key] = value
         if control_dir is not None:
@@ -1013,13 +1035,30 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._require_workspace(provider_ref)
         return _resolve_workspace_path(workspace_dir, path, control_dir=self._control_dirs.get(provider_ref))
 
+    def _registered_input_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        return tuple(self._workspace_input_roots.get(provider_ref, {}).items())
+
+    def _logical_roots(self, provider_ref: str, workspace_path: str, control_dir: str | None) -> tuple[tuple[str, str], ...]:
+        roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
+        return roots + self._registered_input_roots(provider_ref)
+
     def map_agent_text(self, provider_ref: str, text: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         workspace_path = str(Path(workspace_dir).resolve())
-        input_roots = tuple(self._workspace_input_roots.get(provider_ref, {}).items())
-        roots = ((SANDBOX_HOME, workspace_path),) if control_dir is None else ((CONTROL_HOME, str(_require_control_root(control_dir))), (WORKSPACE_MOUNT, workspace_path))
-        return _map_logical_paths_in_plain_text(text, roots + input_roots, self._platform_name())
+        roots = self._logical_roots(provider_ref, workspace_path, control_dir)
+        return _map_logical_paths_in_plain_text(text, roots, self._platform_name())
+
+    def map_agent_command(self, provider_ref: str, text: str) -> str:
+        workspace_dir = self._require_workspace(provider_ref)
+        control_dir = self._control_dirs.get(provider_ref)
+        return _map_logical_paths_in_text(
+            workspace_dir,
+            text,
+            platform=self._platform_name(),
+            control_dir=control_dir,
+            extra_roots=self._registered_input_roots(provider_ref),
+        )
 
     def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
         workspace_dir = self._require_workspace(provider_ref)
@@ -1031,9 +1070,11 @@ class LocalRuntimeProvider(RuntimeProvider):
         if not normalized.startswith(CONTROL_HOME + "/"):
             return dest
         relative = normalized[len(CONTROL_HOME) + 1 :]
-        if not relative or any(part in {"", ".", ".."} for part in relative.split("/")):
+        if not relative or any(part in {"", ".", ".."} or _WINDOWS_DRIVE_RE.match(part) for part in relative.split("/")):
             raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
-        self._workspace_input_roots.setdefault(provider_ref, {})[normalized] = str(Path(workspace_dir).resolve() / relative)
+        workspace = Path(workspace_dir).resolve()
+        target = _resolve_relative_within_root(workspace, Path(relative), dest, label="sandbox workspace")
+        self._workspace_input_roots.setdefault(provider_ref, {})[normalized] = target
         return f"{WORKSPACE_MOUNT}/{relative}"
 
     def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
@@ -1060,8 +1101,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         host_log = _resolve_workspace_path(workspace_dir, log_path, control_dir=control_dir) if log_path is not None else None
-        extra_roots = tuple(self._workspace_input_roots.get(provider_ref, {}).items())
-        mapped_command = _map_logical_paths_in_text(workspace_dir, command, platform=platform, control_dir=control_dir, extra_roots=extra_roots)
+        mapped_command = self.map_agent_command(provider_ref, command)
         if platform == "win32":
             return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
         return _build_posix_shell_argv(mapped_command, host_log)

@@ -64,6 +64,11 @@ _TMPFS_TMP_SIZE = "size=128m,mode=1777"
 # mount still lets the runner operate.
 _HOST_WORKSPACE_MOUNT = WORKSPACE_MOUNT
 _WORKSPACE_DIR_ENV = WORKSPACE_DIR_ENV
+_WORKSPACE_OUTPUT_PATH = f"{WORKSPACE_MOUNT}/output.json"
+_CONTROL_OUTPUT_PATH = f"{CONTROL_HOME}/output.json"
+_OUTPUT_PREEXISTS_SCRIPT = f"if [ -e {_WORKSPACE_OUTPUT_PATH} ]; then printf 1; fi"
+_OUTPUT_HARVEST_SCRIPT = f"if [ -e {_CONTROL_OUTPUT_PATH} ]; then exit 0; fi; if [ -L {_WORKSPACE_OUTPUT_PATH} ]; then exit 0; fi; if [ -f {_WORKSPACE_OUTPUT_PATH} ]; then mv {_WORKSPACE_OUTPUT_PATH} {_CONTROL_OUTPUT_PATH}; fi"
+_OUTPUT_HARVEST_TIMEOUT_S = 30
 # Dropped capabilities + no-new-privileges (no cap_add is granted).
 _CAP_DROP = ["ALL"]
 # FAR-1037: explicit confinement profiles.  Every workspace container gets
@@ -214,6 +219,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
+        self._host_workspaces: set[str] = set()
 
     # ------------------------------------------------------------------
     # Hub integration
@@ -539,6 +545,8 @@ class DockerRuntimeProvider(RuntimeProvider):
             raise
 
         self._workspaces[ref] = container.id
+        if spec.host_workspace_path:
+            self._host_workspaces.add(ref)
         return ref
 
     @staticmethod
@@ -554,6 +562,20 @@ class DockerRuntimeProvider(RuntimeProvider):
         cmd_timeout: int | None = None,
     ) -> ExecResult:
         """Run a command inside the workspace container."""
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
+        result = await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+        if host_backed:
+            await self._harvest_workspace_output(provider_ref, preexisting_output)
+        return result
+
+    async def _run_container_command(
+        self,
+        provider_ref: str,
+        command: list[str],
+        *,
+        cmd_timeout: int | None = None,
+    ) -> ExecResult:
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -584,6 +606,32 @@ class DockerRuntimeProvider(RuntimeProvider):
             stderr=stderr_bytes.decode("utf-8", errors="replace"),
             duration_ms=duration,
         )
+
+    async def _workspace_output_preexists(self, provider_ref: str) -> bool:
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_PREEXISTS_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_preexist_check_failed", exc_info=True)
+            return True
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_preexist_check_failed exit=%s", result.exit_code)
+            return True
+        return result.stdout.strip() == "1"
+
+    async def _harvest_workspace_output(self, provider_ref: str, preexisting_output: bool) -> None:
+        if preexisting_output:
+            return
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_HARVEST_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_harvest_failed", exc_info=True)
+            return
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_harvest_failed exit=%s stderr=%s", result.exit_code, (result.stderr or "")[:200])
 
     async def _run_exec_with_timeout(
         self,
@@ -709,6 +757,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         zero exit code) — the dispatch layer routes that to a retryable
         failure.
         """
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -719,21 +769,27 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         async def _chunks() -> AsyncIterator[ExecStreamChunk]:
             exit_code: int | None = None
+            stream_finished = False
             try:
                 async for stream_name, data in self._read_stream_frames(stream, process):
                     yield ExecStreamChunk(stream=stream_name, data=data)
+                stream_finished = True
                 # Only a healthy stream end inspects the exec; a stream
                 # ERROR must never be followed by an exit-code fabrication.
                 if process.error is None:
                     exit_code = await self._inspect_exit_code(exec_instance, process)
             finally:
                 process.exit_code = exit_code
-                process.done.set()
-                # Release the hijacked exec stream on EVERY exit path - natural
-                # end, stream error, or the consumer breaking out early. Only
-                # ``process.kill()`` used to close it, so a normally-completed
-                # stream leaked until GC (``Unclosed ExecStream``).
-                await self._close_stream(stream)
+                try:
+                    if host_backed and stream_finished and process.error is None:
+                        await self._harvest_workspace_output(provider_ref, preexisting_output)
+                finally:
+                    process.done.set()
+                    # Release the hijacked exec stream on EVERY exit path - natural
+                    # end, stream error, or the consumer breaking out early. Only
+                    # ``process.kill()`` used to close it, so a normally-completed
+                    # stream leaked until GC (``Unclosed ExecStream``).
+                    await self._close_stream(stream)
 
         process.chunks = _chunks()
 
@@ -756,6 +812,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         Best-effort: if the container is already gone (e.g. due to
         ``AutoRemove``) the error is logged and swallowed.
         """
+        self._host_workspaces.discard(provider_ref)
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return

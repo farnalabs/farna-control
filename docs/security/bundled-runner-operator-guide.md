@@ -621,11 +621,15 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   workspace `/home/user/...` (and the log file) maps to the private control
   directory and `/workspace/...` (plus relative paths / cwd) maps to the
   selected host folder. Agent-visible paths follow the same mapping on
-  host-backed local runs: schema paths injected into the prompt and the runner
-  manifest `prompt_path` carry the mapped control-directory path, and an
-  `output.json` written at that mapped control path or relative to the
-  workspace cwd lands in the private control directory and is read back from
-  there. The command runs in a shell the
+  host-backed local runs: schema paths injected into the prompt, the runner
+  manifest `prompt_path`, environment values and the command text (including
+  the loop-intercept bridge and runner-bundle command files) carry the mapped
+  host paths, and an `output.json` written at that mapped control path or
+  relative to the workspace cwd lands in the private control directory and is
+  read back from there. On a Docker host-backed run a cwd-relative
+  `output.json` newly written under `/workspace` is likewise moved into
+  `/home/user/output.json` before the output is read, leaving a pre-existing
+  file or symlink untouched. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point

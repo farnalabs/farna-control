@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -182,6 +184,7 @@ async def test_create_workspace_forwards_read_write_host_workspace(tmp_path: Pat
     ref = await provider.create_workspace(spec)
 
     assert provider._workspaces[ref] == "cid-host-workspace"
+    assert ref in provider._host_workspaces
     config = created["config"]
     assert isinstance(config, dict)
     host_config = config["HostConfig"]
@@ -262,3 +265,280 @@ def test_host_workspace_control_tmpfs_follows_root_opt_in(tmp_path: Path) -> Non
     tmpfs = host_config["Tmpfs"]
     assert isinstance(tmpfs, dict)
     assert tmpfs["/home/user"] == "size=512m,mode=0700,uid=0,gid=0"
+
+
+class _FakeStream:
+    def __init__(self, frames: list[object]) -> None:
+        self._frames = list(frames)
+        self.closed = False
+
+    async def read_out(self) -> object:
+        if not self._frames:
+            return None
+        item = self._frames.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeExecInstance:
+    def __init__(self, frames: list[object] | None = None, exit_code: int = 0) -> None:
+        self._exit_code = exit_code
+        self.stream = _FakeStream(frames or [])
+
+    def start(self, detach: bool = False) -> _FakeStream:
+        return self.stream
+
+    async def inspect(self) -> dict[str, object]:
+        return {"ExitCode": self._exit_code}
+
+
+class _FakeHarvestContainer:
+    def __init__(self, results: list[object]) -> None:
+        self._results = list(results)
+        self.id = "cid-host-harvest"
+        self.exec_calls: list[list[str]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def delete(self, *, force: bool = False) -> None:
+        return None
+
+    async def exec(self, *, cmd: list[str], environment: dict[str, str] | None = None) -> Any:
+        self.exec_calls.append(cmd)
+        result = self._results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+class _FakeHarvestContainers:
+    def __init__(self, container: _FakeHarvestContainer) -> None:
+        self._container = container
+
+    async def create(self, *, config: dict[str, object], name: str) -> _FakeHarvestContainer:
+        return self._container
+
+    async def get(self, container_id: str) -> _FakeHarvestContainer:
+        return self._container
+
+
+def _harvest_provider(container: _FakeHarvestContainer) -> DockerRuntimeProvider:
+    provider = DockerRuntimeProvider(docker_host="unix:///var/run/docker.sock")
+    provider._get_client = AsyncMock(return_value=SimpleNamespace(containers=_FakeHarvestContainers(container)))  # type: ignore[method-assign]  # fake Docker client in test
+    provider._ensure_image_best_effort = AsyncMock(return_value=None)  # type: ignore[method-assign]  # skip image ensure in test
+    return provider
+
+
+def _host_spec(folder: Path) -> WorkspaceSpec:
+    return WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref="runner:latest",
+        host_workspace_path=str(folder),
+        host_workspace_read_only=False,
+    )
+
+
+async def test_host_backed_exec_command_probes_then_harvests_relative_output(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"ran")]), _FakeExecInstance([])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "printf payload > output.json"])
+
+    assert result.stdout == "ran"
+    assert len(container.exec_calls) == 3
+    assert container.exec_calls[0][:2] == ["sh", "-c"]
+    assert "if [ -e /workspace/output.json ]" in container.exec_calls[0][2]
+    assert container.exec_calls[1] == ["sh", "-c", "printf payload > output.json"]
+    assert container.exec_calls[2][:2] == ["sh", "-c"]
+    assert "mv /workspace/output.json /home/user/output.json" in container.exec_calls[2][2]
+    await provider.destroy_workspace(ref)
+    assert ref not in provider._host_workspaces
+
+
+async def test_host_backed_exec_command_skips_harvest_when_output_preexisted(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([(1, b"1")]), _FakeExecInstance([(1, b"ok")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert len(container.exec_calls) == 2
+
+
+async def test_ephemeral_exec_command_does_not_probe_or_harvest() -> None:
+    container = _FakeHarvestContainer([_FakeExecInstance([(1, b"ok")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(WorkspaceSpec(environment_profile_id=uuid.uuid4(), organisation_id=uuid.uuid4(), image_ref="runner:latest"))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert ref not in provider._host_workspaces
+    assert container.exec_calls == [["sh", "-c", "true"]]
+
+
+async def test_host_backed_preexist_check_failure_treats_output_as_preexisting(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([RuntimeError("probe failed"), _FakeExecInstance([(1, b"ok")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert len(container.exec_calls) == 2
+    assert "host_workspace_output_preexist_check_failed" in caplog.text
+
+
+async def test_host_backed_preexist_check_nonzero_exit_treats_output_as_preexisting(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([(1, b"")], exit_code=2), _FakeExecInstance([(1, b"ok")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert len(container.exec_calls) == 2
+    assert "host_workspace_output_preexist_check_failed exit=2" in caplog.text
+
+
+async def test_host_backed_harvest_nonzero_exit_logs_and_keeps_result(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"ok")]), _FakeExecInstance([(2, b"mv-failed")], exit_code=1)])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert len(container.exec_calls) == 3
+    assert "host_workspace_output_harvest_failed exit=1" in caplog.text
+
+
+async def test_host_backed_harvest_exception_logs_and_keeps_result(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"ok")]), RuntimeError("harvest boom")])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    result = await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    assert result.stdout == "ok"
+    assert len(container.exec_calls) == 3
+    assert "host_workspace_output_harvest_failed" in caplog.text
+
+
+async def test_host_backed_stream_command_harvests_relative_output(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"chunk")]), _FakeExecInstance([])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    process = await provider.exec_command_stream(ref, ["sh", "-c", "write"])
+    chunks = [chunk async for chunk in process.chunks]
+
+    assert [chunk.data for chunk in chunks] == ["chunk"]
+    assert process.exit_code == 0
+    assert len(container.exec_calls) == 3
+    assert "mv /workspace/output.json /home/user/output.json" in container.exec_calls[2][2]
+    assert process.done.is_set()
+
+
+async def test_host_backed_stream_command_skips_harvest_when_preexisting(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([(1, b"1")]), _FakeExecInstance([(1, b"chunk")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    process = await provider.exec_command_stream(ref, ["sh", "-c", "write"])
+    chunks = [chunk async for chunk in process.chunks]
+
+    assert [chunk.data for chunk in chunks] == ["chunk"]
+    assert len(container.exec_calls) == 2
+
+
+async def test_host_backed_cancellation_propagates_from_preexist_check_and_harvest(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([asyncio.CancelledError()])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+    with pytest.raises(asyncio.CancelledError):
+        await provider.exec_command(ref, ["sh", "-c", "true"])
+
+    container2 = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"ok")]), asyncio.CancelledError()])
+    provider2 = _harvest_provider(container2)
+    ref2 = await provider2.create_workspace(_host_spec(folder))
+    with pytest.raises(asyncio.CancelledError):
+        await provider2.exec_command(ref2, ["sh", "-c", "true"])
+
+
+async def test_ephemeral_stream_command_does_not_probe_or_harvest() -> None:
+    container = _FakeHarvestContainer([_FakeExecInstance([(1, b"chunk")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(WorkspaceSpec(environment_profile_id=uuid.uuid4(), organisation_id=uuid.uuid4(), image_ref="runner:latest"))
+
+    process = await provider.exec_command_stream(ref, ["sh", "-c", "write"])
+    chunks = [chunk async for chunk in process.chunks]
+
+    assert [chunk.data for chunk in chunks] == ["chunk"]
+    assert container.exec_calls == [["sh", "-c", "write"]]
+
+
+async def test_host_backed_stream_command_skips_harvest_on_stream_error_or_early_close(tmp_path: Path) -> None:
+    folder = tmp_path / "host"
+    folder.mkdir()
+    container = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([RuntimeError("stream dropped")])])
+    provider = _harvest_provider(container)
+    ref = await provider.create_workspace(_host_spec(folder))
+
+    process = await provider.exec_command_stream(ref, ["sh", "-c", "write"])
+    chunks = [chunk async for chunk in process.chunks]
+
+    assert not chunks
+    assert process.error is not None
+    assert len(container.exec_calls) == 2
+
+    container2 = _FakeHarvestContainer([_FakeExecInstance([]), _FakeExecInstance([(1, b"first"), (1, b"second")])])
+    provider2 = _harvest_provider(container2)
+    ref2 = await provider2.create_workspace(_host_spec(folder))
+    process2 = await provider2.exec_command_stream(ref2, ["sh", "-c", "write"])
+    first = await process2.chunks.__anext__()
+    assert first.data == "first"
+    await process2.chunks.aclose()  # type: ignore[attr-defined]
+    assert len(container2.exec_calls) == 2
+    assert process2.done.is_set()

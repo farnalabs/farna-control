@@ -1828,6 +1828,60 @@ class TestRealMxcExecutor:
         finally:
             await provider.destroy_workspace(ref)
 
+    async def test_host_backed_command_keeps_control_files_private(self, tmp_path: Path) -> None:
+        from farna.core.pipeline_engine.node_runner import (
+            _SANDBOX_LOG_PATH,
+            _sandbox_command_argv_for_provider,
+            _sandbox_map_exec_environment,
+        )
+
+        folder = tmp_path / "host-workspace"
+        folder.mkdir()
+        keep = folder / "keep.txt"
+        keep.write_text("host data", encoding="utf-8")
+        provider = LocalRuntimeProvider(sandbox=ProcessSandbox())
+        spec = WorkspaceSpec(
+            environment_profile_id=uuid.uuid4(),
+            organisation_id=uuid.uuid4(),
+            image_ref="local",
+            capabilities=["shell"],
+            timeout_seconds=30,
+            egress_policy="none",
+            host_workspace_path=str(folder),
+        )
+        ref = await provider.create_workspace(spec)
+        control_dir = Path(provider._control_dirs[ref])
+        try:
+            await provider.write_file(ref, "/home/user/schemas/node-1/input.active.json", b"{}")
+            mapped_prompt = provider.map_agent_text(ref, "schema=/home/user/schemas/node-1/input.active.json output=/home/user/output.json")
+            await provider.write_file(ref, "/home/user/prompt.md", mapped_prompt.encode("utf-8"))
+            mapped_env = _sandbox_map_exec_environment(provider, ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas"})
+            assert mapped_env["FARNA_CONTROL_SCHEMA_DIR"] == str(control_dir / "schemas")
+            if sys.platform == "win32":
+                raw_command = 'type /home/user/prompt.md > output.json && if exist "%FARNA_CONTROL_SCHEMA_DIR%" (echo SCHEMA_OK> /home/user/schema_env.txt) && echo HOST_OK > workspace_change.txt && echo LOG_LINE'
+            else:
+                raw_command = 'cat /home/user/prompt.md > output.json && [ -d "$FARNA_CONTROL_SCHEMA_DIR" ] && echo SCHEMA_OK > /home/user/schema_env.txt && echo HOST_OK > workspace_change.txt && echo LOG_LINE'
+            argv = _sandbox_command_argv_for_provider(
+                provider,
+                ref,
+                wrapped_command="ignored-by-local-provider",
+                raw_command=raw_command,
+                log_path=_SANDBOX_LOG_PATH,
+            )
+            assert not any("/home/user" in token for token in argv)
+            process = await provider.exec_command_stream(ref, argv, environment=mapped_env, cmd_timeout=20)
+            chunks = [chunk async for chunk in process.chunks]
+            assert process.exit_code == 0, [c.data for c in chunks] + [str(process.error)]
+            assert (control_dir / "output.json").read_bytes() == mapped_prompt.encode("utf-8")
+            assert (control_dir / "schema_env.txt").read_text(encoding="utf-8").strip() == "SCHEMA_OK"
+            assert (folder / "workspace_change.txt").read_text(encoding="utf-8").strip() == "HOST_OK"
+            assert sorted(path.name for path in folder.iterdir()) == ["keep.txt", "workspace_change.txt"]
+        finally:
+            await provider.destroy_workspace(ref)
+        assert folder.is_dir()
+        assert keep.read_text(encoding="utf-8") == "host data"
+        assert not await asyncio.to_thread(control_dir.exists)
+
     async def test_node_shaped_command_with_space_and_non_ascii_workspace(
         self,
         tmp_path: Path,

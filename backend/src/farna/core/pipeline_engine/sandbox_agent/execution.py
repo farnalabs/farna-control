@@ -2054,11 +2054,16 @@ async def _sandbox_wrap_command_with_bridge(
                     # post-``--`` argv and runs it as a shell command, so
                     # interception semantics are unchanged. Uniform for
                     # single-line and multi-line commands (one code path).
+                    mapped_bridge_command = _provider_seams._map_agent_command_for_provider(
+                        _dispatch_provider,
+                        _sandbox_id or "",
+                        rendered_agent_command,
+                    )
                     await asyncio.wait_for(
                         _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/.modulo_bridge_cmd.sh",
-                            rendered_agent_command,
+                            mapped_bridge_command,
                             provider_type=_resolved_provider,
                             borrowed_provider=_dispatch_provider,
                         ),
@@ -2140,11 +2145,16 @@ async def _maybe_wrap_agent_bundle_command(
         ),
         timeout=_SANDBOX_IO_TIMEOUT,
     )
+    mapped_command = _provider_seams._map_agent_command_for_provider(
+        _state.dispatch_provider,
+        _state.sandbox_id or "",
+        rendered_command,
+    )
     await asyncio.wait_for(
         _provider_seams._write_file_via_provider(
             _state.sandbox_id,
             RUNNER_COMMAND_PATH,
-            rendered_command,
+            mapped_command,
             provider_type=_resolved_provider,
             borrowed_provider=_state.dispatch_provider,
         ),

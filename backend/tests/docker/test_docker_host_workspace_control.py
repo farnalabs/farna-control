@@ -59,3 +59,42 @@ async def test_host_workspace_separates_control_tmpfs_from_code_bind(
     assert marker.read_text(encoding="utf-8") == "host data"
     assert (folder / "repo.txt").read_bytes() == b"repo"
     assert not (folder / "prompt.md").exists()
+
+
+async def test_host_workspace_relative_output_is_harvested_into_control_tmpfs(
+    runner_image: str,
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    folder.chmod(0o777)
+    provider = DockerRuntimeProvider(default_image=runner_image)
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref=runner_image,
+        egress_policy="none",
+        host_workspace_path=str(folder),
+        host_workspace_read_only=False,
+    )
+    ref = await provider.create_workspace(spec)
+    try:
+        (folder / "target.txt").write_text("host-target", encoding="utf-8")
+        link = folder / "output.json"
+        link.symlink_to("target.txt")
+        pre = await provider.exec_command(ref, ["sh", "-c", "true"], cmd_timeout=30)
+        assert pre.exit_code == 0, pre.stderr
+        assert link.is_symlink()
+        assert (folder / "target.txt").read_text(encoding="utf-8") == "host-target"
+        link.unlink()
+
+        run = await provider.exec_command(ref, ["sh", "-c", 'printf \'{"summary":"ok"}\' > output.json'], cmd_timeout=30)
+        assert run.exit_code == 0, run.stderr
+        assert await provider.read_file(ref, "/home/user/output.json") == b'{"summary":"ok"}'
+        assert not (folder / "output.json").exists()
+    finally:
+        await provider.destroy_workspace(ref)
+        await provider.close()
+
+    assert not (folder / "output.json").exists()
+    assert (folder / "target.txt").read_text(encoding="utf-8") == "host-target"
