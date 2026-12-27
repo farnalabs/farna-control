@@ -45,6 +45,7 @@ from farna.core.evidence_redaction import (
     REDACTION_CLASS_FIELDS,
     apply_redaction_with_extra_keys,
 )
+from farna.core.redaction_vocabulary import PACK_STRUCTURAL_REDACTED_KEYS
 from farna.credential_redaction import scrub_credentials
 
 __all__ = [
@@ -62,12 +63,6 @@ __all__ = [
 #: deterministically: this is an explicit export transformation chosen by the
 #: admin, not a role-derived decision.
 PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_output")
-
-#: Keys redacted under ``redact=true`` that are NOT in any redaction class: the
-#: event ``actor_display_name`` and the run-record ``error_detail`` /
-#: ``delivered_pr_urls``. They travel through the same any-depth walk as the
-#: class keys, so a nested occurrence is replaced too.
-PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
 
 #: Fields the evidence pack deliberately does NOT export (disposition
 #: ``excluded`` in the signed exclusion manifest), as opposed to fields present
@@ -125,7 +120,10 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
       other event values are scalars/``None``, so a shallow ``dict(event)`` copy
       is sufficient to guarantee the input is not mutated — the only mutable
       value, ``payload_json``, is replaced wholesale by the walk's own copy.
-    * ``changed_event_count`` — events whose payload VALUE actually changed.
+    * ``changed_event_count`` — events whose payload carries at least one
+      redacted field (including a field already holding a masked sentinel), so
+      the offline verifier can reconcile the signed count against the redacted
+      artefacts.
     * ``redacted_fields`` — the union of field names replaced across payloads.
 
     The input events are never mutated. ``payload_json`` is walked for ANY shape
@@ -140,9 +138,10 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
         cloned = dict(event)
         payload = cloned.get("payload_json")
         redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-        if redacted_payload != payload:
+        event_fields = _collect_replaced_keys(payload, resolved)
+        if event_fields:
             changed += 1
-        fields |= _collect_replaced_keys(payload, resolved)
+        fields |= event_fields
         cloned["payload_json"] = redacted_payload
         redacted_events.append(cloned)
     return redacted_events, changed, fields

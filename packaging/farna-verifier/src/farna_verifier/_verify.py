@@ -22,6 +22,11 @@ It implements exactly the checks and the outcome/exit-code contract of
   ``audit_chain`` summary (including the ``scope`` and interleaved-gap handling).
 * **Truncation descriptor** - a truncated chain must carry a consistent, signed
   truncation descriptor, and that descriptor must agree with the events file.
+* **Exclusion manifest** - when the signed manifest carries an exclusion
+  manifest, its redacted fields must match the fields actually redacted in the
+  artefacts (and no redaction-vocabulary field may be left unredacted), its
+  excluded fields must be absent from the run record, and its event count must
+  agree with the redacted events.
 * **Embedded key** - the artefact's embedded verification key, when usable, must
   fingerprint-match the supplied key.
 * **Format version** - the signed manifest's ``pack_version`` (and the pack
@@ -117,6 +122,38 @@ OUTCOME_UNSIGNED = "unsigned"
 OUTCOME_NOT_VERIFIED = "outcome_not_verified"
 EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
 _REDACTED_SENTINEL = "[REDACTED]"
+
+#: Mirror of ``farna.core.redaction_vocabulary`` (this file must not import farna).
+REDACTION_CLASS_FIELDS: dict[str, frozenset[str]] = {
+    "sensitive_output": frozenset(
+        {
+            "raw_output",
+            "raw",
+            "model_response",
+            "response_text",
+            "reasoning",
+            "judge_output",
+            "match_groups",
+            "matched_text",
+            "output_text",
+            "chain_of_thought",
+            "prompt",
+            "tool_args",
+        }
+    ),
+    "internal_metadata": frozenset(
+        {
+            "config",
+            "check_config",
+            "node_id",
+            "snapshot_id",
+            "snapshot",
+            "pipeline_internals",
+        }
+    ),
+}
+PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
+_REDACTED_FIELD_VOCABULARY: frozenset[str] = frozenset({"exporter_identity"}) | PACK_STRUCTURAL_REDACTED_KEYS | frozenset().union(*REDACTION_CLASS_FIELDS.values())
 
 #: Exit codes for the outcome vocabulary, identical to the CLI.
 EXIT_VERIFIED = 0
@@ -954,9 +991,11 @@ def _collect_sentinel_fields(node: Any, fields: set[str]) -> None:
                     if isinstance(entry, Mapping) and entry.get("value") == _REDACTED_SENTINEL:
                         field_name = entry.get("field")
                         if isinstance(field_name, str):
-                            fields.add(field_name.rsplit(".", 1)[-1])
+                            key_name = field_name.rsplit(".", 1)[-1]
+                            if key_name in _REDACTED_FIELD_VOCABULARY:
+                                fields.add(key_name)
                 continue
-            if item == _REDACTED_SENTINEL and isinstance(key, str):
+            if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
             else:
                 _collect_sentinel_fields(item, fields)
@@ -965,14 +1004,26 @@ def _collect_sentinel_fields(node: Any, fields: set[str]) -> None:
             _collect_sentinel_fields(item, fields)
 
 
-def _collect_keys(node: Any, keys: set[Any]) -> None:
+def _collect_unredacted_fields(node: Any, fields: set[str]) -> None:
     if isinstance(node, Mapping):
         for key, item in node.items():
-            keys.add(key)
-            _collect_keys(item, keys)
+            if key == "field_provenance" and isinstance(item, list):
+                for entry in item:
+                    if isinstance(entry, Mapping) and entry.get("value") is not None and entry.get("value") != _REDACTED_SENTINEL:
+                        field_name = entry.get("field")
+                        if isinstance(field_name, str):
+                            key_name = field_name.rsplit(".", 1)[-1]
+                            if key_name in _REDACTED_FIELD_VOCABULARY:
+                                fields.add(key_name)
+                continue
+            if key in _REDACTED_FIELD_VOCABULARY:
+                if item != _REDACTED_SENTINEL:
+                    fields.add(key)
+                continue
+            _collect_unredacted_fields(item, fields)
     elif isinstance(node, list):
         for item in node:
-            _collect_keys(item, keys)
+            _collect_unredacted_fields(item, fields)
 
 
 def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
@@ -996,13 +1047,14 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         errors.append(f"cannot check exclusion manifest completeness: audit-events file could not be decoded: {exc}")
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     observed: set[str] = set()
+    unredacted: set[str] = set()
     present_keys: set[str] = set()
     event_sentinel_count = 0
     for event in events:
         payload = event.get("payload_json")
-        _collect_keys(payload, present_keys)
         event_fields: set[str] = set()
         _collect_sentinel_fields(payload, event_fields)
+        _collect_unredacted_fields(payload, unredacted)
         if event_fields:
             event_sentinel_count += 1
         observed |= event_fields
@@ -1017,13 +1069,18 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         except (ValueError, RecursionError) as exc:
             errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        _collect_keys(record, present_keys)
+        if isinstance(record, Mapping):
+            present_keys = set(record.keys())
         _collect_sentinel_fields(record, observed)
+        _collect_unredacted_fields(record, unredacted)
     if manifest.get("exporter_identity") == _REDACTED_SENTINEL:
         observed.add("exporter_identity")
     declared_redacted_set = {item for item in declared_redacted if isinstance(item, str)}
     declared_excluded_set = {item for item in declared_excluded if isinstance(item, str)}
     errors_found = False
+    if unredacted:
+        errors.append("sensitive field(s) present unredacted in the artefacts: " + ", ".join(sorted(unredacted)))
+        errors_found = True
     missing = sorted(observed - declared_redacted_set)
     if missing:
         errors.append("exclusion manifest does not enumerate redacted field(s) present in the artefacts: " + ", ".join(missing))
@@ -1037,8 +1094,8 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + ", ".join(leaked))
         errors_found = True
     count = exclusion.get("redacted_event_count")
-    if isinstance(count, int) and not isinstance(count, bool) and count > event_sentinel_count:
-        errors.append(f"exclusion manifest 'redacted_event_count' ({count}) exceeds the {event_sentinel_count} event(s) containing redacted fields")
+    if isinstance(count, int) and not isinstance(count, bool) and count != event_sentinel_count:
+        errors.append(f"exclusion manifest 'redacted_event_count' ({count}) does not match the {event_sentinel_count} event(s) containing redacted fields")
         errors_found = True
     redaction = manifest.get("redaction")
     if isinstance(redaction, Mapping):
@@ -1511,9 +1568,13 @@ def _build_parser() -> argparse.ArgumentParser:
             "size checked, and an unlisted file is rejected; (3) audit chain - "
             "the embedded audit-events.ndjson chain is re-derived and compared "
             "against the signed summary; (4) the signed truncation descriptor "
-            "is validated and cross-checked against the events file; (5) the "
-            "embedded verification key matches the supplied key; "
-            f"(6) format version - the signed manifest's pack_version (and the "
+            "is validated and cross-checked against the events file; (5) for a "
+            "pack with a signed exclusion manifest, every redacted field is "
+            "enumerated and present as redacted, no vocabulary field is left "
+            "unredacted, excluded fields are absent, and the event count agrees "
+            "with the redacted artefacts; (6) the embedded verification key "
+            "matches the supplied key; "
+            f"(7) format version - the signed manifest's pack_version (and the "
             f"pack envelope's, when present) must be a string in the supported set "
             f"(currently {supported_versions}); an unsupported or non-string "
             "version on a signed pack is refused as unchecked (exit 2), never verified. "

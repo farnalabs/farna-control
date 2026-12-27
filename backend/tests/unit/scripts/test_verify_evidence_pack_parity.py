@@ -377,9 +377,10 @@ def _build_redacted_pack() -> tuple[str, str, dict[str, Any]]:
         )
         events.append(event)
     redacted_events, changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
-    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, fields, changed)
+    redacted_fields = fields | {"exporter_identity"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
     exclusion_manifest = build_exclusion_manifest(
-        redacted_fields=fields,
+        redacted_fields=redacted_fields,
         excluded_fields=set(PACK_EXCLUDED_FIELDS),
         redacted_event_count=changed,
     )
@@ -411,7 +412,7 @@ def _fixture_redacted_malformed_exclusion_manifest() -> tuple[str, str, dict[str
 def _fixture_redacted_tampered_exclusion_manifest() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = []
+    pack["manifest"]["exclusion_manifest"]["redacted_fields"] = []
     pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
     return json.dumps(pack), public_pem, pack
 
@@ -764,3 +765,33 @@ def test_supported_pack_version_set_matches_the_platform_supported_set() -> None
     module = _load_script_module()
 
     assert module.SUPPORTED_PACK_VERSIONS == PLATFORM_SUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("build_fixture", "expected_outcome"),
+    [
+        pytest.param(_fixture_redacted_pack, "verified", id="redacted-valid"),
+        pytest.param(_fixture_redacted_malformed_exclusion_manifest, "unchecked", id="redacted-malformed-exclusion"),
+        pytest.param(_fixture_redacted_tampered_exclusion_manifest, "tampered", id="redacted-tampered-exclusion"),
+    ],
+)
+def test_redacted_parity_fixtures_have_expected_verdicts(build_fixture: Any, expected_outcome: str) -> None:
+    api = _api()
+    _text, key_text, pack_obj = build_fixture()
+    assert pack_obj is not None
+    result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
+    assert result.outcome == expected_outcome
+
+
+def test_standalone_redaction_vocabulary_matches_platform() -> None:
+    from farna.core.redaction_vocabulary import (
+        PACK_STRUCTURAL_REDACTED_KEYS as PLATFORM_STRUCTURAL,
+    )
+    from farna.core.redaction_vocabulary import (
+        REDACTION_CLASS_FIELDS as PLATFORM_CLASSES,
+    )
+
+    module = _load_script_module()
+
+    assert module.REDACTION_CLASS_FIELDS == PLATFORM_CLASSES
+    assert module.PACK_STRUCTURAL_REDACTED_KEYS == PLATFORM_STRUCTURAL

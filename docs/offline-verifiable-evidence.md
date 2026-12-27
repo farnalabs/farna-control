@@ -283,8 +283,15 @@ inside the signed manifest, so editing it breaks the Ed25519 signature.
 
 Both verifiers (the platform verifier and the single-file standalone verifier)
 validate the manifest signature and file digests, recompute the chain over the
-redacted events, and return the exclusion manifest on the result. The CLI prints
-an `exclusions:` line stating the signed completeness boundary next to the
+redacted events, and return the exclusion manifest on the result. They also
+cross-check the manifest against the redacted artefacts: every redaction is
+enumerated and present as redacted, every field in the redaction vocabulary
+that appears is redacted (never left in plaintext), every declared excluded
+field is absent from the run record, and the signed event count matches the
+redacted events. A field outside the redaction vocabulary that already holds the
+literal `[REDACTED]` sentinel (for example a value scrubbed earlier by the
+credential scrubber) is not treated as an exporter redaction. The CLI prints an
+`exclusions:` line stating the signed completeness boundary next to the
 `redaction:` note, and `--json` includes `exclusion_manifest` when present. The
 manifest is a signed **inventory of what the exporter redacted or excluded**. It
 does not prove the source contained no other fields, and the verifier does not

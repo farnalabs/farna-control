@@ -15,6 +15,7 @@ code:
   - backend/src/farna/core/evidence_pack/manifest.py
   - backend/src/farna/core/evidence_pack/redaction.py
   - backend/src/farna/core/evidence_pack/verify.py
+  - backend/src/farna/core/redaction_vocabulary.py
   - backend/src/farna/cli/evidence.py
   - backend/src/farna/api/routes/audit.py
   - scripts/verify_evidence_pack.py
@@ -168,10 +169,11 @@ compatibility alias to the same view.
       `exclusion_manifest` enumerating every redacted and excluded field
       (`redacted_fields`, `excluded_fields`, `redacted_event_count` and the
       completeness-boundary `note`); offline verification using only the
-      artefact and the published key checks the manifest shape and cross-checks
-      it for completeness against the redacted artefacts and the recomputed
-      chain (rejecting unenumerated redacted fields, claimed-but-absent
-      redacted fields, excluded fields present in the artefacts, event-count
+      artefact and the published key checks the manifest shape, re-verifies the
+      recomputed chain, and cross-checks the manifest for completeness against
+      the redacted artefacts (rejecting unenumerated redacted fields,
+      claimed-but-absent redacted fields, redaction-vocabulary fields left
+      unredacted, excluded fields present in the run record, event-count
       mismatches and disagreement with the signed redaction descriptor), fails
       on tamper, surfaces the redaction note and the exclusion boundary in
       human and JSON output, and never claims completeness beyond the manifest.
