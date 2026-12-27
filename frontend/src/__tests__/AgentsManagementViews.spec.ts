@@ -120,6 +120,7 @@ describe('agent management views', () => {
     expect(wrapper.text()).toContain('v1')
     expect(wrapper.text()).toContain('3 in use')
     expect(wrapper.text()).toContain('opencodev1')
+    expect(wrapper.find('[data-testid="agents-list-kind-filter"]').exists()).toBe(true)
     await wrapper.find('[data-testid="agents-list-search"]').setValue('missing')
     expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
     wrapper.unmount()
@@ -148,16 +149,32 @@ describe('agent management views', () => {
     wrapper.unmount()
   })
 
+  it('shows the read-only notice when the caller has create but not update', async () => {
+    permissions = ['agent.list', 'agent.create']
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-new"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agents-list-read-only"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('renders the current version prompt preview and summary on the detail page', async () => {
     const wrapper = mountWithPinia(AgentDetailView)
     await flushPromises()
     expect(apiGET).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
       params: { path: { agent_id: 'agent-1', version_id: 'version-1' } },
     })
-    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Version prompt preview')
-    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('sha256:version-digest')
-    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('v2')
-    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('3 in use')
+    const summary = wrapper.find('[data-testid="agent-detail-summary"]')
+    const preview = wrapper.find('[data-testid="agent-detail-preview"]')
+    expect(summary.text()).toContain('sha256:version-digest')
+    expect(summary.text()).toContain('v2')
+    expect(summary.text()).toContain('3 in use')
+    expect(summary.classes()).toContain('card-base')
+    expect(summary.element.tagName).toBe('SECTION')
+    expect(summary.find('.card-header').exists()).toBe(true)
+    expect(preview.text()).toContain('Version prompt preview')
+    expect(preview.classes()).toContain('card-base')
+    expect(preview.find('.card-header').exists()).toBe(true)
     await wrapper.find('[data-testid="agent-detail-edit"]').trigger('click')
     await wrapper.find('[data-testid="agent-detail-versions"]').trigger('click')
     expect(push).toHaveBeenNthCalledWith(1, { name: 'agent-edit', params: { id: 'agent-1' } })
@@ -179,6 +196,10 @@ describe('agent management views', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Draft')
     expect(wrapper.text()).toContain('Authored')
+    const versionCard = wrapper.find('[data-testid="agent-version-version-1"]')
+    expect(versionCard.classes()).toContain('card-base')
+    expect(versionCard.element.tagName).toBe('ARTICLE')
+    expect(versionCard.find('.card-header').exists()).toBe(true)
     await wrapper.find('[data-testid="agent-version-publish"]').trigger('click')
     await flushPromises()
     expect(apiPOST).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}/publish', {

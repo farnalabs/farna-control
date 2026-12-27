@@ -253,7 +253,8 @@ test.describe('Agent management UI', { tag: '@regression' }, () => {
 
     await page.goto('/agents/new?start_from=seeded')
     await expect(page.getByTestId('agent-editor-start-example')).toBeVisible()
-    await page.getByTestId('agent-editor-start-example').selectOption('lib-h')
+    await page.getByTestId('agent-editor-start-example').getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Seeded Harness' }).click()
     await expect(page.getByTestId('agent-editor-prompt')).toHaveValue('Seeded prompt')
     await expect(page.getByTestId('agent-editor-model-class')).toHaveValue('builder')
 
@@ -263,7 +264,6 @@ test.describe('Agent management UI', { tag: '@regression' }, () => {
     }
 
     await page.getByTestId('agent-editor-publish').click()
-    await expect(page).toHaveURL(/\/agents\/agent-new\/versions$/)
-    await expect(page.getByTestId('agent-versions-list')).toContainText('sha256:published')
+    await expect(page.getByTestId('agent-editor-published')).toContainText('sha256:published')
   })
 })
