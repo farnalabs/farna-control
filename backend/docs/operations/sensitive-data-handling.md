@@ -315,13 +315,19 @@ rejected by the closed allowlist before any durable write. Beta does not expose
 or imply raw captured content.
 
 If a raw store is introduced in v1 or later, its controls must ship in the same
-major change. Raw reads must use a separate break-glass permission key (never a
-redacted operator-view key such as `evidence.read`), require and record a reason
-and a time bound for every read, and emit one audit event per read. The Beta
-architecture gate in `backend/tests/architecture/test_observation_raw_store.py`
-fails closed if a raw store declaration appears without that contract, and its
-negative controls prove the conditional gate catches a missing key, a reused
-operator-view key and missing reason/time-bound/audit controls.
+major change. Raw reads must use a separate break-glass permission key in the
+admin role (never a redacted operator-view key such as `evidence.read`), require
+and record a reason and a time bound for every read, and emit one audit event
+per read. The Beta architecture gate in
+`backend/tests/architecture/test_observation_raw_store.py` detects declared
+raw-store names and tables and fails closed unless the related code carries a
+registered admin break-glass key gating the read route and an audited read
+handler requiring a reason and time bound. The gate is a naming and structure
+check, not proof of runtime enforcement; a future raw-store change must also add
+unit and integration tests proving each read records reason and time bound and
+emits an audit event. Its negative controls cover a missing key, a reused
+operator-view key, a non-break-glass key, a non-admin role and a handler without
+an audit emission.
 
 ---
 
@@ -520,7 +526,7 @@ If sensitive data is discovered in an unmasked location:
 | Reveal endpoint | ✅ Complete | `sensitive_mask.py` |
 | Library export bundle (v1) credential stripping | ✅ Complete | `core/workflow_import_export.py` (`strip_graph_node_credentials`, import warning) |
 | Durable-write redaction and scrub-failure tombstones (OBS-02 / OBS-03) | ✅ Complete | `credential_redaction.py`, `capture/redaction.py`, `db/crud/observation_capture.py`, `db/crud/run.py`, `db/crud/run_node_outputs.py` (§8) |
-| Raw captured content (OBS-06) | ✅ Beta absence guard; v1-conditional controls | No raw store exists in Beta; `tests/architecture/test_observation_raw_store.py` fails closed if one is introduced without a separate break-glass key, reason, time bound and audit event (§9) |
+| Raw captured content (OBS-06) | ✅ Beta absence guard; v1-conditional controls | No raw store exists in Beta; `tests/architecture/test_observation_raw_store.py` is a naming/structure precondition gate for a future raw store (separate admin break-glass key, gated read route, reason, time bound and audit handler); runtime proof ships with a future raw store (§9) |
 | BDD test coverage | ✅ Complete | `dom_sensitive_data.feature` |
 | Unit test coverage | ✅ Complete | `test_sensitive_mask.py`, `test_credential_redaction.py` |
 
