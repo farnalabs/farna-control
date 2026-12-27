@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-27T02:45:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798339529-570f45e9::4788": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798339529-570f45e9",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ":0}}\n{\"type\":\"step_start\",\"timestamp\":1798341055266,\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"part\":{\"id\":\"prt_2b57ad31a0013mR8zBLtoHnhuW\",\"messageID\":\"msg_2b57ac9ff001apHX0i0Z1B8IAT\",\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798341056209,\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"part\":{\"id\":\"prt_2b57ad57d001zhJ1gmCls0Qb3j\",\"messageID\":\"msg_2b57ac9ff001apHX0i0Z1B8IAT\",\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"type\":\"text\",\"text\":\"Resolved `backend/tests/architecture/brand_consistency_baseline.txt` by keeping both baseline entries (`test_high_availability_copy.py` from HEAD and `test_branch_fixer_retry_policy_workflow.py` from PR 4788), with no conflict markers remaining. `git diff --check` passed.\",\"time\":{\"start\":1798341055869,\"end\":1798341056169}}}\n{\"type\":\"step_finish\",\"timestamp\":1798341056210,\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"part\":{\"id\":\"prt_2b57ad6ac001UOq3fF8LJZvIh2\",\"reason\":\"stop\",\"messageID\":\"msg_2b57ac9ff001apHX0i0Z1B8IAT\",\"sessionID\":\"ses_d4a858b54ffeKkzFXO4a5cy13F\",\"type\":\"step-finish\",\"tokens\":{\"total\":25390,\"input\":654,\"output\":72,\"reasoning\":88,\"cache\":{\"write\":0,\"read\":24576}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/brand_consistency_baseline.txt"
+      ],
+      "last_failure_at": "2026-12-27T03:10:56Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4788,
+      "timed_out": false,
+      "timeout_seconds": 1200.0
+    }
+  },
   "created_at": "2026-12-27T02:45:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -70,6 +89,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T03:07:22Z",
+  "updated_at": "2026-12-27T03:10:56Z",
   "version": 1
 }
