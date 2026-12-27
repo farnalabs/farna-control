@@ -53,6 +53,7 @@ from farna.core.pipeline_engine.node_runner_common import _log
 from farna.core.provenance import PROVENANCE_ATTESTED, PROVENANCE_KEY
 from farna.core.run_context.autonomy import (
     AutonomyResolution,
+    AutonomyStateUnavailableError,
     is_autonomy_gating_enabled,
     read_live_earned_autonomy,
     resolve_autonomy,
@@ -1120,6 +1121,7 @@ def _hitl_review_autonomy_result(
     *,
     earned_live: str | None = None,
     gating_enabled: bool = False,
+    unavailable_reason: str | None = None,
 ) -> tuple[AutonomyResolution, dict[str, Any] | None]:
     """Resolve the ceiling-clamped autonomy level; return skip/auto-approve artifact, if any.
 
@@ -1141,6 +1143,7 @@ def _hitl_review_autonomy_result(
         run_context,
         earned_live=earned_live,
         gating_enabled=gating_enabled,
+        state_unavailable=unavailable_reason is not None,
     )
     autonomy = resolution.effective
     human_only_effective: bool = human_only
@@ -1201,18 +1204,29 @@ async def _resolve_live_autonomy(
     org_id: uuid.UUID | None,
     session_factory: Callable[..., Any] | None,
     pipeline_id: Any,
-) -> tuple[bool, str | None]:
+    run_id: Any,
+    decision_point: str,
+) -> tuple[bool, str | None, str | None]:
     """Resolve the org ``autonomy_gating`` flag and, when on, the live earned level.
 
-    The flag is resolved FIRST (fail-open, default OFF); the live earned level
-    is read only when the flag is ON, so the default gate path costs no extra
-    per-gate SELECT.
+    The flag is resolved FIRST (default OFF); the live earned level is read
+    only when the flag is ON, so the default gate path costs no extra per-gate
+    SELECT. Returns ``(gating_enabled, earned_live, unavailable_reason)``; a
+    failed read sets the reason so the caller requires a human.
     """
-    gating_enabled = await is_autonomy_gating_enabled(org_id=org_id)
-    if not gating_enabled:
-        return False, None
-    earned_live = await read_live_earned_autonomy(session_factory, org_id=org_id, pipeline_id=pipeline_id)
-    return True, earned_live
+    gating_enabled = False
+    try:
+        gating_enabled = await is_autonomy_gating_enabled(org_id=org_id)
+        if not gating_enabled:
+            return False, None, None
+        earned_live = await read_live_earned_autonomy(session_factory, org_id=org_id, pipeline_id=pipeline_id)
+    except AutonomyStateUnavailableError as exc:
+        _log.warning(
+            "autonomy.state_unavailable_human_required",
+            extra={"reason": exc.reason, "run_id": str(run_id), "decision_point": decision_point},
+        )
+        return gating_enabled, None, exc.reason
+    return True, earned_live, None
 
 
 async def _emit_autonomy_clamp_event(
@@ -1252,6 +1266,7 @@ async def _emit_autonomy_level_applied(
     autonomy_level: str,
     gate_outcome: str,
     human_only: bool,
+    reason: str | None = None,
 ) -> None:
     """Record the effective autonomy granted on a gate (skip / auto-approve / fired)."""
     await emit_autonomy_telemetry(
@@ -1264,6 +1279,7 @@ async def _emit_autonomy_level_applied(
         human_only=human_only,
         # FAR-1163: carry the pipeline id so the level-applied event is joinable.
         pipeline_id=pipeline_id,
+        reason=reason,
     )
 
 
@@ -1403,16 +1419,18 @@ def make_hitl_review_fn(
 
         # --- Autonomy skip/approve. ---
         # FAR-1175 S1: the org's ``autonomy_gating`` flag is resolved FIRST
-        # (fail-open, default OFF). Only when the flag is ON do we read the
+        # (default OFF). Only when the flag is ON do we read the
         # pipeline's live earned level — with the flag off (the default) the
         # gate path costs NO extra per-gate SELECT and is byte-identical to S0.
         # The live earned level is combined with the run's pinned-at-start value
         # INSIDE resolve_autonomy so a demotion bites this in-flight run while a
         # promotion does not.
-        gating_enabled, earned_live = await _resolve_live_autonomy(
+        gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
             org_id=org_id,
             session_factory=session_factory,
             pipeline_id=state.get("_pipeline_id"),
+            run_id=state.get("_run_id"),
+            decision_point=review_id,
         )
         resolution, autonomy_result = _hitl_review_autonomy_result(
             review_id,
@@ -1420,6 +1438,7 @@ def make_hitl_review_fn(
             human_only,
             earned_live=earned_live,
             gating_enabled=gating_enabled,
+            unavailable_reason=unavailable_reason,
         )
         autonomy = resolution.effective
         # FAR-1163 S0: when the recommendation was clamped to the ceiling,
@@ -1461,6 +1480,7 @@ def make_hitl_review_fn(
             autonomy_level=autonomy.value,
             gate_outcome="fired",
             human_only=human_only,
+            reason=unavailable_reason,
         )
         hitl_reviews: list[dict[str, Any]] = list(state.get("_hitl_reviews") or [])
         hitl_reviews.append(hitl_review_config)

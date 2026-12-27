@@ -43,7 +43,8 @@ Data model
         "autonomy_level": "manual_approval | notify_on_complete | fully_autonomous",
         "gate_outcome": "skipped | auto_approved | fired",
         "pipeline_id": "<pipeline_id>" | null,
-        "human_only": <bool>
+        "human_only": <bool>,
+        "reason": "<why a human was required>"   # only when autonomy state was unreadable
       }
     }
 
@@ -150,6 +151,7 @@ async def emit_autonomy_telemetry(
     gate_outcome: str,
     pipeline_id: uuid.UUID | str | None = None,
     human_only: bool = False,
+    reason: str | None = None,
 ) -> None:
     """Append a ``run.autonomy_level_applied`` audit event (fail-open).
 
@@ -168,6 +170,9 @@ async def emit_autonomy_telemetry(
         Optional pipeline id, carried in the payload for joins.
     human_only:
         Whether the gate was configured ``human_only`` (always interrupts).
+    reason:
+        Why the level was forced to ``manual_approval`` (autonomy state could
+        not be read); added to the payload only when set.
     """
     if session_factory is None or org_id is None:
         return
@@ -190,6 +195,9 @@ async def emit_autonomy_telemetry(
             "pipeline_id": str(pipeline_id) if pipeline_id else None,
             "human_only": bool(human_only),
         }
+        if reason is not None:
+            payload["reason"] = reason
+            payload["summary"] = f"{payload['summary']}: {reason}"
     except Exception:  # pragma: no cover - fail-open telemetry
         _log.exception("autonomy_telemetry: failed to record event (ignored)")
         return

@@ -25,6 +25,13 @@ from farna.credential_redaction import SENSITIVE_VALUE_MASK
 
 
 @pytest.fixture(autouse=True)
+def _autonomy_gating_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = MagicMock()
+    registry.resolve_flag = AsyncMock(return_value=False)
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)
+
+
+@pytest.fixture(autouse=True)
 def _interrupt_without_graph_runtime_autouse(_interrupt_without_graph_runtime: None) -> None:
     """Apply the shared Interrupt()-shim fixture to every test in this module."""
 
@@ -2006,6 +2013,79 @@ class TestGateTimeEarnedAutonomyRead:
 
         read_mock.assert_awaited_once()
         assert exc_info.value.args[0][0].value["autonomy_level"] == "manual_approval"
+
+
+def _autonomous_state() -> dict[str, Any]:
+    return {
+        "artifacts": [],
+        "_hitl_reviews": [],
+        "_pipeline_id": uuid4(),
+        "_run_id": uuid4(),
+        "run_context": {
+            "_pipeline_default_autonomy": "fully_autonomous",
+            "autonomy_recommendation": "fully_autonomous",
+            PIPELINE_EARNED_AT_START_KEY: "fully_autonomous",
+        },
+    }
+
+
+class _FailingFlagRegistry:
+    async def resolve_flag(self, _flag_name: str, org_id: Any = None, **_kwargs: Any) -> bool:
+        raise RuntimeError("flag store down")
+
+
+def _break_autonomy_read(monkeypatch: pytest.MonkeyPatch, failure: str) -> AsyncMock:
+    get_pipeline = _wire_gate_live_read(monkeypatch, live_level="fully_autonomous", gating=True)
+    if failure == "flag":
+        monkeypatch.setattr("farna.core.feature_flags.get_registry", _FailingFlagRegistry)
+    elif failure == "level":
+        get_pipeline.side_effect = RuntimeError("db down")
+    else:
+        get_pipeline.return_value = None
+    telemetry = AsyncMock()
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_telemetry", telemetry)
+    return telemetry
+
+
+_UNREADABLE_CASES = [
+    ("flag", "autonomy_gating_flag_unreadable"),
+    ("level", "earned_autonomy_unreadable"),
+    ("missing", "earned_autonomy_unreadable"),
+]
+
+
+class TestGateUnreadableAutonomyStateRequiresHuman:
+    @pytest.mark.parametrize(("failure", "reason"), _UNREADABLE_CASES)
+    async def test_gate_interrupts_and_records_reason(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        failure: str,
+        reason: str,
+    ) -> None:
+        telemetry = _break_autonomy_read(monkeypatch, failure)
+        node_fn = make_hitl_review_fn(
+            {"review_id": "unreadable", "human_only": False},
+            session_factory=_earned_session_factory,
+            org_id=uuid4(),
+        )
+
+        with pytest.raises(GraphInterrupt) as exc_info:
+            await node_fn(_autonomous_state())
+
+        assert exc_info.value.args[0][0].value["autonomy_level"] == "manual_approval"
+        assert telemetry.await_args.kwargs["gate_outcome"] == "fired"
+        assert telemetry.await_args.kwargs["reason"] == reason
+        logged = [r for r in caplog.records if r.getMessage() == "autonomy.state_unavailable_human_required"]
+        assert [r.reason for r in logged] == [reason]
+
+    async def test_approved_resume_does_not_interrupt_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _break_autonomy_read(monkeypatch, "flag")
+        node_fn = make_hitl_review_fn({"review_id": "unreadable", "human_only": False}, org_id=uuid4())
+
+        result = await node_fn({**_autonomous_state(), "_hitl_decision": {"action": "approved", "review_id": "unreadable"}})
+
+        assert result["artifacts"][0]["result"] == "approved"
 
 
 class TestResolveSubjectParentAndKey:

@@ -1,7 +1,18 @@
 """Unit tests for the publish-review node (FAR-2932)."""
 
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
 from farna.core.pipeline_engine import publish_review_node as prv
 from farna.core.review_publish import ReviewDecision, ReviewPublishInput, derive_decision
+
+
+@pytest.fixture(autouse=True)
+def _autonomy_gating_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = MagicMock()
+    registry.resolve_flag = AsyncMock(return_value=False)
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)
 
 
 def _node_def(**data_overrides):
@@ -451,9 +462,9 @@ async def test_run_resolves_the_earned_level_and_refuses_on_a_demotion(monkeypat
 
     calls: list[tuple[object, object, object]] = []
 
-    async def _resolve(*, org_id, session_factory, pipeline_id):
+    async def _resolve(*, org_id, session_factory, pipeline_id, **_kwargs):
         calls.append((org_id, session_factory, pipeline_id))
-        return True, "manual_approval"
+        return True, "manual_approval", None
 
     monkeypatch.setattr(node_runner, "_resolve_live_autonomy", _resolve)
     fake = _FakeConnector(result={"id": 1})
@@ -482,13 +493,13 @@ async def test_run_resolves_the_earned_level_and_refuses_on_a_demotion(monkeypat
 
 
 async def test_run_posts_when_the_gating_flag_is_off(monkeypatch):
-    # Flag OFF is the default deployment: the resolved (False, None) must not
+    # Flag OFF is the default deployment: the resolved (False, None, None) must not
     # gate an automatic pipeline. Pins that the flag, not the earned read, is
     # what turns gating on.
     import farna.core.pipeline_engine.node_runner as node_runner
 
-    async def _resolve(*, org_id, session_factory, pipeline_id):
-        return False, None
+    async def _resolve(**_kwargs):
+        return False, None, None
 
     monkeypatch.setattr(node_runner, "_resolve_live_autonomy", _resolve)
     fake = _FakeConnector(result={"id": 42})
@@ -508,3 +519,36 @@ async def test_run_posts_when_the_gating_flag_is_off(monkeypatch):
 
     assert result["artifacts"][0]["status"] == "completed"
     assert fake.calls
+
+
+@pytest.mark.parametrize("failure", ["flag", "level"])
+async def test_run_refuses_to_post_when_autonomy_state_is_unreadable(monkeypatch, failure):
+    import farna.core.pipeline_engine.node_hitl as node_hitl
+    from farna.core.run_context.autonomy import AutonomyStateUnavailableError
+
+    async def _flag_on(**_kwargs):
+        return True
+
+    async def _fail(*_args, **_kwargs):
+        raise AutonomyStateUnavailableError(f"{failure}_unreadable")
+
+    monkeypatch.setattr(node_hitl, "is_autonomy_gating_enabled", _fail if failure == "flag" else _flag_on)
+    monkeypatch.setattr(node_hitl, "read_live_earned_autonomy", _fail)
+    fake = _FakeConnector(result={"id": 1})
+    _patch_connector(monkeypatch, fake)
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+
+    assert result["artifacts"][0]["status"] == "failed"
+    assert f"{failure}_unreadable" in result["artifacts"][0]["error"]
+    assert not fake.calls
