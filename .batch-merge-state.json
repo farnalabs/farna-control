@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
-  "batch_head_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
+  "batch_head_sha": "ee77a91c17d808a86e2db71a57ecaeda7893e2bb",
   "batch_id": "1798399054-b97139c2",
   "branch": "batch/1798399054-b97139c2",
-  "checkpointed_at": "2026-12-27T19:17:46Z",
+  "checkpointed_at": "2026-12-27T19:17:50Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-27T19:17:50Z",
+      "head_sha": "ee77a91c17d808a86e2db71a57ecaeda7893e2bb",
+      "included_count": 1,
+      "pending_count": 5,
+      "pr_number": 4815
+    }
+  ],
   "created_at": "2026-12-27T19:17:34Z",
   "dispatched_at": null,
   "excluded": [
@@ -29,12 +37,7 @@
       "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3398-postmerge-fixes",
       "head_sha": "c9c64dfc8da293dae4922bbc22de1aab58668a9e",
@@ -46,7 +49,13 @@
       ],
       "number": 4815,
       "title": "fix(FAR-3398): land post-merge conformance matrix CI fixes"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3625-autonomy-fail-closed",
       "head_sha": "c73e3b2cea7f4f08c492f6d826cda8bff2b96929",
@@ -121,6 +130,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T19:17:46Z",
+  "updated_at": "2026-12-27T19:17:50Z",
   "version": 1
 }
