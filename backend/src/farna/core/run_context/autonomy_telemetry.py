@@ -29,8 +29,6 @@ flows through product-analytics ingest and can be surfaced in dashboards.
 
 Data model
 ----------
-``audit_events`` row (event_type = ``run.autonomy_level_applied``)::
-
     {
       "event_type": "run.autonomy_level_applied",
       "actor_user_id": <resolved actor or null>,      # null for autonomous decisions

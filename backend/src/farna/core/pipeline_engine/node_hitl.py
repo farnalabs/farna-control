@@ -71,7 +71,7 @@ from farna.db.rls import set_rls_execution_context, set_rls_org
 _REVIEW_ID_KEY = "review_id"
 _OUTPUT_KEY = "output"
 _ARTIFACTS_KEY = "artifacts"
-_PIPELINE_ID_KEY = "_pipeline_id"
+_STATE_PIPELINE_ID_KEY = "_pipeline_id"
 _CHECK_NAME_KEY = "check_name"
 _EXPRESSION_KEY = "expression"
 _HUMAN_ACTION_KEY = "human_action"
@@ -178,12 +178,6 @@ def _resolve_gate_check_envelope(
     matching = [a for a in artifacts if isinstance(a, dict) and a.get(_NODE_ID_KEY) == node_id] if isinstance(artifacts, list) else []
     envelope: dict[str, Any] = {}
     if matching:
-        # The source node's most recent artifact (a reject/correction re-run
-        # appends another entry under the same node_id). Its ``output`` is the
-        # source's OWN output — for an ``agent`` source the contract return is
-        # ``envelope[_OUTPUT_KEY]``, so it must come from the matched artifact
-        # (``state[_OUTPUT_KEY]`` is last-write-wins across a fan-out and can
-        # belong to a sibling).
         matched = matching[-1]
         envelope[_ARTIFACTS_KEY] = [matched]
         if _OUTPUT_KEY in matched:
@@ -204,7 +198,7 @@ def _resolve_gate_check_target(
 
     Gate checks are node-scoped to the edge's SOURCE node, but LangGraph merges
     each node's envelope into the state at its TOP-LEVEL keys — the node id is
-    not a state key — so ``state[_OUTPUT_KEY]`` holds the outer ``output``
+    not a state key — so ``state["output"]`` holds the outer ``output``
     envelope (telemetry for a sandbox_agent: status/summary/cost, no pr_url /
     changed_files) and ``state["artifacts"]`` accumulates every completed
     node's artifact. The source node's own artifact is located by its
@@ -313,27 +307,12 @@ async def _dispatch_reject_correction_best_effort(
 #: ``output`` is ONE SHARED "current node output" slot: every node returns a
 #: value for it and the state reducer replaces it wholesale
 #: (:func:`farna.core.pipeline_engine.graph_cache._pipeline_state_reducer`).
-#: The moment the next node runs, ``state[_OUTPUT_KEY]`` holds THAT node's value
-#: while this per-gate key survives in state and in the checkpoint. So the
-#: marker does **not** describe whatever ``state[_OUTPUT_KEY]`` happens to hold
-#: when you read it — it describes EXACTLY the value the gate wrote at decision
-#: time, and it carries that value's SHA-256 so a consumer can prove the pairing
-#: instead of assuming it.
 #:
 #: Read it from the state update the gate node RETURNS (the dict ``await
 #: make_hitl_review_fn(...)(state)`` yields on a resume) — the only moment the
 #: marker and the value it describes are guaranteed to travel together. Verify
 #: with :func:`hitl_output_provenance_marker`: a marker is valid for a value
 #: ``v`` only when it equals ``hitl_output_provenance_marker(review_id, v)``.
-#:
-#: VALUE SHAPE — a dict, never a bare string::
-#:
-#:     {
-#:         PROVENANCE_KEY: PROVENANCE_ATTESTED,   # -> "provenance": "attested"
-#:         "review_id": <the gate's review id>,
-#:         "output_sha256": <sha256 hex of the canonical serialisation of the
-#:                           value the gate wrote to ``output``>,
-#:     }
 #:
 #: ``attested`` is the governed-run provenance class of a human statement
 #: (:data:`farna.core.provenance.PROVENANCE_ATTESTED` — "governance events
@@ -365,13 +344,6 @@ def _canonical_output_serialisation(value: Any) -> str:
 
 def hitl_output_provenance_marker(review_id: str, value: Any) -> dict[str, Any]:
     """Build the provenance marker describing *value* as HUMAN-authored.
-
-    This is the verification primitive as well as the writer: a marker read from
-    run state is valid for *value* only when it EQUALS
-    ``hitl_output_provenance_marker(review_id, value)``. Anything else — a
-    marker left by an earlier decision, a marker whose gate differed, or a value
-    the next node has since overwritten under ``state[_OUTPUT_KEY]`` — compares
-    unequal, so a consumer labels output human-attested only when it really is.
 
     ``value`` is never mutated and never copied into the marker: only its digest
     is stored, so the marker stays small and cannot leak payload content.
@@ -423,14 +395,6 @@ def _hitl_review_deliver_manual_result(
     review_id: str,
     decision: Any,
 ) -> tuple[bool, dict[str, Any]]:
-    """Build the gate result for a manual-delivery resume decision.
-
-    ``decision[_OUTPUT_KEY]`` is stored byte-identical under ``output`` (the object
-    is never mutated or copied into the marker) and the sibling provenance key
-    carries a marker that describes EXACTLY that value — see
-    :data:`HITL_REVIEW_OUTPUT_PROVENANCE_STATE_KEY_PREFIX` for the shape and for
-    why the marker must not be read against a later ``state[_OUTPUT_KEY]``.
-    """
     manual_output = decision.get(_OUTPUT_KEY, {})
     gate_result: dict[str, Any] = {
         _ARTIFACTS_KEY: [
@@ -465,11 +429,6 @@ def _inject_answer_state(
 ) -> None:
     """Inject the human's choice answer into the gate result as state.
 
-    FAR-860: when a ``kind: choice`` gate's decision carries an ``answer``
-    dict (``{"kind": "choice", "option_id": "<id>"}``), the chosen option id
-    is placed in state as ``hitl_answer_<review_id>`` so downstream conditional
-    edges can branch on it via JMESPath.
-
     The injection reuses the existing gate-result-as-state-seam: the gate
     node's return dict IS the state update merged by LangGraph. No new
     routing primitive is needed — existing conditional edges read this key
@@ -480,7 +439,7 @@ def _inject_answer_state(
     Security (MAJOR-2): only ``kind: choice`` answers inject state.
     Approval answers must NOT inject ``option_id`` into state — doing so
     would let a downstream conditional edge branch on an attacker-controlled
-    value. The ``kind == _CHOICE_KIND`` check is defence-in-depth; validation
+    value. The ``kind == "choice"`` check is defence-in-depth; validation
     already rejects ``option_id`` on non-choice answers.
     """
     if not isinstance(decision, dict):
@@ -663,7 +622,7 @@ async def _hitl_review_resume_result(
     Two fail-closed checks apply per FAR-541, and BOTH must pass:
 
     1. Gate identity: the decision must be STAMPED with THIS gate's id
-       (``decision[_REVIEW_ID_KEY] == review_id``). Decisions are per-RUN but
+       (``decision["review_id"] == review_id``). Decisions are per-RUN but
        consumers are per-gate, and ``_hitl_decision`` persists in state for
        the whole run (it is never cleared after consumption), so a decision
        made at an earlier gate would otherwise resolve this one with zero
@@ -1011,7 +970,7 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
       skipped entirely (no interrupt); the raw result stays in the artifact
       (mirrors the pre-refactor behaviour).
     * Truthy result → ``(None, payload)`` — the gate proceeds and the payload
-      rides in the interrupt payload (``{expression, value}``): the
+      rides in the interrupt payload (``{"expression", "value"}``): the
       MATCHED value + the expression that produced it, so the fire-time
       briefing records what actually made the condition true instead of
       re-guessing it from the expression string - FAR-613's regex heuristic
@@ -1363,7 +1322,7 @@ def make_hitl_review_fn(
       the ``check_results`` table.
 
     On resume (via ``aupdate_state`` + ``astream_events(None, config)``),
-    the node is re-invoked with ``state[_STATE_HITL_DECISION_KEY]`` populated.
+    the node is re-invoked with ``state["_hitl_decision"]`` populated.
     It then returns artifacts reflecting the human's decision.
     """
     review_id: str = hitl_review_config.get(_REVIEW_ID_KEY, "gate")
@@ -1430,7 +1389,7 @@ def make_hitl_review_fn(
         gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
             org_id=org_id,
             session_factory=session_factory,
-            pipeline_id=state.get(_PIPELINE_ID_KEY),
+            pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
             run_id=state.get(_STATE_RUN_ID_KEY),
             decision_point=review_id,
         )
@@ -1447,7 +1406,7 @@ def make_hitl_review_fn(
             session_factory=session_factory,
             org_id=org_id,
             run_id=state.get(_STATE_RUN_ID_KEY),
-            pipeline_id=state.get(_PIPELINE_ID_KEY),
+            pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
             review_id=review_id,
             resolution=resolution,
         )
@@ -1459,7 +1418,7 @@ def make_hitl_review_fn(
                 session_factory=session_factory,
                 org_id=org_id,
                 run_id=state.get(_STATE_RUN_ID_KEY),
-                pipeline_id=state.get(_PIPELINE_ID_KEY),
+                pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
                 review_id=review_id,
                 autonomy_level=autonomy.value,
                 gate_outcome=outcome,
@@ -1474,7 +1433,7 @@ def make_hitl_review_fn(
             session_factory=session_factory,
             org_id=org_id,
             run_id=state.get(_STATE_RUN_ID_KEY),
-            pipeline_id=state.get(_PIPELINE_ID_KEY),
+            pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
             review_id=review_id,
             autonomy_level=autonomy.value,
             gate_outcome="fired",
@@ -1499,8 +1458,6 @@ def make_hitl_review_fn(
                 "human_only": human_only,
                 "overdue_threshold_minutes": hitl_review_config.get("overdue_threshold_minutes"),
                 "required_team_id": required_team_id,
-                # FAR-688: the matched condition value ({expression, value},
-                # redacted + bounded) or None when the gate has no condition.
                 "condition_result": condition_result,
                 # FAR-859: the resolved subject under review, bounded +
                 # redacted by the builder. None when subject_path is absent

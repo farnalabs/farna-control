@@ -19,8 +19,6 @@ The properties the product sells (ADR 062 / ``docs/autonomy-study.md``):
 5. ONE ordering (``autonomy_level_rank``) is used by the resolver's ceiling
    clamp, the write-time ceiling validator, and BOTH manual promotion surfaces
    (REST + MCP). Two orderings would be a finding; none exists.
-6. A manual promotion above the ceiling is REFUSED (422 / ``validation_failed``),
-   never silently clamped.
 
 The level set is declared as DATA (``LATTICE``) so adding a level to
 ``AutonomyLevel`` without extending the table fails
