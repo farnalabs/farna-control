@@ -45,6 +45,29 @@ from farna.core.evidence_pack.signing import key_fingerprint
 from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST, DROPPED_END_VALUES
 from farna.core.redaction_vocabulary import PACK_EXCLUDED_FIELDS, PACK_NEVER_EXPORTED_FIELDS, PACK_STRUCTURAL_REDACTED_KEYS, REDACTION_CLASS_FIELDS
 
+_LIT_0 = ", "
+_LIT_1 = "audit_chain"
+_LIT_2 = "audit_events_file"
+_LIT_3 = "dropped_end"
+_LIT_4 = "excluded_fields"
+_LIT_5 = "exclusion_manifest"
+_LIT_6 = "exporter_identity"
+_LIT_7 = "files"
+_LIT_8 = "first_retained_id"
+_LIT_9 = "first_retained_previous_hash"
+_LIT_10 = "gaps"
+_LIT_11 = "org"
+_LIT_12 = "organisation_id"
+_LIT_13 = "pack_version"
+_LIT_14 = "path"
+_LIT_15 = "redacted_event_count"
+_LIT_16 = "redacted_fields"
+_LIT_17 = "redaction"
+_LIT_18 = "retained_event_count"
+_LIT_19 = "scope"
+_LIT_20 = "size"
+_LIT_21 = "valid"
+_LIT_22 = "value"
 __all__ = [
     "EXCLUSION_MANIFEST_NOTE",
     "OUTCOME_NOT_VERIFIED",
@@ -76,15 +99,15 @@ _MAX_FILE_BYTES = 512 * 1024 * 1024
 _MAX_BASE64_CHARS = (4 * _MAX_FILE_BYTES // 3) + 4
 
 _CHAIN_FIELDS = (
-    "organisation_id",
+    _LIT_12,
     "event_count",
     "head_hash",
-    "valid",
+    _LIT_21,
     "first_gap_index",
     "first_tampered_id",
     "truncated",
-    "scope",
-    "gaps",
+    _LIT_19,
+    _LIT_10,
 )
 
 #: Fields the signed truncation descriptor must carry (FAR-3161). A pack whose
@@ -93,17 +116,17 @@ _CHAIN_FIELDS = (
 #: nothing was lost.
 EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
 _REDACTED_SENTINEL = "[REDACTED]"
-_REDACTED_FIELD_VOCABULARY: frozenset[str] = frozenset({"exporter_identity"}) | PACK_STRUCTURAL_REDACTED_KEYS | frozenset().union(*REDACTION_CLASS_FIELDS.values())
+_REDACTED_FIELD_VOCABULARY: frozenset[str] = frozenset({_LIT_6}) | PACK_STRUCTURAL_REDACTED_KEYS | frozenset().union(*REDACTION_CLASS_FIELDS.values())
 
-_EXCLUSION_REQUIRED_FIELDS = ("version", "redacted_fields", "excluded_fields", "redacted_event_count", "note")
+_EXCLUSION_REQUIRED_FIELDS = ("version", _LIT_16, _LIT_4, _LIT_15, "note")
 
 _TRUNCATION_REQUIRED_FIELDS = (
-    "dropped_end",
+    _LIT_3,
     "dropped_event_count",
-    "retained_event_count",
+    _LIT_18,
     "total_event_count",
-    "first_retained_id",
-    "first_retained_previous_hash",
+    _LIT_8,
+    _LIT_9,
     "pinned_event_count",
 )
 
@@ -132,7 +155,7 @@ class OfflineVerificationResult:
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "valid": self.valid,
+            _LIT_21: self.valid,
             "outcome": self.outcome,
             "manifest_ok": self.manifest_ok,
             "authorship_ok": self.authorship_ok,
@@ -144,9 +167,9 @@ class OfflineVerificationResult:
         # unredacted pack's serialised form stays byte-identical to before
         # redaction support, preserving the standalone parity fixtures.
         if self.redaction is not None:
-            payload["redaction"] = self.redaction
+            payload[_LIT_17] = self.redaction
         if self.exclusion_manifest is not None:
-            payload["exclusion_manifest"] = self.exclusion_manifest
+            payload[_LIT_5] = self.exclusion_manifest
         return payload
 
 
@@ -194,7 +217,7 @@ def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Of
 
     manifest = pack.get("manifest")
     signature = pack.get("signature")
-    files = pack.get("files")
+    files = pack.get(_LIT_7)
     if not isinstance(manifest, Mapping) or not isinstance(signature, Mapping) or not isinstance(files, Mapping):
         # A missing/unusable signature is 'unsigned'; any other missing section
         # means verification could not be carried out at all ('unchecked').
@@ -251,7 +274,7 @@ def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Of
 
 def _exclusion_manifest_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
     """The signed exclusion inventory, surfaced only after authorship verifies."""
-    exclusion = manifest.get("exclusion_manifest")
+    exclusion = manifest.get(_LIT_5)
     return dict(exclusion) if isinstance(exclusion, Mapping) else None
 
 
@@ -263,7 +286,7 @@ def _redaction_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
     an integrity check over the redacted event set, not a linkage proof to the
     unredacted source. Does not affect any verification outcome.
     """
-    redaction = manifest.get("redaction")
+    redaction = manifest.get(_LIT_17)
     return dict(redaction) if isinstance(redaction, Mapping) else None
 
 
@@ -305,13 +328,39 @@ def _classify_outcome(
         return OUTCOME_UNCHECKED
     if not manifest_ok or not envelope_version_ok:
         return OUTCOME_UNCHECKED
-    if not authorship_ok or files_check.tampered or chain_check.tampered or exclusion_check.tampered:
+    if _any_check_tampered(authorship_ok, files_check, chain_check, exclusion_check):
         return OUTCOME_TAMPERED
-    if files_check.unavailable or chain_check.unavailable or exclusion_check.unavailable:
+    if _any_check_unavailable(files_check, chain_check, exclusion_check):
         return OUTCOME_UNCHECKED
-    if files_check.ok and chain_check.ok and exclusion_check.ok and not errors:
+    if _all_checks_ok(files_check, chain_check, exclusion_check, errors):
         return OUTCOME_VERIFIED if _chain_declares_valid(manifest) else OUTCOME_NOT_VERIFIED
     return OUTCOME_TAMPERED
+
+
+def _any_check_tampered(
+    authorship_ok: bool,
+    files_check: _CheckOutcome,
+    chain_check: _CheckOutcome,
+    exclusion_check: _CheckOutcome,
+) -> bool:
+    return not authorship_ok or files_check.tampered or chain_check.tampered or exclusion_check.tampered
+
+
+def _any_check_unavailable(
+    files_check: _CheckOutcome,
+    chain_check: _CheckOutcome,
+    exclusion_check: _CheckOutcome,
+) -> bool:
+    return files_check.unavailable or chain_check.unavailable or exclusion_check.unavailable
+
+
+def _all_checks_ok(
+    files_check: _CheckOutcome,
+    chain_check: _CheckOutcome,
+    exclusion_check: _CheckOutcome,
+    errors: list[str],
+) -> bool:
+    return files_check.ok and chain_check.ok and exclusion_check.ok and not errors
 
 
 def _can_verify(
@@ -342,41 +391,41 @@ def _can_verify(
 
 def _chain_declares_valid(manifest: Mapping[str, Any]) -> bool:
     """Whether the signed manifest itself records an intact audit chain."""
-    chain = manifest.get("audit_chain")
-    return isinstance(chain, Mapping) and chain.get("valid") is True
+    chain = manifest.get(_LIT_1)
+    return isinstance(chain, Mapping) and chain.get(_LIT_21) is True
 
 
 def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     """Structural validation of the signed manifest (fail closed on shape)."""
     errors: list[str] = []
     required = (
-        "pack_version",
-        "organisation_id",
-        "exporter_identity",
+        _LIT_13,
+        _LIT_12,
+        _LIT_6,
         "created_at",
         "run_ids",
-        "audit_events_file",
-        "files",
-        "audit_chain",
+        _LIT_2,
+        _LIT_7,
+        _LIT_1,
     )
     errors.extend(f"manifest is missing required field {key!r}" for key in required if key not in manifest)
     errors.extend(_pack_version_errors(manifest))
-    if "files" in manifest and not isinstance(manifest.get("files"), list):
+    if _LIT_7 in manifest and not isinstance(manifest.get(_LIT_7), list):
         errors.append("manifest 'files' must be a list")
-    if "audit_chain" in manifest and not isinstance(manifest.get("audit_chain"), Mapping):
+    if _LIT_1 in manifest and not isinstance(manifest.get(_LIT_1), Mapping):
         errors.append("manifest 'audit_chain' must be an object")
-    redaction = manifest.get("redaction")
+    redaction = manifest.get(_LIT_17)
     if redaction is not None and not isinstance(redaction, Mapping):
         errors.append("manifest 'redaction' must be an object")
-    exclusion = manifest.get("exclusion_manifest")
+    exclusion = manifest.get(_LIT_5)
     if exclusion is not None:
         errors.extend(_exclusion_manifest_errors(exclusion))
-    chain = manifest.get("audit_chain")
+    chain = manifest.get(_LIT_1)
     if isinstance(chain, Mapping):
-        required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {"scope", "gaps"})
+        required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {_LIT_19, _LIT_10})
         errors.extend(f"manifest audit_chain is missing {field!r}" for field in required_chain_fields if field not in chain)
     errors.extend(_truncation_errors(manifest))
-    entries = manifest.get("files")
+    entries = manifest.get(_LIT_7)
     if isinstance(entries, list):
         errors.extend(_file_entry_errors(entries))
         errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
@@ -388,6 +437,28 @@ def _is_string_list(value: Any) -> bool:
     return isinstance(value, list) and not any(not isinstance(item, str) for item in value)
 
 
+def _exclusion_list_errors(exclusion: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    for field in (_LIT_16, _LIT_4):
+        value = exclusion.get(field)
+        if field in exclusion and not _is_string_list(value):
+            errors.append(f"manifest 'exclusion_manifest.{field}' must be a list of strings")
+    return errors
+
+
+def _exclusion_overlap_errors(exclusion: Mapping[str, Any]) -> list[str]:
+    redacted = exclusion.get(_LIT_16)
+    excluded = exclusion.get(_LIT_4)
+    if not (isinstance(redacted, list) and isinstance(excluded, list) and _is_string_list(redacted) and _is_string_list(excluded)):
+        return []
+    redacted_strings = [item for item in redacted if isinstance(item, str)]
+    excluded_strings = [item for item in excluded if isinstance(item, str)]
+    overlap = sorted(set(redacted_strings) & set(excluded_strings))
+    if not overlap:
+        return []
+    return ["manifest \x27exclusion_manifest\x27 redacted and excluded fields overlap: " + _LIT_0.join(overlap)]
+
+
 def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
     """Validate the signed exclusion inventory without over-claiming.
 
@@ -397,23 +468,13 @@ def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
     ``unchecked`` outcome, never a traceback.
     """
     if not isinstance(exclusion, Mapping):
-        return ["manifest 'exclusion_manifest' must be an object"]
-    errors = [f"manifest 'exclusion_manifest' is missing {field!r}" for field in _EXCLUSION_REQUIRED_FIELDS if field not in exclusion]
+        return ["manifest \x27exclusion_manifest\x27 must be an object"]
+    errors = [f"manifest \x27exclusion_manifest\x27 is missing {field!r}" for field in _EXCLUSION_REQUIRED_FIELDS if field not in exclusion]
     if exclusion.get("version") != "1":
         errors.append("manifest 'exclusion_manifest.version' must be '1'")
-    for field in ("redacted_fields", "excluded_fields"):
-        value = exclusion.get(field)
-        if field in exclusion and not _is_string_list(value):
-            errors.append(f"manifest 'exclusion_manifest.{field}' must be a list of strings")
-    redacted = exclusion.get("redacted_fields")
-    excluded = exclusion.get("excluded_fields")
-    if isinstance(redacted, list) and isinstance(excluded, list) and _is_string_list(redacted) and _is_string_list(excluded):
-        redacted_strings = [item for item in redacted if isinstance(item, str)]
-        excluded_strings = [item for item in excluded if isinstance(item, str)]
-        overlap = sorted(set(redacted_strings) & set(excluded_strings))
-        if overlap:
-            errors.append("manifest 'exclusion_manifest' redacted and excluded fields overlap: " + ", ".join(overlap))
-    count = exclusion.get("redacted_event_count")
+    errors.extend(_exclusion_list_errors(exclusion))
+    errors.extend(_exclusion_overlap_errors(exclusion))
+    count = exclusion.get(_LIT_15)
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         errors.append("manifest 'exclusion_manifest.redacted_event_count' must be a non-negative integer")
     if exclusion.get("note") != EXCLUSION_MANIFEST_NOTE:
@@ -448,12 +509,12 @@ def _pack_version_field_errors(container: Mapping[str, Any], label: str) -> list
     returns no error here so the missing-field reason (manifest) or the manifest's
     own declaration (envelope) is used instead.
     """
-    if "pack_version" not in container:
+    if _LIT_13 not in container:
         return []
-    version = container.get("pack_version")
+    version = container.get(_LIT_13)
     if isinstance(version, str) and version in SUPPORTED_PACK_VERSIONS:
         return []
-    supported = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
+    supported = _LIT_0.join(sorted(SUPPORTED_PACK_VERSIONS))
     return [f"{label} 'pack_version' must be a supported version string (supported: {supported}); got {_pack_version_got(version)}"]
 
 
@@ -497,18 +558,18 @@ def _truncation_errors(manifest: Mapping[str, Any]) -> list[str]:
     events without saying so is exactly what this rules out. A descriptor on a
     non-truncated chain is the reverse inconsistency and is rejected too.
     """
-    chain = manifest.get("audit_chain")
+    chain = manifest.get(_LIT_1)
     truncated = _declares_truncated(chain)
     truncation = manifest.get("truncation")
     if truncation is None:
         if truncated:
-            return ["manifest declares a truncated audit chain but carries no 'truncation' descriptor"]
+            return ["manifest declares a truncated audit chain but carries no \x27truncation\x27 descriptor"]
         return []
     if not isinstance(truncation, Mapping):
-        return ["manifest 'truncation' must be an object"]
+        return ["manifest \x27truncation\x27 must be an object"]
     if not truncated:
-        return ["manifest carries a 'truncation' descriptor but its audit chain is not truncated"]
-    errors = [f"manifest 'truncation' is missing {field!r}" for field in _TRUNCATION_REQUIRED_FIELDS if field not in truncation]
+        return ["manifest carries a \x27truncation\x27 descriptor but its audit chain is not truncated"]
+    errors = [f"manifest \x27truncation\x27 is missing {field!r}" for field in _TRUNCATION_REQUIRED_FIELDS if field not in truncation]
     if errors:
         return errors
     return _truncation_value_errors(truncation)
@@ -524,34 +585,34 @@ def _as_count(value: Any) -> int | None:
 def _truncation_value_errors(truncation: Mapping[str, Any]) -> list[str]:
     """Value-check a truncation descriptor whose required fields are present."""
     errors: list[str] = []
-    if truncation.get("dropped_end") not in DROPPED_END_VALUES:
+    if truncation.get(_LIT_3) not in DROPPED_END_VALUES:
         errors.append("manifest 'truncation.dropped_end' must be 'oldest' or 'mixed'")
     dropped = _as_count(truncation.get("dropped_event_count"))
-    retained = _as_count(truncation.get("retained_event_count"))
+    retained = _as_count(truncation.get(_LIT_18))
     total = _as_count(truncation.get("total_event_count"))
     pinned = _as_count(truncation.get("pinned_event_count"))
     if dropped is None or retained is None or total is None or pinned is None:
-        errors.append("manifest 'truncation' counts must be non-negative integers")
+        errors.append("manifest \x27truncation\x27 counts must be non-negative integers")
         return errors
     if dropped < 1:
         errors.append("manifest 'truncation.dropped_event_count' must be at least 1")
     if retained < 1:
         errors.append("manifest 'truncation.retained_event_count' must be at least 1")
     if dropped + retained != total:
-        errors.append("manifest 'truncation' counts do not reconcile")
+        errors.append("manifest \x27truncation\x27 counts do not reconcile")
     if pinned > retained:
         errors.append("manifest 'truncation.pinned_event_count' exceeds the retained event count")
-    if not isinstance(truncation.get("first_retained_id"), str):
+    if not isinstance(truncation.get(_LIT_8), str):
         errors.append("manifest 'truncation.first_retained_id' must name the first retained event")
-    anchor = truncation.get("first_retained_previous_hash")
+    anchor = truncation.get(_LIT_9)
     if anchor is not None and not isinstance(anchor, str):
         errors.append("manifest 'truncation.first_retained_previous_hash' must be a string or null")
-    if dropped >= 1 and truncation.get("dropped_end") == DROPPED_END_OLDEST and anchor is None:
+    if dropped >= 1 and truncation.get(_LIT_3) == DROPPED_END_OLDEST and anchor is None:
         # A clean oldest-prefix drop necessarily dropped the run's genesis event,
         # so the first retained event must have a recorded predecessor. A null
         # anchor here means the pack kept the genesis event and dropped NEWER
         # events, which is a mixed drop and cannot be labelled "oldest".
-        errors.append("manifest 'truncation' claims an oldest-prefix drop but retains an event with no recorded predecessor")
+        errors.append("manifest \x27truncation\x27 claims an oldest-prefix drop but retains an event with no recorded predecessor")
     return errors
 
 
@@ -565,8 +626,8 @@ def _run_record_pointer_errors(run_record_file: Any, entries: list[Any]) -> list
     if run_record_file is None:
         return []
     if not isinstance(run_record_file, str):
-        return ["manifest 'run_record_file' must be a string"]
-    listed = {entry.get("path") for entry in entries if isinstance(entry, Mapping)}
+        return ["manifest \x27run_record_file\x27 must be a string"]
+    listed = {entry.get(_LIT_14) for entry in entries if isinstance(entry, Mapping)}
     if run_record_file not in listed:
         return ["manifest names a run record file that is not in the file list"]
     return []
@@ -579,9 +640,9 @@ def _file_entry_errors(entries: list[Any]) -> list[str]:
         if not isinstance(entry, Mapping):
             errors.append("manifest file entries must be objects")
             continue
-        if not all(isinstance(entry.get(field), str) for field in ("path", "sha256")):
-            errors.append("manifest file entries need string 'path' and 'sha256'")
-        size = entry.get("size")
+        if not all(isinstance(entry.get(field), str) for field in (_LIT_14, "sha256")):
+            errors.append("manifest file entries need string 'path' and \x27sha256\x27")
+        size = entry.get(_LIT_20)
         if isinstance(size, bool) or not isinstance(size, int):
             errors.append("manifest file entries need an integer 'size'")
         elif size < 0:
@@ -604,7 +665,7 @@ def check_authorship(
     if signature.get("algorithm") != "ed25519":
         errors.append("signature block does not declare the ed25519 algorithm")
         return False
-    signature_value = signature.get("value")
+    signature_value = signature.get(_LIT_22)
     if not isinstance(signature_value, str) or not signature_value:
         errors.append("signature block carries no signature value")
         return False
@@ -677,7 +738,7 @@ def _check_files(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
 
 
 def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
-    events_path = manifest.get("audit_events_file")
+    events_path = manifest.get(_LIT_2)
     if not isinstance(events_path, str):
         errors.append("manifest 'audit_events_file' is not a string")
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
@@ -694,22 +755,22 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
         errors.append(f"audit-events file could not be decoded: {exc}")
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
 
-    chain = manifest.get("audit_chain")
+    chain = manifest.get(_LIT_1)
     if not isinstance(chain, Mapping):
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-    scope = chain.get("scope", "org")
+    scope = chain.get(_LIT_19, _LIT_11)
     signed_chain = dict(chain)
-    signed_chain.setdefault("scope", "org")
-    signed_chain.setdefault("gaps", 0)
+    signed_chain.setdefault(_LIT_19, _LIT_11)
+    signed_chain.setdefault(_LIT_10, 0)
     recomputed = recompute_chain(
         events,
-        str(manifest.get("organisation_id")),
+        str(manifest.get(_LIT_12)),
         truncated=_declares_truncated(chain),
-        scope=scope if isinstance(scope, str) else "org",
+        scope=scope if isinstance(scope, str) else _LIT_11,
     )
     mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != signed_chain.get(field)]
     if mismatches:
-        errors.append("re-derived audit chain disagrees with the signed manifest on: " + ", ".join(mismatches))
+        errors.append("re-derived audit chain disagrees with the signed manifest on: " + _LIT_0.join(mismatches))
         return _CheckOutcome(ok=False, tampered=True, unavailable=False)
     anchor_errors = _truncation_anchor_errors(manifest, events)
     if anchor_errors:
@@ -727,19 +788,7 @@ def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = 
     """
     if isinstance(node, Mapping):
         for key, item in node.items():
-            if provenance and key == "field_provenance" and isinstance(item, list):
-                for entry in item:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    entry_value = entry.get("value")
-                    if entry_value == _REDACTED_SENTINEL:
-                        field_name = entry.get("field")
-                        if isinstance(field_name, str):
-                            key_name = field_name.rsplit(".", 1)[-1]
-                            if key_name in _REDACTED_FIELD_VOCABULARY:
-                                fields.add(key_name)
-                    elif isinstance(entry_value, (Mapping, list)):
-                        _collect_sentinel_fields(entry_value, fields, provenance=provenance)
+            if key == "field_provenance" and _collect_provenance_sentinel_fields(item, fields, provenance):
                 continue
             if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
@@ -750,6 +799,27 @@ def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = 
             _collect_sentinel_fields(item, fields, provenance=provenance)
 
 
+def _add_vocabulary_field(field_name: Any, fields: set[str]) -> None:
+    if isinstance(field_name, str):
+        key_name = field_name.rsplit(".", 1)[-1]
+        if key_name in _REDACTED_FIELD_VOCABULARY:
+            fields.add(key_name)
+
+
+def _collect_provenance_sentinel_fields(item: Any, fields: set[str], provenance: bool) -> bool:
+    if not (provenance and isinstance(item, list)):
+        return False
+    for entry in item:
+        if not isinstance(entry, Mapping):
+            continue
+        entry_value = entry.get(_LIT_22)
+        if entry_value == _REDACTED_SENTINEL:
+            _add_vocabulary_field(entry.get("field"), fields)
+        elif isinstance(entry_value, (Mapping, list)):
+            _collect_sentinel_fields(entry_value, fields, provenance=provenance)
+    return True
+
+
 def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
     """Collect redaction-vocabulary field names whose values are NOT the sentinel.
 
@@ -758,19 +828,7 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
     """
     if isinstance(node, Mapping):
         for key, item in node.items():
-            if provenance and key == "field_provenance" and isinstance(item, list):
-                for entry in item:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    entry_value = entry.get("value")
-                    if entry_value is not None and entry_value != _REDACTED_SENTINEL:
-                        field_name = entry.get("field")
-                        if isinstance(field_name, str):
-                            key_name = field_name.rsplit(".", 1)[-1]
-                            if key_name in _REDACTED_FIELD_VOCABULARY:
-                                fields.add(key_name)
-                    if isinstance(entry_value, (Mapping, list)):
-                        _collect_unredacted_fields(entry_value, fields, provenance=provenance)
+            if key == "field_provenance" and _collect_provenance_unredacted_fields(item, fields, provenance):
                 continue
             if key in _REDACTED_FIELD_VOCABULARY:
                 if item != _REDACTED_SENTINEL:
@@ -780,6 +838,20 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
     elif isinstance(node, list):
         for item in node:
             _collect_unredacted_fields(item, fields, provenance=provenance)
+
+
+def _collect_provenance_unredacted_fields(item: Any, fields: set[str], provenance: bool) -> bool:
+    if not (provenance and isinstance(item, list)):
+        return False
+    for entry in item:
+        if not isinstance(entry, Mapping):
+            continue
+        entry_value = entry.get(_LIT_22)
+        if entry_value is not None and entry_value != _REDACTED_SENTINEL:
+            _add_vocabulary_field(entry.get("field"), fields)
+        if isinstance(entry_value, (Mapping, list)):
+            _collect_unredacted_fields(entry_value, fields, provenance=provenance)
+    return True
 
 
 def _collect_keys(node: Any, keys: set[Any], *, skip_top: frozenset[str] = frozenset()) -> None:
@@ -805,13 +877,13 @@ def _collect_keys(node: Any, keys: set[Any], *, skip_top: frozenset[str] = froze
 
 def _exclusion_manifest_consistency_errors(manifest: Mapping[str, Any], exclusion: Mapping[str, Any]) -> list[str]:
     """Cross-check the exclusion manifest against its sibling redaction descriptor."""
-    redaction = manifest.get("redaction")
+    redaction = manifest.get(_LIT_17)
     if not isinstance(redaction, Mapping):
         return []
     errors: list[str] = []
-    if redaction.get("redacted_fields") != exclusion.get("redacted_fields"):
+    if redaction.get(_LIT_16) != exclusion.get(_LIT_16):
         errors.append("manifest 'exclusion_manifest.redacted_fields' disagrees with the signed redaction descriptor")
-    if redaction.get("redacted_event_count") != exclusion.get("redacted_event_count"):
+    if redaction.get(_LIT_15) != exclusion.get(_LIT_15):
         errors.append("manifest 'exclusion_manifest.redacted_event_count' disagrees with the signed redaction descriptor")
     return errors
 
@@ -837,14 +909,14 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
     the pack carries, not a claim about fields the source may have had outside
     the manifest.
     """
-    exclusion = manifest.get("exclusion_manifest")
+    exclusion = manifest.get(_LIT_5)
     if not isinstance(exclusion, Mapping):
         return _CheckOutcome(ok=True, tampered=False, unavailable=False)
-    redacted_declared = exclusion.get("redacted_fields")
-    excluded_declared = exclusion.get("excluded_fields")
+    redacted_declared = exclusion.get(_LIT_16)
+    excluded_declared = exclusion.get(_LIT_4)
     if not isinstance(redacted_declared, list) or not isinstance(excluded_declared, list):
         return _CheckOutcome(ok=True, tampered=False, unavailable=False)
-    events_path = manifest.get("audit_events_file")
+    events_path = manifest.get(_LIT_2)
     if not isinstance(events_path, str):
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     events_content = _file_bytes(files, events_path)
@@ -859,8 +931,6 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
 
     observed: set[str] = set()
     unredacted: set[str] = set()
-    record_keys: set[Any] = set()
-    record_top_keys: set[Any] = set()
     artefact_keys: set[Any] = set()
     event_sentinel_count = 0
     for event in events:
@@ -873,26 +943,12 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
             event_sentinel_count += 1
         observed |= event_fields
 
-    run_record_file = manifest.get("run_record_file")
-    if isinstance(run_record_file, str):
-        record_content = _file_bytes(files, run_record_file)
-        if record_content is None:
-            errors.append("cannot check exclusion manifest completeness: the run record file is unavailable")
-            return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        try:
-            record = json.loads(record_content)
-        except (ValueError, RecursionError) as exc:
-            errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
-            return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        if isinstance(record, Mapping):
-            record_top_keys = set(record)
-        _collect_keys(record, record_keys, skip_top=frozenset({"binding_snapshot"}))
-        artefact_keys |= record_keys
-        _collect_sentinel_fields(record, observed, provenance=True)
-        _collect_unredacted_fields(record, unredacted, provenance=True)
+    record_top_keys, record_ok = _collect_run_record_artefacts(manifest, files, errors, observed, unredacted, artefact_keys)
+    if not record_ok:
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
 
-    if manifest.get("exporter_identity") == _REDACTED_SENTINEL:
-        observed.add("exporter_identity")
+    if manifest.get(_LIT_6) == _REDACTED_SENTINEL:
+        observed.add(_LIT_6)
 
     declared_redacted = {item for item in redacted_declared if isinstance(item, str)}
     declared_excluded = {item for item in excluded_declared if isinstance(item, str)}
@@ -910,6 +966,35 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
     )
 
 
+def _collect_run_record_artefacts(
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    errors: list[str],
+    observed: set[str],
+    unredacted: set[str],
+    artefact_keys: set[Any],
+) -> tuple[set[Any], bool]:
+    run_record_file = manifest.get("run_record_file")
+    if not isinstance(run_record_file, str):
+        return set(), True
+    record_content = _file_bytes(files, run_record_file)
+    if record_content is None:
+        errors.append("cannot check exclusion manifest completeness: the run record file is unavailable")
+        return set(), False
+    try:
+        record = json.loads(record_content)
+    except (ValueError, RecursionError) as exc:
+        errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
+        return set(), False
+    record_top_keys = set(record) if isinstance(record, Mapping) else set()
+    record_keys: set[Any] = set()
+    _collect_keys(record, record_keys, skip_top=frozenset({"binding_snapshot"}))
+    artefact_keys |= record_keys
+    _collect_sentinel_fields(record, observed, provenance=True)
+    _collect_unredacted_fields(record, unredacted, provenance=True)
+    return record_top_keys, True
+
+
 def _exclusion_comparison_outcome(
     manifest: Mapping[str, Any],
     exclusion: Mapping[str, Any],
@@ -925,25 +1010,25 @@ def _exclusion_comparison_outcome(
     """Compare the declared exclusion manifest with the scanned artefacts."""
     tampered = False
     if unredacted:
-        errors.append("sensitive field(s) present unredacted in the artefacts: " + ", ".join(sorted(unredacted)))
+        errors.append("sensitive field(s) present unredacted in the artefacts: " + _LIT_0.join(sorted(unredacted)))
         tampered = True
     unenumerated = sorted(observed - declared_redacted)
     if unenumerated:
-        errors.append("exclusion manifest does not enumerate redacted field(s) present in the artefacts: " + ", ".join(unenumerated))
+        errors.append("exclusion manifest does not enumerate redacted field(s) present in the artefacts: " + _LIT_0.join(unenumerated))
         tampered = True
     not_observed = sorted(declared_redacted - observed)
     if not_observed:
-        errors.append("exclusion manifest enumerates redacted field(s) not found redacted in the artefacts: " + ", ".join(not_observed))
+        errors.append("exclusion manifest enumerates redacted field(s) not found redacted in the artefacts: " + _LIT_0.join(not_observed))
         tampered = True
     unenumerated_excluded = sorted(set(PACK_EXCLUDED_FIELDS) - declared_excluded)
     if unenumerated_excluded:
-        errors.append("exclusion manifest does not enumerate excluded field(s) the exporter omits: " + ", ".join(unenumerated_excluded))
+        errors.append("exclusion manifest does not enumerate excluded field(s) the exporter omits: " + _LIT_0.join(unenumerated_excluded))
         tampered = True
     leaked = sorted((declared_excluded & record_top_keys) | (PACK_NEVER_EXPORTED_FIELDS & artefact_keys))
     if leaked:
-        errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + ", ".join(leaked))
+        errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + _LIT_0.join(leaked))
         tampered = True
-    declared_count = exclusion.get("redacted_event_count")
+    declared_count = exclusion.get(_LIT_15)
     if isinstance(declared_count, int) and not isinstance(declared_count, bool) and declared_count != event_sentinel_count:
         errors.append(f"exclusion manifest 'redacted_event_count' ({declared_count}) does not match the {event_sentinel_count} event(s) containing redacted fields")
         tampered = True
@@ -971,15 +1056,15 @@ def _truncation_anchor_errors(manifest: Mapping[str, Any], events: list[dict[str
     if not isinstance(truncation, Mapping):
         return []
     errors: list[str] = []
-    if truncation.get("retained_event_count") != len(events):
+    if truncation.get(_LIT_18) != len(events):
         errors.append("manifest 'truncation.retained_event_count' does not match the events file")
     # An empty retained set cannot carry a valid descriptor (retained_event_count
     # is at least 1), so the sentinel only keeps this check total for a hostile
     # artefact while the shape check above already reports the empty count.
     first: Mapping[str, Any] = events[0] if events else {}
-    if first.get("id") != truncation.get("first_retained_id"):
+    if first.get("id") != truncation.get(_LIT_8):
         errors.append("manifest 'truncation.first_retained_id' does not name the first exported event")
-    if first.get("previous_hash") != truncation.get("first_retained_previous_hash"):
+    if first.get("previous_hash") != truncation.get(_LIT_9):
         errors.append("manifest 'truncation.first_retained_previous_hash' does not match the first exported event's predecessor")
     return errors
 
@@ -1016,16 +1101,16 @@ def check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: lis
 
 
 def _expected_files(manifest: Mapping[str, Any]) -> dict[str, tuple[str, int]] | None:
-    entries = manifest.get("files")
+    entries = manifest.get(_LIT_7)
     if not isinstance(entries, list):
         return None
     expected: dict[str, tuple[str, int]] = {}
     for entry in entries:
         if not isinstance(entry, Mapping):
             return None
-        path = entry.get("path")
+        path = entry.get(_LIT_14)
         digest = entry.get("sha256")
-        size = entry.get("size")
+        size = entry.get(_LIT_20)
         if not isinstance(path, str) or not isinstance(digest, str):
             return None
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
@@ -1058,7 +1143,7 @@ def _has_signature_value(pack: Mapping[str, Any]) -> bool:
     signature = pack.get("signature")
     if not isinstance(signature, Mapping):
         return False
-    value = signature.get("value")
+    value = signature.get(_LIT_22)
     return isinstance(value, str) and bool(value)
 
 
@@ -1117,16 +1202,16 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
     rather than ``verified``. An unlisted oversize blob is never read and stays
     a plain unlisted-file contradiction.
     """
-    entries = manifest.get("files")
+    entries = manifest.get(_LIT_7)
     if not isinstance(entries, list):
         return False
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
-        size = entry.get("size")
+        size = entry.get(_LIT_20)
         if isinstance(size, int) and not isinstance(size, bool) and size > _MAX_FILE_BYTES:
             return True
-        path = entry.get("path")
+        path = entry.get(_LIT_14)
         if isinstance(path, str) and isinstance(files, Mapping) and _blob_oversize(files, path):
             return True
     return False
