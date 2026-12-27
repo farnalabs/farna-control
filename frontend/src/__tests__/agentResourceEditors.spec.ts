@@ -486,7 +486,7 @@ describe('AgentPermissionsEditor', () => {
     const wrapper = mount(AgentPermissionsEditor, { props: { modelValue: { read: 'allow' }, preview } })
     const vm = wrapper.vm as unknown as { onSelect: (category: string, value: unknown) => void }
     vm.onSelect('read', null)
-    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: '' })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({})
     wrapper.unmount()
   })
 })
