@@ -75,6 +75,7 @@ __all__ = [
     "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
     "TierBackendMappingNotApplicableError",
+    "TriggerInstallOptions",
     "agent_entity_fingerprint",
     "check_pin_definition",
     "check_pin_name",
@@ -1128,6 +1129,19 @@ def _materialise_check_pins(
         entities.append({"entity_type": "check", "entity_id": str(row.id)})
         ids[pin.slug] = str(row.id)
     return entities, ids
+
+
+@dataclass(frozen=True)
+class TriggerInstallOptions:
+    """Caller trigger choices applied to a bundle's declared triggers (FAR-2931).
+
+    ``create_triggers=False`` suppresses every declared trigger;
+    ``trigger_presets`` overrides non-secret scheduling fields per declared
+    trigger name. Both default to the existing behaviour.
+    """
+
+    create_triggers: bool = True
+    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -2846,8 +2860,7 @@ async def install_library_item(
     created_by: uuid.UUID,
     primitive_id: uuid.UUID,
     *,
-    create_triggers: bool = True,
-    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
+    trigger_options: TriggerInstallOptions | None = None,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
@@ -2898,14 +2911,15 @@ async def install_library_item(
     idempotent path, so neither materialises nor reveals content outside the
     caller's team.
 
-    ``create_triggers`` (default True) and ``trigger_presets`` let a caller
-    control the triggers the entry DECLARES (FAR-2931), without a second
-    installer: ``False`` suppresses them entirely, and ``trigger_presets``
-    overrides non-secret scheduling fields per declared trigger name (see
-    :func:`_apply_trigger_options`). Both default to the existing behaviour, so
-    every prior caller is unchanged; credential-bearing trigger configuration
-    can never be supplied through a preset.
+    ``trigger_options`` lets a caller control the triggers the entry DECLARES
+    (FAR-2931), without a second installer: ``create_triggers=False`` suppresses
+    them entirely, and ``trigger_presets`` overrides non-secret scheduling
+    fields per declared trigger name (see :func:`_apply_trigger_options`). Both
+    default to the existing behaviour, so every prior caller is unchanged;
+    credential-bearing trigger configuration can never be supplied through a
+    preset.
     """
+    options = trigger_options or TriggerInstallOptions()
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4). A collection
     # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
@@ -2939,8 +2953,8 @@ async def install_library_item(
     # part of the declaration the validator checks.
     bundle["triggers"] = _apply_trigger_options(
         bundle.get("triggers", []),
-        create_triggers=create_triggers,
-        presets=trigger_presets,
+        create_triggers=options.create_triggers,
+        presets=options.trigger_presets,
     )
 
     # Validate every declared trigger BEFORE any write: an invalid declaration

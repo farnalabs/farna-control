@@ -80,6 +80,7 @@ from farna.core.library_service.install import (
     CollectionNotPublishedError,
     ConnectorBindingUnresolvedError,
     PinResolutionError,
+    TriggerInstallOptions,
     _pending_prerequisites,
     install_library_item,
 )
@@ -659,8 +660,10 @@ async def _run_bundle_install(
             primitive.id,
             owner_team_id=explicit_team_id,
             viewer_team_id=viewer_team_id,
-            create_triggers=create_triggers,
-            trigger_presets=trigger_presets,
+            trigger_options=TriggerInstallOptions(
+                create_triggers=create_triggers,
+                trigger_presets=trigger_presets,
+            ),
             secret_use_allowed=has_effective_permission(
                 _ctx_role_val(),
                 _ctx_key_grants.get(None),

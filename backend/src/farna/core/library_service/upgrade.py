@@ -687,8 +687,6 @@ async def detect_collection_update(
     org_id: uuid.UUID,
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
-    *,
-    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Detect whether an installed collection has a newer published version.
 

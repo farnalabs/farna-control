@@ -2929,7 +2929,7 @@ def _template_agent_token_budget(value: Any) -> int | None:
     return None
 
 
-def _template_agent_entry_or_422(primitive: Any, primitive_name: str) -> dict[str, Any]:
+def _template_agent_entry_or_422(primitive: Any) -> dict[str, Any]:
     try:
         return _agent_bundle_entry(primitive, {})
     except CollectionInstallError as exc:
@@ -3001,57 +3001,65 @@ def _template_agent_schema_version(schema_id: uuid.UUID | None, raw_version: Any
     return "latest"
 
 
+@dataclass(frozen=True)
+class _TemplateAgentVersionContext:
+    """Resolved template-agent fields shared by its create and version steps."""
+
+    org_id: uuid.UUID
+    account_id: uuid.UUID
+    slug: str
+    agent: Any
+    entry: dict[str, Any]
+    primitive_name: str
+    kind: str
+    schema_profile: str | None
+    prompt_template: str
+    agent_commands: list[str] | None
+    content: Mapping[str, Any]
+    model_backend_id: uuid.UUID | None
+    secret_use_allowed: bool
+    secret_use_actor: SecretUseActor | None
+
+
 async def _materialize_template_agent_version(
     session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    account_id: uuid.UUID,
-    slug: str,
-    agent: Any,
-    entry: dict[str, Any],
-    primitive_name: str,
-    kind: str,
-    schema_profile: str | None,
-    prompt_template: str,
-    agent_commands: list[str] | None,
-    content: Mapping[str, Any],
-    model_backend_id: uuid.UUID | None,
-    secret_use_allowed: bool,
-    secret_use_actor: SecretUseActor | None,
+    context: _TemplateAgentVersionContext,
 ) -> Any:
+    entry = context.entry
     if not is_versioned_agent_entry(entry):
         return None
-    entry["slug"] = await ensure_imported_agent_slug(session, org_id, agent, entry.get("slug") or slug)
+    agent = context.agent
+    entry["slug"] = await ensure_imported_agent_slug(session, context.org_id, agent, entry.get("slug") or context.slug)
     try:
         return await materialize_agent_version(
             session,
-            org_id=org_id,
-            created_by=account_id,
+            org_id=context.org_id,
+            created_by=context.account_id,
             agent=agent,
             ad=entry,
             resolved_agent_fields={
-                "kind": kind,
+                "kind": context.kind,
                 "harness": entry.get("harness"),
                 "model_class": entry.get("model_class"),
-                "prompt_template": prompt_template,
-                "agent_commands": agent_commands,
+                "prompt_template": context.prompt_template,
+                "agent_commands": context.agent_commands,
                 "token_budget": entry.get("token_budget"),
                 "parameter_schema_id": getattr(agent, "parameter_schema_id", None),
                 "input_schema_id": getattr(agent, "input_schema_id", None),
                 "input_schema_version": getattr(agent, "input_schema_version", None),
                 "output_schema_id": getattr(agent, "output_schema_id", None),
                 "output_schema_version": getattr(agent, "output_schema_version", None),
-                "schema_profile": schema_profile,
-                "required_environment_capabilities": _template_agent_capabilities(content.get("required_environment_capabilities")),
-                "model_backend_id": model_backend_id,
+                "schema_profile": context.schema_profile,
+                "required_environment_capabilities": _template_agent_capabilities(context.content.get("required_environment_capabilities")),
+                "model_backend_id": context.model_backend_id,
             },
-            secret_use_allowed=secret_use_allowed,
-            secret_use_actor=secret_use_actor,
+            secret_use_allowed=context.secret_use_allowed,
+            secret_use_actor=context.secret_use_actor,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
+            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{context.primitive_name}' cannot be created: {exc}"},
         ) from exc
 
 
@@ -3117,7 +3125,7 @@ async def _materialise_template_agent(
     # created without it) rather than binding an invented id. That one
     # divergence from install is documented on ``_agent_bundle_entry`` and
     # pinned by a test.
-    entry = _template_agent_entry_or_422(primitive, primitive_name)
+    entry = _template_agent_entry_or_422(primitive)
     kind, schema_profile = _template_agent_shape(entry, primitive_name)
     _require_template_agent_secret_use(entry, secret_use_allowed)
     prompt_template = _template_agent_prompt(entry, primitive_name)
@@ -3173,20 +3181,22 @@ async def _materialise_template_agent(
     )
     materialized_version = await _materialize_template_agent_version(
         session,
-        org_id=org_id,
-        account_id=account_id,
-        slug=slug,
-        agent=agent,
-        entry=entry,
-        primitive_name=primitive_name,
-        kind=kind,
-        schema_profile=schema_profile,
-        prompt_template=prompt_template,
-        agent_commands=agent_commands,
-        content=content,
-        model_backend_id=selected_model_backend_id,
-        secret_use_allowed=secret_use_allowed,
-        secret_use_actor=secret_use_actor,
+        _TemplateAgentVersionContext(
+            org_id=org_id,
+            account_id=account_id,
+            slug=slug,
+            agent=agent,
+            entry=entry,
+            primitive_name=primitive_name,
+            kind=kind,
+            schema_profile=schema_profile,
+            prompt_template=prompt_template,
+            agent_commands=agent_commands,
+            content=content,
+            model_backend_id=selected_model_backend_id,
+            secret_use_allowed=secret_use_allowed,
+            secret_use_actor=secret_use_actor,
+        ),
     )
     # Provenance: the agent was created as a side effect of installing a
     # workflow, so the audit trail must name the library slug, not only the
