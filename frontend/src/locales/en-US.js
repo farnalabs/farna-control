@@ -6892,6 +6892,7 @@ export default {
       "item_my_pipelines": "Pipelines",
       "item_library": "Library",
       "item_agents": "Agents",
+      "item_agents_catalogue": "Agent catalogue",
       "item_agent_catalogue": "Agent catalogue",
       "item_system_maps": "System Maps",
       "item_determination": "Determination",
