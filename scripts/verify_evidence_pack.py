@@ -24,9 +24,12 @@ It implements exactly the checks and the outcome/exit-code contract of
   truncation descriptor, and that descriptor must agree with the events file.
 * **Exclusion manifest** - when the signed manifest carries an exclusion
   manifest, its redacted fields must match the fields actually redacted in the
-  artefacts (and no redaction-vocabulary field may be left unredacted), its
-  excluded fields must be absent from the artefacts, and its event count must
-  agree with the redacted events.
+  artefacts (and no redaction-vocabulary field may be left unredacted), it must
+  enumerate the canonical run-record excluded-field inventory, every declared
+  excluded field must be absent from the top level of ``run-record.json`` (and
+  the never-exported data fields absent from every artefact at any depth), and
+  its event count must agree with the redacted events. A non-string item in
+  either list is a manifest shape error (``unchecked``), never a crash.
 * **Embedded key** - the artefact's embedded verification key, when usable, must
   fingerprint-match the supplied key.
 * **Format version** - the signed manifest's ``pack_version`` (and the pack
@@ -154,6 +157,87 @@ REDACTION_CLASS_FIELDS: dict[str, frozenset[str]] = {
 }
 PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
 _REDACTED_FIELD_VOCABULARY: frozenset[str] = frozenset({"exporter_identity"}) | PACK_STRUCTURAL_REDACTED_KEYS | frozenset().union(*REDACTION_CLASS_FIELDS.values())
+#: Mirror of ``farna.core.redaction_vocabulary.PACK_EXCLUDED_FIELDS``: the
+#: run-record fields the exporter deliberately omits from a signed pack. The
+#: verifier requires the signed exclusion manifest to enumerate every one of
+#: them and checks each declared excluded field is absent from the top level of
+#: run-record.json.
+#: Mirror of ``PACK_NEVER_EXPORTED_FIELDS``: legacy raw-output/telemetry and
+#: derived run-IO fields that must be absent from every artefact at any depth.
+PACK_NEVER_EXPORTED_FIELDS: frozenset[str] = frozenset(
+    {
+        "outputs_json",
+        "node_telemetry_json",
+        "raw_output_markers",
+        "node_telemetry",
+        "fixture_map",
+        "node_labels",
+        "stdout_total_length",
+        "stderr_total_length",
+    }
+)
+PACK_EXCLUDED_FIELDS: frozenset[str] = frozenset(
+    {
+        "account_id",
+        "admission_deferred_at",
+        "batch_id",
+        "blocked_partial_summary",
+        "cancel_reason",
+        "cancellation_requested",
+        "cancelled_by",
+        "claim_count",
+        "claim_token",
+        "claimed_by",
+        "cost_breakdown",
+        "dispatch_phase",
+        "dispatch_phase_entered_at",
+        "dispatch_phase_history",
+        "dispatch_phase_write_drops",
+        "dispatched_at",
+        "dispatcher",
+        "enqueue_failed_at",
+        "execution_attempt_count",
+        "fixture_map",
+        "guardrail_override_resume_pending",
+        "guardrail_summary_json",
+        "heartbeat_at",
+        "idempotency_key",
+        "input_hash",
+        "input_payload",
+        "is_replay",
+        "langgraph_thread_id",
+        "ledger_refused_at",
+        "ledger_written",
+        "node_attempt_count",
+        "node_deadline_watchdog_fired_count",
+        "node_labels",
+        "node_telemetry",
+        "node_telemetry_json",
+        "node_token_usage",
+        "outputs_json",
+        "owner_unresolved",
+        "parent_run_id",
+        "rate_limit_key",
+        "raw_output_markers",
+        "run_group_id",
+        "run_group_kind",
+        "sandbox_dispatch_state",
+        "sandbox_id",
+        "saq_job_id",
+        "schema_validation_outcome",
+        "schema_validator_mode",
+        "seam_coverage_json",
+        "stderr_total_length",
+        "stdout_total_length",
+        "trigger_id",
+        "updated_at",
+        "variant_config_snapshot",
+        "variant_group_id",
+        "work_item_id",
+        "work_item_refs",
+        "workspace_inputs_drift_detected",
+    }
+)
 
 #: Exit codes for the outcome vocabulary, identical to the CLI.
 EXIT_VERIFIED = 0
@@ -688,7 +772,19 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _is_string_list(value: Any) -> bool:
+    """Whether *value* is a list whose every item is a string (hashable-safe)."""
+    return isinstance(value, list) and not any(not isinstance(item, str) for item in value)
+
+
 def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
+    """Validate the signed exclusion inventory without over-claiming.
+
+    Type-checks the list fields BEFORE any set operation so a hostile manifest
+    carrying an object or array item cannot raise ``TypeError`` (unhashable)
+    and escape as a crash: it is a manifest shape error and therefore an
+    ``unchecked`` outcome, never a traceback.
+    """
     if not isinstance(exclusion, Mapping):
         return ["manifest 'exclusion_manifest' must be an object"]
     errors = [f"manifest 'exclusion_manifest' is missing {field!r}" for field in ("version", "redacted_fields", "excluded_fields", "redacted_event_count", "note") if field not in exclusion]
@@ -696,12 +792,14 @@ def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
         errors.append("manifest 'exclusion_manifest.version' must be '1'")
     for field in ("redacted_fields", "excluded_fields"):
         value = exclusion.get(field)
-        if field in exclusion and (not isinstance(value, list) or any(not isinstance(item, str) for item in value)):
+        if field in exclusion and not _is_string_list(value):
             errors.append(f"manifest 'exclusion_manifest.{field}' must be a list of strings")
     redacted = exclusion.get("redacted_fields")
     excluded = exclusion.get("excluded_fields")
-    if isinstance(redacted, list) and isinstance(excluded, list):
-        overlap = sorted(set(redacted) & set(excluded))
+    if isinstance(redacted, list) and isinstance(excluded, list) and _is_string_list(redacted) and _is_string_list(excluded):
+        redacted_strings = [item for item in redacted if isinstance(item, str)]
+        excluded_strings = [item for item in excluded if isinstance(item, str)]
+        overlap = sorted(set(redacted_strings) & set(excluded_strings))
         if overlap:
             errors.append("manifest 'exclusion_manifest' redacted and excluded fields overlap: " + ", ".join(overlap))
     count = exclusion.get("redacted_event_count")
@@ -1037,6 +1135,19 @@ def _collect_keys(node: Any, keys: set[Any]) -> None:
 
 
 def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
+    """Verify the signed exclusion manifest is complete for the redacted artefacts.
+
+    Every sentinel-redacted field in the bundle files (and the manifest's own
+    redacted exporter identity) must be enumerated in ``redacted_fields`` and
+    every enumerated redacted field must actually appear redacted.
+    ``excluded_fields`` is the run-record omission inventory: every field in the
+    canonical excluded vocabulary must be enumerated, every declared excluded
+    field must be absent from the TOP LEVEL of ``run-record.json``, and the
+    never-exported data fields (run input and raw-output/telemetry/run-IO keys)
+    must be absent from every artefact at any depth. A nested config key such as
+    ``updated_at`` or ``dispatcher`` inside ``binding_snapshot.binding_config``
+    is user data, not a run-record field, so it is not treated as a leak.
+    """
     exclusion = manifest.get("exclusion_manifest")
     if not isinstance(exclusion, Mapping):
         return _CheckOutcome(ok=True, tampered=False, unavailable=False)
@@ -1058,11 +1169,13 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     observed: set[str] = set()
     unredacted: set[str] = set()
-    present_keys: set[Any] = set()
+    record_keys: set[Any] = set()
+    record_top_keys: set[Any] = set()
+    artefact_keys: set[Any] = set()
     event_sentinel_count = 0
     for event in events:
         payload = event.get("payload_json")
-        _collect_keys(payload, present_keys)
+        _collect_keys(payload, artefact_keys)
         event_fields: set[str] = set()
         _collect_sentinel_fields(payload, event_fields)
         _collect_unredacted_fields(payload, unredacted)
@@ -1080,7 +1193,10 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         except (ValueError, RecursionError) as exc:
             errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        _collect_keys(record, present_keys)
+        if isinstance(record, Mapping):
+            record_top_keys = set(record)
+        _collect_keys(record, record_keys)
+        artefact_keys |= record_keys
         _collect_sentinel_fields(record, observed, provenance=True)
         _collect_unredacted_fields(record, unredacted, provenance=True)
     if manifest.get("exporter_identity") == _REDACTED_SENTINEL:
@@ -1099,7 +1215,11 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
     if absent:
         errors.append("exclusion manifest enumerates redacted field(s) not found redacted in the artefacts: " + ", ".join(absent))
         errors_found = True
-    leaked = sorted(declared_excluded_set & present_keys)
+    missing_excluded = sorted(set(PACK_EXCLUDED_FIELDS) - declared_excluded_set)
+    if missing_excluded:
+        errors.append("exclusion manifest does not enumerate excluded field(s) the exporter omits: " + ", ".join(missing_excluded))
+        errors_found = True
+    leaked = sorted((declared_excluded_set & record_top_keys) | (PACK_NEVER_EXPORTED_FIELDS & artefact_keys))
     if leaked:
         errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + ", ".join(leaked))
         errors_found = True

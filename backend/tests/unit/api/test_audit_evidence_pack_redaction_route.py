@@ -29,7 +29,7 @@ from farna.core.evidence_pack import (
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.evidence_pack.redaction import PACK_REDACTION_CLASSES
+from farna.core.evidence_pack.redaction import PACK_EXCLUDED_FIELDS, PACK_REDACTION_CLASSES
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
@@ -122,7 +122,7 @@ class TestRedactedPackRoute:
         assert "exporter_identity" in redaction["redacted_fields"]
         exclusion = pack["manifest"]["exclusion_manifest"]
         assert exclusion["redacted_fields"] == redaction["redacted_fields"]
-        assert exclusion["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+        assert exclusion["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
         assert exclusion["redacted_event_count"] == 1
         assert "completeness is limited" in exclusion["note"]
 

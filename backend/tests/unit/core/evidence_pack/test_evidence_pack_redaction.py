@@ -28,6 +28,7 @@ from farna.core.evidence_pack import (
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import (
+    PACK_EXCLUDED_FIELDS,
     PACK_REDACTION_CLASSES,
     PACK_STRUCTURAL_REDACTED_KEYS,
     build_exclusion_manifest,
@@ -181,14 +182,14 @@ class TestRedactRunRecord:
 def test_build_exclusion_manifest_enumerates_redacted_and_excluded_fields() -> None:
     manifest = build_exclusion_manifest(
         redacted_fields={"raw_output", "actor_display_name"},
-        excluded_fields={"raw_node_outputs"},
+        excluded_fields={"input_payload"},
         redacted_event_count=2,
     )
 
     assert manifest == {
         "version": "1",
         "redacted_fields": ["actor_display_name", "raw_output"],
-        "excluded_fields": ["raw_node_outputs"],
+        "excluded_fields": ["input_payload"],
         "redacted_event_count": 2,
         "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest.",
     }
@@ -292,7 +293,7 @@ def _redacted_pack(private_pem: str) -> dict[str, Any]:
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
     exclusion_manifest = build_exclusion_manifest(
         redacted_fields=redacted_fields,
-        excluded_fields={"raw_node_outputs", "node_telemetry"},
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
         redacted_event_count=changed,
     )
     return build_evidence_pack(
@@ -325,7 +326,7 @@ class TestRedactedPackEndToEnd:
         assert manifest["redaction"]["applied"] is True
         assert manifest["redaction"]["chain_recomputed_over_redacted"] is True
         assert manifest["exclusion_manifest"]["redacted_fields"] == manifest["redaction"]["redacted_fields"]
-        assert manifest["exclusion_manifest"]["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+        assert manifest["exclusion_manifest"]["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
         assert manifest["exporter_identity"] == REDACTED_SENTINEL
 
         decoded = _decoded_files(pack)
@@ -339,7 +340,7 @@ class TestRedactedPackEndToEnd:
         assert result.valid is True, result.errors
         assert result.redaction is not None
         assert result.exclusion_manifest is not None
-        assert result.exclusion_manifest["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+        assert result.exclusion_manifest["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
         assert result.to_dict()["redaction"] is not None
         assert result.to_dict()["exclusion_manifest"] is not None
 

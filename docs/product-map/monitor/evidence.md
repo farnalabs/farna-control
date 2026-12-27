@@ -14,6 +14,7 @@ code:
   - backend/src/farna/core/evidence_pack/build.py
   - backend/src/farna/core/evidence_pack/manifest.py
   - backend/src/farna/core/evidence_pack/redaction.py
+  - backend/src/farna/core/evidence_pack/excluded_fields.py
   - backend/src/farna/core/evidence_pack/verify.py
   - backend/src/farna/core/redaction_vocabulary.py
   - backend/src/farna/cli/evidence.py
@@ -166,18 +167,26 @@ compatibility alias to the same view.
       capture degraded; the failed value is absent from the capture row
       <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->
 - [x] A signed evidence pack over redacted-derived artefacts carries a signed
-      `exclusion_manifest` enumerating every redacted and excluded field
-      (`redacted_fields`, `excluded_fields`, `redacted_event_count` and the
-      completeness-boundary `note`); offline verification using only the
-      artefact and the published key checks the manifest shape, re-verifies the
-      recomputed chain, and cross-checks the manifest for completeness against
-      the redacted artefacts (rejecting unenumerated redacted fields,
-      claimed-but-absent redacted fields, redaction-vocabulary fields left
-      unredacted, excluded fields present in the artefacts, event-count
-      mismatches and disagreement with the signed redaction descriptor), fails
-      on tamper, surfaces the redaction note and the exclusion boundary in
-      human and JSON output, and never claims completeness beyond the manifest.
-      The standalone verifier implements the same checks and output.
+      `exclusion_manifest` enumerating the redacted fields and the run-record
+      omission inventory (`redacted_fields`, `excluded_fields`,
+      `redacted_event_count` and the completeness-boundary `note`), where
+      `excluded_fields` is derived from the Run schema (every run column the run
+      record does not export plus the legacy raw-output/telemetry columns and
+      run-IO projection fields, using real names such as `input_payload`,
+      `outputs_json`, `node_telemetry_json`, `fixture_map` and `node_labels`);
+      offline verification using only the artefact and the published key checks
+      the manifest shape (a non-string list item is unchecked, never a crash),
+      re-verifies the recomputed chain, and cross-checks the manifest for
+      completeness against the redacted artefacts (rejecting unenumerated
+      redacted fields, claimed-but-absent redacted fields,
+      redaction-vocabulary fields left unredacted, an unenumerated excluded
+      inventory field, a declared excluded field present at the top level of the
+      run record, a never-exported data field anywhere in the artefacts,
+      event-count mismatches and disagreement with the signed redaction
+      descriptor), fails on tamper, surfaces the redaction note and the
+      exclusion boundary in human and JSON output, and never claims completeness
+      beyond the manifest. The standalone verifier implements the same checks
+      and output.
       <!-- behaviour: evidence-12 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_valid_pack_verifies_offline_with_the_published_key, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_tampered_pack_fails_offline_verification, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_manifest_enumerates_redacted_and_excluded_fields, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_verifier_surfaces_the_redaction_note_and_completeness_boundary, backend/tests/unit/scripts/test_verify_evidence_pack_parity.py::test_standalone_verifier_matches_platform, backend/tests/integration/test_evidence_pack_redaction_e2e.py::test_redacted_pack_verifies_offline_and_hides_secrets -->
 
 ## Redaction rule editor

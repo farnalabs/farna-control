@@ -43,7 +43,7 @@ from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import SUPPORTED_PACK_VERSIONS, sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
 from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST, DROPPED_END_VALUES
-from farna.core.redaction_vocabulary import PACK_STRUCTURAL_REDACTED_KEYS, REDACTION_CLASS_FIELDS
+from farna.core.redaction_vocabulary import PACK_EXCLUDED_FIELDS, PACK_NEVER_EXPORTED_FIELDS, PACK_STRUCTURAL_REDACTED_KEYS, REDACTION_CLASS_FIELDS
 
 __all__ = [
     "EXCLUSION_MANIFEST_NOTE",
@@ -363,8 +363,19 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _is_string_list(value: Any) -> bool:
+    """Whether *value* is a list whose every item is a string (hashable-safe)."""
+    return isinstance(value, list) and not any(not isinstance(item, str) for item in value)
+
+
 def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
-    """Validate the signed exclusion inventory without over-claiming."""
+    """Validate the signed exclusion inventory without over-claiming.
+
+    Type-checks the list fields BEFORE any set operation so a hostile manifest
+    carrying an object or array item cannot raise ``TypeError`` (unhashable)
+    and escape as a crash: it is a manifest shape error and therefore an
+    ``unchecked`` outcome, never a traceback.
+    """
     if not isinstance(exclusion, Mapping):
         return ["manifest 'exclusion_manifest' must be an object"]
     errors = [f"manifest 'exclusion_manifest' is missing {field!r}" for field in _EXCLUSION_REQUIRED_FIELDS if field not in exclusion]
@@ -372,12 +383,14 @@ def _exclusion_manifest_errors(exclusion: Any) -> list[str]:
         errors.append("manifest 'exclusion_manifest.version' must be '1'")
     for field in ("redacted_fields", "excluded_fields"):
         value = exclusion.get(field)
-        if field in exclusion and (not isinstance(value, list) or any(not isinstance(item, str) for item in value)):
+        if field in exclusion and not _is_string_list(value):
             errors.append(f"manifest 'exclusion_manifest.{field}' must be a list of strings")
     redacted = exclusion.get("redacted_fields")
     excluded = exclusion.get("excluded_fields")
-    if isinstance(redacted, list) and isinstance(excluded, list):
-        overlap = sorted(set(redacted) & set(excluded))
+    if isinstance(redacted, list) and isinstance(excluded, list) and _is_string_list(redacted) and _is_string_list(excluded):
+        redacted_strings = [item for item in redacted if isinstance(item, str)]
+        excluded_strings = [item for item in excluded if isinstance(item, str)]
+        overlap = sorted(set(redacted_strings) & set(excluded_strings))
         if overlap:
             errors.append("manifest 'exclusion_manifest' redacted and excluded fields overlap: " + ", ".join(overlap))
     count = exclusion.get("redacted_event_count")
@@ -759,10 +772,16 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
 
     Every sentinel-redacted field in the bundle files (and the manifest's own
     redacted exporter identity) must be enumerated in ``redacted_fields`` and
-    every enumerated redacted field must actually appear redacted; every
-    enumerated excluded field must be absent from the artefacts. This is a check
-    of the manifest against the bytes the pack carries, not a claim about fields
-    the source may have had outside the manifest.
+    every enumerated redacted field must actually appear redacted.
+    ``excluded_fields`` is the run-record omission inventory: every field in the
+    canonical excluded vocabulary must be enumerated, every declared excluded
+    field must be absent from the TOP LEVEL of ``run-record.json``, and the
+    never-exported data fields (run input and raw-output/telemetry/run-IO keys)
+    must be absent from every artefact at any depth. A nested config key such as
+    ``updated_at`` or ``dispatcher`` inside ``binding_snapshot.binding_config``
+    is user data, not a run-record field, so it is not treated as a leak. This
+    is a check of the manifest against the bytes the pack carries, not a claim
+    about fields the source may have had outside the manifest.
     """
     exclusion = manifest.get("exclusion_manifest")
     if not isinstance(exclusion, Mapping):
@@ -786,11 +805,13 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
 
     observed: set[str] = set()
     unredacted: set[str] = set()
-    present_keys: set[Any] = set()
+    record_keys: set[Any] = set()
+    record_top_keys: set[Any] = set()
+    artefact_keys: set[Any] = set()
     event_sentinel_count = 0
     for event in events:
         payload = event.get("payload_json")
-        _collect_keys(payload, present_keys)
+        _collect_keys(payload, artefact_keys)
         event_fields: set[str] = set()
         _collect_sentinel_fields(payload, event_fields)
         _collect_unredacted_fields(payload, unredacted)
@@ -809,7 +830,10 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
         except (ValueError, RecursionError) as exc:
             errors.append(f"cannot check exclusion manifest completeness: run record could not be decoded: {exc}")
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
-        _collect_keys(record, present_keys)
+        if isinstance(record, Mapping):
+            record_top_keys = set(record)
+        _collect_keys(record, record_keys)
+        artefact_keys |= record_keys
         _collect_sentinel_fields(record, observed, provenance=True)
         _collect_unredacted_fields(record, unredacted, provenance=True)
 
@@ -818,7 +842,18 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
 
     declared_redacted = {item for item in redacted_declared if isinstance(item, str)}
     declared_excluded = {item for item in excluded_declared if isinstance(item, str)}
-    return _exclusion_comparison_outcome(manifest, exclusion, declared_redacted, declared_excluded, observed, unredacted, present_keys, event_sentinel_count, errors)
+    return _exclusion_comparison_outcome(
+        manifest,
+        exclusion,
+        declared_redacted,
+        declared_excluded,
+        observed,
+        unredacted,
+        record_top_keys,
+        artefact_keys,
+        event_sentinel_count,
+        errors,
+    )
 
 
 def _exclusion_comparison_outcome(
@@ -828,7 +863,8 @@ def _exclusion_comparison_outcome(
     declared_excluded: set[str],
     observed: set[str],
     unredacted: set[str],
-    present_keys: set[Any],
+    record_top_keys: set[Any],
+    artefact_keys: set[Any],
     event_sentinel_count: int,
     errors: list[str],
 ) -> _CheckOutcome:
@@ -845,7 +881,11 @@ def _exclusion_comparison_outcome(
     if not_observed:
         errors.append("exclusion manifest enumerates redacted field(s) not found redacted in the artefacts: " + ", ".join(not_observed))
         tampered = True
-    leaked = sorted(declared_excluded & present_keys)
+    unenumerated_excluded = sorted(set(PACK_EXCLUDED_FIELDS) - declared_excluded)
+    if unenumerated_excluded:
+        errors.append("exclusion manifest does not enumerate excluded field(s) the exporter omits: " + ", ".join(unenumerated_excluded))
+        tampered = True
+    leaked = sorted((declared_excluded & record_top_keys) | (PACK_NEVER_EXPORTED_FIELDS & artefact_keys))
     if leaked:
         errors.append("exclusion manifest declares excluded field(s) present in the artefacts: " + ", ".join(leaked))
         tampered = True

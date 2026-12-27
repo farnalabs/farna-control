@@ -263,39 +263,59 @@ verification outcome.
 
 A redacted pack is a **redacted-derived artefact**: it is signed over the
 redacted files and the chain re-derived from them. Its signed manifest also
-carries an `exclusion_manifest` object that enumerates every field the exporter
-redacted or excluded:
+carries an `exclusion_manifest` object that enumerates the fields the exporter
+redacted and the run-record fields it deliberately omits:
 
     {
       "version": "1",
       "redacted_fields": ["actor_display_name", "config", "delivered_pr_urls",
                            "error_detail", "exporter_identity", "raw_output", ...],
-      "excluded_fields": ["node_telemetry", "raw_node_outputs"],
+      "excluded_fields": ["account_id", "cost_breakdown", "fixture_map",
+                           "input_payload", "node_labels", "node_telemetry",
+                           "node_telemetry_json", "outputs_json", ...],
       "redacted_event_count": 3,
       "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
     }
 
 `redacted_fields` names fields whose value is the `[REDACTED]` sentinel in the
-pack; `excluded_fields` names fields deliberately not exported at all (the run
-record excludes raw node outputs and telemetry, which are large, potentially
-sensitive, and already represented in the run's audit events). The object is
-inside the signed manifest, so editing it breaks the Ed25519 signature.
+pack. `excluded_fields` is the run-record omission inventory: the real field
+names of the run row that the exporter deliberately leaves out of the signed
+`run-record.json`. The exporter derives it from the Run schema at import time,
+not hand-picked - every `runs` column the run record does not export, plus the
+legacy raw-output and telemetry columns not mapped on the ORM (`outputs_json`,
+`node_telemetry_json`, `raw_output_markers`) and the derived run-IO projection
+fields (`node_telemetry`, `fixture_map`, `node_labels`, `stdout_total_length`,
+`stderr_total_length`). Input payload (`input_payload`) and per-node raw
+outputs/telemetry are therefore named by their real field names. The offline
+verifiers cannot import the ORM, so they carry a static mirror of the same
+inventory and a unit test pins the two equal. The object is inside the signed
+manifest, so editing it breaks the Ed25519 signature.
 
 Both verifiers (the platform verifier and the single-file standalone verifier)
 validate the manifest signature and file digests, recompute the chain over the
 redacted events, and return the exclusion manifest on the result. They also
 cross-check the manifest against the redacted artefacts: every redaction is
 enumerated and present as redacted, every field in the redaction vocabulary
-that appears is redacted (never left in plaintext), every declared excluded
-field is absent from the artefacts, and the signed event count matches the
-redacted events. A field outside the redaction vocabulary that already holds the
-literal `[REDACTED]` sentinel (for example a value scrubbed earlier by the
-credential scrubber) is not treated as an exporter redaction. The CLI prints an
-`exclusions:` line stating the signed completeness boundary next to the
-`redaction:` note, and `--json` includes `exclusion_manifest` when present. The
-manifest is a signed **inventory of what the exporter redacted or excluded**. It
-does not prove the source contained no other fields, and the verifier does not
-claim completeness beyond that manifest.
+that appears is redacted (never left in plaintext), every field in the canonical
+excluded inventory is enumerated in `excluded_fields` (an omitted inventory
+entry fails), every declared excluded field is absent from the top level of
+`run-record.json`, and the signed event count matches the redacted events. The
+never-exported data fields (the legacy raw-output/telemetry columns and the
+derived run-IO projection fields) must additionally be absent from every
+artefact at any depth, including audit-event payloads; other run-column names
+(including `input_payload` and `trigger_id`) are run-record fields checked at
+the top level of `run-record.json` only - they may legitimately appear in
+verbatim audit-event payloads or nested user config, and a nested user-config
+key such as `updated_at` inside `binding_snapshot.binding_config` is not a
+run-record field and is not treated as a leak. A field outside the redaction
+vocabulary that already holds the literal `[REDACTED]` sentinel (for example a
+value scrubbed earlier by the credential scrubber) is not treated as an
+exporter redaction. The CLI prints an `exclusions:` line stating the signed
+completeness boundary next to the `redaction:` note, and `--json` includes
+`exclusion_manifest` when present. The manifest is a signed **inventory of the
+fields the exporter redacted and the run-record fields it deliberately omits**.
+It does not prove the source contained no other fields, and the verifier does
+not claim completeness beyond that manifest.
 
 ### The honest boundary
 

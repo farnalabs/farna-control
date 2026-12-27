@@ -133,3 +133,35 @@ def test_console_script_delegates_and_returns_the_contract_exit_code(package_imp
     missing_key = tmp_path / "does-not-exist.pem"
     exit_code = cli.main([str(missing_pack), "--public-key", str(missing_key)])
     assert exit_code == 2, "an unreadable pack must return the unchecked exit code (2)"
+
+
+def test_package_exclusion_manifest_validation_never_raises_on_non_string_items(package_import: Callable[[str], ModuleType]) -> None:
+    """FAR-3424: object/array items in the exclusion lists are shape errors, not crashes.
+
+    The shipped module carries the same ``_exclusion_manifest_errors`` as the
+    canonical script; a non-string list item must be reported as a manifest
+    error (the pack reads ``unchecked``) instead of raising ``TypeError`` on an
+    unhashable dict/list during the overlap check.
+    """
+    verify = package_import("farna_verifier._verify")
+    exclusion = {
+        "version": "1",
+        "redacted_fields": [{"field": "raw_output"}],
+        "excluded_fields": [["input_payload"]],
+        "redacted_event_count": 0,
+        "note": verify.EXCLUSION_MANIFEST_NOTE,
+    }
+
+    errors = verify._exclusion_manifest_errors(exclusion)
+
+    assert "manifest 'exclusion_manifest.redacted_fields' must be a list of strings" in errors
+    assert "manifest 'exclusion_manifest.excluded_fields' must be a list of strings" in errors
+
+
+def test_package_excluded_inventory_matches_the_platform_vocabulary(package_import: Callable[[str], ModuleType]) -> None:
+    from farna.core.redaction_vocabulary import PACK_EXCLUDED_FIELDS, PACK_NEVER_EXPORTED_FIELDS
+
+    verify = package_import("farna_verifier._verify")
+
+    assert verify.PACK_EXCLUDED_FIELDS == PACK_EXCLUDED_FIELDS
+    assert verify.PACK_NEVER_EXPORTED_FIELDS == PACK_NEVER_EXPORTED_FIELDS

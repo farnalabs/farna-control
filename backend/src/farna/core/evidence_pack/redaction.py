@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from farna.binding_snapshot_identity import seal_binding_snapshot_payload
+from farna.core.evidence_pack.excluded_fields import PACK_EXCLUDED_FIELDS
 from farna.core.evidence_redaction import (
     REDACTED_SENTINEL,
     REDACTION_CLASS_FIELDS,
@@ -63,13 +64,6 @@ __all__ = [
 #: deterministically: this is an explicit export transformation chosen by the
 #: admin, not a role-derived decision.
 PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_output")
-
-#: Fields the evidence pack deliberately does NOT export (disposition
-#: ``excluded`` in the signed exclusion manifest), as opposed to fields present
-#: and sentinel-replaced (``redacted``). The run record excludes raw node
-#: outputs and telemetry because they are large, potentially sensitive, and
-#: already represented in the run's audit events.
-PACK_EXCLUDED_FIELDS: tuple[str, ...] = ("raw_node_outputs", "node_telemetry")
 
 
 def _resolved_keys(classes: frozenset[str]) -> frozenset[str]:
@@ -241,9 +235,10 @@ def build_exclusion_manifest(
     """Build the signed inventory of fields omitted or replaced in a pack.
 
     This is deliberately a lower-bound statement: it enumerates the fields the
-    exporter actually redacted or excluded, without claiming that the source
-    contained no other fields. Keeping the two classes separate lets an offline
-    reader distinguish replacement by ``[REDACTED]`` from intentional omission.
+    exporter actually redacted (sentinel-replaced) and the run-record fields the
+    exporter deliberately omits, without claiming that the source contained no
+    other fields. Keeping the two classes separate lets an offline reader
+    distinguish replacement by ``[REDACTED]`` from intentional omission.
     """
     return {
         "version": "1",

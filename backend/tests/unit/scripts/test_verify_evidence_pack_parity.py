@@ -417,6 +417,35 @@ def _fixture_redacted_tampered_exclusion_manifest() -> tuple[str, str, dict[str,
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_redacted_exclusion_manifest_object_item() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: an object item in redacted_fields is a manifest shape error (unchecked)."""
+    api = _api()
+    private_pem, public_pem, pack = _build_redacted_pack()
+    pack["manifest"]["exclusion_manifest"]["redacted_fields"] = [{"field": "raw_output"}]
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_exclusion_manifest_array_item() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: an array item in excluded_fields is a manifest shape error (unchecked)."""
+    api = _api()
+    private_pem, public_pem, pack = _build_redacted_pack()
+    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = [["input_payload"]]
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_exclusion_manifest_missing_real_field() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: omitting a real excluded field from the inventory fails completeness."""
+    from farna.core.evidence_pack.redaction import PACK_EXCLUDED_FIELDS
+
+    api = _api()
+    private_pem, public_pem, pack = _build_redacted_pack()
+    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = [field for field in PACK_EXCLUDED_FIELDS if field != "input_payload"]
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_wrong_supplied_key() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, _ = api.generate_keypair()
@@ -514,6 +543,9 @@ _CASES = [
     pytest.param(_fixture_redacted_pack, id="redacted-pack"),
     pytest.param(_fixture_redacted_malformed_exclusion_manifest, id="redacted-malformed-exclusion-manifest"),
     pytest.param(_fixture_redacted_tampered_exclusion_manifest, id="redacted-tampered-exclusion-manifest"),
+    pytest.param(_fixture_redacted_exclusion_manifest_object_item, id="redacted-exclusion-object-item"),
+    pytest.param(_fixture_redacted_exclusion_manifest_array_item, id="redacted-exclusion-array-item"),
+    pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, id="redacted-exclusion-missing-real-field"),
     pytest.param(_fixture_wrong_supplied_key, id="wrong-supplied-key"),
     pytest.param(_fixture_embedded_key_mismatch, id="embedded-key-mismatch"),
     pytest.param(_fixture_unsigned, id="unsigned"),
@@ -773,6 +805,9 @@ def test_supported_pack_version_set_matches_the_platform_supported_set() -> None
         pytest.param(_fixture_redacted_pack, "verified", id="redacted-valid"),
         pytest.param(_fixture_redacted_malformed_exclusion_manifest, "unchecked", id="redacted-malformed-exclusion"),
         pytest.param(_fixture_redacted_tampered_exclusion_manifest, "tampered", id="redacted-tampered-exclusion"),
+        pytest.param(_fixture_redacted_exclusion_manifest_object_item, "unchecked", id="redacted-exclusion-object-item"),
+        pytest.param(_fixture_redacted_exclusion_manifest_array_item, "unchecked", id="redacted-exclusion-array-item"),
+        pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, "tampered", id="redacted-exclusion-missing-real-field"),
     ],
 )
 def test_redacted_parity_fixtures_have_expected_verdicts(build_fixture: Any, expected_outcome: str) -> None:
@@ -785,6 +820,12 @@ def test_redacted_parity_fixtures_have_expected_verdicts(build_fixture: Any, exp
 
 def test_standalone_redaction_vocabulary_matches_platform() -> None:
     from farna.core.redaction_vocabulary import (
+        PACK_EXCLUDED_FIELDS as PLATFORM_EXCLUDED,
+    )
+    from farna.core.redaction_vocabulary import (
+        PACK_NEVER_EXPORTED_FIELDS as PLATFORM_NEVER_EXPORTED,
+    )
+    from farna.core.redaction_vocabulary import (
         PACK_STRUCTURAL_REDACTED_KEYS as PLATFORM_STRUCTURAL,
     )
     from farna.core.redaction_vocabulary import (
@@ -795,3 +836,5 @@ def test_standalone_redaction_vocabulary_matches_platform() -> None:
 
     assert module.REDACTION_CLASS_FIELDS == PLATFORM_CLASSES
     assert module.PACK_STRUCTURAL_REDACTED_KEYS == PLATFORM_STRUCTURAL
+    assert module.PACK_EXCLUDED_FIELDS == PLATFORM_EXCLUDED
+    assert module.PACK_NEVER_EXPORTED_FIELDS == PLATFORM_NEVER_EXPORTED

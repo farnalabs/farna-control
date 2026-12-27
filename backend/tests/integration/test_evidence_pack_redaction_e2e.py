@@ -33,6 +33,7 @@ from farna.api.routes import audit as audit_route
 from farna.auth.jwt import TenantPrincipal
 from farna.core.evidence_pack import AUDIT_EVENTS_FILE, configured_public_key_pem, decode_ndjson
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import PACK_EXCLUDED_FIELDS
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditEvent
@@ -212,7 +213,8 @@ async def test_redacted_pack_verifies_offline_and_hides_secrets(
     # 1. The manifest declares the redaction and a redacted exporter identity.
     assert pack["manifest"]["redaction"]["applied"] is True
     assert pack["manifest"]["redaction"]["chain_recomputed_over_redacted"] is True
-    assert pack["manifest"]["exclusion_manifest"]["excluded_fields"] == ["node_telemetry", "raw_node_outputs"]
+    assert pack["manifest"]["exclusion_manifest"]["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
+    assert {"input_payload", "outputs_json", "node_telemetry_json", "fixture_map", "node_labels"} <= set(PACK_EXCLUDED_FIELDS)
     assert pack["manifest"]["exclusion_manifest"]["redacted_fields"] == pack["manifest"]["redaction"]["redacted_fields"]
     assert pack["manifest"]["exporter_identity"] == REDACTED_SENTINEL
 

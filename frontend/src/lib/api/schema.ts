@@ -7069,11 +7069,12 @@ export interface paths {
          *     ``redact=true`` is an explicit opt-in: the event payloads and the
          *     run record are redacted BEFORE signing, the chain is recomputed over the
          *     redacted events, and the signed manifest carries a ``redaction`` descriptor
-         *     plus a signed ``exclusion_manifest`` enumerating every redacted and excluded
-         *     field. The pack is therefore signed over redacted-derived artefacts only and
-         *     still verifies VALID offline; it proves the integrity of the redacted set
-         *     and its chain, not linkage to the unredacted source. The default
-         *     (``redact=false``) is the complete pack, unchanged.
+         *     plus a signed ``exclusion_manifest`` enumerating the redacted fields and the
+         *     run-record fields the exporter omits. The pack is therefore signed over
+         *     redacted-derived artefacts only and still verifies VALID offline; it proves
+         *     the integrity of the redacted set and its chain, not linkage to the
+         *     unredacted source. The default (``redact=false``) is the complete pack,
+         *     unchanged.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
