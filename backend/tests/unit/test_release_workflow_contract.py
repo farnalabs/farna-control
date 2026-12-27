@@ -2005,7 +2005,7 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     preflight_checkout = workflow["jobs"]["preflight"]["steps"][0]
     assert preflight_checkout["with"]["persist-credentials"] is False
 
-    # The release job tags releases, so it already holds both.
+    # The release-prepare job tags releases, so it already holds both.
     release_permissions = workflow["jobs"]["release-prepare"]["permissions"]
     assert release_permissions["actions"] == "write"
     assert release_permissions["contents"] == "write"
@@ -3097,8 +3097,8 @@ def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
     # version" silently breaks every resume after a recut.
     assert "a resume requires exactly one" not in script
 
-    # The release job re-proves the same predicate against its own checkout, so
-    # the two guards cannot drift.
+    # The release-prepare job re-proves the same predicate against its own
+    # checkout, so the two guards cannot drift.
     proof = _step(workflow, "release-prepare", _RESUME_PROOF_STEP)["run"]
     assert "RC_AT_TARGET_COUNT" in proof
     assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
@@ -3257,10 +3257,10 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     publish = _step(workflow, "release", "Verify assembled container image manifests and export digests")
     assert "inputs.resume != true" in str(publish.get("if", ""))
     # The runner-opencode manifest is assembled first and verified in its own
-    # earlier release step. A resume must skip both verification/export steps
-    # too: the cut/recut steps that mint RC_TAG are themselves skipped on a
-    # resume, so an unguarded publish would push new bytes under an empty tag
-    # and replace the very image the reuse step below has to prove.
+    # release step. A resume must skip both verification/export steps too: the
+    # cut/recut steps that mint RC_TAG are themselves skipped on a resume, so an
+    # unguarded verification/publish path would act on an empty tag and replace
+    # the existing images the reuse step has to prove.
     publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
     assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 
@@ -3308,11 +3308,11 @@ def test_release_job_image_digest_outputs_survive_resume() -> None:
     assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
     assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
     assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
-    # FAR-2853 publishes the runner image in its own step so its digest can be
-    # baked into the Bundled Runner template before the remaining images are
-    # built, so that one digest comes from publish_runner_image; every other
-    # digest still comes from publish_images. A resume supplies all four from
-    # the proven existing RC tag.
+    # The runner-opencode manifest is assembled first (build-runner-image then
+    # assemble-runner-image) so its digest can be baked into the Bundled Runner
+    # template before the application images are built, so its verified digest
+    # comes from publish_runner_image; every other image digest comes from
+    # publish_images. A resume supplies all four from the proven existing RC tag.
     producing_step = {
         "all_in_one_digest": "steps.publish_images.outputs",
         "backend_digest": "steps.publish_images.outputs",

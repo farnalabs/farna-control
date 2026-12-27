@@ -250,8 +250,9 @@ note on `start` when a tarball install is also present.
 
 ### Supported architectures
 
-The table below covers the native single-install bundle only; main-branch
-container images are published for both `linux/amd64` and `linux/arm64` (see
+The table below distinguishes native single-install bundle support from the
+container path; main-branch and versioned release container images are
+published for both `linux/amd64` and `linux/arm64` (see
 [Container image architectures](#container-image-architectures)).
 
 | Architecture | Status |

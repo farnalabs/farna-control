@@ -63,7 +63,8 @@ _PREPARED_JOBS = (
 )
 
 #: Jobs that build, sign, package or publish the release. Each must run after the
-#: ``release`` job, so a freeze established inside that job precedes them.
+#: final ``release`` job (which depends on ``release-prepare``), so the freeze
+#: established in ``release-prepare`` precedes them.
 #: ``produce-sbom`` is deliberately absent: it inspects the resolved target in
 #: parallel with the release job and neither consumes the freeze nor publishes a
 #: release.
@@ -193,9 +194,9 @@ def test_a_failed_cut_before_tagging_does_not_strand_the_early_freeze() -> None:
 
     Freezing before the long proof means a cut can fail before it tags, when no
     RC tag exists for the FAR-2316 finalizer to prove ownership from - so without
-    this path a failed cut would pause every merge. The release job records the
-    commit it froze and the finalizer clears only that commit, still letting a
-    published bundle win.
+    this path a failed cut would pause every merge. The ``release-prepare`` job
+    records the commit it froze, the final ``release`` job re-exports it, and the
+    finalizer clears only that commit, still letting a published bundle win.
     """
     workflow = _workflow()
     outputs = workflow["jobs"]["release"]["outputs"]

@@ -2673,10 +2673,12 @@ jobs:
           - arch: amd64
             platform: linux/amd64
             runner: ubicloud-standard-2
+            opencode_arch: x64
             digest_key: runner-opencode-amd64
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            opencode_arch: arm64
             digest_key: runner-opencode-arm64
     env:
       IMAGE_REF: ghcr.io/${{ github.repository }}/runner-opencode
@@ -2717,6 +2719,10 @@ jobs:
           context: .
           file: deploy/docker/runner-opencode.Dockerfile
           platforms: ${{ matrix.platform }}
+          # runner-opencode.Dockerfile defaults OPENCODE_ARCH=x64; every leg
+          # must pass its matching Node/opencode architecture or an arm64
+          # runner downloads and tries to execute the x64 Node tarball.
+          build-args: OPENCODE_ARCH=${{ matrix.opencode_arch }}
           outputs: type=image,name=${{ env.IMAGE_REF }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=release-runner-opencode-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=release-runner-opencode-${{ matrix.arch }}
@@ -4102,6 +4108,19 @@ jobs:
               echo "::error::Resume found an invalid digest for ${reference}: '${digest}' - refusing to reuse unproven image bytes."
               exit 1
             fi
+            raw_rc=0
+            RAW="$(docker buildx imagetools inspect "$reference" --raw 2>&1)" || raw_rc=$?
+            if [ "$raw_rc" -ne 0 ]; then
+              echo "::error::Resume requires ${reference} to expose a manifest index, but inspecting it failed (exit ${raw_rc}): $(printf '%s' "$RAW" | tr '\n' ' ')"
+              exit 1
+            fi
+            if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::Resume found ${reference} without both linux/amd64 and linux/arm64; refusing to reuse a single-architecture release image."
+              exit 1
+            fi
             subject="oci://ghcr.io/$image_name@$digest"
             # FAR-2745 (C1): the reused bytes are pinned by the immutable tag and
             # the signer, NOT by a source digest. The digest is read from the
@@ -4274,6 +4293,32 @@ jobs:
 
           # Log in to GHCR
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+
+          # Verify every source RC manifest is two-architecture BEFORE any
+          # stable tag is repointed. Checking only after the retag would leave
+          # :latest and vX.Y.Z already moved onto a single-architecture index
+          # when the check fails.
+          for img in all-in-one backend frontend runner-opencode; do
+            case "$img" in
+              all-in-one) image_name="$IMAGE_NAMESPACE" ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend" ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend" ;;
+              runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode" ;;
+              *)
+                echo "::error::unsupported image key during retag preflight: $img"
+                exit 1
+                ;;
+            esac
+            SOURCE_RAW="$(docker buildx imagetools inspect "ghcr.io/$image_name:$RC_TAG" --raw)"
+            if ! printf '%s' "$SOURCE_RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::source RC manifest ghcr.io/$image_name:$RC_TAG does not contain both linux/amd64 and linux/arm64; refusing to retag GA tags"
+              printf '%s\n' "$SOURCE_RAW"
+              exit 1
+            fi
+          done
 
           for img in all-in-one backend frontend runner-opencode; do
             case "$img" in

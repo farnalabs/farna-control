@@ -4590,11 +4590,6 @@ def test_freeze_cleanup_harness_reads_the_job_from_the_workflow() -> None:
 _RC_OUTPUT_STEP_NAME = "Expose release candidate tag"
 
 
-def _release_job() -> dict[str, Any]:
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    return cast(dict[str, Any], workflow["jobs"]["release"])
-
-
 def test_release_rc_tag_output_is_bound_to_an_always_run_normaliser() -> None:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     job = cast(dict[str, Any], workflow["jobs"]["release"])
