@@ -277,12 +277,13 @@ route and no in-product UI, so it is tracked here rather than in the manifest
       <!-- behaviour: container-deployment-17 | tests: backend/tests/unit/test_helm_redis_memory_bound.py::test_helm_redis_has_a_maxmemory_bound -->
 - [x] The Kubernetes conformance gate lints the Helm chart on every chart
       change and runs the runtime-provider conformance suite on a throwaway
-      kind cluster plus a rotating managed cloud (EKS/AKS/GKE). A substrate is
+      kind cluster plus a rotating managed cloud (EKS/AKS/GKE/DOKS). A substrate is
       claimed conformant only while its most recent run is green; chart
       install/upgrade lifecycle and real NetworkPolicy enforcement are
       explicitly not claimed.
       (`.github/workflows/k8s-conformance.yml`,
-      `docs/deployment/k8s-conformance-parity.md`).
+      `docs/deployment/k8s-conformance-parity.md`,
+      `docs/operations/digitalocean.md`).
       <!-- behaviour: container-deployment-18 | tests: none -->
 
 ## First-run administrator

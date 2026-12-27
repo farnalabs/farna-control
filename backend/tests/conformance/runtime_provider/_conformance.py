@@ -35,7 +35,8 @@ DESELECT these tests (never skip-and-pass them green):
     uv run pytest tests/conformance/ -m runtime_provider_conformance ...
 
 ``.github/workflows/k8s-conformance.yml`` runs them against ``kind`` per-PR
-and against one rotating managed cloud (EKS/AKS/GKE) weekly.
+and against one rotating managed cloud (EKS/AKS/GKE/DOKS) per ISO week over a
+four-week cycle.
 
 Naming: every check is ``assert_*`` so a thin test wrapper reads as a
 verifying test body (the test-style scanner recognises assert-named calls)
