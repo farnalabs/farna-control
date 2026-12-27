@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "6ec5e6a8298365d2ae0bdfee246dff5c219839e6",
-  "batch_head_sha": "193ece142a660b59261bc0a669a1d8635ad7bb83",
+  "batch_head_sha": "de49d709129061a7b42b3efc4177c0cd21456d4c",
   "batch_id": "1798399054-b97139c2",
   "branch": "batch/1798399054-b97139c2",
-  "checkpointed_at": "2026-12-27T19:18:06Z",
+  "checkpointed_at": "2026-12-27T19:18:10Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -41,6 +41,13 @@
       "included_count": 5,
       "pending_count": 1,
       "pr_number": 4821
+    },
+    {
+      "checkpointed_at": "2026-12-27T19:18:10Z",
+      "head_sha": "de49d709129061a7b42b3efc4177c0cd21456d4c",
+      "included_count": 6,
+      "pending_count": 0,
+      "pr_number": 4824
     }
   ],
   "created_at": "2026-12-27T19:17:34Z",
@@ -134,13 +141,7 @@
       ],
       "number": 4821,
       "title": "docs(FAR-3636): add DigitalOcean DOKS and Droplet operator paths"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3411-capability-delta",
       "head_sha": "15568c1e2a3c99e2cc87aa77855996908cccdbc0",
@@ -156,8 +157,13 @@
       "title": "feat(FAR-3411): enforce required-capability refusal audit and optional-capability deltas"
     }
   ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T19:18:06Z",
+  "updated_at": "2026-12-27T19:18:10Z",
   "version": 1
 }
