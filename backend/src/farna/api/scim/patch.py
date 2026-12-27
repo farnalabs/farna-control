@@ -67,12 +67,12 @@ from farna.scim.schema import (
 )
 
 _LIT_EXTERNAL_ID: Final = "externalId"
-_LIT_FAMILY_NAME: Final = "familyName"
-_LIT_FORMATTED: Final = "formatted"
-_LIT_GIVEN_NAME: Final = "givenName"
+SCIM_KEY_FAMILY_NAME: Final = "familyName"
+SCIM_KEY_FORMATTED: Final = "formatted"
+SCIM_KEY_GIVEN_NAME: Final = "givenName"
 _LIT_MEMBERS: Final = "members"
-_LIT_MIDDLE_NAME: Final = "middleName"
-_LIT_PRIMARY: Final = "primary"
+SCIM_KEY_MIDDLE_NAME: Final = "middleName"
+SCIM_KEY_PRIMARY: Final = "primary"
 _LIT_REMOVE: Final = "remove"
 _LIT_SCIM_MANAGER_VALUE: Final = "scim_manager_value"
 _LIT_SCIM_UNASSIGNED: Final = "scim_unassigned"
@@ -165,10 +165,10 @@ _ENTERPRISE_SCALAR_FIELDS: Mapping[str, str] = {
 }
 
 _NAME_SUB_MARKERS: Mapping[str, str] = {
-    _LIT_FORMATTED: UNASSIGNED_NAME_FORMATTED,
-    _LIT_GIVEN_NAME: UNASSIGNED_NAME_GIVEN,
-    _LIT_MIDDLE_NAME: UNASSIGNED_NAME_MIDDLE,
-    _LIT_FAMILY_NAME: UNASSIGNED_NAME_FAMILY,
+    SCIM_KEY_FORMATTED: UNASSIGNED_NAME_FORMATTED,
+    SCIM_KEY_GIVEN_NAME: UNASSIGNED_NAME_GIVEN,
+    SCIM_KEY_MIDDLE_NAME: UNASSIGNED_NAME_MIDDLE,
+    SCIM_KEY_FAMILY_NAME: UNASSIGNED_NAME_FAMILY,
 }
 
 
@@ -181,22 +181,22 @@ def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
         return None
     raw_type = find_attribute_value(entry, "type")
     email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
-    raw_primary = find_attribute_value(entry, _LIT_PRIMARY)
+    raw_primary = find_attribute_value(entry, SCIM_KEY_PRIMARY)
     primary = raw_primary if isinstance(raw_primary, bool) else False
-    return {"value": raw_value, "type": email_type, _LIT_PRIMARY: primary}
+    return {"value": raw_value, "type": email_type, SCIM_KEY_PRIMARY: primary}
 
 
 def _enforce_single_primary(normalized: list[dict[str, object]]) -> None:
     """Demote extra primaries, then promote the first entry when none is primary."""
     has_primary = False
     for email in normalized:
-        if email[_LIT_PRIMARY] is not True:
+        if email[SCIM_KEY_PRIMARY] is not True:
             continue
         if has_primary:
-            email[_LIT_PRIMARY] = False
+            email[SCIM_KEY_PRIMARY] = False
         has_primary = True
     if normalized and not has_primary:
-        normalized[0][_LIT_PRIMARY] = True
+        normalized[0][SCIM_KEY_PRIMARY] = True
 
 
 def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[str, object]]:
@@ -889,7 +889,7 @@ def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str
     )
     if formatted_changed and formatted is not None:
         display_name = bound_display_name(formatted)
-    elif name in (_LIT_GIVEN_NAME, _LIT_FAMILY_NAME):
+    elif name in (SCIM_KEY_GIVEN_NAME, SCIM_KEY_FAMILY_NAME):
         display_name = _checked_joined_display_name(given, family, operation.path.raw)
     else:
         display_name = bound_display_name(_join_name(given, family))
@@ -904,11 +904,11 @@ def _remove_name_sub_attribute(
     middle: str | None,
     family: str,
 ) -> tuple[str, str | None, str, str | None]:
-    if name == _LIT_GIVEN_NAME:
+    if name == SCIM_KEY_GIVEN_NAME:
         return "", middle, family, None
-    if name == _LIT_MIDDLE_NAME:
+    if name == SCIM_KEY_MIDDLE_NAME:
         return given, None, family, None
-    if name == _LIT_FAMILY_NAME:
+    if name == SCIM_KEY_FAMILY_NAME:
         return given, middle, "", None
     return given, middle, family, None
 
@@ -920,11 +920,11 @@ def _set_name_sub_attribute(
     middle: str | None,
     family: str,
 ) -> tuple[str, str | None, str, str | None, bool]:
-    if name == _LIT_GIVEN_NAME:
+    if name == SCIM_KEY_GIVEN_NAME:
         return value, middle, family, None, False
-    if name == _LIT_MIDDLE_NAME:
+    if name == SCIM_KEY_MIDDLE_NAME:
         return given, value, family, None, False
-    if name == _LIT_FAMILY_NAME:
+    if name == SCIM_KEY_FAMILY_NAME:
         return given, middle, value, None, False
     return given, middle, family, value, True
 
@@ -937,7 +937,7 @@ def _unassign_name(target: Any) -> None:
 
 def _name_object_values(value: Mapping[str, Any]) -> dict[str, str]:
     values: dict[str, str] = {}
-    for key in (_LIT_GIVEN_NAME, _LIT_MIDDLE_NAME, _LIT_FAMILY_NAME, _LIT_FORMATTED):
+    for key in (SCIM_KEY_GIVEN_NAME, SCIM_KEY_MIDDLE_NAME, SCIM_KEY_FAMILY_NAME, SCIM_KEY_FORMATTED):
         if key in value:
             values[key] = str(value[key])
     return values
@@ -952,7 +952,7 @@ def _store_name_object(
     family: str,
     formatted_text: str | None,
 ) -> None:
-    supplied_name_part = _LIT_GIVEN_NAME in supplied or _LIT_FAMILY_NAME in supplied
+    supplied_name_part = SCIM_KEY_GIVEN_NAME in supplied or SCIM_KEY_FAMILY_NAME in supplied
     joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
     if formatted_text is not None:
         target.display_name = bound_display_name(formatted_text)
@@ -979,10 +979,10 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
     supplied = _name_object_values(value)
-    given = supplied.get(_LIT_GIVEN_NAME, given)
-    middle = supplied.get(_LIT_MIDDLE_NAME, middle)
-    family = supplied.get(_LIT_FAMILY_NAME, family)
-    formatted_text = supplied.get(_LIT_FORMATTED)
+    given = supplied.get(SCIM_KEY_GIVEN_NAME, given)
+    middle = supplied.get(SCIM_KEY_MIDDLE_NAME, middle)
+    family = supplied.get(SCIM_KEY_FAMILY_NAME, family)
+    formatted_text = supplied.get(SCIM_KEY_FORMATTED)
     if formatted_text is not None:
         formatted = formatted_text
     if operation.op != "add" and not any((given, middle, family, formatted)):
@@ -1007,7 +1007,7 @@ def _current_emails(target: Any) -> list[dict[str, object]]:
     email = _target_str(target, "email")
     if not email:
         return []
-    return [{"value": email, "type": "work", _LIT_PRIMARY: True}]
+    return [{"value": email, "type": "work", SCIM_KEY_PRIMARY: True}]
 
 
 def _apply_emails_filter(target: Any, value_filter: ValueFilter) -> None:

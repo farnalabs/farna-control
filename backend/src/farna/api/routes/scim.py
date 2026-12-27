@@ -95,6 +95,11 @@ from farna.api.scim.filter import (
     parse_user_filter,
 )
 from farna.api.scim.patch import (
+    SCIM_KEY_FAMILY_NAME,
+    SCIM_KEY_FORMATTED,
+    SCIM_KEY_GIVEN_NAME,
+    SCIM_KEY_MIDDLE_NAME,
+    SCIM_KEY_PRIMARY,
     GroupPatchTarget,
     apply_group_patch_operations,
     apply_user_patch_operations,
@@ -249,16 +254,11 @@ _LIT_DISPLAY_NAME: Final = "displayName"
 _LIT_DIVISION: Final = "division"
 _LIT_EMAILS: Final = "emails"
 _LIT_EXCLUDED_ATTRIBUTES: Final = "excludedAttributes"
-_LIT_FAMILY_NAME: Final = "familyName"
-_LIT_FORMATTED: Final = "formatted"
 _LIT_FUNCTION: Final = "function"
-_LIT_GIVEN_NAME: Final = "givenName"
 _LIT_GROUPS_GROUP_ID: Final = "/Groups/{group_id}"
 _LIT_LOCATION: Final = "location"
-_LIT_MIDDLE_NAME: Final = "middleName"
 _LIT_OPERATIONS: Final = "Operations"
 _LIT_ORGANIZATION: Final = "organization"
-_LIT_PRIMARY: Final = "primary"
 _LIT_RESOURCE_TYPE: Final = "resourceType"
 _LIT_SCHEMAS: Final = "schemas"
 _LIT_SCIM_GROUP: Final = "scim_group"
@@ -610,10 +610,10 @@ def _stored_name_values(context: _UserContext) -> dict[str, object]:
     source = attributes.name_formatted if attributes.name_formatted is not None else derived
     formatted = _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, source)
     return {
-        _LIT_FORMATTED: formatted,
-        _LIT_GIVEN_NAME: given,
-        _LIT_MIDDLE_NAME: middle,
-        _LIT_FAMILY_NAME: family,
+        SCIM_KEY_FORMATTED: formatted,
+        SCIM_KEY_GIVEN_NAME: given,
+        SCIM_KEY_MIDDLE_NAME: middle,
+        SCIM_KEY_FAMILY_NAME: family,
     }
 
 
@@ -623,10 +623,10 @@ def _account_name_values(context: _UserContext) -> dict[str, object]:
     given_value = parts[0] if display_name else ""
     family_value = " ".join(parts[1:]) if len(parts) > 1 else ""
     return {
-        _LIT_FORMATTED: _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
-        _LIT_GIVEN_NAME: _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
-        _LIT_MIDDLE_NAME: None,
-        _LIT_FAMILY_NAME: _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
+        SCIM_KEY_FORMATTED: _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
+        SCIM_KEY_GIVEN_NAME: _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
+        SCIM_KEY_MIDDLE_NAME: None,
+        SCIM_KEY_FAMILY_NAME: _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
     }
 
 
@@ -666,12 +666,12 @@ def _render_emails(context: _UserContext) -> object:
             values: dict[str, object] = {
                 "value": entry_value,
                 "type": entry.get("type") or "work",
-                _LIT_PRIMARY: bool(entry.get(_LIT_PRIMARY)),
+                SCIM_KEY_PRIMARY: bool(entry.get(SCIM_KEY_PRIMARY)),
             }
             rendered.append({sub.name: values.get(sub.name) for sub in emails.sub_attributes if sub.implemented})
         if rendered:
             return rendered
-    fallback: dict[str, object] = {"value": context.account.email, "type": "work", _LIT_PRIMARY: True}
+    fallback: dict[str, object] = {"value": context.account.email, "type": "work", SCIM_KEY_PRIMARY: True}
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
 
 
@@ -1123,10 +1123,10 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
         display_name=_str_or_none(find_attribute_value(payload, _LIT_DISPLAY_NAME)),
-        name_given=_str_or_none(find_attribute_value(name, _LIT_GIVEN_NAME)),
-        name_middle=_str_or_none(find_attribute_value(name, _LIT_MIDDLE_NAME)),
-        name_family=_str_or_none(find_attribute_value(name, _LIT_FAMILY_NAME)),
-        name_formatted=_str_or_none(find_attribute_value(name, _LIT_FORMATTED)),
+        name_given=_str_or_none(find_attribute_value(name, SCIM_KEY_GIVEN_NAME)),
+        name_middle=_str_or_none(find_attribute_value(name, SCIM_KEY_MIDDLE_NAME)),
+        name_family=_str_or_none(find_attribute_value(name, SCIM_KEY_FAMILY_NAME)),
+        name_formatted=_str_or_none(find_attribute_value(name, SCIM_KEY_FORMATTED)),
         emails=normalize_emails(email_entries) or None,
         department=_str_or_none(find_attribute_value(enterprise, _LIT_DEPARTMENT)),
         division=_str_or_none(find_attribute_value(enterprise, _LIT_DIVISION)),
@@ -1445,7 +1445,7 @@ async def get_service_provider_config(
                 "description": "Bearer token from FARNA_CONTROL_SCIM_TOKEN env var",
                 "specUri": "https://www.rfc-editor.org/rfc/rfc6750",
                 "type": "bearer",
-                _LIT_PRIMARY: True,
+                SCIM_KEY_PRIMARY: True,
             }
         ],
         "documentationUri": _SCIM_DOCUMENTATION_URI,
