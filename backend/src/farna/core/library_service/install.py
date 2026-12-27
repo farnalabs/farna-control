@@ -1486,6 +1486,26 @@ def _build_bundle_from_pins(
     )
 
 
+def _reject_non_executable_agent_bindings(
+    graph_nodes: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+) -> None:
+    """Refuse a bundle graph node that binds a non-executable blueprint agent."""
+    non_executable = {str(agent.get("id")): agent.get("name") or agent.get("slug") or str(agent.get("id")) for agent in agents if isinstance(agent, dict) and agent.get("is_executable") is False}
+    if not non_executable:
+        return
+    for node in graph_nodes:
+        if not isinstance(node, dict):
+            continue
+        agent_id = node.get("agent_id")
+        if agent_id is None:
+            continue
+        agent_key = str(agent_id)
+        if agent_key in non_executable:
+            label = node.get("label") or node.get("id") or "node"
+            raise CollectionInstallError(f"Pipeline node '{label}' cannot bind non-executable blueprint agent '{non_executable[agent_key]}'; extend the blueprint with an executable specialization instead")
+
+
 def _assemble_bundle(
     *,
     graph_nodes: list[dict[str, Any]],
@@ -1507,6 +1527,7 @@ def _assemble_bundle(
     materialises pipelines/agents/schemas, never triggers) and creates the
     ``Trigger`` rows against the freshly created pipeline.
     """
+    _reject_non_executable_agent_bindings(graph_nodes, agents)
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
         "pipeline": {
@@ -1697,6 +1718,9 @@ def _agent_bundle_entry(
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
         "kind": content.get("kind", "inline_llm"),
+        "is_executable": content.get("is_executable", True),
+        "parent_version_id": content.get("parent_version_id"),
+        "extends": copy.deepcopy(content.get("extends")),
         "agent_version_id": content.get("agent_version_id"),
         "agent_version": content.get("agent_version"),
         "agent_version_source": content.get(
@@ -1726,6 +1750,9 @@ def _agent_bundle_entry(
     if raw_version is not None and (not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1):
         label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
         raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
+    if not isinstance(entry["is_executable"], bool):
+        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid is_executable")
     return entry
 
 
@@ -1736,7 +1763,10 @@ def _append_agent_pin(
     schema_ids_by_slug: dict[str, str],
 ) -> None:
     """Contribute a standalone ``agent`` pin's definition and graph node."""
-    agents.append(_agent_bundle_entry(pin, schema_ids_by_slug))
+    entry = _agent_bundle_entry(pin, schema_ids_by_slug)
+    agents.append(entry)
+    if entry["is_executable"] is False:
+        return
 
     node_id = str(uuid.uuid4())
     graph_nodes.append(
@@ -1818,6 +1848,9 @@ def _template_agent_entry(
     )
     for key in (
         "kind",
+        "is_executable",
+        "parent_version_id",
+        "extends",
         "agent_version_id",
         "agent_version",
         "agent_version_source",

@@ -773,6 +773,7 @@ def _agent_pin_content_fields(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "prompt_template": content.get("prompt_template", ""),
         "description": content.get("description"),
+        "is_executable": content.get("is_executable"),
         "connector_type_refs": content.get("connector_type_refs", []),
         "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
@@ -981,6 +982,8 @@ async def _reconcile_agent_entity(
         async with session.begin_nested():
             agent.prompt_template = prompt
             agent.description = fields["description"]
+            if isinstance(fields.get("is_executable"), bool):
+                agent.is_executable = fields["is_executable"]
             agent.connector_type_refs = fields["connector_type_refs"] or []
             agent.checks = fields["checks"]
             agent.retry_policy = fields["retry_policy"] or {}

@@ -208,6 +208,105 @@ def _make_native(
     )
 
 
+_BLUEPRINT_WORK_CONTRACT = (
+    "You are a delivery agent working under a shared contract.\n"
+    "- Explore the available context before changing anything; read the files and outputs that define the task.\n"
+    "- Keep changes inside the requested scope; do not add unrelated work.\n"
+    "- Report only what you observed. Never claim a check, command, or test passed unless you ran it in this environment.\n"
+    "- If a requirement is unclear or blocked, stop and report the blocker with the evidence you have.\n"
+)
+_BLUEPRINT_EVIDENCE_HONESTY = "Base every statement on observed evidence from the workspace or tool output. Distinguish what you ran or read from what you assumed. Report failures, skipped checks, and uncertainty plainly. Never fabricate file names, command output, test results, or citations.\n"
+_BLUEPRINT_SCOPE_DISCIPLINE = "Make the smallest complete change that satisfies the task. Do not edit unrelated files, remove existing tests, or widen the requested behaviour. When a surrounding issue is out of scope, report it instead of fixing it.\n"
+_BLUEPRINT_STOP_SAFETY = (
+    "Stop before an action that could destroy data, expose credentials, weaken a security control, or exceed the requested scope. Treat credentials and tokens as confidential: never print or write them. Escalate with a clear explanation when the safe next step is not permitted.\n"
+)
+_BLUEPRINT_COMMON_GUIDANCE = (
+    {
+        "slug": "agent-evidence-honesty",
+        "kind": "guidance",
+        "version": 1,
+        "name": "Evidence and Honesty",
+        "body": _BLUEPRINT_EVIDENCE_HONESTY,
+        "config_json": {},
+    },
+    {
+        "slug": "agent-scope-discipline",
+        "kind": "guidance",
+        "version": 1,
+        "name": "Scope Discipline",
+        "body": _BLUEPRINT_SCOPE_DISCIPLINE,
+        "config_json": {},
+    },
+    {
+        "slug": "agent-stop-safety",
+        "kind": "guidance",
+        "version": 1,
+        "name": "Stop and Safety Rules",
+        "body": _BLUEPRINT_STOP_SAFETY,
+        "config_json": {},
+    },
+)
+
+
+def _blueprint_content(
+    *,
+    slug: str,
+    prompt_template: str,
+    role_slug: str,
+    role_name: str,
+    role_body: str,
+    permissions_json: dict[str, str],
+    extra_role_snippets: list[dict[str, Any]] | None = None,
+    extra_guidance_snippets: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    snippets: list[dict[str, Any]] = [
+        {
+            "slug": "agent-work-contract",
+            "kind": "role",
+            "version": 1,
+            "name": "Agent Work Contract",
+            "body": _BLUEPRINT_WORK_CONTRACT,
+            "config_json": {},
+        },
+        {
+            "slug": role_slug,
+            "kind": "role",
+            "version": 1,
+            "name": role_name,
+            "body": role_body,
+            "config_json": {},
+        },
+        *list(extra_role_snippets or []),
+        *[dict(item) for item in _BLUEPRINT_COMMON_GUIDANCE],
+        *list(extra_guidance_snippets or []),
+    ]
+    snippet_refs = [
+        {
+            "slug": snippet["slug"],
+            "version": snippet["version"],
+            "mode": "include",
+            "target_key": snippet["slug"],
+            "ordinal": ordinal,
+        }
+        for ordinal, snippet in enumerate(snippets)
+    ]
+    return {
+        "kind": "harness",
+        "agent_version": 1,
+        "agent_version_source": "library",
+        "agent_version_status": "published",
+        "is_executable": False,
+        "slug": slug,
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "prompt_template": prompt_template,
+        "permissions_json": permissions_json,
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": snippets,
+        "snippet_refs": snippet_refs,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Built-in Farna Control primitives (in-memory, no DB row required)
 # ---------------------------------------------------------------------------
@@ -395,6 +494,127 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "secret_refs": [],
         },
         tags=["agent", "harness", "starter", "snippets"],
+    ),
+    # -----------------------------------------------------------------------
+    # Abstract role blueprints (non-executable harness bases)
+    # -----------------------------------------------------------------------
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B2",
+        primitive_type="agent",
+        name="Implementer Base",
+        slug="implementer-base",
+        description=(
+            "Abstract non-executable Implementer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
+            "scope discipline, stop and safety rules, least-privilege permission defaults, and the Implementer output expectations. "
+            "Specialize it by extending this published version and adding stack-specific snippets, skills, commands and permissions."
+        ),
+        content_json=_blueprint_content(
+            slug="implementer-base",
+            prompt_template=("You are an Implementer. Follow the shared work contract and role guidance, implement the requested change completely, verify it with the checks the task provides, and report the evidence of what changed and what was verified."),
+            role_slug="implementer-role",
+            role_name="Implementer Role",
+            role_body=(
+                "You are an Implementer.\n"
+                "- Turn the requested change into a complete, working implementation.\n"
+                "- Inspect the surrounding code and conventions first, then make the change in the smallest coherent set of edits.\n"
+                "- Run the checks the task provides and report exact results.\n"
+                "- Leave the workspace in a reviewable state and summarise what changed, why, and what was verified.\n"
+            ),
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+        ),
+        tags=["agent", "harness", "blueprint", "role", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B3",
+        primitive_type="agent",
+        name="Reviewer Base",
+        slug="reviewer-base",
+        description=(
+            "Abstract non-executable Reviewer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
+            "scope discipline, stop and safety rules, least-privilege read-only permission defaults, and the structured verdict "
+            "output contract. Specialize it by extending this published version and adding stack-specific review guidance and skills."
+        ),
+        content_json=_blueprint_content(
+            slug="reviewer-base",
+            prompt_template=("You are a Reviewer. Follow the shared work contract and role guidance, inspect the change against the task and conventions, do not edit the code, and return the structured verdict with evidence behind each finding."),
+            role_slug="reviewer-role",
+            role_name="Reviewer Role",
+            role_body=(
+                "You are a Reviewer.\n"
+                "- Inspect the change against the task, the surrounding code, and the project conventions.\n"
+                "- Report findings with enough location and reasoning for the author to act.\n"
+                "- Do not edit the code under review.\n"
+                "- Return a structured verdict: decision APPROVE or REQUEST_CHANGES, a short summary, and findings with severity, file, line, and comment when applicable.\n"
+            ),
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            extra_guidance_snippets=[
+                {
+                    "slug": "reviewer-verdict-contract",
+                    "kind": "guidance",
+                    "version": 1,
+                    "name": "Reviewer Verdict Contract",
+                    "body": (
+                        "Reviewer verdict contract:\n"
+                        "- decision: APPROVE or REQUEST_CHANGES\n"
+                        "- summary: one short paragraph explaining the decision\n"
+                        "- findings: a list of severity (critical, major, or minor), file, line, and comment when applicable\n"
+                        "- Choose APPROVE only when no blocking finding remains; list every blocking finding when requesting changes.\n"
+                    ),
+                    "config_json": {},
+                }
+            ],
+        ),
+        tags=["agent", "harness", "blueprint", "role", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B4",
+        primitive_type="agent",
+        name="Fixer Base",
+        slug="fixer-base",
+        description=(
+            "Abstract non-executable Fixer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
+            "scope discipline, stop and safety rules, least-privilege permission defaults, and the narrow-fix output expectations. "
+            "Specialize it by extending this published version and adding stack-specific diagnostics, commands and permissions."
+        ),
+        content_json=_blueprint_content(
+            slug="fixer-base",
+            prompt_template=("You are a Fixer. Follow the shared work contract and role guidance, diagnose the reported failure from evidence, apply the smallest safe root-cause fix within scope, and report what you verified or why you stopped."),
+            role_slug="fixer-role",
+            role_name="Fixer Role",
+            role_body=(
+                "You are a Fixer.\n"
+                "- Diagnose the reported failure from the evidence before editing.\n"
+                "- Apply the smallest root-cause fix within the reported scope.\n"
+                "- Preserve existing tests and behaviour outside the failure.\n"
+                "- Re-run the failing check and report the exact result, or stop and explain why the fix cannot be completed safely.\n"
+            ),
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+        ),
+        tags=["agent", "harness", "blueprint", "role", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)

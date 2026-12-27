@@ -816,6 +816,7 @@ class TestReconcileAgentEntity:
             organisation_id=org,
             prompt_template="old",
             description="old",
+            is_executable=True,
             connector_type_refs=[],
             checks=None,
             retry_policy={},
@@ -828,6 +829,7 @@ class TestReconcileAgentEntity:
         content = {
             "prompt_template": "new-prompt",
             "description": "new-desc",
+            "is_executable": False,
             "connector_type_refs": ["github"],
             "checks": ["e"],
             "retry_policy": {"max": 3},
@@ -843,6 +845,7 @@ class TestReconcileAgentEntity:
         assert ok is True
         append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.prompt_template == "new-prompt"
+        assert agent.is_executable is False
         assert agent.connector_type_refs == ["github"]
         assert agent.input_schema_id == sid
         assert agent.output_schema_id == sid

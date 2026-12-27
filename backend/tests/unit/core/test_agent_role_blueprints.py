@@ -1,0 +1,574 @@
+"""FAR-3631 role blueprint seeds and specialization contract tests."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from farna.core import agent_version_transfer as transfer
+from farna.core.agent_version_transfer import export_agent_version_fields, materialize_agent_version, plan_agent_version_import
+from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+from farna.core.library_service.install import (
+    CollectionInstallError,
+    _agent_bundle_entry,
+    _build_bundle_from_pins,
+    _reject_non_executable_agent_bindings,
+)
+from farna.core.secret_use import SecretUseActor
+from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
+from farna.db.models.library_primitive import LibraryPrimitive
+from farna.settings import get_settings
+from tests.unit.api.farna_agents_db import (
+    ACCOUNT_ID,
+    ORG_ID,
+    create_test_engine,
+    seed_agent,
+    session_factory,
+)
+
+_BLUEPRINT_SLUGS = ("implementer-base", "reviewer-base", "fixer-base")
+_SECRET_ACTOR = SecretUseActor(organisation_id=ORG_ID, account_id=ACCOUNT_ID, org_role="admin")
+_FORBIDDEN_STACK_OR_ENV_TERMS = (
+    "python",
+    "typescript",
+    "vue",
+    "sql",
+    "postgres",
+    "github",
+    "farnalabs",
+    "farnalabs.com",
+    "farna.dev",
+    "modulo",
+    "secretref://",
+    "/home/",
+    "/users/",
+)
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    test_engine = await create_test_engine()
+    yield test_engine
+    await test_engine.dispose()
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    path = tmp_path / "model-management.json"
+    path.write_text(json.dumps({"classes": {"builder": {"model": "gpt-test"}, "reviewer": {"model": "gpt-test"}}}), encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
+
+
+@pytest_asyncio.fixture
+async def session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    factory = session_factory(engine)
+    async with factory() as active_session, active_session.begin():
+        yield active_session
+
+
+def _seed_blueprint_primitive(slug: str) -> LibraryPrimitive:
+    primitive = _BUILTIN_BY_SLUG[("agent", slug)]
+    assert primitive.primitive_type == "agent"
+    return primitive
+
+
+async def _materialize_blueprint(session: AsyncSession, slug: str) -> tuple[Agent, AgentVersion]:
+    primitive = _seed_blueprint_primitive(slug)
+    agent = await seed_agent(session, name=primitive.name, slug=f"{slug}-source", kind="harness")
+    version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=agent,
+        ad=dict(primitive.content_json or {}),
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert version is not None
+    return agent, version
+
+
+def _specialization_ad(base_slug: str) -> dict[str, Any]:
+    return {
+        "kind": "harness",
+        "agent_version": 1,
+        "agent_version_source": "library",
+        "agent_version_status": "published",
+        "slug": "python-reviewer",
+        "extends": {"agent": base_slug, "version": 1},
+        "prompt_template": "Review the change with stack-specific checks while following the Reviewer contract.",
+        "agent_commands": ["run the stack check"],
+        "permissions_json": {"shell": "deny", "mcp": "deny"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": [
+            {
+                "slug": "python-reviewer-role",
+                "kind": "role",
+                "version": 1,
+                "name": "Python Reviewer Role",
+                "body": "Apply the stack-specific review checklist for this change.\n",
+                "config_json": {},
+            },
+            {
+                "slug": "python-review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "name": "Python Review Guidance",
+                "body": "Inspect typed interfaces, error paths, and test coverage for the change.\n",
+                "config_json": {},
+            },
+            {
+                "slug": "python-reviewer-verdict",
+                "kind": "guidance",
+                "version": 1,
+                "name": "Python Reviewer Verdict",
+                "body": "Add stack-specific file and symbol detail to each finding when it helps the author act.\n",
+                "config_json": {},
+            },
+        ],
+        "snippet_refs": [
+            {"slug": "python-reviewer-role", "version": 1, "mode": "include", "target_key": "python-reviewer-role", "ordinal": 0},
+            {"slug": "python-review-guidance", "version": 1, "mode": "include", "target_key": "python-review-guidance", "ordinal": 1},
+            {
+                "slug": "python-reviewer-verdict",
+                "version": 1,
+                "mode": "override",
+                "target_key": "reviewer-verdict-contract",
+                "ordinal": 2,
+            },
+        ],
+        "files": [
+            {
+                "path": "skill/python-review/SKILL.md",
+                "mode": "include",
+                "content": "---\nkind: skill\nid: python-review\ndescription: Review the change.\n---\n\nInspect the change.\n",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("slug", _BLUEPRINT_SLUGS)
+def test_blueprint_seed_content_is_role_only_and_non_executable(slug: str) -> None:
+    primitive = _seed_blueprint_primitive(slug)
+    content = primitive.content_json or {}
+    assert content["kind"] == "harness"
+    assert content["agent_version"] == 1
+    assert content["agent_version_status"] == "published"
+    assert content["is_executable"] is False
+    assert content["harness"] == "opencodev1"
+    assert content["model_class"] == "builder"
+    assert content["permissions_json"]
+    assert content["snippet_refs"]
+    assert content["snippets"]
+    assert "model_backend_id" not in content
+    assert "secret_refs" not in content
+    assert "mcp_servers" not in content
+    assert "files" not in content
+    serialized = json.dumps(content, sort_keys=True).lower()
+    for term in _FORBIDDEN_STACK_OR_ENV_TERMS:
+        assert term not in serialized, f"{slug} content contains forbidden term {term!r}"
+    snippet_slugs = {snippet["slug"] for snippet in content["snippets"]}
+    assert {"agent-work-contract", "agent-evidence-honesty", "agent-scope-discipline", "agent-stop-safety"} <= snippet_slugs
+
+
+async def test_blueprints_publish_as_non_executable_v1_agents(session: AsyncSession, registry: None) -> None:
+    expected_role_targets = {
+        "implementer-base": "implementer-role",
+        "reviewer-base": "reviewer-role",
+        "fixer-base": "fixer-role",
+    }
+    for slug, role_target in expected_role_targets.items():
+        agent, version = await _materialize_blueprint(session, slug)
+        assert version.status == "published"
+        assert version.version_no == 1
+        assert version.kind == "harness"
+        assert version.parent_version_id is None
+        assert agent.is_executable is False
+        assert agent.current_version_id == version.id
+        assert agent.slug == slug
+        resolved = version.resolved_json or {}
+        role_targets = {item["targetKey"] for item in resolved["roleSnippets"]}
+        guidance_targets = {item["targetKey"] for item in resolved["guidanceSnippets"]}
+        assert {"agent-work-contract", role_target} <= role_targets
+        assert {"agent-evidence-honesty", "agent-scope-discipline", "agent-stop-safety"} <= guidance_targets
+        assert resolved["model"]["modelClass"] == "builder"
+        assert resolved["harness"] == "opencodev1"
+
+
+async def test_blueprint_permissions_are_role_least_privilege(session: AsyncSession, registry: None) -> None:
+    implementer, implementer_version = await _materialize_blueprint(session, "implementer-base")
+    reviewer, reviewer_version = await _materialize_blueprint(session, "reviewer-base")
+    fixer, fixer_version = await _materialize_blueprint(session, "fixer-base")
+    assert implementer.is_executable is False
+    assert reviewer.is_executable is False
+    assert fixer.is_executable is False
+    assert implementer_version.resolved_json["permissions"] == {"edit": "allow", "mcp": "ask", "network": "deny", "read": "allow", "shell": "ask", "task": "deny", "write": "allow"}
+    assert reviewer_version.resolved_json["permissions"] == {"edit": "deny", "mcp": "ask", "network": "deny", "read": "allow", "shell": "ask", "task": "deny", "write": "deny"}
+    assert fixer_version.resolved_json["permissions"] == {"edit": "allow", "mcp": "ask", "network": "deny", "read": "allow", "shell": "ask", "task": "deny", "write": "allow"}
+
+
+async def test_reviewer_blueprint_carries_verdict_contract(session: AsyncSession, registry: None) -> None:
+    _agent, version = await _materialize_blueprint(session, "reviewer-base")
+    resolved = version.resolved_json or {}
+    guidance_by_target = {item["targetKey"]: item for item in resolved["guidanceSnippets"]}
+    verdict = guidance_by_target["reviewer-verdict-contract"]
+    assert "APPROVE or REQUEST_CHANGES" in verdict["body"]
+    assert "critical, major, or minor" in verdict["body"]
+
+
+async def test_proof_specialization_extends_blueprint_inherits_and_overrides_without_copying(session: AsyncSession, registry: None) -> None:
+    base_agent, base_version = await _materialize_blueprint(session, "reviewer-base")
+    assert base_agent.is_executable is False
+    child_agent = await seed_agent(session, name="Python Reviewer", slug="python-reviewer-source", kind="harness")
+    child_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=child_agent,
+        ad=_specialization_ad("reviewer-base"),
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert child_version is not None
+    assert child_version.parent_version_id == base_version.id
+    assert child_version.status == "published"
+    assert child_version.version_no == 1
+    assert child_version.kind == "harness"
+    assert child_agent.is_executable is True
+    assert child_agent.slug == "python-reviewer"
+
+    resolved = child_version.resolved_json or {}
+    role_by_target = {item["targetKey"]: item for item in resolved["roleSnippets"]}
+    guidance_by_target = {item["targetKey"]: item for item in resolved["guidanceSnippets"]}
+    base_resolved = base_version.resolved_json or {}
+    base_roles = {item["targetKey"]: item for item in base_resolved["roleSnippets"]}
+    assert role_by_target["agent-work-contract"]["body"] == base_roles["agent-work-contract"]["body"]
+    assert role_by_target["agent-work-contract"]["origin"] == "parent"
+    assert role_by_target["reviewer-role"]["body"] == base_roles["reviewer-role"]["body"]
+    assert role_by_target["reviewer-role"]["origin"] == "parent"
+    assert role_by_target["python-reviewer-role"]["origin"] == "version"
+    assert "python-reviewer-role" not in base_roles
+    assert guidance_by_target["agent-evidence-honesty"]["origin"] == "parent"
+    assert guidance_by_target["agent-scope-discipline"]["origin"] == "parent"
+    assert guidance_by_target["python-review-guidance"]["origin"] == "version"
+    verdict = guidance_by_target["reviewer-verdict-contract"]
+    assert verdict["origin"] == "override"
+    assert "stack-specific file and symbol detail" in verdict["body"]
+    assert "APPROVE or REQUEST_CHANGES" not in verdict["body"]
+    assert resolved["files"][0]["path"] == "skill/python-review/SKILL.md"
+    assert resolved["files"][0]["origin"] == "version"
+    assert child_version.agent_commands == ["run the stack check"]
+    assert resolved["model"]["modelClass"] == "builder"
+    assert resolved["harness"] == "opencodev1"
+    assert resolved["permissions"] == {"edit": "deny", "mcp": "deny", "network": "deny", "read": "allow", "shell": "deny", "task": "deny", "write": "deny"}
+    assert resolved["provenance"]["parent"]["chain"] == [str(base_version.id)]
+
+    exported = await export_agent_version_fields(session, child_agent, child_version, [], [])
+    assert exported["parent_version_id"] == str(base_version.id)
+    assert exported["extends"] == {"agent": "reviewer-base", "version": 1}
+    assert exported["is_executable"] is True
+    assert exported["agent_commands"] == ["run the stack check"]
+    base_exported = await export_agent_version_fields(session, base_agent, base_version, [], [])
+    assert base_exported["is_executable"] is False
+    assert base_exported["parent_version_id"] is None
+
+
+def test_non_executable_blueprint_is_never_bound_to_install_graph_nodes() -> None:
+    base_primitive = _seed_blueprint_primitive("implementer-base")
+    bundle = _build_bundle_from_pins([base_primitive])
+    assert len(bundle["agents"]) == 1
+    assert bundle["agents"][0]["is_executable"] is False
+    assert not bundle["pipeline"]["graph_nodes_json"]
+
+    template = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        source="farna_control",
+        primitive_type="pipeline_template",
+        name="Blueprint Binding Template",
+        slug="blueprint-binding-template",
+        description="Template that attempts to bind a non-executable blueprint.",
+        author="Farna Control",
+        version="1.0",
+        tags=[],
+        content_json={
+            "agents": [
+                {
+                    "name": "Blueprint Agent",
+                    "prompt_template": "Base role.",
+                    "kind": "harness",
+                    "is_executable": False,
+                    "agent_version": 1,
+                    "agent_version_status": "draft",
+                    "harness": "opencodev1",
+                    "model_class": "builder",
+                }
+            ],
+            "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+            "edges": [],
+        },
+        status="published",
+    )
+    with pytest.raises(CollectionInstallError, match="non-executable blueprint agent"):
+        _build_bundle_from_pins([template])
+
+
+def test_blueprint_agent_entry_preserves_executable_parent_and_extends_fields() -> None:
+    primitive = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        source="farna_control",
+        primitive_type="agent",
+        name="Specialized Reviewer",
+        slug="specialized-reviewer",
+        description="Extends a base.",
+        author="Farna Control",
+        version="1.0",
+        tags=[],
+        content_json={
+            "kind": "harness",
+            "is_executable": False,
+            "agent_version": 1,
+            "agent_version_status": "draft",
+            "parent_version_id": str(uuid.uuid4()),
+            "extends": {"agent": "reviewer-base", "version": 1},
+        },
+    )
+    entry = _agent_bundle_entry(primitive, {})
+    assert entry["is_executable"] is False
+    assert entry["parent_version_id"] == primitive.content_json["parent_version_id"]
+    assert entry["extends"] == {"agent": "reviewer-base", "version": 1}
+
+
+async def test_parent_must_be_published_same_kind_and_acyclic(session: AsyncSession, registry: None) -> None:
+    draft_agent = await seed_agent(session, name="Draft Parent", slug="draft-parent", kind="harness")
+    draft_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=draft_agent,
+        ad={
+            "kind": "harness",
+            "agent_version": 1,
+            "agent_version_status": "draft",
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "prompt_template": "Draft role.",
+        },
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert draft_version is not None
+    await seed_agent(session, name="Child Agent", slug="child-agent", kind="harness")
+    with pytest.raises(ValueError, match="agent_version_unpublished"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Child Agent",
+            {
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "parent_version_id": str(draft_version.id),
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Child.",
+            },
+            created_by=ACCOUNT_ID,
+        )
+
+    wrong_kind_agent = await seed_agent(session, name="Inline Parent", slug="inline-parent", kind="inline_llm")
+    wrong_kind_version = AgentVersion(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        agent_id=wrong_kind_agent.id,
+        version_no=1,
+        status="published",
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        prompt_template="Inline.",
+        source="authored",
+        required_environment_capabilities=[],
+        permissions_json={},
+        resolved_json={},
+        resolved_digest="a" * 64,
+        bundle_text="{}",
+        bundle_digest="b" * 64,
+        published_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    session.add(wrong_kind_version)
+    await session.flush()
+    with pytest.raises(ValueError, match="agent_kind_mismatch"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Child Agent",
+            {
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "parent_version_id": str(wrong_kind_version.id),
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Child.",
+            },
+            created_by=ACCOUNT_ID,
+        )
+
+    base_agent, base_version = await _materialize_blueprint(session, "reviewer-base")
+    second_agent, second_version = await _materialize_blueprint(session, "implementer-base")
+    base_version.parent_version_id = second_version.id
+    second_version.parent_version_id = base_version.id
+    await session.flush()
+    with pytest.raises(ValueError, match="agent_parent_cycle"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Child Agent",
+            {
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "parent_version_id": str(base_version.id),
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Child.",
+            },
+            created_by=ACCOUNT_ID,
+        )
+    assert base_agent.is_executable is False
+    assert second_agent.is_executable is False
+
+
+async def test_extends_unknown_parent_is_rejected(session: AsyncSession) -> None:
+    with pytest.raises(ValueError, match="was not found in this organisation"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Child Agent",
+            {
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "extends": {"agent": "missing-base", "version": 1},
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Child.",
+            },
+            created_by=ACCOUNT_ID,
+        )
+
+
+def test_parse_is_executable_and_parent_id_variants() -> None:
+    assert transfer._parse_is_executable({}, "Agent") is None
+    assert transfer._parse_is_executable({"is_executable": None}, "Agent") is None
+    assert transfer._parse_is_executable({"is_executable": True}, "Agent") is True
+    with pytest.raises(ValueError, match="is_executable must be a boolean"):
+        transfer._parse_is_executable({"is_executable": "yes"}, "Agent")
+    assert transfer._parse_parent_version_id(str(uuid.uuid4()), "Agent")
+    with pytest.raises(ValueError, match="parent_version_id must be a UUID"):
+        transfer._parse_parent_version_id("not-a-uuid", "Agent")
+
+
+async def test_extends_reference_validation_errors(session: AsyncSession) -> None:
+    cases: list[tuple[Any, str]] = [
+        (["not", "an", "object"], "extends must be an object"),
+        ({"agent": "reviewer-base", "version": 1, "extra": True}, "unsupported keys"),
+        ({"version": 1}, "requires a parent agent slug"),
+        ({"agent": "Bad Slug", "version": 1}, "parent slug is invalid"),
+    ]
+    for raw_extends, match in cases:
+        with pytest.raises(ValueError, match=match):
+            await transfer._parent_version_id_from_extends(session, ORG_ID, "Child", raw_extends)
+    await seed_agent(session, name="Existing Base", slug="existing-base", kind="harness")
+    with pytest.raises(ValueError, match="was not found in this organisation"):
+        await transfer._parent_version_id_from_extends(session, ORG_ID, "Child", {"agent": "existing-base", "version": 1})
+
+
+async def test_parent_lookup_and_composition_context_reject_missing_rows(session: AsyncSession, registry: None) -> None:
+    assert await transfer._effective_parent_model_fields(session, ORG_ID, uuid.uuid4()) == (None, None)
+    with pytest.raises(ValueError, match="does not resolve to an agent version"):
+        await transfer._parent_composition_context(session, ORG_ID, uuid.uuid4())
+
+    base_agent, base_version = await _materialize_blueprint(session, "reviewer-base")
+    chained_version = AgentVersion(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        agent_id=base_agent.id,
+        version_no=2,
+        status="draft",
+        kind="harness",
+        parent_version_id=base_version.id,
+        harness="opencodev1",
+        model_class="builder",
+        prompt_template="Chained.",
+        source="authored",
+        required_environment_capabilities=[],
+        permissions_json={},
+    )
+    session.add(chained_version)
+    await session.flush()
+    assert await transfer._effective_parent_model_fields(session, ORG_ID, chained_version.id) == ("opencodev1", "builder")
+
+
+async def test_export_parent_extends_returns_none_for_missing_parent_or_agent(session: AsyncSession) -> None:
+    assert await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(parent_version_id=uuid.uuid4())) is None
+    parent_version = AgentVersion(
+        id=uuid.uuid4(),
+        organisation_id=ORG_ID,
+        agent_id=uuid.uuid4(),
+        version_no=1,
+        status="draft",
+        kind="harness",
+        harness="opencodev1",
+        model_class="builder",
+        prompt_template="Parent.",
+        source="authored",
+        required_environment_capabilities=[],
+        permissions_json={},
+    )
+    session.add(parent_version)
+    await session.flush()
+    assert await transfer._export_parent_extends(session, ORG_ID, SimpleNamespace(parent_version_id=parent_version.id)) is None
+
+
+def test_reject_non_executable_bindings_covers_node_and_agent_variants() -> None:
+    agents: list[Any] = [
+        {"id": "base", "name": "Base", "is_executable": False},
+        {"id": "base-slug", "slug": "base-slug", "is_executable": False},
+        {"id": "base-id", "is_executable": False},
+        "not-an-agent",
+        {"id": "exec", "name": "Exec", "is_executable": True},
+    ]
+    _reject_non_executable_agent_bindings(["not-a-node", {"id": "n-none"}, {"id": "n-other", "agent_id": "exec"}], agents)
+    expected_messages = [
+        ("Base", {"id": "n-label", "label": "Bound", "agent_id": "base"}),
+        ("base-slug", {"id": "n-slug", "agent_id": "base-slug"}),
+        ("base-id", {"agent_id": "base-id"}),
+    ]
+    for agent_label, node in expected_messages:
+        with pytest.raises(CollectionInstallError, match=agent_label):
+            _reject_non_executable_agent_bindings([node], agents)
+
+
+def test_agent_bundle_entry_rejects_invalid_is_executable() -> None:
+    pin = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Bad Executable",
+        description="desc",
+        slug=None,
+        content_json={"agent_version": 1, "is_executable": "yes"},
+    )
+    with pytest.raises(CollectionInstallError, match="invalid is_executable"):
+        _agent_bundle_entry(pin, {})

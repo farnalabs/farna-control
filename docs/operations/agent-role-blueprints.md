@@ -1,0 +1,147 @@
+# Agent Role Blueprints and Specialization
+
+Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published blueprint and adds only stack-specific content.
+
+The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`):
+
+| Base slug | Role | Expected permission posture |
+|---|---|---|
+| `implementer-base` | Turn a requested change into a complete implementation | read, edit and write allowed; shell and MCP ask; network and task denied |
+| `reviewer-base` | Review a change and return a structured verdict | read allowed; edit and write denied; shell and MCP ask; network and task denied |
+| `fixer-base` | Diagnose a failure and apply the smallest safe fix | read, edit and write allowed; shell and MCP ask; network and task denied |
+
+Each base is a `kind: harness` agent version at `agent_version: 1` with `agent_version_status: published` and `is_executable: false`. A base carries only role-wide content: the role prompt, the shared work contract, evidence and honesty rules, scope discipline, stop and safety rules, least-privilege permission defaults, and the role output contract where one applies. The Reviewer base includes the structured verdict contract (`decision`, `summary`, and `findings` with severity, file, line, and comment). A base carries no stack vocabulary, repository path, model backend, secret reference, MCP server, or company-specific instruction.
+
+## Naming
+
+Use one base slug per role:
+
+- `implementer-base`
+- `reviewer-base`
+- `fixer-base`
+
+Concrete specializations use a stack-qualified role name, for example `python-reviewer`, `vue-typescript-reviewer`, `python-implementer`, or `vue-typescript-fixer`. The specialization slug and the agent slug should match.
+
+## One-parent rule
+
+A specialization extends exactly one published base version through the existing Farna Agents parent link:
+
+- `agent_versions.parent_version_id` stores the exact parent version. The resolver accepts one parent and composes that parent's full chain.
+- `farna-control apply` spells the same link as `extends: {agent: <parent-slug>, version: <parent-version-no>}` and resolves it to the parent version id.
+- A library or bundle agent entry may declare `extends: {agent: <parent-slug>, version: <parent-version-no>}` or a `parent_version_id` UUID. The transfer planner resolves either form to `parent_version_id` before writing the version. An export emits both `parent_version_id` and the portable `extends` reference.
+
+The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
+
+A second parent is not supported. Cross-cutting lenses such as security review, accessibility review, and SQL or migration checks are attached as reusable snippets (guidance snippets) or published as dedicated specializations of the same base. They are never expressed as a second base.
+
+## Specializing a base
+
+A specialization adds only its stack-specific material:
+
+- snippets or guidance for stack conventions and checks, including cross-cutting lenses;
+- skill files for stack-specific review or implementation procedures;
+- stack-specific commands;
+- the required environment capabilities and model class the specialization needs;
+- permission refinements that tighten the inherited role posture.
+
+A child composes the base's full resolved composition first, then applies its own additions, overrides, and removals. The resolved composition is stored on the published child version as `resolved_json` and recorded with per-item provenance (`version`, `parent`, `override`, `removed`). A child does not repeat the base prompt, role snippets, or shared guidance.
+
+Snippet operations are keyed by `target_key`:
+
+- `include` adds a new snippet.
+- `override` replaces an inherited snippet with a new snippet version.
+- `remove` removes an inherited snippet.
+- `append` adds an additional snippet ordered after same-version additions.
+
+Permission rules merge by category. A child may add a category or narrow an inherited value (`allow` to `ask` to `deny`). A child cannot widen an inherited restriction; the narrower inherited value remains in the resolved composition.
+
+### API example
+
+Create the specialization as a normal executable harness agent, then create a version that pins the base version id:
+
+```json
+POST /api/v1/agents/{specialization_agent_id}/versions
+{
+  "parent_version_id": "<published reviewer-base version id>",
+  "harness": "opencodev1",
+  "model_class": "builder",
+  "required_environment_capabilities": ["harness:opencodev1"],
+  "permissions_json": {"shell": "deny"},
+  "agent_commands": ["run the stack checks"],
+  "snippets": [
+    {
+      "mode": "include",
+      "target_key": "python-review-guidance",
+      "snippet_version_id": "<python-review-guidance version id>",
+      "ordinal": 0
+    },
+    {
+      "mode": "override",
+      "target_key": "reviewer-verdict-contract",
+      "snippet_version_id": "<python-verdict-contract version id>",
+      "ordinal": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "skill/python-review/SKILL.md",
+      "mode": "include",
+      "content": "---\nkind: skill\nid: python-review\ndescription: Review the change.\n---\n\nInspect the change.\n"
+    }
+  ]
+}
+```
+
+Publish the draft with `POST /api/v1/agents/{specialization_agent_id}/versions/{version_id}/publish`.
+
+### Declarative apply example
+
+```yaml
+entities:
+  agents:
+    - slug: python-reviewer
+      name: Python Reviewer
+      description: Reviews a change using the shared Reviewer role and stack-specific guidance.
+      kind: harness
+      is_executable: true
+      versions:
+        - version: 1
+          extends: {agent: reviewer-base, version: 1}
+          harness: opencodev1
+          model_class: builder
+          permissions: {shell: deny}
+          snippets:
+            - snippet: python-review-guidance
+              version: 1
+          files:
+            - path: skill/python-review/SKILL.md
+              content: "Review the change.\n"
+```
+
+`farna-control apply` creates the base version if both are declared in the same config, in dependency order.
+
+## Non-executable blueprints
+
+A base blueprint is never bound to a pipeline node. The base stays `is_executable: false`:
+
+- A library install does not create a graph node for a standalone non-executable agent pin; it can still materialise the base agent so a specialization can extend it.
+- A template or bundle that binds a non-executable blueprint in its pipeline graph is refused by the library bundle assembler; preflight reports the bundle as not installable.
+- A specialization is a separate executable agent. Its published version points at the base version as its parent, so the child runs in place of the base and the base never executes.
+
+## Versioning
+
+- Base `v1` is published before any specialization that extends it.
+- An update to a base is a new base version (for example `implementer-base` v2). It does not mutate v1.
+- A child pins an exact parent version through `parent_version_id`. Nothing resolves "latest" at run time or publish time, so a base update never silently changes an existing child.
+- To move a child onto a newer base version, publish a new child version whose `parent_version_id` points at the new base version. Evaluate the new composition and republish deliberately.
+- Archiving a base version is refused while a child version still extends it (`archive_agent_version_service`).
+
+## Sources
+
+- Built-in base definitions: `backend/src/farna/core/library_service/_seed_data.py`
+- Composition and provenance: `backend/src/farna/core/agent_composition.py`
+- Version draft, publish, archive, and resolution: `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_resolution.py`
+- Bundle and library transfer fields (`parent_version_id`, `extends`, `is_executable`): `backend/src/farna/core/agent_version_transfer.py`
+- Library bundle assembly and non-executable binding refusal: `backend/src/farna/core/library_service/install.py`
+- Declarative `extends` mapping: `backend/src/farna/cli/apply/agent_apply.py`, `backend/src/farna/cli/apply/models.py`
+- Blueprint, specialization, and negative parent tests: `backend/tests/unit/core/test_agent_role_blueprints.py`
