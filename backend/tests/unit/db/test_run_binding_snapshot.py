@@ -30,6 +30,7 @@ from farna.binding_snapshot import (
     mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
+from farna.binding_snapshot.onboarding_snapshot import verify_run_snapshot_digest
 from farna.binding_snapshot.schema import SlotBindingSnapshot
 from farna.catalogue_bundle_requirements import (
     CatalogueBundleCapabilityMissingError,
@@ -336,6 +337,44 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         "workspace.teardown",
     ]
     assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
+
+
+async def test_run_creation_captures_the_immutable_onboarding_run_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={
+            "_onboarding_source": {
+                "provider": "github",
+                "repository": "org/repo",
+                "ref": "main",
+                "commit_sha": "abc123",
+            }
+        },
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    stored = execution_row.binding_config["onboarding_run_snapshot"]
+    assert stored["source"]["state"] == "resolved"
+    assert stored["source"]["commit_sha"] == "abc123"
+    assert stored["environment"]["profile"]["state"] == "resolved"
+    assert stored["environment"]["runtime"]["state"] == "resolved"
+    assert stored["model"]["state"] == "resolved"
+    assert stored["workflow"] == {
+        "state": "resolved",
+        "pipeline_id": str(_PIPELINE),
+        "snapshot_id": str(_SNAPSHOT),
+        "snapshot_version": 1,
+    }
+    assert verify_run_snapshot_digest(stored)
+    stored_run = await session.get(Run, run.id)
+    assert stored_run is not None
+    assert "_onboarding_source" not in (stored_run.input_payload or {})
 
 
 async def test_mint_refuses_missing_required_tracker_capability_without_adding_rows(session: AsyncSession) -> None:

@@ -102,6 +102,17 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let pollAttempts = 0
   let disposed = false
+  // Stable per-attempt key so a retry or double submit of the onboarding run
+  // converges to one run and one snapshot. Cleared once a run reaches a
+  // terminal state (a deliberate re-run is a new run).
+  let runIdempotencyKey: string | null = null
+
+  function newRunIdempotencyKey(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+    return `onboarding-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  }
 
   function clearPollTimer(): void {
     if (pollTimer !== null) {
@@ -238,6 +249,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       await loadRunResult(id)
       await loadRunAudit(id)
       await loadRunChecks(id)
+      runIdempotencyKey = null
       phase.value = 'done'
       return
     }
@@ -319,11 +331,13 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       }
 
       phase.value = 'running'
+      if (runIdempotencyKey === null) runIdempotencyKey = newRunIdempotencyKey()
       const { data: run, error: runErr } = await api.POST('/api/v1/runs', {
         body: {
           pipeline_id: materialised.pipeline_id,
           input_payload: { spec: specText.trim() },
         },
+        headers: { 'Idempotency-Key': runIdempotencyKey },
       })
       if (runErr || !run) {
         phase.value = 'error'
@@ -355,6 +369,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     readiness.value = null
     pipelineId.value = null
     pipelineName.value = null
+    runIdempotencyKey = null
   }
 
   function dispose(): void {

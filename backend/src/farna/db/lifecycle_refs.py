@@ -47,6 +47,7 @@ _RESERVED_INPUT_PAYLOAD_KEYS: frozenset[str] = frozenset(
         "_coalesce_key",
         "_ci_failure_coalesce_key",
         "_work_item_refs",
+        "_onboarding_source",
     }
 )
 

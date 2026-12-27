@@ -11,7 +11,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal, NoReturn, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Select, select, text
@@ -413,6 +413,7 @@ async def _do_get_otel_endpoint(
     except asyncio.CancelledError:
         raise
     except Exception:
+        # nosemgrep: python-duplicate-string-literal
         _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
         return ""
 
@@ -1290,6 +1291,17 @@ def _serialize_node_token_usage(ntu: dict[str, Any] | None) -> dict[str, Any] | 
     return kept
 
 
+class RunSourceSelection(BaseModel):
+    """Optional source contract accepted at manual run creation."""
+
+    provider: str | None = Field(default=None, max_length=64)
+    repository: str | None = Field(default=None, max_length=512)
+    ref: str | None = Field(default=None, max_length=255)
+    commit_sha: str | None = Field(default=None, max_length=128)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class TriggerRunRequest(BaseModel):
     pipeline_id: uuid.UUID
     input_payload: dict[str, Any] = Field(default_factory=dict)
@@ -1298,8 +1310,14 @@ class TriggerRunRequest(BaseModel):
     # ``source`` value is ignored, and each entry is shape-validated +
     # canonicalised server-side (malformed entries are dropped, not rejected).
     work_item_refs: list[dict[str, Any]] | None = None
+    # Optional source selection contract captured into the immutable run snapshot.
+    source: RunSourceSelection | None = None
 
     model_config = ConfigDict(extra="forbid")
+
+
+class _OnboardingIdempotencyConflictError(Exception):
+    """The supplied Idempotency-Key already created a run for another pipeline."""
 
 
 class BindingSnapshotCapabilityDeltaResponse(BaseModel):
@@ -1935,6 +1953,7 @@ def _raise_snapshot_lock_unavailable(exc: SnapshotLockNotAvailableError) -> NoRe
 )
 async def trigger_run(
     req: TriggerRunRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", min_length=1, max_length=128),
     session: AsyncSession = Depends(get_db_session),
     _engine: AsyncEngine = Depends(_get_engine),
     principal: TenantPrincipal = require_permission_any_credential("run.trigger"),
@@ -1950,28 +1969,64 @@ async def trigger_run(
     open to any org member with the ``run.trigger`` role floor.
     """
     org_id = principal.organisation_id
+    from farna.core.audit_logger import append_audit_event_isolated
+    from farna.db.crud.run import (
+        acquire_onboarding_idempotency_lock,
+        find_run_by_onboarding_idempotency_key,
+        stamp_onboarding_idempotency_key,
+    )
+
+    normalised_key = idempotency_key.strip() if idempotency_key is not None else None
+    if normalised_key == "":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Idempotency-Key must not be blank")
+    manual_payload = dict(req.input_payload)
+    if req.source is not None:
+        manual_payload["_onboarding_source"] = req.source.model_dump(exclude_none=True)
+    replayed = False
+    run_id: uuid.UUID | None = None
 
     run_response: RunResponse | None = None
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            run = await create_manual_run(
-                session,
-                principal,
-                ManualRunCommand(
-                    pipeline_id=req.pipeline_id,
-                    input_payload=req.input_payload,
-                    work_item_refs=req.work_item_refs,
-                ),
-            )
-            run_id = run.id
-            # Build the response while the transaction is still open: the
-            # run.pipeline relationship is lazy-loaded, and the session has
-            # autobegin disabled, so a load outside a transaction would raise.
-            # gate_fired reads through the run_node_outputs repo reader in the
-            # SAME transaction (FAR-583).
-            run_response = _build_run_response(run, gate_fired=await _run_gate_fired(session, run))
+            existing = None
+            if normalised_key is not None:
+                await acquire_onboarding_idempotency_lock(session, org_id=org_id, idempotency_key=normalised_key)
+                existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, idempotency_key=normalised_key)
+            if existing is not None:
+                if existing.pipeline_id != req.pipeline_id:
+                    raise _OnboardingIdempotencyConflictError
+                run_id = existing.id
+                replayed = True
+                run_response = _build_run_response(existing, gate_fired=await _run_gate_fired(session, existing))
+            else:
+                run = await create_manual_run(
+                    session,
+                    principal,
+                    ManualRunCommand(
+                        pipeline_id=req.pipeline_id,
+                        input_payload=manual_payload,
+                        work_item_refs=req.work_item_refs,
+                    ),
+                )
+                if normalised_key is not None:
+                    await stamp_onboarding_idempotency_key(session, run, normalised_key)
+                run_id = run.id
+                run_response = _build_run_response(run, gate_fired=await _run_gate_fired(session, run))
+    except _OnboardingIdempotencyConflictError:
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type="run",
+            event_type="onboarding_run_dispatch_refused",
+            payload={"error_code": "idempotency_key_conflict"},
+            log_key="runs.onboarding_run_dispatch_refused_audit_failed",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Idempotency-Key was already used to create a run for a different pipeline",
+        ) from None
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
         raise HTTPException(
@@ -2052,6 +2107,21 @@ async def trigger_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
+    if normalised_key is not None and run_id is not None:
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type="run",
+            resource_id=run_id,
+            event_type="onboarding_run_dispatched",
+            payload={
+                # nosemgrep: python-duplicate-string-literal
+                "run_id": str(run_id),
+                "pipeline_id": str(req.pipeline_id),
+                "replayed": replayed,
+            },
+            log_key="runs.onboarding_run_dispatched_audit_failed",
+        )
     await dispatch_run(str(run_id), str(org_id))
 
     return run_response

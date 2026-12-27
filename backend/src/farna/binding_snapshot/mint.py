@@ -474,6 +474,45 @@ def resolve_configured_slot_binding(
 ConnectorBindingResolver = Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]]
 
 
+def _attach_run_snapshot(
+    snapshots: tuple[SlotBindingSnapshot, ...],
+    *,
+    conformance_connectors: tuple[dict[str, Any], ...],
+    context: Mapping[str, Any],
+) -> tuple[SlotBindingSnapshot, ...]:
+    from dataclasses import replace as _replace
+
+    from farna.binding_snapshot.onboarding_snapshot import ONBOARDING_RUN_SNAPSHOT_KEY, build_onboarding_run_snapshot
+    from farna.port_contracts import Port as _Port
+
+    by_slot = {snapshot.slot: snapshot for snapshot in snapshots}
+    execution_slot = by_slot[_Port.EXECUTION_ENVIRONMENT.value]
+    model_slot = by_slot[_Port.MODEL_ENDPOINT.value]
+    run_snapshot = build_onboarding_run_snapshot(
+        execution_snapshot=execution_slot.to_record(),
+        model_snapshot=model_slot.to_record(),
+        frozen_profile_config=execution_slot.binding_config.get("environment_profile"),
+        conformance_connectors=conformance_connectors,
+        context=context,
+    )
+    updated = _replace(
+        execution_slot,
+        binding_config={**execution_slot.binding_config, ONBOARDING_RUN_SNAPSHOT_KEY: run_snapshot},
+    )
+    return tuple(updated if snapshot.slot == execution_slot.slot else snapshot for snapshot in snapshots)
+
+
+def _resolve_run_snapshot_reference(*, snapshot_id: Any, snapshot_version: int | None) -> tuple[str | None, int | None]:
+    """Resolve the workflow snapshot id/version for the run contract snapshot.
+
+    A missing reference stays ``(None, None)`` so the snapshot records it as
+    unresolved instead of inventing a version.
+    """
+    resolved_id = str(snapshot_id) if isinstance(snapshot_id, uuid.UUID) else (str(snapshot_id) if isinstance(snapshot_id, str) and snapshot_id.strip() else None)
+    resolved_version = snapshot_version if isinstance(snapshot_version, int) else None
+    return resolved_id, resolved_version
+
+
 def _resolve_configured_connector_bindings(
     conformance_connectors: tuple[dict[str, Any], ...],
 ) -> tuple[Any | None, Any | None]:
@@ -503,6 +542,9 @@ async def mint_run_binding_snapshot_in_session(
     tracker_binding: Any = None,
     source_host_binding: Any = None,
     connector_binding_resolver: ConnectorBindingResolver | None = None,
+    snapshot_id: Any = None,
+    snapshot_version: int | None = None,
+    onboarding_source: Mapping[str, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
@@ -550,6 +592,10 @@ async def mint_run_binding_snapshot_in_session(
             resolved_tracker_binding = resolved_tracker
         if resolved_source_host_binding is None:
             resolved_source_host_binding = resolved_source_host
+    resolved_snapshot_id, resolved_snapshot_version = _resolve_run_snapshot_reference(
+        snapshot_id=snapshot_id,
+        snapshot_version=snapshot_version,
+    )
     snapshots = build_slot_snapshots(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
@@ -563,6 +609,16 @@ async def mint_run_binding_snapshot_in_session(
         source_host_binding=resolved_source_host_binding,
         compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
         agent_versions=agent_versions,
+    )
+    snapshots = _attach_run_snapshot(
+        snapshots,
+        conformance_connectors=conformance_connectors,
+        context={
+            "pipeline_id": str(pipeline_id) if pipeline_id is not None else None,
+            "snapshot_id": resolved_snapshot_id,
+            "snapshot_version": resolved_snapshot_version,
+            "source": dict(onboarding_source) if isinstance(onboarding_source, Mapping) else None,
+        },
     )
     validate_complete_slot_set(snapshots)
     slot_capabilities = tuple(
@@ -617,6 +673,8 @@ async def ensure_run_binding_snapshot_in_session(
                 model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
                 environment_profile_id=getattr(snapshot, "environment_profile_id", None),
                 variant_config_snapshot=getattr(run, "variant_config_snapshot", None),
+                snapshot_id=getattr(run, "snapshot_id", None),
+                snapshot_version=getattr(snapshot, "snapshot_version", None),
             )
     except IntegrityError:
         rows_after = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)

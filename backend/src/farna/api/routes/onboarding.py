@@ -15,8 +15,14 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run import FirstRunReadiness, build_first_run_readiness, read_onboarding_dismissed
+from farna.core.onboarding_jobs.preflight import (
+    RunnerPreflightRequest,
+    RunnerPreflightResponse,
+    build_runner_preflight,
+)
 from farna.core.repository_probe import RepositoryProbeResult, probe_repository_path
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
@@ -26,10 +32,13 @@ from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
 
-router = APIRouter(prefix="/api/v1/onboarding", tags=["onboarding"])
+_ONBOARDING_RESOURCE = "onboarding"
+router = APIRouter(prefix="/api/v1/onboarding", tags=[_ONBOARDING_RESOURCE])
 
 _TRUTH_CLASSIFIER_NAME = "Truth Classifier"
 _PIPELINE_CREATE_PERMISSION = "pipeline.create"
+_STATEMENT_KEY = "statement"
+_STRING_TYPE = "string"
 
 
 class DismissResponse(BaseModel):
@@ -106,6 +115,43 @@ async def get_first_run_readiness(
 
 
 @router.post(
+    "/runner-preflight",
+    dependencies=[Depends(audited("onboarding_runner_preflight", _ONBOARDING_RESOURCE, principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("onboarding.runner_preflight")
+async def runner_preflight(
+    request: RunnerPreflightRequest,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+) -> RunnerPreflightResponse:
+    """Validate the selected runner without selecting a fallback.
+
+    The response carries only observed, path-free facts. A refusal is a typed
+    response because the onboarding step renders the reason in place rather than
+    hiding it behind a generic 500.
+    """
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        response = await build_runner_preflight(
+            session,
+            org_id=principal.organisation_id,
+            request=request,
+        )
+    if response.state == "refused":
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type="environment_profile",
+            resource_id=request.profile_id,
+            event_type="onboarding_runner_preflight_refused",
+            payload={"job": request.job.value, "error_code": response.error_code or "unknown"},
+            log_key="onboarding.runner_preflight_audit_failed",
+        )
+    return response
+
+
+@router.post(
     "/repository-probe",
     dependencies=[Depends(audited("repository_probed", "repository", principal_dep=get_current_tenant_user))],
 )
@@ -134,7 +180,7 @@ async def probe_repository_endpoint(
 
 @router.post(
     "/dismiss",
-    dependencies=[Depends(audited("onboarding_dismissed", "onboarding", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("onboarding_dismissed", _ONBOARDING_RESOURCE, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("onboarding.dismiss")
 async def dismiss_onboarding(
@@ -152,7 +198,7 @@ async def dismiss_onboarding(
 @router.post(
     "/seed-examples",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("onboarding_examples_seeded", "onboarding", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("onboarding_examples_seeded", _ONBOARDING_RESOURCE, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("onboarding.seed_examples")
 async def seed_examples(
@@ -184,11 +230,11 @@ async def seed_examples(
         definition_json: dict[str, Any] = {
             "type": "object",
             "properties": {
-                "statement": {"type": "string"},
-                "classification": {"type": "string", "enum": ["TRUE", "FALSE", "UNDETERMINED"]},
+                _STATEMENT_KEY: {"type": _STRING_TYPE},
+                "classification": {"type": _STRING_TYPE, "enum": ["TRUE", "FALSE", "UNDETERMINED"]},
                 "confidence": {"type": "number"},
             },
-            "required": ["statement", "classification", "confidence"],
+            "required": [_STATEMENT_KEY, "classification", "confidence"],
         }
         await create_schema_version(
             session,
@@ -211,9 +257,9 @@ async def seed_examples(
         statement_def: dict[str, Any] = {
             "type": "object",
             "properties": {
-                "statement": {"type": "string"},
+                _STATEMENT_KEY: {"type": _STRING_TYPE},
             },
-            "required": ["statement"],
+            "required": [_STATEMENT_KEY],
         }
         await create_schema_version(
             session,
@@ -290,7 +336,7 @@ async def seed_examples(
 @router.post(
     "/starter-pipeline",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("starter_pipeline_created", "onboarding", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("starter_pipeline_created", _ONBOARDING_RESOURCE, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("onboarding.create_starter_pipeline")
 async def create_starter_pipeline(

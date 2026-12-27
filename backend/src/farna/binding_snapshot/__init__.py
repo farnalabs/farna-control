@@ -22,6 +22,13 @@ from farna.binding_snapshot.mint import (
     ensure_run_binding_snapshot_in_session,
     mint_run_binding_snapshot_in_session,
 )
+from farna.binding_snapshot.onboarding_snapshot import (
+    ONBOARDING_RUN_SNAPSHOT_KEY,
+    build_onboarding_run_snapshot,
+    read_onboarding_run_snapshot,
+    snapshot_content_digest,
+    verify_run_snapshot_digest,
+)
 from farna.binding_snapshot.runtime import (
     clear_run_binding_snapshot,
     get_run_binding_snapshot,
@@ -46,6 +53,7 @@ from farna.binding_snapshot.schema import (
 
 __all__ = [
     "MODEL_IDENTITY_PROVENANCE_FIELDS",
+    "ONBOARDING_RUN_SNAPSHOT_KEY",
     "SNAPSHOT_SLOT_FIELDS",
     "BindingSnapshotError",
     "BindingSnapshotIncompleteError",
@@ -59,6 +67,7 @@ __all__ = [
     "adapter_digest",
     "base_cell_slot_manifests",
     "binding_snapshot_payload",
+    "build_onboarding_run_snapshot",
     "build_slot_snapshots",
     "clear_run_binding_snapshot",
     "ensure_run_binding_snapshot",
@@ -72,8 +81,11 @@ __all__ = [
     "load_run_binding_snapshot_in_session",
     "load_run_binding_snapshots_in_session",
     "mint_run_binding_snapshot_in_session",
+    "read_onboarding_run_snapshot",
     "set_run_binding_snapshot",
     "slot_snapshot",
     "snapshot_by_slot",
+    "snapshot_content_digest",
     "validate_complete_slot_set",
+    "verify_run_snapshot_digest",
 ]

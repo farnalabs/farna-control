@@ -4,7 +4,10 @@ prd: N/A
 adr: []
 code:
   - backend/src/farna/api/routes/onboarding.py
+  - backend/src/farna/core/onboarding_jobs/preflight.py
+  - backend/src/farna/binding_snapshot/onboarding_snapshot.py
   - frontend/src/components/onboarding/OnboardingModelStep.vue
+  - frontend/src/components/onboarding/RunnerSelectionStep.vue
   - frontend/src/components/onboarding/OnboardingOutcomeResult.vue
   - frontend/src/components/onboarding/OnboardingNextSteps.vue
   - frontend/src/components/onboarding/OnboardingChangeFacts.vue
@@ -13,6 +16,9 @@ code:
 unit-tests:
   - backend/tests/unit/api/test_onboarding.py
   - backend/tests/unit/api/test_onboarding_first_run.py
+  - backend/tests/unit/api/test_onboarding_run_dispatch.py
+  - backend/tests/unit/core/onboarding_jobs/test_runner_preflight.py
+  - backend/tests/unit/core/binding_snapshot/test_onboarding_run_snapshot.py
   - backend/tests/unit/api/test_model_backend_health_check_classification.py
   - backend/tests/unit/api/test_library_onboarding_pipeline.py
   - backend/tests/unit/api/test_library_endpoint.py
@@ -25,6 +31,7 @@ unit-tests:
   - frontend/src/__tests__/components/OnboardingNextSteps.spec.ts
   - frontend/src/__tests__/components/onboardingOutcome.spec.ts
   - frontend/src/__tests__/useFirstRun.spec.ts
+  - frontend/src/__tests__/components/RunnerSelectionStep.spec.ts
 bdd:
   - backend/tests/bdd/features/onboarding/sdlc_onboarding.feature
 depends-on:
@@ -104,6 +111,54 @@ contract: `POST /api/v1/onboarding/seed-examples` and
       outside the wizard contract) creates a starter pipeline for the org and
       returns its id and name
       <!-- behaviour: onboarding-10 | tests: backend/tests/unit/api/test_onboarding.py::test_create_starter_pipeline -->
+
+## Onboarding runner step, preflight and immutable run snapshot (FAR-3568)
+
+`RunnerSelectionStep.vue` is the live runner step in `FirstRunWizardActionScreen`.
+It reads the organisation's active org-visible environment profiles
+(`GET /api/v1/environment-profiles`), reuses the first active profile or lets the
+operator select another, and calls `POST /api/v1/onboarding/runner-preflight`
+with the selected profile, the step's job, optional required capabilities, the
+selected model backend id and optional source ref/SHA.
+
+The preflight is implemented in `backend/src/farna/core/onboarding_jobs/preflight.py`
+and reuses the existing workspace/runner contracts (`workspace_selection`,
+`workspace_allowlist`, `configured_runner_providers`, `docker_engine_configured`,
+`local_runner_status`, `execution_environment_capabilities`). It never falls back
+to another profile or path and returns typed, path-free refusals:
+`runner_profile_unavailable`, `unsupported_provider`, `runner_unavailable`,
+`capability_not_approved`, `workspace_selection_unsupported`,
+`workspace_path_not_allowed`, `workspace_folder_id_invalid`,
+`workspace_folder_not_allowlisted`, `workspace_folder_unavailable`,
+`workspace_read_only_unsupported`, `workspace_folder_not_accessible_to_runner`,
+`workspace_allowlist_unavailable`, `model_unavailable`. Refusals are audited as
+`onboarding_runner_preflight_refused` carrying only the job and error code (no
+secrets, no host paths). A ready answer renders the "Ready to run" summary with
+observed source ref/SHA (or "Not selected yet"), model identity/status, runner
+and workspace name/mode, and the side-effect warning: a run creates a branch and
+can open a pull request, and never merges. The step does not block the existing
+in-process first run.
+
+`POST /api/v1/runs` accepts an optional `Idempotency-Key` header and optional
+`source` contract (`provider`, `repository`, `ref`, `commit_sha`). A retry or
+double submit with the same key converges to the same run and the same pipeline
+snapshot: the route takes a transaction-scoped advisory lock, returns the
+existing run when the key already created one for the same pipeline, and refuses
+a different pipeline with 409 `idempotency_key_conflict` (audited as
+`onboarding_run_dispatch_refused`). Creation and replay emit
+`onboarding_run_dispatched` with only run id, pipeline id and the replayed flag.
+The frontend `useFirstRun` keeps one key per attempt and clears it after a
+terminal run so a deliberate re-run is a new run.
+
+At run mint the immutable run contract snapshot is captured inside the existing
+run binding snapshot's `execution_environment` slot
+(`binding_config.onboarding_run_snapshot`) by
+`backend/src/farna/binding_snapshot/onboarding_snapshot.py`: source ref/SHA
+(unresolved when not supplied), environment profile and runtime adapter digests,
+model backend identities with identity digests, workflow snapshot
+version/pipeline/snapshot ids and connector references. Unresolvable values are
+marked `state: "unresolved"` with a reason; a `snapshot_digest` seals the content
+and the row inherits the run binding snapshot's update-blocking immutability.
 
 ## Onboarding model step
 

@@ -11730,6 +11730,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/runner-preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runner Preflight
+         * @description Validate the selected runner without selecting a fallback.
+         *
+         *     The response carries only observed, path-free facts. A refusal is a typed
+         *     response because the onboarding step renders the reason in place rather than
+         *     hiding it behind a generic 500.
+         */
+        post: operations["runner_preflight_api_v1_onboarding_runner_preflight_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/repository-probe": {
         parameters: {
             query?: never;
@@ -19345,6 +19369,11 @@ export interface components {
             expires_at: string;
         };
         /**
+         * JobKind
+         * @enum {string}
+         */
+        JobKind: "find-and-fix" | "review-a-pr" | "deliver-a-ticket";
+        /**
          * JoinAggregateSpec
          * @description Aggregation applied by a join node to its collected branches.
          */
@@ -24773,6 +24802,20 @@ export interface components {
                 [key: string]: unknown;
             }[] | null;
         };
+        /**
+         * RunSourceSelection
+         * @description Optional source contract accepted at manual run creation.
+         */
+        RunSourceSelection: {
+            /** Provider */
+            provider?: string | null;
+            /** Repository */
+            repository?: string | null;
+            /** Ref */
+            ref?: string | null;
+            /** Commit Sha */
+            commit_sha?: string | null;
+        };
         /** RunSummary */
         RunSummary: {
             /**
@@ -24834,6 +24877,67 @@ export interface components {
             merged_payload: {
                 [key: string]: unknown;
             };
+        };
+        /** RunnerPreflightRequest */
+        RunnerPreflightRequest: {
+            /**
+             * Profile Id
+             * Format: uuid
+             */
+            profile_id: string;
+            job: components["schemas"]["JobKind"];
+            /** Required Capabilities */
+            required_capabilities?: string[];
+            /**
+             * Read Only
+             * @default false
+             */
+            read_only: boolean;
+            /** Source Ref */
+            source_ref?: string | null;
+            /** Source Sha */
+            source_sha?: string | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
+        };
+        /** RunnerPreflightResponse */
+        RunnerPreflightResponse: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "refused";
+            /**
+             * Profile Id
+             * Format: uuid
+             */
+            profile_id: string;
+            /** Profile Name */
+            profile_name: string;
+            /** Provider Type */
+            provider_type: string;
+            /** Runner */
+            runner: string;
+            /** Workspace */
+            workspace: {
+                [key: string]: unknown;
+            };
+            /** Capabilities */
+            capabilities: string[];
+            /** Missing Capabilities */
+            missing_capabilities?: string[];
+            /** Source */
+            source?: {
+                [key: string]: string | null;
+            };
+            /** Model */
+            model?: {
+                [key: string]: string | null;
+            };
+            /** Error Code */
+            error_code?: string | null;
+            /** Detail */
+            detail?: string | null;
         };
         /**
          * RunnerReadiness
@@ -27652,6 +27756,7 @@ export interface components {
             work_item_refs?: {
                 [key: string]: unknown;
             }[] | null;
+            source?: components["schemas"]["RunSourceSelection"] | null;
         };
         /** TriggerUpdate */
         TriggerUpdate: {
@@ -41005,7 +41110,9 @@ export interface operations {
             query?: {
                 _fresh?: boolean;
             };
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -53912,6 +54019,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirstRunReadiness"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    runner_preflight_api_v1_onboarding_runner_preflight_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerPreflightRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerPreflightResponse"];
                 };
             };
             /** @description Validation Error */

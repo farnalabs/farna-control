@@ -1,0 +1,224 @@
+"""Fail-closed runner preflight for the first-run onboarding flow."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterable
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.core.bundled_runner.health_probe import docker_engine_configured
+from farna.core.onboarding_jobs.contracts import JobKind
+from farna.core.runtime_provider import configured_runner_providers
+from farna.core.runtime_provider.process_sandbox import local_runner_status
+from farna.core.workspace_allowlist import get_runner_workspace_folder
+from farna.core.workspace_selection import (
+    SUPPORTED_WORKSPACE_PROVIDERS,
+    WorkspaceSelectionRefusedError,
+    validate_profile_workspace_selection,
+)
+from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.model_backend import ModelBackend
+from farna.execution_environment_capabilities import (
+    execution_environment_capabilities_for_provider_type,
+)
+
+PreflightState = Literal["ready", "refused"]
+STATUS_FIELD = "status"
+SELECTED_KEY = "selected"
+READ_ONLY_KEY = "read_only"
+FOLDER_ID_KEY = "folder_id"
+NAME_KEY = "name"
+IS_DEFAULT_KEY = "is_default"
+ID_KEY = "id"
+ACTIVE_VALUE = "active"
+
+
+class RunnerPreflightRequest(BaseModel):
+    profile_id: uuid.UUID
+    job: JobKind
+    required_capabilities: list[str] = Field(default_factory=list)
+    read_only: bool = False
+    source_ref: str | None = None
+    source_sha: str | None = None
+    model_backend_id: uuid.UUID | None = None
+
+
+class RunnerPreflightResponse(BaseModel):
+    state: PreflightState
+    profile_id: uuid.UUID
+    profile_name: str
+    provider_type: str
+    runner: str
+    workspace: dict[str, Any]
+    capabilities: list[str]
+    missing_capabilities: list[str] = Field(default_factory=list)
+    source: dict[str, str | None] = Field(default_factory=dict)
+    model: dict[str, str | None] = Field(default_factory=dict)
+    error_code: str | None = None
+    detail: str | None = None
+
+
+def _refused(
+    request: RunnerPreflightRequest,
+    profile: EnvironmentProfile | None,
+    code: str,
+    detail: str,
+    *,
+    capabilities: Iterable[str] = (),
+) -> RunnerPreflightResponse:
+    return RunnerPreflightResponse(
+        state="refused",
+        profile_id=profile.id if profile is not None else request.profile_id,
+        profile_name=profile.name if profile is not None else "",
+        provider_type=profile.provider_type if profile is not None else "",
+        runner=profile.name if profile is not None else "",
+        workspace={},
+        capabilities=sorted(capabilities),
+        source={"ref": request.source_ref, "sha": request.source_sha},
+        model={ID_KEY: str(request.model_backend_id) if request.model_backend_id else None, STATUS_FIELD: None},
+        error_code=code,
+        detail=detail,
+    )
+
+
+async def _workspace_summary(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    profile: EnvironmentProfile,
+) -> dict[str, Any]:
+    raw = (profile.config_json or {}).get("workspace_folder_id") if isinstance(profile.config_json, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return {SELECTED_KEY: False, "mode": "ephemeral"}
+    try:
+        folder_id = uuid.UUID(raw)
+    except ValueError:
+        return {SELECTED_KEY: True, FOLDER_ID_KEY: raw, NAME_KEY: None, READ_ONLY_KEY: None, IS_DEFAULT_KEY: None}
+    folder = await get_runner_workspace_folder(session, org_id, folder_id, seed_default=False)
+    if folder is None:
+        return {SELECTED_KEY: True, FOLDER_ID_KEY: str(folder_id), NAME_KEY: None, READ_ONLY_KEY: None, IS_DEFAULT_KEY: None}
+    return {
+        SELECTED_KEY: True,
+        FOLDER_ID_KEY: str(folder.id),
+        NAME_KEY: folder.name,
+        READ_ONLY_KEY: folder.read_only,
+        IS_DEFAULT_KEY: folder.is_default,
+    }
+
+
+async def _runner_available(profile: EnvironmentProfile) -> bool:
+    provider = str(profile.provider_type or "").strip().lower()
+    if provider == "local":
+        local = await local_runner_status(use_cache=True)
+        return local.state == "available"
+    if provider == "runner_docker":
+        return await asyncio.to_thread(docker_engine_configured)
+    if provider == "e2b":
+        return "e2b" in configured_runner_providers()
+    if provider == "kubernetes":
+        return "kubernetes" in configured_runner_providers()
+    return False
+
+
+async def build_runner_preflight(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    request: RunnerPreflightRequest,
+) -> RunnerPreflightResponse:
+    """Validate one selected profile and perform the concrete runner checks.
+
+    Never falls back to another profile. Every answer is derived from the
+    selected profile, a provider probe, the current workspace allowlist or an
+    explicit request value; an unresolvable value stays absent instead of being
+    invented. Host paths never enter the response.
+    """
+    result = await session.execute(
+        select(EnvironmentProfile).where(
+            EnvironmentProfile.id == request.profile_id,
+            EnvironmentProfile.organisation_id == org_id,
+            EnvironmentProfile.deleted_at.is_(None),
+        )
+    )
+    profile = result.scalar_one_or_none()
+    if profile is None:
+        return _refused(request, None, "runner_profile_unavailable", "The selected runner profile is not available to this organisation.")
+    if str(profile.status or ACTIVE_VALUE) != ACTIVE_VALUE:
+        return _refused(request, profile, "runner_unavailable", "The selected runner profile is not active.")
+
+    provider = str(profile.provider_type or "").strip().lower()
+    configured = set(configured_runner_providers())
+    if provider not in SUPPORTED_WORKSPACE_PROVIDERS and provider not in configured:
+        return _refused(request, profile, "unsupported_provider", f"Provider '{provider}' is not configured on this deployment.")
+    if not await _runner_available(profile):
+        return _refused(request, profile, "runner_unavailable", "The selected runner has not passed its availability check.")
+
+    declared = {str(value).strip() for value in (profile.capabilities_json or []) if str(value).strip()}
+    provider_caps = set(execution_environment_capabilities_for_provider_type(provider))
+    available = declared | provider_caps
+    required = {str(value).strip() for value in request.required_capabilities if str(value).strip()}
+    missing = sorted(required - available)
+    if missing:
+        return _refused(
+            request,
+            profile,
+            "capability_not_approved",
+            f"The selected runner does not approve required capabilities: {', '.join(missing)}.",
+            capabilities=available,
+        )
+
+    try:
+        await validate_profile_workspace_selection(
+            session,
+            org_id=org_id,
+            profile_config=profile.config_json,
+            provider_type=provider,
+        )
+    except WorkspaceSelectionRefusedError as exc:
+        return _refused(request, profile, exc.code, exc.detail, capabilities=available)
+    if request.read_only and provider == "local":
+        summary = await _workspace_summary(session, org_id=org_id, profile=profile)
+        if summary.get(SELECTED_KEY) and summary.get(READ_ONLY_KEY) is False:
+            return _refused(
+                request,
+                profile,
+                "workspace_read_only_unsupported",
+                "The OS-sandboxed local runner cannot enforce a read-only host workspace; use a read-only folder or the Docker runner.",
+                capabilities=available,
+            )
+
+    model: dict[str, str | None] = {ID_KEY: None, STATUS_FIELD: None}
+    if request.model_backend_id is not None:
+        model_result = await session.execute(
+            select(ModelBackend).where(
+                ModelBackend.id == request.model_backend_id,
+                ModelBackend.organisation_id == org_id,
+            )
+        )
+        backend = model_result.scalar_one_or_none()
+        if backend is None:
+            return _refused(request, profile, "model_unavailable", "The selected model backend is not available to this organisation.", capabilities=available)
+        model = {ID_KEY: str(backend.id), STATUS_FIELD: str(backend.status or "unknown"), "provider": str(backend.provider)}
+        if str(backend.status or "") != ACTIVE_VALUE:
+            return _refused(request, profile, "model_unavailable", "The selected model backend is not active.", capabilities=available)
+
+    workspace = await _workspace_summary(session, org_id=org_id, profile=profile)
+    return RunnerPreflightResponse(
+        state="ready",
+        profile_id=profile.id,
+        profile_name=profile.name,
+        provider_type=provider,
+        runner=profile.name,
+        workspace=workspace,
+        capabilities=sorted(available),
+        source={"ref": request.source_ref, "sha": request.source_sha},
+        model=model,
+    )
+
+
+__all__ = ["RunnerPreflightRequest", "RunnerPreflightResponse", "build_runner_preflight"]

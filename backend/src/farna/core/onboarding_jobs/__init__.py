@@ -38,6 +38,11 @@ from farna.core.onboarding_jobs.policy import (
     OnboardingJobPolicyError,
     parse_onboarding_job_policy,
 )
+from farna.core.onboarding_jobs.preflight import (
+    RunnerPreflightRequest,
+    RunnerPreflightResponse,
+    build_runner_preflight,
+)
 from farna.core.onboarding_jobs.untrusted import (
     DATA_END,
     DATA_START,
@@ -64,6 +69,8 @@ __all__ = [
     "OnboardingJobPolicy",
     "OnboardingJobPolicyError",
     "OperationRecord",
+    "RunnerPreflightRequest",
+    "RunnerPreflightResponse",
     "allowed_scopes_for",
     "assert_changed_paths_in_scope",
     "assert_clean_start",
@@ -72,6 +79,7 @@ __all__ = [
     "assert_preserve_on_failure",
     "assert_valid_ref_name",
     "build_audit_event",
+    "build_runner_preflight",
     "data_boundary",
     "generate_branch_name",
     "hash_input",

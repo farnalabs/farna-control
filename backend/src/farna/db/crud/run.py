@@ -190,6 +190,7 @@ _is_unique_violation = is_unique_violation
 # PAUSED (fail-closed) unless explicitly added here AND it passes trigger_id to
 # create_run (types that create runs without a Trigger row, like scheduled
 # reports / variants, are NOT pause-gated — see the create_run gate comment).
+# nosemgrep: python-duplicate-string-literal
 PAUSE_EXEMPT_TRIGGER_TYPES = frozenset({"manual", "correction"})
 
 # Stats-only failure groupings — NOT interchangeable with TERMINAL_STATUSES. The
@@ -377,7 +378,7 @@ def _strip_reserved_keys(input_payload: dict[str, Any]) -> dict[str, Any]:
     """
     if WORK_ITEM_REFS_KEY in input_payload:
         notify_refs_shadow_strip_hit("input_payload")
-    return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or k not in _RESERVED_INPUT_PAYLOAD_KEYS}
+    return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or (k not in _RESERVED_INPUT_PAYLOAD_KEYS and k != ONBOARDING_IDEMPOTENCY_KEY_FIELD)}
 
 
 def _scrub_run_input_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2619,6 +2620,9 @@ async def create_run(
             model_backend_pins_json=model_backend_pins_json,
             environment_profile_id=environment_profile_id,
             variant_config_snapshot=opts.variant_config_snapshot,
+            snapshot_id=snapshot_id,
+            snapshot_version=await _snapshot_version(session, snapshot_id),
+            onboarding_source=_read_onboarding_source(input_payload, trigger_type=trigger_type),
             connector_binding_resolver=opts.connector_binding_resolver,
         )
     except BindingRefusedError as exc:
@@ -3180,6 +3184,7 @@ async def _find_coalesce_target(
     org guard.
     """
     dialect = await _get_dialect_name(session)
+    # nosemgrep: python-duplicate-string-literal
     if dialect == "postgresql":
         stmt = (
             select(Run)
@@ -5873,3 +5878,81 @@ async def cancel_run(
         _log.warning("CRUD cancelled run %s with error_code=%s", run_id, error_code)
         return uuid.UUID(str(row[0]))
     return None
+
+
+ONBOARDING_IDEMPOTENCY_KEY_FIELD = "_onboarding_idempotency_key"
+_MANUAL_TRIGGER_TYPE = "manual"
+
+
+def _read_onboarding_source(payload: Mapping[str, Any], *, trigger_type: str) -> Mapping[str, Any] | None:
+    if trigger_type != _MANUAL_TRIGGER_TYPE:
+        return None
+    raw = payload.get("_onboarding_source")
+    if not isinstance(raw, Mapping):
+        return None
+    allowed = ("provider", "repository", "ref", "commit_sha")
+    cleaned: dict[str, str] = {}
+    for key in allowed:
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip() and len(value) <= 512:
+            cleaned[key] = value.strip()
+    return cleaned or None
+
+
+async def acquire_onboarding_idempotency_lock(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    idempotency_key: str,
+) -> None:
+    """Serialise concurrent manual run creation for one idempotency key."""
+    if await _get_dialect_name(session) != "postgresql":
+        return
+    lock_name = f"onboarding_run:{org_id}:{idempotency_key}"
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_name))"), {"lock_name": lock_name})
+
+
+async def find_run_by_onboarding_idempotency_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    idempotency_key: str,
+) -> Run | None:
+    """Return the manual run already stamped with *idempotency_key*, if any."""
+    if await _get_dialect_name(session) == "postgresql":
+        stmt = (
+            select(Run)
+            .options(selectinload(Run.pipeline), selectinload(Run.snapshot))
+            .where(
+                Run.organisation_id == org_id,
+                Run.trigger_type == _MANUAL_TRIGGER_TYPE,
+                func.jsonb_extract_path_text(Run.input_payload, ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key,
+            )
+            .order_by(Run.created_at.asc())
+            .limit(1)
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+    candidates = (await session.execute(select(Run).options(selectinload(Run.pipeline), selectinload(Run.snapshot)).where(Run.organisation_id == org_id, Run.trigger_type == _MANUAL_TRIGGER_TYPE).order_by(Run.created_at.desc()).limit(500))).scalars().all()
+    for candidate in reversed(candidates):
+        payload = candidate.input_payload if isinstance(candidate.input_payload, Mapping) else {}
+        if payload.get(ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key:
+            return candidate
+    return None
+
+
+async def stamp_onboarding_idempotency_key(
+    session: AsyncSession,
+    run: Run,
+    idempotency_key: str,
+) -> None:
+    """Stamp the engine-managed idempotency key onto a newly created manual run."""
+    payload = dict(run.input_payload) if isinstance(run.input_payload, Mapping) else {}
+    payload[ONBOARDING_IDEMPOTENCY_KEY_FIELD] = idempotency_key
+    run.input_payload = payload
+    run.input_hash = _input_hash(payload)
+    await session.flush()
+
+
+async def _snapshot_version(session: AsyncSession, snapshot_id: uuid.UUID) -> int | None:
+    value = (await session.execute(select(PipelineSnapshot.snapshot_version).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
+    return value if isinstance(value, int) else None
