@@ -36,6 +36,37 @@
       "title": "docs(FAR-3532): Farna Agents operator runbook and .farna schema docs"
     }
   ],
+  "failed_at": "2026-12-27T11:37:08Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161104574383,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161106831513,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 4,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161104574383,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161106831513,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52098804209
+  },
   "included": [
     {
       "head_ref": "dist/far-3528-agent-ui-b",
@@ -79,7 +110,7 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52078150837,
     52090622458,
@@ -180,7 +211,8 @@
   ],
   "repair_commit": "bb8b04442fbdd28b1526d33381674253e70d2193",
   "run_id": 52098804209,
-  "updated_at": "2026-12-27T11:03:35Z",
+  "updated_at": "2026-12-27T11:37:08Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
 }
