@@ -137,6 +137,9 @@ def test_agent_activity_route_declares_attributable_view_audit() -> None:
     principal_dep = keywords["principal_dep"]
     assert isinstance(principal_dep, ast.Name)
     assert principal_dep.id == "get_current_tenant_user_or_api_key"
+    fail_closed = keywords["fail_closed"]
+    assert isinstance(fail_closed, ast.Constant)
+    assert fail_closed.value is True
 
 
 def test_manifest_route_requires_only_the_dedicated_permission() -> None:

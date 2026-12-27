@@ -90,23 +90,31 @@ async def _load_binding_snapshot_rows(session: AsyncSession, run_id: uuid.UUID) 
     return list(result.scalars().all())
 
 
+def _bind_agent_activity_audit_resource(request: Request) -> None:
+    run_id = request.path_params.get("run_id")
+    if run_id is not None:
+        bind_audit_resource(request, str(run_id))
+
+
 @router.get(
     "/runs/{run_id}/agent-activity",
     response_model=AgentActivityResponse,
     dependencies=[
+        Depends(_bind_agent_activity_audit_resource),
         Depends(
             audited(
                 "run_agent_activity_viewed",
                 "run",
                 principal_dep=get_current_tenant_user_or_api_key,
-            )
-        )
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
     ],
 )
 @handle_db_errors(_CODE_AGENT_ACTIVITY)
 async def get_run_agent_activity_endpoint(
     run_id: uuid.UUID,
-    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, require_permission_any_credential(RUNS_AGENT_ACTIVITY_PERMISSION)],
 ) -> AgentActivityResponse:
@@ -120,9 +128,9 @@ async def get_run_agent_activity_endpoint(
     snapshot rows, never from live configuration. A failed capability-delta read
     is reported as unavailable, distinct from a run with no deltas. Every access
     records an attributable ``run_agent_activity_viewed`` audit event naming the
-    acting principal and the run.
+    acting principal and the run; an audit append failure refuses the view
+    (fail-closed) instead of returning it unaudited.
     """
-    bind_audit_resource(request, run_id)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)

@@ -507,6 +507,9 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
         FERNET_ROTATION_PERMISSION,
         SENSITIVE_REVEAL_PERMISSION,
+        # FAR-3423 / OBS-04: the redacted operator view's dedicated key is
+        # never delegable to an OAuth scope or API-key grant-set; a legacy
+        # role-bundle admin credential still rides the admin role floor.
         RUNS_AGENT_ACTIVITY_PERMISSION,
     }
 )
