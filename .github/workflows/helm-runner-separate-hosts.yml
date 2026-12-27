@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   runner-separate-hosts:
-    name: Two saq-runner replicas on separate hosts
+    name: Two-host saq-runner rehearsal (deferred topology design evidence, PKG-10)
     runs-on: ubicloud-standard-4
     timeout-minutes: 120
     steps:
