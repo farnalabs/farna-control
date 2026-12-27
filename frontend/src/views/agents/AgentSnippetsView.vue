@@ -1,19 +1,19 @@
 <template>
   <div class="page-wide py-8">
-    <AgentsPageHeader />
-    <PageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
+    <AgentsPageHeader :title="$t('views.AgentSnippetsView.title')" :subtitle="$t('views.AgentSnippetsView.subtitle')">
       <template #right>
-        <Button data-testid="snippet-new-button" @click="openCreate">
+        <Button v-if="isOperator" data-testid="snippet-new-button" @click="openCreate">
           {{ $t('views.AgentSnippetsView.new_snippet') }}
         </Button>
       </template>
-    </PageHeader>
+    </AgentsPageHeader>
 
     <div class="mt-6 grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]" data-testid="snippet-library">
       <BaseCard as="aside" padding="md" :aria-label="$t('views.AgentSnippetsView.folders_aria_label')">
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">{{ $t('views.AgentSnippetsView.folders') }}</h2>
           <Button
+            v-if="isOperator"
             variant="ghost"
             size="xs"
             :ariaLabel="$t('views.AgentSnippetsView.new_folder')"
@@ -24,9 +24,9 @@
           </Button>
         </div>
         <Button
-          variant="plain"
-          size="sm"
-          class="mb-1 w-full justify-start px-2 py-1.5 text-left text-sm"
+          type="button"
+          variant="ghost"
+          class="mb-1 w-full justify-start rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
           :class="{ 'bg-accent font-medium': !selectedFolder }"
           :aria-pressed="!selectedFolder"
           data-testid="snippet-folder-all"
@@ -38,9 +38,9 @@
           <Button
             v-for="folder in folders"
             :key="folder.id"
-            variant="plain"
-            size="sm"
-            class="flex w-full items-center justify-start gap-2 px-2 py-1.5 text-left text-sm"
+            type="button"
+            variant="ghost"
+            class="flex w-full items-center justify-start gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
             :class="{ 'bg-accent font-medium': selectedFolder === folder.id }"
             :aria-pressed="selectedFolder === folder.id"
             :data-testid="`snippet-folder-${folder.id}`"
@@ -56,7 +56,7 @@
       </BaseCard>
 
       <section class="min-w-0 space-y-4">
-        <BaseCard padding="md" class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <BaseCard class="flex flex-col gap-3 sm:flex-row sm:items-center" padding="md">
           <label class="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
             <Search :size="16" aria-hidden="true" class="shrink-0 text-muted-foreground" />
             <span class="sr-only">{{ $t('views.AgentSnippetsView.search_label') }}</span>
@@ -74,9 +74,10 @@
             <Button
               v-for="tag in availableTags"
               :key="tag"
-              variant="secondary"
-              size="xs"
-              class="rounded-full px-3 py-1 text-xs"
+              type="button"
+              variant="ghost"
+              size="sm"
+              class="rounded-full border px-3 py-1 text-xs hover:bg-accent"
               :class="{ 'border-primary bg-primary/10 font-medium': selectedTag === tag }"
               :aria-pressed="selectedTag === tag"
               :data-testid="`snippet-tag-${tag}`"
@@ -86,9 +87,10 @@
             </Button>
             <Button
               v-if="selectedTag"
-              variant="plain"
-              size="xs"
-              class="rounded-full px-3 py-1 text-xs text-muted-foreground underline"
+              type="button"
+              variant="link"
+              size="sm"
+              class="rounded-full px-3 py-1 text-xs text-muted-foreground"
               data-testid="snippet-clear-tag"
               @click="selectTag(null)"
             >
@@ -98,7 +100,11 @@
         </BaseCard>
 
         <BaseCard v-if="loading" padding="lg" aria-live="polite" data-testid="snippet-loading">
-          {{ $t('views.AgentSnippetsView.loading') }}
+          <span class="sr-only">{{ $t('views.AgentSnippetsView.loading') }}</span>
+          <div class="space-y-3" aria-hidden="true">
+            <SkeletonBlock height-class="h-4 w-40" />
+            <SkeletonBlock height-class="h-24 w-full" />
+          </div>
         </BaseCard>
         <ErrorAlert v-else-if="error" :message="error" :on-retry="loadLibrary" retry-test-id="snippet-retry" />
         <EmptyState
@@ -108,7 +114,7 @@
           :description="$t('views.AgentSnippetsView.empty_description')"
           data-testid="snippet-empty"
         >
-          <Button data-testid="snippet-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
+          <Button v-if="isOperator" data-testid="snippet-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
         </EmptyState>
         <EmptyState
           v-else-if="!snippets.length && !search && !selectedTag"
@@ -117,7 +123,7 @@
           :description="$t('views.AgentSnippetsView.folder_empty_description')"
           data-testid="snippet-folder-empty"
         >
-          <Button data-testid="snippet-folder-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
+          <Button v-if="isOperator" data-testid="snippet-folder-empty-create" @click="openCreate">{{ $t('views.AgentSnippetsView.new_snippet') }}</Button>
         </EmptyState>
         <EmptyState
           v-else-if="!snippets.length"
@@ -132,19 +138,22 @@
             <Button
               v-for="snippet in snippets"
               :key="snippet.id"
+              type="button"
               variant="plain"
-              class="h-auto w-full flex-col items-stretch justify-start rounded-lg border bg-card p-3 text-left font-normal hover:border-primary"
+              class="w-full justify-start rounded-lg border bg-card p-3 text-left hover:border-primary"
               :class="{ 'border-primary ring-1 ring-primary/30': selected?.id === snippet.id }"
               :aria-pressed="selected?.id === snippet.id"
               :data-testid="`snippet-item-${snippet.id}`"
               @click="selectSnippet(snippet)"
             >
-              <span class="flex w-full items-start justify-between gap-2">
-                <span class="min-w-0 truncate text-sm font-medium">{{ snippet.name }}</span>
-                <span class="shrink-0 text-xs text-muted-foreground">{{ snippet.kind }}</span>
-              </span>
-              <span class="mt-2 flex w-full flex-wrap gap-1">
-                <span v-for="tag in snippet.tags" :key="tag" class="rounded-full bg-muted px-2 py-0.5 text-[11px]">{{ tag }}</span>
+              <span class="flex w-full flex-col items-stretch gap-2">
+                <span class="flex items-start justify-between gap-2">
+                  <span class="min-w-0 truncate text-sm font-medium">{{ snippet.name }}</span>
+                  <span class="shrink-0 text-xs text-muted-foreground">{{ kindLabel(snippet.kind) }}</span>
+                </span>
+                <span class="flex flex-wrap gap-1">
+                  <span v-for="tag in snippet.tags" :key="tag" class="rounded-full bg-muted px-2 py-0.5 text-[11px]">{{ tag }}</span>
+                </span>
               </span>
             </Button>
           </fieldset>
@@ -152,10 +161,11 @@
           <BaseCard v-if="selected" as="article" padding="md" data-testid="snippet-viewer">
             <CardHeader
               :title="selected.name"
-              :description="`${selected.slug} · ${selected.kind}`"
+              :description="`${selected.slug} · ${kindLabel(selected.kind)}`"
               heading-level="h2"
+              size="sm"
             >
-              <template #actions>
+              <template v-if="isOperator" #actions>
                 <Button variant="secondary" size="sm" data-testid="snippet-edit-button" @click="openEdit">{{ $t('views.AgentSnippetsView.edit') }}</Button>
                 <Button variant="danger-text" size="sm" data-testid="snippet-delete-button" @click="requestDelete">{{ $t('views.AgentSnippetsView.delete') }}</Button>
               </template>
@@ -163,10 +173,10 @@
             <div class="mt-4 flex flex-wrap gap-1" data-testid="snippet-viewer-tags">
               <span v-for="tag in selected.tags" :key="tag" class="rounded-full bg-primary/10 px-2 py-1 text-xs">{{ tag }}</span>
             </div>
-            <pre class="mt-4 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 text-sm" data-testid="snippet-source"><code>{{ selected.latest_version?.body ?? '' }}</code></pre>
+            <textarea readonly rows="2" :value="selected.latest_version?.body ?? ''" :aria-label="$t('views.AgentSnippetsView.source')" class="field-sizing-content mt-4 block max-h-[32rem] w-full resize-none overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="snippet-source" />
           </BaseCard>
         </div>
-        <p v-if="statusMessage" class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
+        <p class="text-sm text-muted-foreground" aria-live="polite" data-testid="snippet-status">{{ statusMessage }}</p>
       </section>
     </div>
 
@@ -183,9 +193,8 @@
         <div v-if="editorMode === 'create'" class="space-y-1">
           <label for="snippet-kind" class="text-sm font-medium">{{ $t('views.AgentSnippetsView.kind') }}</label>
           <AppSelect
+            id="snippet-kind"
             v-model="draft.kind"
-            input-id="snippet-kind"
-            :aria-label="$t('views.AgentSnippetsView.kind')"
             :options="kindOptions"
             option-label="label"
             option-value="value"
@@ -196,9 +205,8 @@
         <div class="space-y-1">
           <label for="snippet-folder" class="text-sm font-medium">{{ $t('views.AgentSnippetsView.folder') }}</label>
           <AppSelect
+            id="snippet-folder"
             v-model="draft.folderId"
-            input-id="snippet-folder"
-            :aria-label="$t('views.AgentSnippetsView.folder')"
             :options="folderOptions"
             option-label="label"
             option-value="value"
@@ -231,13 +239,13 @@
         <p v-if="folderError" class="text-sm text-destructive-text" role="alert" aria-live="assertive" data-testid="snippet-folder-error">{{ folderError }}</p>
         <div class="flex justify-end gap-2">
           <Button type="button" variant="secondary" data-testid="snippet-folder-cancel" @click="folderEditorOpen = false">{{ $t('views.AgentSnippetsView.cancel') }}</Button>
-          <Button type="submit" :loading="savingFolder" data-testid="snippet-folder-save">{{ $t('views.AgentSnippetsView.save') }}</Button>
+          <Button type="submit" :loading="savingFolder" data-testid="snippet-folder-save">{{ $t('views.AgentSnippetsView.save_folder') }}</Button>
         </div>
       </form>
     </ModalDialog>
 
     <ModalDialog v-model:visible="deleteOpen" :header="$t('views.AgentSnippetsView.delete_title')" data-testid="snippet-delete-dialog">
-      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: selected?.name ?? '' }) }}</p>
+      <p class="text-sm">{{ $t('views.AgentSnippetsView.delete_warning', { name: deleteTargetName }) }}</p>
       <p v-if="deleteError" class="mt-3 text-sm text-destructive-text" role="alert" aria-live="assertive" data-testid="snippet-delete-error">{{ deleteError }}</p>
       <div class="mt-5 flex justify-end gap-2">
         <Button variant="secondary" data-testid="snippet-delete-cancel" @click="deleteOpen = false">{{ $t('views.AgentSnippetsView.cancel') }}</Button>
@@ -254,16 +262,17 @@ import { useRoute, useRouter } from 'vue-router'
 import type { LocationQueryRaw } from 'vue-router'
 import { Folder, Plus, Search } from '@lucide/vue'
 import AgentsPageHeader from '../../components/agents/AgentsPageHeader.vue'
-import Button from '../../components/ui/Button.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 import BaseCard from '../../components/ui/BaseCard.vue'
+import Button from '../../components/ui/Button.vue'
 import CardHeader from '../../components/ui/CardHeader.vue'
 import Input from '../../components/ui/Input.vue'
 import Textarea from '../../components/ui/Textarea.vue'
-import AppSelect from '../../components/shared/AppSelect.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import ModalDialog from '../../components/shared/ModalDialog.vue'
-import PageHeader from '../../components/shared/PageHeader.vue'
+import SkeletonBlock from '../../components/shared/SkeletonBlock.vue'
+import { useCurrentUser } from '../../composables/useCurrentUser'
 import { api, type components } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 
@@ -274,12 +283,13 @@ type Kind = 'role' | 'guidance'
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const { isOperator } = useCurrentUser()
 const snippets = ref<Snippet[]>([])
 const folders = ref<FolderResponse[]>([])
 const selected = ref<Snippet | null>(null)
-const search = ref(typeof route.query.search === 'string' ? route.query.search : '')
-const selectedFolder = ref(typeof route.query.folder === 'string' ? route.query.folder : null)
-const selectedTag = ref(typeof route.query.tag === 'string' ? route.query.tag : null)
+const search = ref(queryText(route.query.search))
+const selectedFolder = ref(queryOptional(route.query.folder))
+const selectedTag = ref(queryOptional(route.query.tag))
 const loading = ref(false)
 const error = ref<string | null>(null)
 const statusMessage = ref('')
@@ -287,6 +297,8 @@ const editorOpen = ref(false)
 const folderEditorOpen = ref(false)
 const deleteOpen = ref(false)
 const deleteError = ref('')
+const deleteTargetId = ref('')
+const deleteTargetName = ref('')
 const saveError = ref('')
 const folderError = ref('')
 const saving = ref(false)
@@ -294,6 +306,8 @@ const savingFolder = ref(false)
 const deleting = ref(false)
 const folderName = ref('')
 const editorMode = ref<'create' | 'edit'>('create')
+const editTargetId = ref('')
+const editBaseBody = ref('')
 const draft = ref({ name: '', slug: '', kind: 'guidance' as Kind, folderId: '', tagsText: '', body: '' })
 let queryLoadRequest = 0
 let loadTimer: ReturnType<typeof setTimeout> | undefined
@@ -301,22 +315,34 @@ let activeLoadAbortController: AbortController | undefined
 
 const availableTags = computed(() => [...new Set(snippets.value.flatMap((snippet) => snippet.tags ?? []))].sort((a, b) => a.localeCompare(b)))
 const kindOptions = computed(() => [
-  { label: t('views.AgentSnippetsView.kind_guidance'), value: 'guidance' },
-  { label: t('views.AgentSnippetsView.kind_role'), value: 'role' },
+  { value: 'guidance', label: t('views.AgentSnippetsView.kind_guidance') },
+  { value: 'role', label: t('views.AgentSnippetsView.kind_role') },
 ])
 const folderOptions = computed(() => [
-  { label: t('views.AgentSnippetsView.no_folder'), value: '' },
-  ...folders.value.map((folder) => ({ label: folder.name, value: folder.id })),
+  { value: '', label: t('views.AgentSnippetsView.no_folder') },
+  ...folders.value.map((folder) => ({ value: folder.id, label: folder.name })),
 ])
 
 function formatError(value: unknown): string {
   return formatApiError(value)
 }
 
+function queryText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function queryOptional(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function kindLabel(kind: string): string {
+  return kind === 'role' ? t('views.AgentSnippetsView.kind_role') : t('views.AgentSnippetsView.kind_guidance')
+}
+
 function applyQueryState(query: Record<string, unknown>): boolean {
-  const nextSearch = typeof query.search === 'string' ? query.search : ''
-  const nextFolder = typeof query.folder === 'string' ? query.folder : null
-  const nextTag = typeof query.tag === 'string' ? query.tag : null
+  const nextSearch = queryText(query.search)
+  const nextFolder = queryOptional(query.folder)
+  const nextTag = queryOptional(query.tag)
   const changed = nextSearch !== search.value || nextFolder !== selectedFolder.value || nextTag !== selectedTag.value
   search.value = nextSearch
   selectedFolder.value = nextFolder
@@ -399,6 +425,8 @@ function selectSnippet(snippet: Snippet) {
 
 function openCreate() {
   editorMode.value = 'create'
+  editTargetId.value = ''
+  editBaseBody.value = ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = { name: '', slug: '', kind: 'guidance', folderId: selectedFolder.value ?? '', tagsText: '', body: '' }
@@ -406,17 +434,19 @@ function openCreate() {
 }
 
 function openEdit() {
-  if (!selected.value) return
+  const current = selected.value as Snippet
   editorMode.value = 'edit'
+  editTargetId.value = current.id
+  editBaseBody.value = current.latest_version?.body ?? ''
   saveError.value = ''
   statusMessage.value = ''
   draft.value = {
-    name: selected.value.name,
-    slug: selected.value.slug,
-    kind: selected.value.kind === 'role' ? 'role' : 'guidance',
-    folderId: selected.value.folder_id ?? '',
-    tagsText: (selected.value.tags ?? []).join(', '),
-    body: selected.value.latest_version?.body ?? '',
+    name: current.name,
+    slug: current.slug,
+    kind: current.kind === 'role' ? 'role' : 'guidance',
+    folderId: current.folder_id ?? '',
+    tagsText: (current.tags ?? []).join(', '),
+    body: editBaseBody.value,
   }
   editorOpen.value = true
 }
@@ -425,37 +455,39 @@ function tagValues() {
   return draft.value.tagsText.split(',').map((tag) => tag.trim()).filter(Boolean)
 }
 
-async function persistSnippet(): Promise<Snippet | undefined> {
-  if (editorMode.value === 'create') {
-    const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
-    if (response.error) throw response.error
-    return response.data as Snippet
-  }
-  if (!selected.value) return undefined
-  const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: selected.value.id } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
+async function createSnippet(): Promise<Snippet | null> {
+  const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
   if (response.error) throw response.error
-  const snippet = response.data as Snippet
-  if (draft.value.body !== (selected.value.latest_version?.body ?? '')) {
-    const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: selected.value.id } }, body: { body: draft.value.body } })
+  return (response.data as Snippet | undefined) ?? null
+}
+
+async function updateSnippet(targetId: string): Promise<Snippet> {
+  const response = await api.PATCH('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } }, body: { name: draft.value.name, folder_id: draft.value.folderId || null } })
+  if (response.error) throw response.error
+  if (draft.value.body !== editBaseBody.value) {
+    const version = await api.POST('/api/v1/snippets/{snippet_id}/versions', { params: { path: { snippet_id: targetId } }, body: { body: draft.value.body } })
     if (version.error) throw version.error
+    editBaseBody.value = draft.value.body
   }
-  const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: selected.value.id } }, body: { tags: tagValues() } })
+  const tags = await api.PUT('/api/v1/snippets/{snippet_id}/tags', { params: { path: { snippet_id: targetId } }, body: { tags: tagValues() } })
   if (tags.error) throw tags.error
-  return snippet
+  return response.data as Snippet
 }
 
 async function saveSnippet() {
   saving.value = true
   saveError.value = ''
   statusMessage.value = ''
+  const isCreate = editorMode.value === 'create'
   try {
-    const snippet = await persistSnippet()
+    const snippet = isCreate ? await createSnippet() : await updateSnippet(editTargetId.value)
     editorOpen.value = false
-    statusMessage.value = editorMode.value === 'create'
+    statusMessage.value = isCreate
       ? t('views.AgentSnippetsView.status_created')
       : t('views.AgentSnippetsView.status_saved')
     await loadLibrary()
-    if (snippet) selected.value = snippets.value.find((item) => item.id === snippet.id) ?? snippet
+    const refreshed = snippet ? snippets.value.find((item) => item.id === snippet.id) : undefined
+    selected.value = refreshed ?? (isCreate ? snippet : null)
   } catch (error_) {
     saveError.value = t('views.AgentSnippetsView.save_error', { error: formatError(error_) })
   } finally {
@@ -477,6 +509,7 @@ async function saveFolder() {
     const response = await api.POST('/api/v1/snippet-folders', { body: { name: folderName.value } })
     if (response.error) throw response.error
     folderEditorOpen.value = false
+    statusMessage.value = t('views.AgentSnippetsView.status_folder_created')
     await loadLibrary()
   } catch (error_) {
     folderError.value = t('views.AgentSnippetsView.folder_error', { error: formatError(error_) })
@@ -486,20 +519,23 @@ async function saveFolder() {
 }
 
 function requestDelete() {
+  const current = selected.value as Snippet
+  deleteTargetId.value = current.id
+  deleteTargetName.value = current.name
   deleteError.value = ''
   statusMessage.value = ''
   deleteOpen.value = true
 }
 
 async function deleteSnippet() {
-  if (!selected.value) return
+  const targetId = deleteTargetId.value
   deleting.value = true
   deleteError.value = ''
   try {
-    const response = await api.DELETE('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: selected.value.id } } })
+    const response = await api.DELETE('/api/v1/snippets/{snippet_id}', { params: { path: { snippet_id: targetId } } })
     if (response.error) throw response.error
     deleteOpen.value = false
-    selected.value = null
+    if (selected.value?.id === targetId) selected.value = null
     statusMessage.value = t('views.AgentSnippetsView.status_deleted')
     await loadLibrary()
   } catch (error_) {

@@ -1,9 +1,13 @@
 # Failure-injection rehearsal (Kubernetes reference topology)
 
+Higher-availability and multi-host topologies are deferred design work (PKG-10)
+and are not a Beta or v1 supported topology; this rehearsal is design evidence
+only, not a support claim.
+
 FAR-3140. This rehearsal measures what the Kubernetes reference topology does
-under the failure cases the HA claim depends on. It is executable and
-repeatable: `deploy/kind/failure_injection_rehearsal.py` creates a throwaway
-kind cluster, installs the Helm chart with its default two-replica backend,
+under the failure cases a deferred higher-availability topology depends on. It
+is executable and repeatable: `deploy/kind/failure_injection_rehearsal.py` creates a throwaway
+kind cluster, installs the Helm chart with its default backend pod count,
 PodDisruptionBudget, per-workload grace periods and single migration Job, seeds
 real state through the REST API, injects the failures, and writes a
 machine-readable `matrix.json`, a human `report.txt`, the redacted command
@@ -16,7 +20,7 @@ whenever the chart or worker shutdown path changes.
 
 ## Reference topology
 
-The rehearsal runs the chart's default HA shape on a two-node kind cluster:
+The rehearsal runs the chart's default multi-replica design shape on a two-node kind cluster (design evidence, not a Beta or v1 supported topology):
 
 | Component | Shape in this rehearsal |
 |---|---|
@@ -26,7 +30,7 @@ The rehearsal runs the chart's default HA shape on a two-node kind cluster:
 | SAQ workers | this fixture sizes `saq-runner` and `saq-system` to one replica each (`terminationGracePeriodSeconds: 180`); the chart defaults are two `saq-system` replicas. Both carry the FAR-3492 worker-heartbeat readiness probe (`/healthz/worker` on 8082) and `maxSurge: 1` / `maxUnavailable: 0` |
 | PodDisruptionBudget | rendered by the chart for the two-replica backend (`minAvailable: 1`); absent for one-replica workloads |
 | Migration | chart pre-install/pre-upgrade hook Job (`bootstrap_role`, `alembic upgrade heads`) as the sole migrator; `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1` on every workload |
-| Postgres / Redis | in-cluster `postgres:16-alpine` and `redis:8-alpine` fixture pods (single instance each, no persistence volume for Redis), pinned to one node so a node drain does not evict the dependencies. **The chart ships neither; this is a rehearsal fixture, not a production HA database** |
+| Postgres / Redis | in-cluster `postgres:16-alpine` and `redis:8-alpine` fixture pods (single instance each, no persistence volume for Redis), pinned to one node so a node drain does not evict the dependencies. **The chart ships neither; this is a rehearsal fixture, not a production database topology** |
 | Application images | the current backend and frontend images built from the checkout (or explicit local images recorded in `matrix.json`); the previous published release image (default tag `v0.4.10`) is used only as the migration case's FROM release |
 | In-flight work | a real pipeline with a REST connector node bound to an in-cluster slow HTTP service (45-second response) executing in the SAQ runs worker |
 | Request loop | an in-cluster client pod issuing `GET /api/v1/deployment` and `GET /healthz/ready` continuously against the backend Service; a separate request loop runs during the node-drain and dependency cases |
@@ -104,11 +108,12 @@ deployment Postgres and Redis are customer-operated external services.
   until it exits, and `maxSurge 1` / `maxUnavailable 0` keeps the old worker
   until then, so `/healthz/ready` does not return 503 for the `saq_workers`
   runs queue during the replacement.
-- A graceful backend pod replacement or node drain with two replicas, the
-  chart's PodDisruptionBudget (`minAvailable: 1`), `maxSurge: 1` /
-  `maxUnavailable: 0`, preStop and termination grace keeps at least one backend
-  replica serving with zero server 5xx, zero readiness 503/timeouts and zero
-  client-visible transport errors. A newly Ready backend pod serves its first
+- In this deferred topology rehearsal (design evidence only, PKG-10, not a Beta
+  or v1 supported topology), a graceful backend pod replacement or node drain
+  with two backend pods, the chart's PodDisruptionBudget (`minAvailable: 1`),
+  `maxSurge: 1` / `maxUnavailable: 0`, preStop and termination grace is
+  expected to leave at least one backend pod Ready with zero server 5xx, zero
+  readiness 503/timeouts and zero client-visible transport errors. A newly Ready backend pod serves its first
   request within the 5s client timeout: the one-time API contract index
   (OpenAPI schema + closed-query-parameter map) is built before readiness
   reports Ready, never on the event loop during the first request. The
@@ -118,22 +123,22 @@ deployment Postgres and Redis are customer-operated external services.
   committed state may be lost.
 - A database failure during a migration leaves the schema at the last committed
   revision K: the migration chain is one transaction (unless an explicitly
-  annotated autocommit migration is in the chain). The previous release keeps
-  serving once the database is available, and fix-forward (a new `helm
+  annotated autocommit migration is in the chain). The previous release
+  continues operating once the database is available, and fix-forward (a new `helm
   upgrade`) applies the chain from K. The database roles and migrations remain
   owned by the chart's single migration Job.
 
 **Outside the documented contract** (expected degradation; the customer must
 operate the infrastructure that removes it).
 
-- A single-instance Postgres restart is not a failover. HA Postgres RTO/RPO
-  requires customer-operated Postgres HA with standby promotion and durable
+- A single-instance Postgres restart is not a failover. A recovery target
+  requires customer-operated PostgreSQL with standby promotion and durable
   storage. The chart ships no Postgres; its snapshot PVC is cluster-local and
   is not a failover or off-cluster backup.
 - A single-instance Redis restart without persistence loses volatile queue,
   rate-limit and coordination keys. Committed run state remains in Postgres and
   dispatcher reconcile re-dispatches pending rows. Queue durability requires
-  customer-operated Redis HA/persistence (Sentinel/Cluster/AOF).
+  customer-operated Redis persistence (Sentinel/Cluster/AOF).
 - A hard kill (SIGKILL) of a worker bypasses the graceful handback. Its
   documented backstop is the stale-heartbeat recovery path
   (`2 x SAQ_JOB_HEARTBEAT = 600s`) plus the reconcile window (60s) and the
@@ -244,7 +249,7 @@ is rendered from it.
 ### backend-pod-kill - INSIDE-CONTRACT
 
 Force-deleted backend pod `fi-farna-control-backend-f7769c7b-dlwx6` (one of two
-replicas, on the control-plane node; the other was on the worker node) while
+backend pods, on the control-plane node; the other was on the worker node) while
 the client loop ran 223 requests. PDB `fi-farna-control-backend` was present
 with `minAvailable: 1` and `disruptionsAllowed: 1`. Result: 223/223 requests
 returned HTTP 200 on both primary and readiness; zero 5xx and zero transport
@@ -311,8 +316,8 @@ emptyDir data volume. Container restart count went 0 -> 1; Postgres answered
 client's first successful request after the last failure at **10.2s**).
 Client loop: 313 requests, 312 HTTP 200, 1 transport failure, 0 HTTP 5xx; seeded
 pipeline and completed run verified intact (0 committed rows lost). No standby
-was promoted and no failover was exercised; HA RTO/RPO depends on
-customer-operated HA Postgres, not on this restart figure.
+was promoted and no failover was exercised; a recovery target depends on
+customer-operated PostgreSQL, not on this restart figure.
 
 ### redis-restart - OUTSIDE-CONTRACT (single-instance restart, not failover)
 
@@ -325,14 +330,14 @@ restored at **85.3s**. Volatile Redis keys fell from 48 to 30 after the
 restart; committed Postgres state was intact (0 rows lost). A run triggered
 after recovery completed normally (`b5b7c453-...`, status complete). RTO
 published as the observed readiness-restored time (85.3s); queue durability
-requires customer-operated Redis HA/persistence.
+requires customer-operated Redis persistence.
 
 **FAR-3491 (2026-12-22): the row above predates the readiness fix.** The
 rehearsal now accepts `--cases redis-restart` and samples, during the case,
 per-replica readiness bodies (which sub-checks are `unavailable`/`degraded`),
 Service endpoints, live SAQ worker stats keys and the request loop
 (`redis-restart-timeline.json`). The targeted redis-restart case was re-run
-before and after the fix on the same two-replica topology, waiting past the
+before and after the fix on the same two-pod topology, waiting past the
 120s backend boot grace so the steady state is measured:
 
 | Metric | Before (`origin/main`) | After (FAR-3491) |
@@ -369,7 +374,7 @@ confirmed-empty gating, and adds a 240s store-restart grace keyed on Redis's
 own uptime so an empty/missing liveness key after a restart is degraded
 (non-gating) rather than confirmed-empty/never-run. A brief Redis
 restart no longer removes any Service endpoint. Volatile Redis keys still reset
-(45 keys before; 0-30 sampled after) and the customer still operates Redis HA/persistence for queue
+(45 keys before; 0-30 sampled after) and the customer still operates Redis persistence for queue
 durability.
 
 ### migration-db-failure - INSIDE-CONTRACT
@@ -420,9 +425,9 @@ duplicated in any case.
 | node-drain | Kubernetes; 2+ nodes; backend replicas >=2 spread with the PDB (`minAvailable: 1`), `maxSurge: 1` / `maxUnavailable: 0`, preStop and termination grace; a CNI/Service implementation that removes terminating endpoints cleanly; capacity on the surviving node for rescheduled pods. |
 | worker-graceful-stop | Kubernetes; SAQ runs worker with `terminationGracePeriodSeconds` >= 180 (the chart default); durable Postgres holding run state; Redis queue; scheduling headroom for the replacement worker; the 90s worker shutdown ceiling. |
 | worker-hard-kill | Kubernetes; SAQ runs worker; durable Postgres; Redis; the stale-heartbeat recovery window (`2 x SAQ_JOB_HEARTBEAT`, 600s, plus a 60s reconcile tick). A hard kill is outside the graceful handback contract. |
-| postgres-restart | External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does NOT perform a failover. The chart snapshot PVC is not a failover or off-cluster backup. |
-| redis-restart | External Redis 8. For queue durability and availability across a failure the customer must operate Redis HA/persistence (Sentinel/Cluster with AOF or equivalent). This rehearsal restarts a single volatile Redis (no persistence) and measures the app. |
-| migration-db-failure | External PostgreSQL 16 with durable storage (HA recommended); the chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; the chart snapshot PVC (FAR-2675) plus an operator-managed out-of-band `pg_dump` / `farna-control backup` before `helm upgrade` for cluster-loss recovery. |
+| postgres-restart | External PostgreSQL 16 with durable storage. For a recovery target the customer must operate PostgreSQL with standby promotion (for example a managed standby or Patroni); this rehearsal restarts a single instance and does NOT perform a failover. The chart snapshot PVC is not a failover or off-cluster backup. |
+| redis-restart | External Redis 8. For queue durability and availability across a failure the customer must operate Redis persistence (Sentinel/Cluster with AOF or equivalent). This rehearsal restarts a single volatile Redis (no persistence) and measures the app. |
+| migration-db-failure | External PostgreSQL 16 with durable storage (standby recommended); the chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; the chart snapshot PVC (FAR-2675) plus an operator-managed out-of-band `pg_dump` / `farna-control backup` before `helm upgrade` for cluster-loss recovery. |
 
 ## What was not truthfully injected (and what was substituted)
 
@@ -432,7 +437,7 @@ What was **not** truthfully injected, and what the harness substituted:
   pod. The case crashes and restarts the single instance with SIGQUIT (SIGKILL
   is ignored by a PID-namespace init from inside its namespace); there is no
   standby, no promotion and no client endpoint change. The measured 10.2s/10.6s
-  is a single-instance restart figure, not an HA failover RTO.
+  is a single-instance restart figure, not a recovery target for a deferred topology.
 - **No Redis Sentinel/Cluster failover.** The fixture has one volatile Redis
   pod with no persistence; SIGTERM restarts it. No failover was exercised and
   its volatile keys were reset.
@@ -474,8 +479,8 @@ What was **not** truthfully injected, and what the harness substituted:
 
 ## Findings
 
-1. **Node drain: one request timeout (DEFECT against the zero-downtime
-   boundary) — fixed in FAR-3492.** Every recorded run of this harness observed
+1. **Node drain: one request timeout (DEFECT against the rolling-replacement
+   expectation) — fixed in FAR-3492.** Every recorded run of this harness observed
    exactly one `GET /api/v1/deployment` 5-second timeout while `kubectl drain`
    was evicting a node (here at +41.5s of a 181.2s drain; 1376/1377 primary
    requests returned 200, readiness returned 200 throughout, drain returned 0,
@@ -513,9 +518,10 @@ What was **not** truthfully injected, and what the harness substituted:
    sustained window (163 samples); after the kubelet readiness failure
    threshold both backend replicas left the Service endpoints, and the client
    saw connection-refused failures from +29.3s through its 55s window.
-   Readiness restored at 85.3s. A single-instance Redis is outside the HA
-   contract, but the readiness gate amplifies a short dependency blip into a
-   full API endpoint removal; worth considering for the HA deployment guide.
+   Readiness restored at 85.3s. A single-instance Redis is outside the
+   supported single-host contract, but the readiness gate amplifies a short
+   dependency blip into a full API endpoint removal; worth considering for a
+   deferred topology guide.
    (Addressed by FAR-3491: see the redis-restart section for the targeted
    re-run where readiness never left 200 and no endpoint was removed.)
 5. **The v0.4.10 published backend image does not tolerate the chart's read-only evidence Secret

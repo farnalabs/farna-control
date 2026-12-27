@@ -1,9 +1,16 @@
-# Deployment topology and HA concurrency
+# Deployment topology and concurrency
 
-This page is the topology matrix for the Helm deployment: how many replicas each
-workload runs, how it rolls, and what makes concurrent replicas safe. It records
-the FAR-3338 decision to run **two `saq-system` replicas** (replacing the
-`Recreate` singleton) with the per-loop evidence behind it.
+Higher-availability and multi-host topologies are deferred design work (PKG-10)
+and are not a Beta or v1 supported topology. The Beta proven shape is Linux
+amd64, Docker Engine, Compose v2, one host, one runner. This page records the
+Helm chart's replica and per-loop concurrency design evidence, not a support
+claim; see [Deferred topologies](../product-map/infra/deferred-topologies.md).
+
+This page records the Helm chart's replica settings, rollout mechanics and
+per-loop concurrency design evidence for deferred topology work (PKG-10), not a
+Beta or v1 supported topology: how many pods each workload runs, how it rolls,
+and the per-loop guarantees behind the FAR-3338 decision to run **two
+`saq-system` pods** (replacing the `Recreate` singleton).
 
 ## Topology matrix (Helm chart defaults)
 
@@ -30,10 +37,11 @@ replacement does not leave the gating `runs` queue confirmed-empty and
 
 `pdb.yaml` already loops over all four workloads and renders a budget per
 workload only when that workload's `replicaCount >= 2`; at two replicas
-`minAvailable: 1` permits one voluntary disruption (a node drain) while keeping
-one replica serving. The Compose and native deployments still run one
-`saq-system` process inside supervisord; the two-replica shape is the Helm
-topology. The Compose and native defaults do run two `saq-runs` workers
+`minAvailable: 1` permits one voluntary disruption (a node drain) while
+another pod stays Ready. The Compose and native deployments still run one
+`saq-system` process inside supervisord; the chart's default replica count is
+design evidence for deferred topology work (PKG-10), not a Beta or v1 supported
+topology. The Compose and native defaults do run two `saq-runs` processes
 (FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
 image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
 `saq-runner` replicaCount stays 1 because the chart ships no Docker engine by
@@ -41,18 +49,21 @@ default and a live result for runner replicas on separate physical machines
 remains unproven: the `--mode separate-hosts` harness and its unit tests exist
 for two explicit Linux SSH hosts at the same clean checkout revision and tree, but no second
 independent Docker host is available
-(two replicas on one host sharing one Docker endpoint are proven in kind by
-`scripts/helm-runner-replicas-test.sh`; two Helm releases on distinct kind nodes
-against distinct Docker engines sharing one queue and machine id are proven by
-that script's `--mode distinct-engines`, while distinct engines inside one
-release are not a supported topology).
+(two runner pods on one host sharing one Docker endpoint are exercised in kind
+by `scripts/helm-runner-replicas-test.sh`; two Helm releases on distinct kind
+nodes against distinct Docker engines sharing one queue and machine id are
+exercised by that script's `--mode distinct-engines` — design evidence only,
+not a Beta or v1 supported topology; distinct engines inside one release remain
+unsupported).
 
-## Decision: two system workers are safe (FAR-3338)
+## Design decision: two system worker pods (FAR-3338, deferred topology design evidence)
 
 The previous chart used `Recreate` for `saq-system`, so a rollout had no
 scheduler during replacement and a crash stalled dispatch until Kubernetes
-restarted the pod. Two replicas are now safe because of three structural
-invariants:
+restarted the pod. The default replica count of two is deferred topology design
+evidence (PKG-10), not a Beta or v1 supported topology; the per-loop guarantees
+below are why concurrent `saq-system` pods are mechanically safe in the
+rehearsal:
 
 1. **Every system cron is `unique=True`.** SAQ's `Worker.schedule()` enqueues
    each cron with the fixed key `cron:<function.__qualname__>`; SAQ's enqueue Lua
@@ -125,7 +136,7 @@ functions from a second non-unique path without adding its own guard.
 | Worker-liveness watchdog (API process, both backend replicas) | Multi-machine safe: alert edge `SET NX`, recovery edge `GETDEL` on shared Redis state | `backend/src/farna/core/watchdog/worker_liveness.py:246`, `:274`, `:714` |
 | In-process `_run_retention_loop` (API process) | Runs per backend replica already; batch delete idempotent; no audit record (the system cron owns the audit record) | `backend/src/farna/api/main.py:989`, `:1260` |
 
-## Proof for the two-replica shape
+## Design evidence for the default replica count
 
 The chart-level test (`scripts/helm-lifecycle-test.sh`, kind) rolls `saq-system`
 1 -> 2 alongside the backend and asserts two Ready `saq-system` pods and a
@@ -171,5 +182,7 @@ the table above.
   nudge), add a Redis single-flight lease like the dispatcher's.
 - Running a system cron function from a new path: that path bypasses the
   unique-key dedupe, so the loop needs an explicit concurrency guard.
-- Changing `saqSystem.replicaCount`: two is safe; keep `maxSurge 1` /
-  `maxUnavailable 0` and leave the PDB conditional at >= 2.
+- Changing `saqSystem.replicaCount`: the default replica count of two is
+  deferred topology design evidence (PKG-10), not a Beta or v1 supported
+  topology; keep `maxSurge 1` / `maxUnavailable 0` and leave the PDB
+  conditional at >= 2.

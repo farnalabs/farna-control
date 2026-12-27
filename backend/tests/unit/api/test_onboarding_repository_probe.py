@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import contextmanager
@@ -100,9 +101,27 @@ def unauth_client() -> Generator[TestClient, None, None]:
         app.dependency_overrides.clear()
 
 
+_TYPESCRIPT_PACKAGE_JSON = json.dumps(
+    {
+        "name": "demo",
+        "packageManager": "pnpm@12.30.1",
+        "devDependencies": {
+            "eslint": "^10.10.0",
+            "typescript": "npm:@typescript/typescript6@^6.0.2",
+            "vitest": "^5.0.0",
+        },
+    },
+)
+
+
 def _write_passing_repository(root: Path) -> None:
     (root / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
     (root / "uv.lock").write_text("", encoding="utf-8")
+
+
+def _write_passing_typescript_repository(root: Path) -> None:
+    (root / "package.json").write_text(_TYPESCRIPT_PACKAGE_JSON, encoding="utf-8")
+    (root / "pnpm-lock.yaml").write_text("", encoding="utf-8")
 
 
 def test_repository_probe_returns_pass_for_a_matching_repository(client: TestClient, tmp_path: Path) -> None:
@@ -125,6 +144,63 @@ def test_repository_probe_returns_pass_for_a_matching_repository(client: TestCli
         assert command["evidence"]
         for record in command["evidence"]:
             assert record["provenance_class"] == "observed"
+
+
+def test_repository_probe_returns_pass_for_a_typescript_repository(client: TestClient, tmp_path: Path) -> None:
+    _write_passing_typescript_repository(tmp_path)
+
+    response = client.post(_PATH, json={"stack_id": "typescript-pnpm-vitest", "repository_path": str(tmp_path)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "pass"
+    assert body["stack_id"] == "typescript-pnpm-vitest"
+    assert body["stack_name"] == "TypeScript with pnpm and vitest"
+    assert body["reason_code"] is None
+    commands = {command["role"]: command for command in body["commands"]}
+    assert commands["toolchain"]["command"] == "pnpm install --frozen-lockfile"
+    assert commands["test"]["command"] == "pnpm exec vitest run"
+    assert commands["lint"]["command"] == "pnpm exec eslint ."
+    for command in body["commands"]:
+        assert command["provenance"]["provenance_class"] == "derived"
+        assert command["provenance"]["method"] == "repository_probe.typescript-pnpm-vitest.v1"
+        assert command["evidence"]
+        for record in command["evidence"]:
+            assert record["provenance_class"] == "observed"
+
+
+def test_repository_probe_returns_named_decline_for_a_typescript_repository_without_package_json(client: TestClient, tmp_path: Path) -> None:
+    response = client.post(_PATH, json={"stack_id": "typescript-pnpm-vitest", "repository_path": str(tmp_path)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "decline"
+    assert body["reason_code"] == "repository_unrecognised"
+    assert "package.json" in body["reason"]
+    assert not body["commands"]
+
+
+def test_repository_probe_returns_named_decline_for_a_javascript_repository_without_typescript(client: TestClient, tmp_path: Path) -> None:
+    package = json.dumps(
+        {
+            "name": "demo",
+            "packageManager": "pnpm@12.30.1",
+            "devDependencies": {"eslint": "^10.10.0", "vitest": "^5.0.0"},
+        },
+    )
+    (tmp_path / "package.json").write_text(package, encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "vitest.config.ts").write_text("", encoding="utf-8")
+    (tmp_path / "eslint.config.mjs").write_text("", encoding="utf-8")
+
+    response = client.post(_PATH, json={"stack_id": "typescript-pnpm-vitest", "repository_path": str(tmp_path)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "decline"
+    assert body["reason_code"] == "repository_unrecognised"
+    assert "typescript" in body["reason"]
+    assert not body["commands"]
 
 
 def test_repository_probe_returns_named_decline_for_an_unrecognised_repository(client: TestClient, tmp_path: Path) -> None:

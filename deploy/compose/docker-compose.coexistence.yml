@@ -4,10 +4,10 @@
 # Unlike deploy/compose/docker-compose.prod.yml, this file runs TWO copies of
 # the all-in-one application image -- a previous release (`from-app`) and a next
 # release (`to-app`) -- against ONE Postgres and ONE Redis, on two different
-# host ports. It is the falsifier for the zero-downtime claim: the window in
-# which a previous release and the next release both serve the same database is
-# exactly the window a rolling upgrade passes through, and nothing else tests
-# it.
+# host ports. It exercises the window in which a previous release and the next
+# release both serve the same database -- the window a rolling upgrade passes
+# through -- and nothing else tests that path.
+# Zero-downtime upgrades are deferred design work (PKG-10), not a Beta or v1 supported shape.
 #
 # This is a test/rehearsal stack, never a supported deployment shape. It
 # deliberately:

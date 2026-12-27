@@ -2127,6 +2127,28 @@ async def test_list_agents_by_kind_offset_page_and_missing_parent(engine: AsyncE
             _effective_model_class(orphan, {})
 
 
+async def test_list_agents_by_kind_combines_kind_and_catalogue_only(engine: AsyncEngine, registry: None) -> None:
+    from farna.db.crud.agent_query import list_agents_by_kind
+
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        catalogue_harness = await seed_agent(session, name="Catalogue Harness", slug="catalogue-harness", kind="harness")
+        catalogue_harness.catalogue_source = {"identifier": "bundle-harness", "version": "1.0.0", "digest": HASH_A}
+        plain_harness = await seed_agent(session, name="Plain Harness", slug="plain-harness", kind="harness")
+        catalogue_inline = await seed_agent(session, name="Catalogue Inline", slug="catalogue-inline", kind="inline_llm")
+        catalogue_inline.catalogue_source = {"identifier": "bundle-inline", "version": "1.0.0", "digest": HASH_A}
+        await session.flush()
+        combined = await list_agents_by_kind(session, org_id=ORG_ID, kind="harness", catalogue_only=True)
+        assert {item.id for item in combined.items} == {catalogue_harness.id}
+        harness_only = await list_agents_by_kind(session, org_id=ORG_ID, kind="harness")
+        assert {item.id for item in harness_only.items} == {catalogue_harness.id, plain_harness.id}
+        catalogue_only = await list_agents_by_kind(session, org_id=ORG_ID, kind=None, catalogue_only=True)
+        assert {item.id for item in catalogue_only.items} == {catalogue_harness.id, catalogue_inline.id}
+        page_two = await list_agents_by_kind(session, org_id=ORG_ID, kind="harness", catalogue_only=True, page=2, page_size=1)
+        assert page_two.total == 1
+        assert not page_two.items
+
+
 async def test_malformed_child_collections_raise_validation_errors(engine: AsyncEngine, registry: None) -> None:
     factory = session_factory(engine)
     async with factory() as session, session.begin():

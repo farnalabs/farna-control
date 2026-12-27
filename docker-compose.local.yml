@@ -1,4 +1,55 @@
 services:
+  # FAR-3546: one-shot best-effort root init for the shared host workspace
+  # folder. Unlike the root/prod stacks (where the app runs in a container),
+  # the API in this local-dev stack runs on the HOST with its default workspace
+  # at ~/.farna-control/workspace. Workers therefore mount that same host folder
+  # at the SAME absolute path and use the same FARNA_CONTROL_LOCAL_WORKSPACE_DIR,
+  # so the shared Postgres allowlist resolves identically in the host API and
+  # the worker containers. The init preserves the host user as owner (read from
+  # the mounted HOME) and sets group 1001 (Docker runner) + mode 2770 (setgid)
+  # so the host user, the container app user (group_add 1001) and runner_docker
+  # (uid/gid 1001) can all write. App services run with umask 0002 and the
+  # Docker runner container runs with umask 0002, so new files are group-
+  # writable (0664). Reuses the postgres image already in this stack.
+  # NON-BLOCKING: no app service depends on it; a failure logs a visible
+  # warning and exits 0 so the stack still starts. POSIX HOME is required (on
+  # Windows use the full docker-compose.yml stack or run the API under WSL2).
+  workspace-init:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        target="$${WORKSPACE_TARGET:-/workspace}"
+        app_uid="$${WORKSPACE_APP_UID:-10001}"
+        owner_source="$${WORKSPACE_OWNER_FROM_DIR:-}"
+        if [ -n "$$owner_source" ]; then
+          detected_uid="$$(stat -c %u "$$owner_source" 2>/dev/null || echo 0)"
+          if [ -n "$$detected_uid" ] && [ "$$detected_uid" != "0" ]; then
+            app_uid="$$detected_uid"
+          fi
+        fi
+        host_path="$${WORKSPACE_HOST_PATH:-}"
+        default_path="$${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$$host_path" ] && [ -n "$$default_path" ] && [ "$$host_path" != "$$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid $${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+          exit 0
+        fi
+        if mkdir -p "$$target" && chown "$${app_uid}:1001" "$$target" && chmod 2770 "$$target"; then
+          echo "workspace-init: prepared $${target} for uid $${app_uid} and gid 1001 (mode 2770)"
+        else
+          echo "workspace-init: WARNING could not prepare $${target} (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid $${app_uid} and gid 1001 can read/write the workspace." >&2
+        fi
+        exit 0
+    environment:
+      WORKSPACE_APP_UID: "10001"
+      WORKSPACE_TARGET: /host-home/.farna-control/workspace
+      WORKSPACE_OWNER_FROM_DIR: /host-home
+    volumes:
+      - ${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}:/host-home
+    restart: "no"
+
   db-local:
     image: postgres:16-alpine
     # FAR-2808: same policy and rationale as the root compose's `db` - a
@@ -68,6 +119,10 @@ services:
     # the worker mid-drain.
     stop_grace_period: 180s
     command: ["python", "-m", "saq", "farna.core.saq_worker.runs_settings"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db-local:
         condition: service_healthy
@@ -103,6 +158,10 @@ services:
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
+      # FAR-3546: same default workspace path as the host-run API
+      # (~/.farna-control/workspace), mounted at the SAME absolute path so the
+      # shared allowlist entry resolves identically in both processes.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: ${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace
       # DB capacity monitor (FAR-1882). This worker EXECUTES runs, and two
       # run-creation paths run inside that execution: agent-signal child runs
       # (executor._fire_agent_signals -> trigger_engine.agent_signal) and
@@ -113,6 +172,8 @@ services:
       DB_CAPACITY_PATH: /var/lib/farna/db-volume
     volumes:
       - ./backend/src:/app/src
+      # FAR-3546: the host API's default workspace folder at the SAME path.
+      - ${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace:${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace
       # Read-only: the monitor only statvfs()es it (fails open, stop inert, if
       # it cannot - see DB_CAPACITY_BYTES to override with an explicit size).
       - pgdata_local:/var/lib/farna/db-volume:ro
@@ -129,6 +190,10 @@ services:
     # FAR-3135: same worker-drain window as `saq-runner` above.
     stop_grace_period: 180s
     command: ["python", "-m", "farna.core.saq_worker"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db-local:
         condition: service_healthy
@@ -152,6 +217,10 @@ services:
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       SAQ_AUTH_USERNAME: admin
       SAQ_AUTH_PASSWORD: admin
+      # FAR-3546: same default workspace path as the host-run API
+      # (~/.farna-control/workspace), mounted at the SAME absolute path so the
+      # shared allowlist entry resolves identically in both processes.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: ${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace
       # DB capacity monitor (FAR-1882): cron/polling triggers create their runs
       # here (cron_helpers.fire_cron_trigger / _run_poll_fire), so the volume
       # must be visible in this process for the 98% hard-stop to arm with no
@@ -161,6 +230,8 @@ services:
       - "127.0.0.1:8081:8081"
     volumes:
       - ./backend/src:/app/src
+      # FAR-3546: the host API's default workspace folder at the SAME path.
+      - ${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace:${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}/.farna-control/workspace
       # Read-only: the monitor only statvfs()es it (fails open, stop inert, if
       # it cannot - see DB_CAPACITY_BYTES to override with an explicit size).
       - pgdata_local:/var/lib/farna/db-volume:ro
