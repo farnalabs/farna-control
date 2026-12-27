@@ -1843,7 +1843,8 @@ _SCHEMA_GREEN_JOBS = {"11": [{"name": "Schema freshness", "status": "completed",
 
 
 def _schema_proof_script(job_id: str) -> str:
-    return _step(_release_workflow(), job_id, _SCHEMA_PROOF_STEPS[job_id])["run"]
+    job = "release-prepare" if job_id == "release" else job_id
+    return _step(_release_workflow(), job, _SCHEMA_PROOF_STEPS[job_id])["run"]
 
 
 def _schema_proof_python(job_id: str) -> str:
@@ -2005,7 +2006,7 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     assert preflight_checkout["with"]["persist-credentials"] is False
 
     # The release job tags releases, so it already holds both.
-    release_permissions = workflow["jobs"]["release"]["permissions"]
+    release_permissions = workflow["jobs"]["release-prepare"]["permissions"]
     assert release_permissions["actions"] == "write"
     assert release_permissions["contents"] == "write"
 
@@ -2016,7 +2017,7 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     assert workflow["jobs"]["schema-gate"]["needs"] == ["resolve-target"]
     assert step["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
 
-    release_step = _step(workflow, "release", _SCHEMA_PROOF_STEPS["release"])
+    release_step = _step(workflow, "release-prepare", _SCHEMA_PROOF_STEPS["release"])
     assert release_step["id"] == "schema-freshness"
     assert release_step["env"]["MODE"] == "${{ inputs.mode }}"
     assert release_step["env"]["CUT_SHA"] == "${{ steps.cut-commit.outputs.cut_sha }}"
@@ -3098,7 +3099,7 @@ def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
 
     # The release job re-proves the same predicate against its own checkout, so
     # the two guards cannot drift.
-    proof = _step(workflow, "release", _RESUME_PROOF_STEP)["run"]
+    proof = _step(workflow, "release-prepare", _RESUME_PROOF_STEP)["run"]
     assert "RC_AT_TARGET_COUNT" in proof
     assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
     assert "a resume requires exactly one" not in proof
@@ -3220,13 +3221,13 @@ def test_resume_refuses_rc_tags_that_only_point_at_other_commits(tmp_path: Path)
     ],
 )
 def test_release_job_skips_bump_and_tag_steps_on_resume(step_name: str) -> None:
-    condition = str(_step(_release_workflow(), "release", step_name).get("if", ""))
+    condition = str(_step(_release_workflow(), "release-prepare", step_name).get("if", ""))
     assert "inputs.resume != true" in condition
     assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
 
 
 def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
-    step = _step(_release_workflow(), "release", _RESUME_PROOF_STEP)
+    step = _step(_release_workflow(), "release-prepare", _RESUME_PROOF_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3253,13 +3254,14 @@ def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
 
 def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     workflow = _release_workflow()
-    publish = _step(workflow, "release", "Publish container images to GHCR")
+    publish = _step(workflow, "release", "Verify assembled container image manifests and export digests")
     assert "inputs.resume != true" in str(publish.get("if", ""))
-    # FAR-2853 publishes the runner image in its own earlier step. A resume must
-    # skip that too: the cut/recut steps that mint RC_TAG are themselves skipped
-    # on a resume, so an unguarded rebuild would push new bytes under an empty
-    # tag and replace the very image the reuse step below has to prove.
-    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    # The runner-opencode manifest is assembled first and verified in its own
+    # earlier release step. A resume must skip both verification/export steps
+    # too: the cut/recut steps that mint RC_TAG are themselves skipped on a
+    # resume, so an unguarded publish would push new bytes under an empty tag
+    # and replace the very image the reuse step below has to prove.
+    publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
     assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 
     reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
@@ -3292,7 +3294,7 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     assert 'reference="ghcr.io/$image_name:$TAG"' in script
     assert 'case "$TAG" in' in script
     assert 'v"${VERSION}"-rc[0-9]*' in script
-    assert reuse["env"]["RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+    assert reuse["env"]["RC_TAG"] == "${{ needs.release-prepare.outputs.rc_tag }}"
     # Nothing in this step may bind to the cut commit any more.
     assert "CUT_SHA" not in reuse.get("env", {})
     assert "CUT_SHA" not in script
@@ -3733,7 +3735,7 @@ _REFUSE_RESUME_STEP = "Refuse a resume of a release that is not resumable"
 
 def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
     """FAR-2745 (M6): the resume-resumable gate checks both hazards, fail-closed."""
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3802,7 +3804,7 @@ def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_pat
 
 
 def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: str) -> subprocess.CompletedProcess[str]:
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     script_path = tmp_path / "refuse.sh"
     script_path.write_text(step["run"], encoding="utf-8", newline="\n")
     runs_path = tmp_path / "runs.json"

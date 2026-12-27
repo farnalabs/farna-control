@@ -131,11 +131,14 @@ def test_promote_retag_publishes_the_v_prefixed_ga_tag_the_compose_bundle_pins()
     assert '--tag "ghcr.io/$image_name:v$VERSION_NUM"' in retag
     assert '--tag "ghcr.io/$image_name:$VERSION_NUM"' in retag
     assert '--tag "ghcr.io/$image_name:latest"' in retag
-    # The fallback path must publish the same tag set, or a retag that degrades
-    # to pull/tag/push would silently drop the tag the GA bundle pins.
-    assert 'docker push "ghcr.io/$image_name:v$VERSION_NUM"' in retag
-    assert 'docker push "ghcr.io/$image_name:$VERSION_NUM"' in retag
-    assert 'docker push "ghcr.io/$image_name:latest"' in retag
+    # The retag copies the multi-architecture manifest index via imagetools and
+    # fails closed: a pull/tag/push fallback would drop the non-host
+    # architecture and silently republish a single-architecture stable tag.
+    assert "docker pull" not in retag
+    assert "docker tag" not in retag
+    assert "docker push" not in retag
+    assert "refusing to fall back to a single-architecture pull/tag/push" in retag
+    assert "linux/amd64 and linux/arm64" in retag
 
 
 def test_release_signature_heredocs_compile_as_python() -> None:
@@ -1662,7 +1665,7 @@ def test_cut_state_gate_rejects_remote_ref_query_error(tmp_path: Path) -> None:
 
 def test_release_cut_uses_protected_main_pr_and_exact_merge_ref() -> None:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["release"]["steps"]
+    steps = workflow["jobs"]["release-prepare"]["steps"]
     names = _step_names(steps)
     cut = steps[names.index("Prepare exact cut commit through protected main (cut only)")]
     script = cut["run"]
@@ -1747,8 +1750,12 @@ def _release_pr_driving_steps() -> list[tuple[str, dict[str, Any]]]:
 
 def _release_step(name: str) -> dict[str, Any]:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["release"]["steps"]
-    return cast(dict[str, Any], steps[_step_names(steps).index(name)])
+    for job_id in ("release-prepare", "release"):
+        steps = workflow["jobs"][job_id]["steps"]
+        names = _step_names(steps)
+        if name in names:
+            return cast(dict[str, Any], steps[names.index(name)])
+    raise AssertionError(f"no release step named {name!r} in release-prepare or release")
 
 
 def _cut_state_script() -> str:
@@ -2621,9 +2628,9 @@ def test_schema_gate_wait_budget_fits_the_release_job_timeout() -> None:
     jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
     assert budget == 60 * 60
-    # The proof runs inside the release job AND in the dedicated schema-gate
-    # job; both must leave room for the bounded wait.
-    assert budget <= jobs["release"]["timeout-minutes"] * 60
+    # The proof runs inside the release-prepare job AND in the dedicated
+    # schema-gate job; both must leave room for the bounded wait.
+    assert budget <= jobs["release-prepare"]["timeout-minutes"] * 60
     assert budget <= jobs["schema-gate"]["timeout-minutes"] * 60
 
 
@@ -2797,17 +2804,18 @@ def test_release_schema_gate_and_publish_share_the_single_resolved_target() -> N
     jobs = workflow["jobs"]
 
     assert jobs["schema-gate"]["needs"] == ["resolve-target"]
-    assert jobs["release"]["needs"] == ["preflight", "resolve-target"]
+    assert jobs["release-prepare"]["needs"] == ["preflight", "resolve-target"]
     # publish-release consumes the value re-exported by the release job, never a
     # second resolution of its own.
     assert jobs["release"]["outputs"]["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
+    assert jobs["release-prepare"]["outputs"]["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
     assert "resolve-target" not in jobs["publish-release"]["needs"]
 
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert inputs["target_sha"]["type"] == "string"
     assert inputs["target_sha"].get("required", False) is False
 
-    release_steps = jobs["release"]["steps"]
+    release_steps = jobs["release-prepare"]["steps"]
     release_names = _step_names(release_steps)
     schema_env = release_steps[release_names.index("Assert schema-freshness gate green on exact cut/recut commit")]["env"]
     recut_step = release_steps[release_names.index("Recut from current main")]
@@ -2838,11 +2846,11 @@ def test_release_notes_target_for_cut_is_the_rc_tag_commit(tmp_path: Path) -> No
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
 
-    release_steps = jobs["release"]["steps"]
+    release_steps = jobs["release-prepare"]["steps"]
     release_names = _step_names(release_steps)
     rc_output = release_steps[release_names.index("Expose release candidate tag")]
-    # The normaliser selects the published target per mode from the cut step's
-    # own merged commit.
+    # The prepare normaliser selects the publish target per mode from the cut
+    # step's own merged commit and requires an RC tag for cut/recut.
     assert rc_output["env"]["MODE"] == "${{ inputs.mode }}"
     assert rc_output["env"]["CUT_SHA"] == "${{ steps.cut.outputs.cut_sha }}"
 
@@ -2857,8 +2865,10 @@ def test_release_notes_target_for_cut_is_the_rc_tag_commit(tmp_path: Path) -> No
             "GITHUB_OUTPUT": str(out),
             "MODE": mode,
             "CUT_SHA": cut,
+            "RESUME_CUT_SHA": "",
             "CUT_RC_TAG": "v0.2.0-rc1" if mode == "cut" else "",
             "RECUT_RC_TAG": "v0.2.0-rc2" if mode == "recut" else "",
+            "RESUME_RC_TAG": "",
             "TARGET_SHA": target,
             "TARGET_PINNED": pinned,
         }
@@ -2892,14 +2902,16 @@ def test_release_notes_target_for_cut_is_the_rc_tag_commit(tmp_path: Path) -> No
             "GITHUB_OUTPUT": str(missing),
             "MODE": "cut",
             "CUT_SHA": "",
+            "RESUME_CUT_SHA": "",
             "CUT_RC_TAG": "v0.2.0-rc1",
             "RECUT_RC_TAG": "",
+            "RESUME_RC_TAG": "",
             "TARGET_SHA": main_sample,
             "TARGET_PINNED": "false",
         },
     )
     assert result.returncode != 0
-    assert "no exact merged commit SHA" in result.stdout + result.stderr
+    assert "No resolved release target commit" in result.stdout + result.stderr
 
     # The cut step tags its merged commit, so the cut_sha IS the RC tag commit the
     # notes must name.
@@ -3019,7 +3031,7 @@ def _assert_protected_cut_commands_are_safe(cut_path: str) -> None:
 
 def _cut_path_scripts() -> list[tuple[Path, str]]:
     release = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    scripts = [(RELEASE_WORKFLOW, step["run"]) for step in release["jobs"]["release"]["steps"] if isinstance(step.get("run"), str) and "inputs.mode == 'promote'" not in str(step.get("if", ""))]
+    scripts = [(RELEASE_WORKFLOW, step["run"]) for job_id in ("release-prepare", "release") for step in release["jobs"][job_id]["steps"] if isinstance(step.get("run"), str) and "inputs.mode == 'promote'" not in str(step.get("if", ""))]
     for workflow_path in (
         BUNDLE_WORKFLOW,
         REPO_ROOT / ".github" / "workflows" / "windows-installer.yml",
@@ -3060,24 +3072,26 @@ def test_protected_cut_scanner_rejects_nested_release_bypasses(script: str) -> N
 
 def test_release_cut_tags_exact_merged_commit_after_schema_gate() -> None:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    names = _step_names(workflow["jobs"]["release"]["steps"])
+    prepare_steps = workflow["jobs"]["release-prepare"]["steps"]
+    names = _step_names(prepare_steps)
     prepare = names.index("Prepare exact cut commit through protected main (cut only)")
     schema = names.index("Assert schema-freshness gate green on exact cut/recut commit")
     cut = names.index("Cut release candidate and freeze main")
     assert prepare < schema < cut
-    assert workflow["jobs"]["release"]["steps"][schema]["id"] == "schema-freshness"
-    assert "steps.cut-commit.outputs.cut_sha" in workflow["jobs"]["release"]["steps"][schema]["env"]["CUT_SHA"]
-    assert 'echo "cut_sha=$(git rev-parse HEAD)"' in workflow["jobs"]["release"]["steps"][cut]["run"]
+    assert prepare_steps[schema]["id"] == "schema-freshness"
+    assert "steps.cut-commit.outputs.cut_sha" in prepare_steps[schema]["env"]["CUT_SHA"]
+    assert 'echo "cut_sha=$(git rev-parse HEAD)"' in prepare_steps[cut]["run"]
 
 
 def test_release_cut_cleanup_is_failure_safe() -> None:
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    names = _step_names(workflow["jobs"]["release"]["steps"])
+    prepare_steps = workflow["jobs"]["release-prepare"]["steps"]
+    names = _step_names(prepare_steps)
     for name in (
         "Clean up publication hold after failed cut preparation",
         "Clean up publication hold after failed release cut",
     ):
-        step = workflow["jobs"]["release"]["steps"][names.index(name)]
+        step = prepare_steps[names.index(name)]
         assert "always()" in step["if"]
         assert "steps.publication-hold.outputs.established == 'true'" in step["if"]
         # The hold is ruleset-protected, so the delete runs through the admin
@@ -3678,7 +3692,11 @@ if [[ "${1:-}" == buildx && "${2:-}" == imagetools && "${3:-}" == create ]]; the
   exit 0
 fi
 if [[ "${1:-}" == buildx && "${2:-}" == imagetools && "${3:-}" == inspect ]]; then
-  printf 'sha256:%064d\\n' 1
+  if [[ " $* " == *" --raw "* ]]; then
+    printf '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}\\n'
+  else
+    printf 'sha256:%064d\\n' 1
+  fi
   exit 0
 fi
 printf 'unexpected docker invocation: %s\\n' "$*" >&2
@@ -4578,7 +4596,8 @@ def _release_job() -> dict[str, Any]:
 
 
 def test_release_rc_tag_output_is_bound_to_an_always_run_normaliser() -> None:
-    job = _release_job()
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job = cast(dict[str, Any], workflow["jobs"]["release"])
     outputs = cast(dict[str, str], job["outputs"])
 
     assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
@@ -4592,53 +4611,116 @@ def test_release_rc_tag_output_is_bound_to_an_always_run_normaliser() -> None:
     assert step["id"] == "rc-output"
     assert step["if"] == "always()"
     env = cast(dict[str, str], step["env"])
-    assert env["CUT_RC_TAG"] == "${{ steps.cut.outputs.rc_tag }}"
-    assert env["RECUT_RC_TAG"] == "${{ steps.recut.outputs.rc_tag }}"
+    assert env["RC_TAG"] == "${{ needs.release-prepare.outputs.rc_tag }}"
+    assert env["PREPARE_TARGET_SHA"] == "${{ needs.release-prepare.outputs.target_sha }}"
+    assert env["RESOLVED_TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
 
-    run = cast(str, step["run"])
+    # The prepare job owns the mode-input mapping that produces the RC tag.
+    prepare_steps = cast(list[dict[str, Any]], workflow["jobs"]["release-prepare"]["steps"])
+    prepare_names = _step_names(prepare_steps)
+    assert prepare_names[-1] == _RC_OUTPUT_STEP_NAME
+    prepare_step = prepare_steps[prepare_names.index(_RC_OUTPUT_STEP_NAME)]
+    assert prepare_step["id"] == "rc-output"
+    assert prepare_step["if"] == "always()"
+    prepare_env = cast(dict[str, str], prepare_step["env"])
+    assert prepare_env["CUT_RC_TAG"] == "${{ steps.cut.outputs.rc_tag }}"
+    assert prepare_env["RECUT_RC_TAG"] == "${{ steps.recut.outputs.rc_tag }}"
+    assert prepare_env["RESUME_RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+
+    run = cast(str, prepare_step["run"])
     assert 'echo "rc_tag=${rc_tag}" >> "$GITHUB_OUTPUT"' in run
 
     # Placement: after both mode steps, and it never reads the promote output,
     # so a promote run cannot surface a GA tag as the RC tag.
-    assert names.index(_RC_OUTPUT_STEP_NAME) > names.index("Recut from current main")
-    assert names.index(_RC_OUTPUT_STEP_NAME) > names.index("Promote to GA and lift freeze")
+    assert prepare_names.index(_RC_OUTPUT_STEP_NAME) > prepare_names.index("Cut release candidate and freeze main")
+    assert prepare_names.index(_RC_OUTPUT_STEP_NAME) > prepare_names.index("Recut from current main")
     assert "promote" not in run
 
 
-def _run_rc_output_step(tmp_path: Path, *, cut: str, recut: str) -> tuple[dict[str, str], str]:
+def _run_rc_output_step(
+    tmp_path: Path,
+    *,
+    mode: str,
+    cut: str,
+    recut: str,
+    resume: str = "",
+    cut_sha: str = "",
+    resume_cut_sha: str = "",
+    target_sha: str = "",
+) -> tuple[dict[str, str], str, subprocess.CompletedProcess[str]]:
     script = _release_job_run(_RC_OUTPUT_STEP_NAME)
     output = tmp_path / "github-output"
     output.write_text("", encoding="utf-8")
     env = {
         **os.environ,
         "GITHUB_OUTPUT": str(output),
+        "MODE": mode,
         "CUT_RC_TAG": cut,
         "RECUT_RC_TAG": recut,
+        "RESUME_RC_TAG": resume,
+        "CUT_SHA": cut_sha,
+        "RESUME_CUT_SHA": resume_cut_sha,
+        "TARGET_SHA": target_sha,
+        "TARGET_PINNED": "false",
     }
     result = _run_bash(script, cwd=tmp_path, env=env)
-    assert result.returncode == 0, result.stderr
 
     values: dict[str, str] = {}
     for line in output.read_text(encoding="utf-8").splitlines():
         key, _, value = line.partition("=")
         values[key] = value
-    return values, result.stdout
+    return values, result.stdout, result
 
 
 #: Executes the workflow step's real `run:` block through a POSIX shell.
 @pytest.mark.posix_only
 @pytest.mark.parametrize(
-    ("cut", "recut", "expected"),
+    ("mode", "cut", "recut", "resume", "cut_sha", "resume_cut_sha", "target_sha", "expected"),
     [
-        ("", "v0.3.324-rc6", "v0.3.324-rc6"),
-        ("v0.3.324-rc1", "", "v0.3.324-rc1"),
-        ("", "", ""),
+        ("cut", "v0.3.324-rc1", "", "", "a" * 40, "", "b" * 40, "v0.3.324-rc1"),
+        ("recut", "", "v0.3.324-rc6", "", "", "", "b" * 40, "v0.3.324-rc6"),
+        ("cut", "", "", "v0.3.324-rc3", "", "c" * 40, "b" * 40, "v0.3.324-rc3"),
     ],
+    ids=["cut", "recut", "cut-resume"],
 )
-def test_rc_output_step_normalises_mode_outputs(tmp_path: Path, cut: str, recut: str, expected: str) -> None:
-    values, stdout = _run_rc_output_step(tmp_path, cut=cut, recut=recut)
+def test_rc_output_step_normalises_mode_outputs(
+    tmp_path: Path,
+    mode: str,
+    cut: str,
+    recut: str,
+    resume: str,
+    cut_sha: str,
+    resume_cut_sha: str,
+    target_sha: str,
+    expected: str,
+) -> None:
+    values, stdout, result = _run_rc_output_step(
+        tmp_path,
+        mode=mode,
+        cut=cut,
+        recut=recut,
+        resume=resume,
+        cut_sha=cut_sha,
+        resume_cut_sha=resume_cut_sha,
+        target_sha=target_sha,
+    )
+    assert result.returncode == 0, result.stderr
     assert values["rc_tag"] == expected
     assert f"Release candidate tag exposed to dependent jobs: '{expected}'" in stdout
+    if mode == "cut":
+        expected_sha = resume_cut_sha if resume else cut_sha
+        assert values["target_sha"] == expected_sha
+        assert values["publish_sha"] == expected_sha
+    else:
+        assert values["target_sha"] == target_sha
+        assert values["publish_sha"] == target_sha
+
+
+@pytest.mark.posix_only
+def test_rc_output_step_fails_closed_without_a_release_candidate_tag(tmp_path: Path) -> None:
+    _values, _stdout, result = _run_rc_output_step(tmp_path, mode="cut", cut="", recut="")
+    assert result.returncode != 0
+    assert "No release candidate tag was produced" in result.stdout + result.stderr
 
 
 def test_release_rc_tag_callers_read_the_release_job_output() -> None:
@@ -6475,7 +6557,7 @@ def test_early_freeze_lease_creates_the_freeze_at_the_cut_commit(tmp_path: Path)
     env = _far2831_env(origin, tmp_path)
     env["CUT_SHA"] = second_sha
 
-    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release-prepare", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Release freeze established at the cut commit" in result.stdout
@@ -6492,7 +6574,7 @@ def test_early_freeze_lease_refuses_to_displace_an_existing_freeze(tmp_path: Pat
     env = _far2831_env(origin, tmp_path)
     env["CUT_SHA"] = second_sha
 
-    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release-prepare", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
 
     assert result.returncode != 0, "the early freeze must not displace an existing marker"
     assert "refs/heads/release-freeze already exists" in result.stdout

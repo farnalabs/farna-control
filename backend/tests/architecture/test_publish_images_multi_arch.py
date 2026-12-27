@@ -8,7 +8,11 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish-images.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
 SYSTEM_REQUIREMENTS = REPO_ROOT / "docs" / "system-requirements.md"
+RELEASE_PROCESS = REPO_ROOT / "docs" / "release-process.md"
+CONTINUITY_AND_ESCROW = REPO_ROOT / "docs" / "continuity-and-escrow.md"
+NATIVE_SINGLE_INSTALL = REPO_ROOT / "docs" / "product-map" / "infra" / "native-single-install.md"
 
 _IMAGES = ("all-in-one", "backend", "frontend")
 _EXPECTED_RUNNERS = {"amd64": "ubicloud-standard-2", "arm64": "ubuntu-24.04-arm"}
@@ -166,3 +170,183 @@ def test_system_requirements_marks_linux_arm64_containers_active() -> None:
     assert "No QEMU emulation is used" in text
     assert "not installable as a native bundle yet" in text
     assert "Versioned container release tags" in text
+
+
+def _release_workflow() -> dict[str, Any]:
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _normalised(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_release_builds_every_image_natively_for_amd64_and_arm64() -> None:
+    workflow = _release_workflow()
+    app_job = workflow["jobs"]["build-release-images"]
+    assert app_job["runs-on"] == "${{ matrix.runner }}"
+    entries = {(entry["image"], entry["arch"]): entry for entry in app_job["strategy"]["matrix"]["include"]}
+    assert len(entries) == len(app_job["strategy"]["matrix"]["include"])
+    for image in _IMAGES:
+        for arch in ("amd64", "arm64"):
+            entry = entries[(image, arch)]
+            assert entry["platform"] == f"linux/{arch}"
+            assert entry["runner"] == _EXPECTED_RUNNERS[arch]
+            suffix = "" if image == "all-in-one" else f"/{image}"
+            assert entry["image_suffix"] == suffix
+    runner_job = workflow["jobs"]["build-runner-image"]
+    assert runner_job["runs-on"] == "${{ matrix.runner }}"
+    runner_entries = {entry["arch"]: entry for entry in runner_job["strategy"]["matrix"]["include"]}
+    assert set(runner_entries) == {"amd64", "arm64"}
+    for arch in ("amd64", "arm64"):
+        entry = runner_entries[arch]
+        assert entry["platform"] == f"linux/{arch}"
+        assert entry["runner"] == _EXPECTED_RUNNERS[arch]
+
+
+def test_release_builds_push_per_arch_digests_without_qemu() -> None:
+    workflow = _release_workflow()
+    assert "docker/setup-qemu-action" not in RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    for job_id in ("build-runner-image", "build-release-images"):
+        steps = _steps(workflow["jobs"][job_id])
+        guard = _step_by_name(steps, "Verify native build runner architecture")
+        guard_run = str(guard["run"])
+        assert "uname -m" in guard_run
+        assert "refusing to build under emulation" in guard_run
+        assert "exit 1" in guard_run
+        build = next(step for step in steps if str(step.get("uses", "")).startswith("docker/build-push-action@"))
+        with_ = build["with"]
+        assert with_["platforms"] == "${{ matrix.platform }}"
+        outputs = str(with_["outputs"])
+        assert "push-by-digest=true" in outputs
+        assert "name-canonical=true" in outputs
+        assert "push=true" in outputs
+        digest = _step_by_name(steps, "Export digest")
+        assert "sha256:[0-9a-f]{64}" in str(digest["run"])
+        for step in steps:
+            assert "qemu" not in str(step.get("run") or "").lower()
+
+
+def test_release_smoke_and_boot_checks_run_per_native_architecture() -> None:
+    workflow = _release_workflow()
+    steps = _steps(workflow["jobs"]["build-release-images"])
+    import_farna = _step_by_name(steps, "Smoke check — import farna")
+    assert import_farna["if"] == "matrix.image != 'frontend'"
+    assert "docker run --rm --entrypoint python" in str(import_farna["run"])
+    nginx_all_in_one = _step_by_name(steps, "Smoke check — nginx -t (all-in-one)")
+    assert nginx_all_in_one["if"] == "matrix.image == 'all-in-one'"
+    assert "docker run --rm --entrypoint nginx" in str(nginx_all_in_one["run"])
+    nginx_frontend = _step_by_name(steps, "Smoke check — nginx -t (frontend)")
+    assert nginx_frontend["if"] == "matrix.image == 'frontend'"
+    assert "docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx" in str(nginx_frontend["run"])
+    boot = _step_by_name(steps, _BOOT_SMOKE_STEP)
+    assert boot["if"] == "matrix.image == 'all-in-one'"
+    run = str(boot["run"])
+    assert "trap cleanup EXIT" in run
+    assert "docker network rm" in run
+    assert "GITHUB_RUN_ID" in run
+    assert "GITHUB_RUN_ATTEMPT" in run
+    assert "postgres:16-alpine" in run
+    assert "redis:8-alpine" in run
+    assert "--network-alias postgres" in run
+    assert "--network-alias redis" in run
+    assert "Migrations complete." in run
+    assert "Starting supervisord..." in run
+    assert "exit 1" in run
+    assert "while true" not in run
+    runner_steps = _steps(workflow["jobs"]["build-runner-image"])
+    runner_smoke = _step_by_name(runner_steps, "Smoke check — opencode --version")
+    assert "docker run --rm --entrypoint opencode" in str(runner_smoke["run"])
+    assert "|| true" not in str(runner_smoke["run"])
+
+
+def test_release_assembles_verified_multi_arch_manifest_indexes() -> None:
+    workflow = _release_workflow()
+    runner_assemble = _steps(workflow["jobs"]["assemble-runner-image"])
+    runner_publish = _step_by_name(runner_assemble, "Create and verify runner-opencode multi-arch manifest index")
+    runner_run = str(runner_publish["run"])
+    assert "docker buildx imagetools create" in runner_run
+    assert "does not contain both linux/amd64 and linux/arm64" in runner_run
+    assert "runner_image_ref" in runner_run
+    app_assemble = _steps(workflow["jobs"]["assemble-release-images"])
+    app_publish = _step_by_name(app_assemble, "Create and verify multi-arch release manifest indexes")
+    app_run = str(app_publish["run"])
+    assert "docker buildx imagetools create" in app_run
+    assert "for ARCH in amd64 arm64" in app_run
+    assert "does not contain both linux/amd64 and linux/arm64" in app_run
+    assert workflow["jobs"]["assemble-runner-image"]["needs"] == ["release-prepare", "build-runner-image"]
+    assert workflow["jobs"]["build-release-images"]["needs"] == ["release-prepare", "assemble-runner-image"]
+    assert workflow["jobs"]["assemble-release-images"]["needs"] == ["release-prepare", "build-release-images"]
+
+
+def test_release_consumes_assembled_indexes_and_resume_promote_stay_fail_closed() -> None:
+    workflow = _release_workflow()
+    release_job = workflow["jobs"]["release"]
+    assert "assemble-runner-image" in release_job["needs"]
+    assert "assemble-release-images" in release_job["needs"]
+    release_steps = _steps(release_job)
+    verify_runner = _step_by_name(release_steps, "Verify assembled runner-opencode manifest and export digest")
+    verify_images = _step_by_name(release_steps, "Verify assembled container image manifests and export digests")
+    assert verify_runner["id"] == "publish_runner_image"
+    assert verify_images["id"] == "publish_images"
+    assert "inputs.resume != true" in str(verify_runner["if"])
+    assert "inputs.resume != true" in str(verify_images["if"])
+    assert "does not contain both linux/amd64 and linux/arm64" in str(verify_runner["run"])
+    assert "does not contain both linux/amd64 and linux/arm64" in str(verify_images["run"])
+    for job_id in ("build-runner-image", "assemble-runner-image", "build-release-images", "assemble-release-images"):
+        assert "inputs.resume != true" in str(workflow["jobs"][job_id]["if"])
+    retag = _step_by_name(release_steps, "Retag container images for GA")
+    retag_run = str(retag["run"])
+    assert "docker buildx imagetools create" in retag_run
+    assert "does not contain both linux/amd64 and linux/arm64" in retag_run
+    assert "docker pull" not in retag_run
+    assert "docker tag" not in retag_run
+    assert "docker push" not in retag_run
+    assert "refusing to fall back to a single-architecture pull/tag/push" in retag_run
+
+
+def test_release_prepare_tags_before_the_native_builds_consume_the_target() -> None:
+    workflow = _release_workflow()
+    prepare = workflow["jobs"]["release-prepare"]
+    assert prepare["needs"] == ["preflight", "resolve-target"]
+    steps = _steps(prepare)
+    ids = [step.get("id") for step in steps]
+    freeze_index = ids.index("early-freeze")
+    schema_index = ids.index("schema-freshness")
+    cut_index = ids.index("cut")
+    assert freeze_index < schema_index
+    assert schema_index < cut_index
+    assert "refs/heads/release-freeze:refs/heads/release-freeze" in str(steps[freeze_index]["run"])
+    assert "publish_sha" in prepare["outputs"]
+    for job_id in ("build-runner-image", "assemble-runner-image", "build-release-images", "assemble-release-images"):
+        assert "release-prepare" in workflow["jobs"][job_id]["needs"]
+    build_checkout = _steps(workflow["jobs"]["build-release-images"])[0]
+    assert build_checkout["with"]["ref"] == "${{ needs.release-prepare.outputs.publish_sha }}"
+
+
+def test_multi_arch_docs_remove_amd64_only_versioned_release_claims() -> None:
+    system_requirements = _normalised(SYSTEM_REQUIREMENTS.read_text(encoding="utf-8"))
+    release_process = _normalised(RELEASE_PROCESS.read_text(encoding="utf-8"))
+    continuity = _normalised(CONTINUITY_AND_ESCROW.read_text(encoding="utf-8"))
+    native_install = _normalised(NATIVE_SINGLE_INSTALL.read_text(encoding="utf-8"))
+
+    assert "published as the same multi-architecture manifest indexes covering `linux/amd64` and `linux/arm64` for all four images" in system_requirements
+    assert "No QEMU emulation is used" in system_requirements
+    assert "linux/amd64` only" not in system_requirements
+    assert "amd64-only manifest" not in system_requirements
+
+    assert "are multi-architecture manifest indexes covering `linux/amd64` and `linux/arm64` for all four images" in release_process
+    assert "Each architecture is built on its matching native runner" in release_process
+    assert "no QEMU emulation" in release_process
+    assert "an all-in-one boot check for each architecture" in release_process
+    assert "failing closed if the retagged index does not contain both architectures" in release_process
+    assert "are `linux/amd64` **only**" not in release_process
+    assert "falling back to pull/tag/push" not in release_process
+
+    assert "Main-branch and versioned release container images are published as multi-architecture manifest indexes covering `linux/amd64` and `linux/arm64`" in continuity
+    assert "no QEMU emulation is used" in continuity
+    assert "remain `linux/amd64` only" not in continuity
+
+    assert "Main-branch and versioned container images are published as multi-architecture indexes for `linux/amd64` and `linux/arm64`, built natively without QEMU" in native_install
+    assert "versioned container release tags remain `linux/amd64` only" not in native_install
