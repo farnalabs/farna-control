@@ -43,6 +43,13 @@ def _stub_blob_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mcp_module, "read_run_blobs", _stub)
 
+    async def _stub_posture(session: Any, run: Any, org_id: Any) -> None:
+        return None
+
+    import farna.api.mcp_tools.runs as mcp_runs
+
+    monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub_posture)
+
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
     cm = AsyncMock()

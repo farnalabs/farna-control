@@ -1648,35 +1648,8 @@ jobs:
           persist-credentials: false
       - name: Install SonarScanner CLI
         if: steps.preflight.outputs.run == 'true'
-        env:
-          SONAR_SCANNER_VERSION: "8.1.0.6389"
-          SONAR_SCANNER_BINARIES_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
-        run: |
-          set -euo pipefail
-          ZIP_URL="${SONAR_SCANNER_BINARIES_URL}/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip"
-          INSTALL_DIR="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sonar-scanner-cli/manual"
-          mkdir -p "$INSTALL_DIR"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 300 -o /tmp/sonar-cli.zip "$ZIP_URL"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 60 -o /tmp/sonar-cli.zip.asc "${ZIP_URL}.asc"
-          for attempt in 1 2 3; do
-            if gpg --batch --keyserver hkps://keyserver.ubuntu.com \
-                 --keyserver-options timeout=30 \
-                 --recv-keys 679F1EE92B19609DE816FDE81DB198F93525EC1A; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
-              exit 1
-            fi
-            echo "::warning::gpg keyserver fetch failed (attempt ${attempt}/3); retrying."
-            sleep $((attempt * 5))
-          done
-          gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
-          unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
-          SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
-          test -x "$SCANNER"
-          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
-          "$SCANNER" --version
+        shell: bash
+        run: bash .github/scripts/install-sonar-scanner.sh
       - name: SonarCloud PR scan (no coverage import, no quality-gate wait)
         id: scan
         if: steps.preflight.outputs.run == 'true'
@@ -1696,8 +1669,7 @@ jobs:
           # of the runner.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
         run: |
-          set -uo pipefail
-          LOG="$(mktemp)"
+          set -euo pipefail
           # Override the properties file: a PR tier has no coverage report, and
           # the count gate below (not the quality gate) is the PR signal. The
           # `sonar.pullrequest.*` parameters are set by the scanner from the
@@ -1717,35 +1689,18 @@ jobs:
           # with no coverable lines to measure, so it is inapplicable and the
           # app check passes. Issues and duplication are unaffected, so the count
           # gate below still sees every new issue.
-          set +e
-          "$SCANNER" \
+          #
+          # `--oneshot` runs a single scan and parses the CE task id from the
+          # output (with qualitygate.wait=false the scanner returns after
+          # upload) into `task_id` so the next step can wait for processing
+          # before the issues API is queried. The shared script fails closed on
+          # a non-zero exit or a missing task id.
+          bash .github/scripts/run-sonar-scan.sh --oneshot \
             -Dsonar.projectBaseDir=. \
             -Dsonar.python.coverage.reportPaths= \
             -Dsonar.javascript.lcov.reportPaths= \
             -Dsonar.coverage.exclusions='**' \
-            -Dsonar.qualitygate.wait=false 2>&1 | tee "$LOG"
-          RC=${PIPESTATUS[0]}
-          set -e
-          if [ "$RC" -ne 0 ]; then
-            echo "::error::SonarCloud PR scan failed (exit ${RC}); failing closed."
-            rm -f "$LOG"
-            exit "$RC"
-          fi
-          # With qualitygate.wait=false the scanner returns after upload; the CE
-          # task URL is in its output. Capture it so the next step can wait for
-          # the report to be processed before the issues API is queried.
-          # `|| true` is deliberate: under `set -e` a no-match grep (exit 1) in
-          # the pipeline would abort the step BEFORE the explicit diagnostic
-          # below and before the temp-log cleanup, leaving only an opaque
-          # failure. The emptiness check below still fails closed afterwards.
-          TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//' || true)"
-          rm -f "$LOG"
-          if [ -z "$TASK_ID" ]; then
-            echo "::error::Could not determine the SonarCloud CE task id from the scan output; failing closed."
-            exit 1
-          fi
-          echo "task_id=${TASK_ID}" >> "$GITHUB_OUTPUT"
-          echo "SonarCloud PR analysis uploaded; CE task ${TASK_ID}."
+            -Dsonar.qualitygate.wait=false
       - name: Wait for the SonarCloud CE task to finish
         if: steps.preflight.outputs.run == 'true'
         shell: bash
