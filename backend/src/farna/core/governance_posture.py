@@ -254,10 +254,8 @@ def _allowed_operations_value(raw: Any) -> tuple[list[str] | str | None, bool]:
     return None, False
 
 
-def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any] | None:
-    allowed_operations, allowed_ok = _allowed_operations_value(entry.get("allowed_operations"))
-    if not allowed_ok:
-        return None
+def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    allowed_operations = _allowed_operations_value(entry.get("allowed_operations"))[0]
     return {
         "connector_instance_id": _str_or_none(entry.get("connector_instance_id")),
         "present": entry.get("present") is True,
@@ -270,14 +268,9 @@ def _connector_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any] | None:
 def _normalised_surfaces(
     agents_raw: list[Mapping[str, Any]],
     connectors_raw: list[Mapping[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     agents = sorted((_agent_scope_entry(entry) for entry in agents_raw), key=lambda item: (item["agent_id"] or "", item["present"]))
-    connectors: list[dict[str, Any]] = []
-    for entry in connectors_raw:
-        scoped = _connector_scope_entry(entry)
-        if scoped is None:
-            return None
-        connectors.append(scoped)
+    connectors = [_connector_scope_entry(entry) for entry in connectors_raw]
     connectors.sort(key=lambda item: (item["connector_instance_id"] or "", item["connector_type_id"] or ""))
     return agents, connectors
 
@@ -285,9 +278,7 @@ def _normalised_surfaces(
 def _agent_presence(agents_raw: list[Mapping[str, Any]]) -> dict[str, bool]:
     presence: dict[str, bool] = {}
     for entry in agents_raw:
-        agent_id = _str_or_none(entry.get("agent_id"))
-        if agent_id is not None:
-            presence[agent_id] = entry.get("present") is True
+        presence[str(entry.get("agent_id"))] = entry.get("present") is True
     return presence
 
 
