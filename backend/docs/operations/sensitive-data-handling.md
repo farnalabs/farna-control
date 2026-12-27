@@ -338,24 +338,32 @@ resolved from an imported constant). The detector uses these criteria:
   `prompt`, `output`, `reasoning` or `memory`. This is why `TranscriptStore`,
   `ObservationContent` and `CapturePayload` are detected without a literal
   `raw` token.
-- **Raw-content columns** are detected on every model, table and migration
-  (`add_column`, `create_table` and `Table` column declarations), regardless of
-  the table name. A column matches when its normalised name contains a shared
-  forbidden-field or sensitive-output term (for example `chain_of_thought`,
-  `transcript`, `model_response`, `raw_output`), or when it carries a `raw` or
-  `unredacted` marker plus a content noun. Ambiguous configuration/report terms
-  (`prompt`, `output_text`) count only inside an observation/capture store, and
-  metadata derivations whose final token is a hash, marker, count, size, id,
-  path, url or similar (`raw_output_markers`, `raw_payload_hash`,
-  `system_prompt_hash`) are not treated as raw content. A `raw` marker plus a
-  store/content marker on an observation/capture store (for example
-  `raw_payload` on `observation_captures`) is still detected.
-- **Legitimate non-raw names are not flagged**: for example
+- **Raw-content columns** are detected on every model, table and migration,
+  regardless of the table name. The scanner reads ORM assignment targets and
+  explicit `mapped_column`/`Column` database names, `add_column` calls
+  (including a single-argument batch `add_column(Column(...))`), `create_table`
+  and `Table` column declarations, and raw SQL `CREATE TABLE` column lists and
+  `ALTER TABLE ... ADD COLUMN` statements inside string constants. A column
+  matches when its normalised name contains a shared forbidden-field or
+  sensitive-output term (for example `chain_of_thought`, `transcript`,
+  `model_response`, `raw_output`), or when it carries a `raw` or `unredacted`
+  marker plus a content noun. Ambiguous configuration/report terms (`prompt`,
+  `output_text`) count only inside an observation/capture store. Non-content
+  suffixes whose final token names a metadata or configuration attribute — a
+  hash, marker, count, size, id, path, url, status, limit, budget, effort,
+  enabled flag, version, mode, type or similar (`raw_output_markers`,
+  `raw_payload_hash`, `system_prompt_hash`, `reasoning_effort`,
+  `memory_limit_mb`, `messages_enabled`) — are not treated as raw content. A
+  `raw` marker plus a store/content marker on an observation/capture store (for
+  example `raw_payload` on `observation_captures`) is still detected.
+- **Names outside the raw-content contract are not flagged**: for example
   `observation_captures.payload`, `agents.prompt_template`,
-  `licence_gate_verdicts.output_text`, `webhook_payloads.raw_payload`,
-  `webhook_payloads.raw_body`, `trigger_events.raw_payload_hash`,
-  `run_node_outputs.raw_output_markers` and `checks.pre_version_raw` stay
-  outside the raw-content contract.
+  `licence_gate_verdicts.output_text`, `run_node_outputs.raw_output_markers`
+  and `checks.pre_version_raw`. Transport-payload columns such as
+  `webhook_payloads.raw_payload` and `webhook_payloads.raw_body` (and
+  `trigger_events.raw_payload_hash`) are not part of the observation raw-content
+  vocabulary and remain governed by their own retention and redaction paths,
+  not this gate.
 
 The gate is a naming and structure check, not proof of runtime enforcement; a
 future raw-store change must also add unit and integration tests proving each
@@ -363,9 +371,11 @@ read records reason and time bound and emits an audit event. Its negative
 controls separately pin optional reason and time-bound arguments, a missing
 reason argument, a missing audit emission, an audit call missing reason or time
 bound, static placeholders, a mixed gated handler set, an ungated key, a reused
-operator-view key, forbidden-vocabulary store and column names, and a raw-output
-column added to a non-observation model or migration; positive controls pin
-legitimate non-raw names that must not be flagged.
+operator-view key, forbidden-vocabulary store and column names, and a raw
+column added to a non-observation model or migration through ORM, `add_column`,
+`create_table`, `Table`, raw SQL `CREATE TABLE`/`ALTER TABLE` and a
+`mapped_column` database name; positive controls pin legitimate names outside
+the raw-content contract that must not be flagged.
 
 ---
 

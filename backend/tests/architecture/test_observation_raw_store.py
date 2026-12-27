@@ -66,7 +66,7 @@ _SHARED_RAW_CONTENT_TERMS: tuple[tuple[str, ...], ...] = tuple(
     )
 )
 _AMBIGUOUS_SHARED_RAW_CONTENT_TERMS = frozenset({("prompt",), ("output", "text")})
-_METADATA_SUFFIXES = frozenset(
+_NON_CONTENT_SUFFIXES = frozenset(
     {
         "hash",
         "hashes",
@@ -77,17 +77,60 @@ _METADATA_SUFFIXES = frozenset(
         "count",
         "counts",
         "size",
+        "sizes",
         "bytes",
         "length",
+        "lengths",
         "flag",
         "flags",
         "checksum",
+        "checksums",
         "id",
         "ids",
         "at",
         "timestamp",
+        "timestamps",
         "path",
+        "paths",
         "url",
+        "urls",
+        "effort",
+        "efforts",
+        "status",
+        "statuses",
+        "enabled",
+        "disabled",
+        "limit",
+        "limits",
+        "budget",
+        "budgets",
+        "mb",
+        "kb",
+        "gb",
+        "version",
+        "versions",
+        "mode",
+        "modes",
+        "level",
+        "levels",
+        "policy",
+        "policies",
+        "setting",
+        "settings",
+        "config",
+        "configuration",
+        "type",
+        "types",
+        "kind",
+        "kinds",
+        "name",
+        "names",
+        "provider",
+        "providers",
+        "endpoint",
+        "endpoints",
+        "visible",
+        "visibility",
     }
 )
 _DECLARATION_CONTENT_NOUNS = frozenset(
@@ -191,6 +234,29 @@ _OPERATOR_VIEW_KEYS = frozenset({"evidence.read", "observability.view"})
 _OPERATOR_VIEW_KEY_PATTERN = re.compile(r"operator[._-]?view|redacted", re.IGNORECASE)
 _SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CREATE_TABLE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"']?([A-Za-z0-9_.]+)", re.IGNORECASE)
+_CREATE_TABLE_OPEN = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"']?([A-Za-z0-9_.]+)[\"']?\s*\(",
+    re.IGNORECASE,
+)
+_ALTER_TABLE_ADD_COLUMN = re.compile(
+    r"ALTER\s+TABLE\s+(?:ONLY\s+)?[\"']?([A-Za-z0-9_.]+)[\"']?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?",
+    re.IGNORECASE,
+)
+_DDL_COLUMN_NAME = re.compile(r"^[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+_DDL_TABLE_CONSTRAINT_KEYWORDS = frozenset(
+    {
+        "constraint",
+        "primary",
+        "foreign",
+        "unique",
+        "check",
+        "exclude",
+        "like",
+        "inherits",
+        "partition",
+        "using",
+    }
+)
 _BREAK_GLASS_KEY = re.compile(r"^[a-z][a-z0-9_.-]*break[_-]?glass[a-z0-9_.-]*$", re.IGNORECASE)
 _TIME_BOUND_PHRASES = ("time bound", "expires at", "expires", "expiry", "ttl", "max age", "max duration", "valid until")
 _AUDIT_CALL_PREFIXES = frozenset({"append", "emit", "record", "write", "log", "audit"})
@@ -218,7 +284,7 @@ def _matching_raw_content_terms(token_list: list[str]) -> list[tuple[str, ...]]:
 
 def _has_raw_content_vocabulary(name: str) -> bool:
     token_list = _identifier_token_list(name)
-    if not token_list or token_list[-1] in _METADATA_SUFFIXES:
+    if not token_list or token_list[-1] in _NON_CONTENT_SUFFIXES:
         return False
     if _matching_raw_content_terms(token_list):
         return True
@@ -243,7 +309,7 @@ def _is_raw_store_identifier(name: str, *, broad: bool = False) -> bool:
 
 def _is_raw_content_column(column_name: str, table_name: str) -> bool:
     token_list = _identifier_token_list(column_name)
-    if not token_list or token_list[-1] in _METADATA_SUFFIXES:
+    if not token_list or token_list[-1] in _NON_CONTENT_SUFFIXES:
         return False
     tokens = set(token_list)
     table_narrow = bool(_identifier_tokens(table_name) & _NARROW_STORE_MARKERS)
@@ -257,6 +323,87 @@ def _is_raw_content_column(column_name: str, table_name: str) -> bool:
     if tokens & _COLUMN_CONTENT_NOUNS:
         return True
     return table_narrow and bool(tokens & _RAW_COLUMN_MARKERS)
+
+
+def _matching_paren(sql: str, open_index: int) -> int:
+    depth = 0
+    quote: str | None = None
+    index = open_index
+    while index < len(sql):
+        char = sql[index]
+        if quote is not None:
+            if char == quote:
+                if index + 1 < len(sql) and sql[index + 1] == quote:
+                    index += 2
+                    continue
+                quote = None
+        elif char in {"'", '"'}:
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _split_sql_columns(body: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    quote: str | None = None
+    start = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if quote is not None:
+            if char == quote:
+                if index + 1 < len(body) and body[index + 1] == quote:
+                    index += 2
+                    continue
+                quote = None
+        elif char in {"'", '"'}:
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "," and depth == 0:
+            parts.append(body[start:index])
+            start = index + 1
+        index += 1
+    parts.append(body[start:])
+    return parts
+
+
+def _sql_ddl_raw_columns(sql: str) -> list[str]:
+    upper = sql.upper()
+    if "CREATE" not in upper and "ALTER" not in upper:
+        return []
+    raw_columns: list[str] = []
+    for match in _CREATE_TABLE_OPEN.finditer(sql):
+        table_name = match.group(1)
+        open_index = match.end() - 1
+        close_index = _matching_paren(sql, open_index)
+        if close_index == -1:
+            continue
+        for part in _split_sql_columns(sql[open_index + 1 : close_index]):
+            name_match = _DDL_COLUMN_NAME.match(part.strip())
+            if name_match is None:
+                continue
+            column_name = name_match.group(1)
+            if column_name.lower() in _DDL_TABLE_CONSTRAINT_KEYWORDS:
+                continue
+            if _is_raw_content_column(column_name, table_name) and column_name not in raw_columns:
+                raw_columns.append(column_name)
+    for match in _ALTER_TABLE_ADD_COLUMN.finditer(sql):
+        table_name, column_name = match.group(1), match.group(2)
+        if column_name.lower() in _DDL_TABLE_CONSTRAINT_KEYWORDS:
+            continue
+        if _is_raw_content_column(column_name, table_name) and column_name not in raw_columns:
+            raw_columns.append(column_name)
+    return raw_columns
 
 
 def _is_simple_identifier(value: str) -> bool:
@@ -287,6 +434,28 @@ def _target_names(node: ast.AST) -> set[str]:
     return {target.id for target in targets if isinstance(target, ast.Name)}
 
 
+def _explicit_column_names(call: ast.Call) -> list[str]:
+    names: list[str] = []
+    if call.args:
+        first = _literal_str(call.args[0])
+        if first is not None:
+            names.append(first)
+    for keyword in call.keywords:
+        if keyword.arg == "name":
+            name = _literal_str(keyword.value)
+            if name is not None and name not in names:
+                names.append(name)
+    return names
+
+
+def _column_definition_names(node: ast.AST | None) -> list[str]:
+    if not isinstance(node, ast.Call):
+        return []
+    if _call_name(node.func) not in {"mapped_column", "Column"}:
+        return []
+    return _explicit_column_names(node)
+
+
 def _class_table_name(node: ast.ClassDef) -> str | None:
     for child in node.body:
         if isinstance(child, (ast.Assign, ast.AnnAssign)) and "__tablename__" in _target_names(child):
@@ -297,36 +466,44 @@ def _class_table_name(node: ast.ClassDef) -> str | None:
 def _raw_column_names(node: ast.ClassDef, table_name: str) -> list[str]:
     names: list[str] = []
     for child in node.body:
-        if isinstance(child, (ast.Assign, ast.AnnAssign)):
-            for target in _target_names(child):
-                if _is_raw_content_column(target, table_name):
-                    names.append(target)
+        if not isinstance(child, (ast.Assign, ast.AnnAssign)):
+            continue
+        candidates = [*_target_names(child), *_column_definition_names(child.value)]
+        for candidate in candidates:
+            if candidate not in names and _is_raw_content_column(candidate, table_name):
+                names.append(candidate)
     return names
 
 
 def _add_column_raw_name(node: ast.Call) -> tuple[str, str] | None:
-    if _call_name(node.func) != "add_column" or len(node.args) < 2:
+    if _call_name(node.func) != "add_column" or not node.args:
         return None
     table_name = _literal_str(node.args[0])
-    column_node = node.args[1]
-    if table_name is None or not isinstance(column_node, ast.Call) or not column_node.args:
+    column_node: ast.AST | None
+    if table_name is not None and len(node.args) >= 2:
+        column_node = node.args[1]
+    elif table_name is None:
+        column_node = node.args[0]
+    else:
         return None
-    column_name = _literal_str(column_node.args[0])
-    if column_name is None:
+    if not isinstance(column_node, ast.Call):
         return None
-    if not _is_raw_content_column(column_name, table_name):
+    if _call_name(column_node.func) not in {"Column", "mapped_column"}:
         return None
-    return table_name, column_name
+    for column_name in _explicit_column_names(column_node):
+        if _is_raw_content_column(column_name, table_name or ""):
+            return (table_name or "", column_name)
+    return None
 
 
 def _table_call_raw_columns(node: ast.Call, table_name: str) -> list[str]:
     raw_columns: list[str] = []
     for argument in [*node.args[1:], *(keyword.value for keyword in node.keywords)]:
-        if not isinstance(argument, ast.Call) or _call_name(argument.func) != "Column" or not argument.args:
+        if not isinstance(argument, ast.Call) or _call_name(argument.func) not in {"Column", "mapped_column"}:
             continue
-        column_name = _literal_str(argument.args[0])
-        if column_name is not None and _is_raw_content_column(column_name, table_name):
-            raw_columns.append(column_name)
+        for column_name in _explicit_column_names(argument):
+            if column_name not in raw_columns and _is_raw_content_column(column_name, table_name):
+                raw_columns.append(column_name)
     return raw_columns
 
 
@@ -357,6 +534,7 @@ def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
                 names.append(("constant", node.value))
             for match in _CREATE_TABLE.finditer(node.value):
                 names.append(("sql_table", match.group(1)))
+            names.extend(("raw_column", column) for column in _sql_ddl_raw_columns(node.value))
     return names
 
 
@@ -1097,6 +1275,38 @@ def upgrade(op, metadata):
     assert any("break-glass permission key" in problem for problem in problems)
 
 
+def test_raw_store_detector_catches_other_raw_column_declaration_paths(tmp_path: Path) -> None:
+    cases = (
+        (
+            "raw_sql_add_column",
+            'def upgrade(op):\n    op.execute("ALTER TABLE runs ADD COLUMN raw_output text")\n',
+            "raw_output",
+        ),
+        (
+            "raw_sql_create_table",
+            'DDL = "CREATE TABLE runs (id int, chain_of_thought text, note text)"\n',
+            "chain_of_thought",
+        ),
+        (
+            "batch_add_column",
+            'def upgrade(batch_op):\n    batch_op.add_column(Column("raw_output"))\n',
+            "raw_output",
+        ),
+        (
+            "mapped_column_db_name",
+            'class Run(Base):\n    __tablename__ = "runs"\n    legacy_text = mapped_column("raw_output_text", Text)\n',
+            "raw_output_text",
+        ),
+    )
+    for case_name, source, expected in cases:
+        backend_root = tmp_path / case_name / "farna"
+        models = backend_root / "db" / "models"
+        models.mkdir(parents=True)
+        (models / f"{case_name}.py").write_text(source, encoding="utf-8")
+        symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+        assert expected in symbols, case_name
+
+
 def test_raw_store_detector_ignores_legitimate_non_raw_names(tmp_path: Path) -> None:
     backend_root = tmp_path / "farna"
     models = backend_root / "db" / "models"
@@ -1119,6 +1329,12 @@ class Agent:
     __tablename__ = "agents"
     prompt_template: str
     prompt_version_history: str
+    reasoning_effort: str
+    analysis_status: str
+    memory_limit_mb: int
+    thinking_budget: int
+    messages_enabled: bool
+    system_prompt_version: str
 
 
 class ChatMessage:
