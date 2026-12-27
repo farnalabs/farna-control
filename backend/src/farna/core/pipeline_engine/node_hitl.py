@@ -1131,9 +1131,6 @@ def _hitl_review_autonomy_result(
     earned level with the run's pinned-at-start level. Defaults reproduce the
     S0 signature exactly so existing callers/tests are unaffected.
     """
-    # Determine effective autonomy level from run_context - FAR-1163: a
-    # context-setter's recommendation is clamped to the pipeline's
-    # max_autonomy_level ceiling pinned as ``_pipeline_max_autonomy``;
     # FAR-1175 S1: with gating on, the base is the earned level — read live
     # and combined with the run's pinned-at-start value inside resolve_autonomy).
     run_context: dict[str, Any] = state.get("run_context") or {}
@@ -1231,7 +1228,6 @@ async def _emit_autonomy_clamp_event(
     review_id: str,
     resolution: AutonomyResolution,
 ) -> None:
-    """Record a ceiling clamp (requested/effective/ceiling) when one occurred - FAR-1163 S0."""
     if not (resolution.clamped and resolution.requested is not None):
         return
     await emit_autonomy_clamp_telemetry(
@@ -1260,6 +1256,7 @@ async def _emit_autonomy_level_applied(
     gate_outcome: str,
     human_only: bool,
     reason: str | None = None,
+    capped_at_earned: bool = False,
 ) -> None:
     """Record the effective autonomy granted on a gate (skip / auto-approve / fired)."""
     await emit_autonomy_telemetry(
@@ -1273,6 +1270,7 @@ async def _emit_autonomy_level_applied(
         # FAR-1163: carry the pipeline id so the level-applied event is joinable.
         pipeline_id=pipeline_id,
         reason=reason,
+        capped_at_earned=capped_at_earned,
     )
 
 
@@ -1427,7 +1425,7 @@ def make_hitl_review_fn(
             unavailable_reason=unavailable_reason,
         )
         autonomy = resolution.effective
-        # FAR-1163 S0: when the recommendation was clamped to the ceiling,
+        # FAR-1163 S0: when the recommendation was clamped,
         # record the clamp (requested/effective/ceiling) IN ADDITION to the
         # normal level-applied event — on both the skip/auto-approve and the
         # fired path. Fail-open like the sibling telemetry.
@@ -1452,6 +1450,7 @@ def make_hitl_review_fn(
                 autonomy_level=autonomy.value,
                 gate_outcome=outcome,
                 human_only=human_only,
+                capped_at_earned=resolution.capped_at_earned,
             )
             return autonomy_result
 
@@ -1467,6 +1466,7 @@ def make_hitl_review_fn(
             gate_outcome="fired",
             human_only=human_only,
             reason=unavailable_reason,
+            capped_at_earned=resolution.capped_at_earned,
         )
         hitl_reviews: list[dict[str, Any]] = list(state.get("_hitl_reviews") or [])
         hitl_reviews.append(hitl_review_config)

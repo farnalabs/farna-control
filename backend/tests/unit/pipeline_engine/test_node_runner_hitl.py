@@ -2189,3 +2189,35 @@ def test_resolve_hitl_subject_scrubs_truncated_private_key_block() -> None:
         assert body not in subject, label
         assert parent is not None, label
         assert body not in str(parent), label
+
+
+@pytest.mark.parametrize(("live_level", "outcome"), [("manual_approval", "fired"), ("notify_on_complete", "auto_approved")])
+async def test_gate_records_recommendation_capped_at_earned_level(monkeypatch: pytest.MonkeyPatch, live_level: str, outcome: str) -> None:
+    _wire_gate_live_read(monkeypatch, live_level=live_level, gating=True)
+    telemetry = AsyncMock()
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_telemetry", telemetry)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_clamp_telemetry", AsyncMock())
+    node_fn = make_hitl_review_fn(
+        {"review_id": "capped", "human_only": False},
+        session_factory=_earned_session_factory,
+        org_id=uuid4(),
+    )
+    state = {
+        **_autonomous_state(),
+        "run_context": {
+            "_pipeline_default_autonomy": "manual_approval",
+            "_pipeline_max_autonomy": "fully_autonomous",
+            "autonomy_recommendation": "fully_autonomous",
+        },
+    }
+
+    if outcome == "fired":
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+    else:
+        await node_fn(state)
+
+    kwargs = telemetry.await_args.kwargs
+    assert kwargs["gate_outcome"] == outcome
+    assert kwargs["autonomy_level"] == live_level
+    assert kwargs["capped_at_earned"] is True

@@ -21,7 +21,8 @@ The properties the product sells (ADR 062 / ``docs/autonomy-study.md``):
    (REST + MCP). Two orderings would be a finding; none exists.
 6. A manual promotion above the ceiling is REFUSED (422 / ``validation_failed``),
    never silently clamped. A context-setter *recommendation* above the ceiling
-   is a different, lower-trust path: it is clamped to the ceiling and the clamp
+   is a different, lower-trust path: it is clamped (to the earned base when gating
+   is on and a live earned level exists, else to the ceiling) and the clamp
    drives the audited ``run.autonomy_recommendation_clamped`` event. Both are
    pinned.
 
@@ -121,6 +122,8 @@ def _oracle(
         effective = base
     elif autonomy_level_rank(rec) <= autonomy_level_rank(base):
         effective = rec
+    elif gating and _parsed(live_raw) is not None:
+        effective = base
     else:
         effective = _lower([rec, ceiling])
     return effective, ceiling, rec
@@ -380,7 +383,7 @@ def test_manual_demotion_is_always_allowed_and_never_ceiling_blocked() -> None:
         assert (_mcp_autonomy_direction_error(False, target, current, ceiling) is None) == must_allow
 
 
-def test_recommendation_above_the_ceiling_is_clamped_and_flagged_for_the_audit() -> None:
+def test_recommendation_above_the_ceiling_is_held_at_the_earned_base_and_flagged_for_the_audit() -> None:
     """The lower-trust context-setter path IS clamped, and only then flagged."""
     for default, ceiling, rec in itertools.product(LATTICE, repeat=3):
         if autonomy_level_rank(rec) <= autonomy_level_rank(ceiling):
@@ -391,9 +394,10 @@ def test_recommendation_above_the_ceiling_is_clamped_and_flagged_for_the_audit()
             earned_live=default.value,
             gating_enabled=True,
         )
-        assert resolution.effective == ceiling
+        assert resolution.effective == min(default, ceiling, key=autonomy_level_rank)
         assert resolution.requested == rec
         assert resolution.clamped
+        assert resolution.capped_at_earned
 
 
 async def test_a_clamped_recommendation_emits_the_audit_event_and_a_granted_one_does_not() -> None:
