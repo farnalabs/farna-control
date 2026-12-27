@@ -60,6 +60,37 @@
       "title": "ci(FAR-3583) [partial]: refresh SonarCloud main baseline after merge to main"
     }
   ],
+  "failed_at": "2026-12-27T16:24:07Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161205379389,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161217112505,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161205379389,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161217112505,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52133421505
+  },
   "included": [
     {
       "head_ref": "dist/far-3528-agent-ui-b",
@@ -199,7 +230,7 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52127006630
   ],
@@ -262,7 +293,8 @@
   ],
   "repair_commit": "834b8f29255fcb0faad7565a08c79022d72bb648",
   "run_id": 52133421505,
-  "updated_at": "2026-12-27T15:54:40Z",
+  "updated_at": "2026-12-27T16:24:07Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4814,
   "version": 1
 }
