@@ -65,6 +65,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.changed_line_ranges import diff_line_ranges
 
 DEFAULT_THRESHOLD = 15
 
@@ -73,11 +77,7 @@ POLICE_SUFFIXES = (".py", ".ts", ".vue", ".js")
 EXCLUDED_FRONTEND_PARTS = ("__tests__", "test-utils")
 GENERATED_FRONTEND_FILES = frozenset({"frontend/src/lib/api/schema.ts"})
 
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-_DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$")
-
-_TOKEN_RE = re.compile(r"\?\?=|\?\?|\?\.|&&=|\|\|=|&&|\|\||=>|===|!==|==|!=|<=|>=|[A-Za-z_$][A-Za-z0-9_$]*|[{}()\[\];,.:?]|\S")
-_FUNCTION_DECL_RE = re.compile(r"\bfunction\b(?:\s*\*)?\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*\(")
+_FUNCTION_DECL_RE = re.compile(r"\bfunction\b[\s*]*(?:([A-Za-z_$][A-Za-z0-9_$]*)[\s*]*)?\(")
 _METHOD_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(")
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
 
@@ -117,6 +117,7 @@ _REGEX_PRECEDING_SIG = frozenset("(,=:[!&|?{};+-*%<>~^")
 _REGEX_PRECEDING_WORDS = frozenset({"return", "case", "throw", "typeof", "instanceof", "in", "of", "new", "delete", "void", "yield", "await", "else", "do"})
 _JS_DECISION_WORDS = frozenset({"if", "for", "while", "catch", "case"})
 _JS_DECISION_OPS = frozenset({"&&", "||", "??", "&&=", "||=", "??=", "?."})
+_ANONYMOUS = "<anonymous>"
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,31 @@ def _word_end(source: str, start: int) -> int:
     return index
 
 
+def _is_word_start(ch: str) -> bool:
+    return ch.isalpha() or ch in "_$"
+
+
+def _is_token_start(ch: str) -> bool:
+    return (ch.isascii() and ch.isalpha()) or ch in "_$"
+
+
+def _is_token_char(ch: str) -> bool:
+    return (ch.isascii() and ch.isalnum()) or ch in "_$"
+
+
+def _masked_span(source: str, index: int, last_sig: str, last_word: str) -> tuple[int, str, str] | None:
+    ch = source[index]
+    if ch in "\"'`":
+        return _quoted_end(source, index), "s", ""
+    comment = _comment_end(source, index)
+    if comment is not None:
+        return comment, last_sig, last_word
+    regex = _regex_end_at(source, index, last_sig, last_word)
+    if regex is not None:
+        return regex, "r", ""
+    return None
+
+
 def _mask_js(source: str) -> str:
     """Blank comments, strings, template literals and regex literals, preserving length/newlines."""
     out = list(source)
@@ -266,27 +292,14 @@ def _mask_js(source: str) -> str:
     last_sig = ""
     last_word = ""
     while index < len(source):
+        span = _masked_span(source, index, last_sig, last_word)
+        if span is not None:
+            end, last_sig, last_word = span
+            _blank_range(out, index, end)
+            index = end
+            continue
         ch = source[index]
-        quoted = _quoted_end(source, index) if ch in "\"'`" else None
-        if quoted is not None:
-            _blank_range(out, index, quoted)
-            index = quoted
-            last_sig = "s"
-            last_word = ""
-            continue
-        comment = _comment_end(source, index)
-        if comment is not None:
-            _blank_range(out, index, comment)
-            index = comment
-            continue
-        regex = _regex_end_at(source, index, last_sig, last_word)
-        if regex is not None:
-            _blank_range(out, index, regex)
-            index = regex
-            last_sig = "r"
-            last_word = ""
-            continue
-        if ch.isalpha() or ch in "_$":
+        if _is_word_start(ch):
             end = _word_end(source, index)
             last_word = source[index:end]
             last_sig = "k" if last_word in _REGEX_PRECEDING_WORDS else "w"
@@ -299,8 +312,32 @@ def _mask_js(source: str) -> str:
     return "".join(out)
 
 
+_MULTI_CHAR_TOKENS = ("??=", "??", "?.", "&&=", "||=", "&&", "||", "=>", "===", "!==", "==", "!=", "<=", ">=")
+
+
 def _tokens(masked: str) -> list[tuple[str, int, int]]:
-    return [(m.group(0), m.start(), m.end()) for m in _TOKEN_RE.finditer(masked)]
+    tokens: list[tuple[str, int, int]] = []
+    index = 0
+    while index < len(masked):
+        ch = masked[index]
+        if ch.isspace():
+            index += 1
+            continue
+        if _is_token_start(ch):
+            end = index + 1
+            while end < len(masked) and _is_token_char(masked[end]):
+                end += 1
+            tokens.append((masked[index:end], index, end))
+            index = end
+            continue
+        matched = next((token for token in _MULTI_CHAR_TOKENS if masked.startswith(token, index)), None)
+        if matched is not None:
+            tokens.append((matched, index, index + len(matched)))
+            index += len(matched)
+            continue
+        tokens.append((ch, index, index + 1))
+        index += 1
+    return tokens
 
 
 def _brace_pairs(tokens: list[tuple[str, int, int]]) -> dict[int, int]:
@@ -382,7 +419,7 @@ def _collect_function_decls(masked: str, tokens: list[tuple[str, int, int]], bra
         name = match.group(1)
         if not name:
             look = re.search(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?$", masked[max(0, match.start() - 120) : match.start()])
-            name = look.group(1) if look else "<anonymous>"
+            name = look.group(1) if look else _ANONYMOUS
         start_char = _statement_start(masked, match.start())
         _add_function(found, name, start_char, tokens[open_index][2], tokens[close_index][1], masked)
 
@@ -404,12 +441,50 @@ def _arrow_body_end(masked: str, body_start: int) -> int | None:
     return pos if pos > body_start else None
 
 
+def _top_level_assignment(prefix: str) -> int:
+    depth = 0
+    for index, ch in enumerate(prefix):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "=" and depth == 0:
+            following = prefix[index + 1 : index + 2]
+            if following not in ("=", ">"):
+                return index
+    return -1
+
+
+def _arrow_rhs_end(rhs: str) -> int | None:
+    if rhs.startswith("async") and len(rhs) > 5 and rhs[5].isspace():
+        rhs = rhs[5:].lstrip()
+    if rhs.startswith("("):
+        close = rhs.find(")")
+        return None if close == -1 else close + 1
+    match = re.match(r"[A-Za-z_$][A-Za-z0-9_$]*", rhs)
+    return match.end() if match else None
+
+
 def _arrow_name(masked: str, arrow_pos: int, stmt_start: int) -> str:
-    prefix = masked[stmt_start:arrow_pos]
-    match = re.search(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=]+?)?\s*$", prefix)
-    if match is not None:
-        return match.group(1)
-    return "<anonymous>"
+    prefix = masked[stmt_start:arrow_pos].rstrip()
+    eq_index = _top_level_assignment(prefix)
+    if eq_index == -1:
+        return _ANONYMOUS
+    lhs = prefix[:eq_index].rstrip()
+    colon = lhs.find(":")
+    if colon != -1:
+        lhs = lhs[:colon].rstrip()
+    name_match = re.search(r"([A-Za-z_$][A-Za-z0-9_$]*)$", lhs)
+    if name_match is None:
+        return _ANONYMOUS
+    rhs = prefix[eq_index + 1 :].strip()
+    rhs_end = _arrow_rhs_end(rhs)
+    if rhs_end is None:
+        return _ANONYMOUS
+    tail = rhs[rhs_end:].strip()
+    if tail and (not tail.startswith(":") or len(tail) < 2 or "=" in tail):
+        return _ANONYMOUS
+    return name_match.group(1)
 
 
 def _collect_arrows(masked: str, tokens: list[tuple[str, int, int]], braces: dict[int, int], found: list[_JsFunction]) -> None:
@@ -465,23 +540,33 @@ def _collect_methods(masked: str, tokens: list[tuple[str, int, int]], braces: di
         _add_function(found, name, start_char, tokens[open_index][2], tokens[close_index][1], masked)
 
 
+def _tokens_in_span(tokens: list[tuple[str, int, int]], start: int, end: int, nested: list[tuple[int, int]]) -> list[tuple[str, int, int]]:
+    body: list[tuple[str, int, int]] = []
+    for token in tokens:
+        if not start <= token[1] < end:
+            continue
+        if any(a <= token[1] < b for a, b in nested):
+            continue
+        body.append(token)
+    return body
+
+
+def _is_identifier_token(value: str) -> bool:
+    return re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", value) is not None
+
+
+def _is_ternary_decision(words: list[str], index: int) -> bool:
+    previous = words[index - 1] if index else ""
+    following = words[index + 1] if index + 1 < len(words) else ""
+    return not (following in (":", "(") and _is_identifier_token(previous))
+
+
 def _count_js_decisions(tokens: list[tuple[str, int, int]], start: int, end: int, nested: list[tuple[int, int]]) -> int:
-    body = [tok for tok in tokens if start <= tok[1] < end and not any(a <= tok[1] < b for a, b in nested)]
-    words = [tok[0] for tok in body]
+    words = [token[0] for token in _tokens_in_span(tokens, start, end, nested)]
     decisions = 0
     for index, word in enumerate(words):
-        if word in _JS_DECISION_WORDS or word in _JS_DECISION_OPS:
+        if word in _JS_DECISION_WORDS or word in _JS_DECISION_OPS or (word == "?" and _is_ternary_decision(words, index)):
             decisions += 1
-            continue
-        if word != "?":
-            continue
-        previous = words[index - 1] if index else ""
-        following = words[index + 1] if index + 1 < len(words) else ""
-        if following == ":" and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", previous):
-            continue
-        if following == "(" and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", previous):
-            continue
-        decisions += 1
     return 1 + decisions
 
 
@@ -541,31 +626,6 @@ def is_police_file(relpath: str) -> bool:
     return not relpath.startswith("backend/tests/") and not relpath.startswith("frontend/tests/")
 
 
-def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
-    ranges: dict[str, list[tuple[int, int]]] = {}
-    current: str | None = None
-    for line in diff_text.splitlines():
-        match = _DIFF_FILE_RE.match(line)
-        if match:
-            current = match.group(1)
-            ranges.setdefault(current, [])
-            continue
-        if line.startswith("+++ /dev/null"):
-            current = None
-            continue
-        hunk = _HUNK_RE.match(line)
-        if hunk is None or current is None:
-            continue
-        start = int(hunk.group(1))
-        count = int(hunk.group(2) or 1)
-        if count == 0:
-            ranges[current].append((start, start))
-            ranges[current].append((start + 1, start + 1))
-        else:
-            ranges[current].append((start, start + count - 1))
-    return {path: spans for path, spans in ranges.items() if spans}
-
-
 def _overlaps(fn: FunctionComplexity, spans: list[tuple[int, int]]) -> bool:
     return any(start <= fn.end_line and end >= fn.start_line for start, end in spans)
 
@@ -602,7 +662,7 @@ def findings_for_file(
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return subprocess.run(  # NOSONAR S8705 - fixed git argv, no shell; args are static flags plus repo-relative paths/base ref
         ["git", *args],
         cwd=str(repo_root),
         capture_output=True,

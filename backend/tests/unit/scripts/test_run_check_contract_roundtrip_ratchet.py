@@ -30,9 +30,19 @@ _loader.exec_module(mod)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 _REL = "backend/src/farna/api/routes/widgets.py"
+_API_PREFIX = "/api/v1"
+_IMPORT_LINE = "from fastapi import APIRouter"
+_ROUTER_PREFIX_LINE = f'router = APIRouter(prefix="{_API_PREFIX}")'
+_RETURN_EMPTY = "    return []"
+_RETURN_NONE = "    return None"
+_WIDGET_ROUTE_ID = "get /api/v1/widgets"
+_CHANGED_API_FILES_ATTR = "changed_api_files"
 
-_SOURCE = """from fastapi import APIRouter
-router = APIRouter(prefix="/api/v1")
+_SOURCE = (
+    _IMPORT_LINE
+    + "\n"
+    + _ROUTER_PREFIX_LINE
+    + """
 
 @router.get("/widgets")
 async def list_widgets():
@@ -47,6 +57,7 @@ async def create_widget(payload: dict):
 def helper(value: int) -> int:
     return value + 1
 """
+)
 
 
 def _diff_at_line(relpath: str, line_no: int, old: str, new: str) -> str:
@@ -58,23 +69,23 @@ def _changed_routes(diff_text: str, source: str = _SOURCE) -> list[object]:
 
 
 def test_changed_covered_route_passes() -> None:
-    diff_text = _diff_at_line(_REL, 6, "    return []", "    return None")
+    diff_text = _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE)
     changed = _changed_routes(diff_text)
 
-    findings = mod.ratchet_findings(changed, frozenset({"get /api/v1/widgets"}), frozenset(), frozenset(), frozenset())
+    findings = mod.ratchet_findings(changed, frozenset({_WIDGET_ROUTE_ID}), frozenset(), frozenset(), frozenset())
 
     assert not findings
-    assert changed[0].route_id == "get /api/v1/widgets"
+    assert changed[0].route_id == _WIDGET_ROUTE_ID
 
 
 def test_changed_uncovered_route_fails() -> None:
-    diff_text = _diff_at_line(_REL, 6, "    return []", "    return None")
+    diff_text = _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE)
     changed = _changed_routes(diff_text)
 
     findings = mod.ratchet_findings(changed, frozenset(), frozenset(), frozenset(), frozenset())
 
     assert len(findings) == 1
-    assert "get /api/v1/widgets" in findings[0]
+    assert _WIDGET_ROUTE_ID in findings[0]
     assert "no round-trip case" in findings[0]
 
 
@@ -88,7 +99,7 @@ def test_unchanged_helper_change_passes() -> None:
 def test_baseline_covered_unchanged_route_passes() -> None:
     diff_text = _diff_at_line(_REL, 15, "    return value + 1", "    return value + 3")
     changed = _changed_routes(diff_text)
-    baseline = frozenset({"get /api/v1/widgets", "post /api/v1/widgets"})
+    baseline = frozenset({_WIDGET_ROUTE_ID, "post /api/v1/widgets"})
 
     findings = mod.ratchet_findings(changed, frozenset(), frozenset(), frozenset(), baseline)
 
@@ -96,9 +107,9 @@ def test_baseline_covered_unchanged_route_passes() -> None:
 
 
 def test_changed_baselined_route_is_not_excused() -> None:
-    diff_text = _diff_at_line(_REL, 6, "    return []", "    return None")
+    diff_text = _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE)
     changed = _changed_routes(diff_text)
-    baseline = frozenset({"get /api/v1/widgets"})
+    baseline = frozenset({_WIDGET_ROUTE_ID})
 
     findings = mod.ratchet_findings(changed, frozenset(), frozenset(), frozenset(), baseline)
 
@@ -107,34 +118,37 @@ def test_changed_baselined_route_is_not_excused() -> None:
 
 
 def test_changed_contract_only_sample_without_payload_fails() -> None:
-    diff_text = _diff_at_line(_REL, 6, "    return []", "    return None")
+    diff_text = _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE)
     changed = _changed_routes(diff_text)
 
-    findings = mod.ratchet_findings(changed, frozenset({"get /api/v1/widgets"}), frozenset({"get /api/v1/widgets"}), frozenset(), frozenset())
+    findings = mod.ratchet_findings(changed, frozenset({_WIDGET_ROUTE_ID}), frozenset({_WIDGET_ROUTE_ID}), frozenset(), frozenset())
 
     assert len(findings) == 1
     assert "SAMPLE_PAYLOADS" in findings[0]
 
 
 def test_changed_contract_only_sample_with_payload_passes() -> None:
-    diff_text = _diff_at_line(_REL, 6, "    return []", "    return None")
+    diff_text = _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE)
     changed = _changed_routes(diff_text)
 
-    findings = mod.ratchet_findings(changed, frozenset({"get /api/v1/widgets"}), frozenset({"get /api/v1/widgets"}), frozenset({"/api/v1/widgets"}), frozenset())
+    findings = mod.ratchet_findings(changed, frozenset({_WIDGET_ROUTE_ID}), frozenset({_WIDGET_ROUTE_ID}), frozenset({"/api/v1/widgets"}), frozenset())
 
     assert not findings
 
 
 def test_include_in_schema_false_route_is_ignored() -> None:
-    source = """from fastapi import APIRouter
-
-router = APIRouter(prefix="/api/v1")
+    source = (
+        _IMPORT_LINE
+        + "\n\n"
+        + _ROUTER_PREFIX_LINE
+        + """
 
 
 @router.get("/.well-known/meta", include_in_schema=False)
 async def metadata():
     return {}
 """
+    )
     diff_text = _diff_at_line(_REL, 6, "    return {}", "    return {'x': 1}")
     changed = mod.changed_routes_from_diff(diff_text, {_REL: source}, REPO_ROOT)
 
@@ -142,30 +156,36 @@ async def metadata():
 
 
 def test_starlette_path_converter_is_normalised() -> None:
-    source = """from fastapi import APIRouter
-
-router = APIRouter(prefix="/api/v1")
+    source = (
+        _IMPORT_LINE
+        + "\n\n"
+        + _ROUTER_PREFIX_LINE
+        + """
 
 
 @router.get("/items/{slug:path}")
 async def get_item(slug: str):
     return {"slug": slug}
 """
+    )
     routes = mod.extract_static_routes(source, _REL)
 
     assert routes[0].path == "/api/v1/items/{slug}"
 
 
 def test_unresolved_decorator_path_fails_closed() -> None:
-    source = """from fastapi import APIRouter
-
-router = APIRouter(prefix="/api/v1")
+    source = (
+        _IMPORT_LINE
+        + "\n\n"
+        + _ROUTER_PREFIX_LINE
+        + """
 
 
 @router.get(MISSING_PATH_CONSTANT)
 async def get_thing():
     return {}
 """
+    )
     routes = mod.extract_static_routes(source, _REL)
     findings = mod.ratchet_findings(routes, frozenset(), frozenset(), frozenset(), frozenset())
 
@@ -185,7 +205,7 @@ def test_real_contract_module_samples_are_parsed() -> None:
 
 
 def test_no_changed_api_files_is_a_noop(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(mod, "changed_api_files", lambda repo_root, base: [])
+    monkeypatch.setattr(mod, _CHANGED_API_FILES_ATTR, lambda repo_root, base: [])
 
     rc = mod.main([])
 
@@ -198,25 +218,25 @@ def test_main_fails_on_uncovered_changed_route(tmp_path: Path, monkeypatch: pyte
     target = tmp_path / _REL
     target.parent.mkdir(parents=True)
     target.write_text(_SOURCE, encoding="utf-8")
-    monkeypatch.setattr(mod, "changed_api_files", lambda repo_root, base: [_REL])
+    monkeypatch.setattr(mod, _CHANGED_API_FILES_ATTR, lambda repo_root, base: [_REL])
     monkeypatch.setattr(mod, "load_samples", lambda repo_root: mod.RoundtripSamples(frozenset(), frozenset(), frozenset(), frozenset()))
-    monkeypatch.setattr(mod, "_git", lambda repo_root, *args: _diff_at_line(_REL, 6, "    return []", "    return None"))
+    monkeypatch.setattr(mod, "_git", lambda repo_root, *args: _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE))
 
     rc = mod.main(["--repo-root", str(tmp_path)])
 
     captured = capsys.readouterr()
     assert rc == 1
     assert "FAILED" in captured.err
-    assert "get /api/v1/widgets" in captured.err
+    assert _WIDGET_ROUTE_ID in captured.err
 
 
 def test_main_passes_on_covered_changed_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     target = tmp_path / _REL
     target.parent.mkdir(parents=True)
     target.write_text(_SOURCE, encoding="utf-8")
-    monkeypatch.setattr(mod, "changed_api_files", lambda repo_root, base: [_REL])
-    monkeypatch.setattr(mod, "load_samples", lambda repo_root: mod.RoundtripSamples(frozenset({"get /api/v1/widgets"}), frozenset(), frozenset(), frozenset()))
-    monkeypatch.setattr(mod, "_git", lambda repo_root, *args: _diff_at_line(_REL, 6, "    return []", "    return None"))
+    monkeypatch.setattr(mod, _CHANGED_API_FILES_ATTR, lambda repo_root, base: [_REL])
+    monkeypatch.setattr(mod, "load_samples", lambda repo_root: mod.RoundtripSamples(frozenset({_WIDGET_ROUTE_ID}), frozenset(), frozenset(), frozenset()))
+    monkeypatch.setattr(mod, "_git", lambda repo_root, *args: _diff_at_line(_REL, 6, _RETURN_EMPTY, _RETURN_NONE))
 
     rc = mod.main(["--repo-root", str(tmp_path)])
 

@@ -59,6 +59,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.changed_line_ranges import diff_line_ranges
 
 API_SOURCE_PREFIX = "backend/src/farna/api/"
 TEST_MODULE_REL = "backend/tests/integration/test_contract_roundtrip.py"
@@ -73,9 +77,6 @@ ROUTE_SAMPLE_COLLECTIONS = (
 )
 CONTRACT_ONLY_COLLECTION = "CONTRACT_SAMPLED_ROUTES"
 MACHINE_ONLY_COLLECTION = "MACHINE_ONLY_ROUTES"
-
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-_DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$")
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,38 @@ def _dict_keys_from_node(node: ast.AST | None, key_env: dict[str, frozenset[str]
     return set()
 
 
+def _consume_sample_node(
+    node: ast.stmt,
+    consts: dict[str, str],
+    route_env: dict[str, list[tuple[str, str]]],
+    machine_routes: set[str],
+    key_env: dict[str, frozenset[str]],
+    covered: set[str],
+    contract_only: set[str],
+    payload_keys: set[str],
+) -> None:
+    name = _target_name(node)
+    if name is None:
+        return
+    value = _assignment_value(node)
+    if value is None:
+        return
+    simple = _string_constant(value, consts)
+    if simple is not None and isinstance(value, ast.Constant | ast.BinOp):
+        consts[name] = simple
+    if name in ROUTE_SAMPLE_COLLECTIONS:
+        entries = _route_entries_from_node(value, consts, route_env)
+        route_env[name] = entries
+        ids = {f"{method} {path}" for method, path in entries}
+        covered.update(ids)
+        if name == CONTRACT_ONLY_COLLECTION:
+            contract_only.update(ids)
+    elif name == MACHINE_ONLY_COLLECTION:
+        machine_routes.update(_machine_route_strings(value))
+    elif name == "SAMPLE_PAYLOADS":
+        payload_keys.update(_dict_keys_from_node(value, key_env))
+
+
 def parse_roundtrip_samples(test_module_text: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """Return ``(covered_route_ids, contract_only_route_ids, sample_payload_keys)``.
 
@@ -220,26 +253,7 @@ def parse_roundtrip_samples(test_module_text: str) -> tuple[frozenset[str], froz
     payload_keys: set[str] = set()
 
     for node in tree.body:
-        name = _target_name(node)
-        if name is None:
-            continue
-        value = _assignment_value(node)
-        if value is None:
-            continue
-        simple = _string_constant(value, consts)
-        if simple is not None and isinstance(value, ast.Constant | ast.BinOp):
-            consts[name] = simple
-        if name in ROUTE_SAMPLE_COLLECTIONS:
-            entries = _route_entries_from_node(value, consts, route_env)
-            route_env[name] = entries
-            ids = {f"{method} {path}" for method, path in entries}
-            covered.update(ids)
-            if name == CONTRACT_ONLY_COLLECTION:
-                contract_only.update(ids)
-        elif name == MACHINE_ONLY_COLLECTION:
-            machine_routes.update(_machine_route_strings(value))
-        elif name == "SAMPLE_PAYLOADS":
-            payload_keys.update(_dict_keys_from_node(value, key_env))
+        _consume_sample_node(node, consts, route_env, machine_routes, key_env, covered, contract_only, payload_keys)
 
     covered.update(machine_routes)
     if not covered:
@@ -247,12 +261,10 @@ def parse_roundtrip_samples(test_module_text: str) -> tuple[frozenset[str], froz
     return frozenset(covered), frozenset(contract_only), frozenset(payload_keys)
 
 
-def _module_source_path(repo_root: Path, module: str, relpath: str) -> Path | None:
+def _module_source_path(repo_root: Path, module: str) -> Path | None:
     if module.startswith("farna."):
         candidate = repo_root / "backend" / "src" / (module.replace(".", "/") + ".py")
         return candidate if candidate.is_file() else None
-    if not module:
-        return None
     return None
 
 
@@ -270,7 +282,7 @@ def _literal_module_constants(tree: ast.Module) -> dict[str, str]:
     return consts
 
 
-def _imported_string_constants(tree: ast.Module, repo_root: Path | None, relpath: str) -> dict[str, str]:
+def _imported_string_constants(tree: ast.Module, repo_root: Path | None) -> dict[str, str]:
     """Simple ``from ... import NAME`` string constants resolved from source AST."""
     if repo_root is None:
         return {}
@@ -279,7 +291,7 @@ def _imported_string_constants(tree: ast.Module, repo_root: Path | None, relpath
         if not isinstance(node, ast.ImportFrom):
             continue
         module = node.module or ""
-        module_path = _module_source_path(repo_root, module, relpath)
+        module_path = _module_source_path(repo_root, module)
         if module_path is None:
             continue
         try:
@@ -293,12 +305,30 @@ def _imported_string_constants(tree: ast.Module, repo_root: Path | None, relpath
     return resolved
 
 
-def _module_string_constants(tree: ast.Module, repo_root: Path | None = None, relpath: str = "") -> dict[str, str]:
+def _module_string_constants(tree: ast.Module, repo_root: Path | None = None) -> dict[str, str]:
     consts: dict[str, str] = {}
     if repo_root is not None:
-        consts.update(_imported_string_constants(tree, repo_root, relpath))
+        consts.update(_imported_string_constants(tree, repo_root))
     consts.update(_literal_module_constants(tree))
     return consts
+
+
+def _call_name(func: ast.expr) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _router_prefix(value: ast.Call, consts: dict[str, str]) -> str:
+    prefix: str | None = ""
+    for keyword in value.keywords:
+        if keyword.arg == "prefix":
+            prefix = _string_constant(keyword.value, consts)
+    if prefix is None:
+        return "<unresolved-prefix>"
+    return prefix
 
 
 def _router_prefixes(tree: ast.Module, consts: dict[str, str]) -> dict[str, str]:
@@ -308,17 +338,9 @@ def _router_prefixes(tree: ast.Module, consts: dict[str, str]) -> dict[str, str]
         value = _assignment_value(node)
         if name is None or not isinstance(value, ast.Call):
             continue
-        func = value.func
-        func_name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-        if "router" not in func_name.lower():
+        if "router" not in _call_name(value.func).lower():
             continue
-        prefix: str | None = ""
-        for keyword in value.keywords:
-            if keyword.arg == "prefix":
-                prefix = _string_constant(keyword.value, consts)
-        if prefix is None:
-            prefix = "<unresolved-prefix>"
-        prefixes[name] = prefix
+        prefixes[name] = _router_prefix(value, consts)
     return prefixes
 
 
@@ -340,29 +362,46 @@ def _normalise_route_path(path: str) -> str:
     return _PATH_CONVERTER_RE.sub(r"{\1}", path)
 
 
+def _decorator_keyword_args(dec: ast.Call) -> tuple[ast.AST | None, ast.AST | None, bool]:
+    path_node: ast.AST | None = dec.args[0] if dec.args else None
+    methods_arg: ast.AST | None = None
+    include_in_schema = True
+    for keyword in dec.keywords:
+        if keyword.arg == "path":
+            path_node = keyword.value
+        elif keyword.arg == "methods":
+            methods_arg = keyword.value
+        elif keyword.arg == "include_in_schema" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False:
+            include_in_schema = False
+    return path_node, methods_arg, include_in_schema
+
+
+def _raw_decorator_path(path_node: ast.AST | None, consts: dict[str, str]) -> str:
+    raw_path = _string_constant(path_node, consts)
+    if raw_path is not None:
+        return raw_path
+    expression = ast.unparse(path_node) if path_node is not None else "missing"
+    return f"<unresolved:{expression}>"
+
+
+def _decorator_methods(attr: str, methods_arg: ast.AST | None) -> list[str]:
+    if attr != "api_route":
+        return [attr.lower()]
+    methods = [method.lower() for method in _machine_route_strings(methods_arg)]
+    return methods or ["get"]
+
+
 def _decorator_routes(dec: ast.Call, consts: dict[str, str], prefixes: dict[str, str]) -> list[tuple[str, str]]:
     assert isinstance(dec.func, ast.Attribute)
     attr = dec.func.attr
     receiver = dec.func.value
     receiver_name = receiver.id if isinstance(receiver, ast.Name) else ""
     prefix = prefixes.get(receiver_name, "")
-    include_in_schema = True
-    path_node: ast.AST | None = dec.args[0] if dec.args else None
-    methods_arg: ast.AST | None = None
-    for keyword in dec.keywords:
-        if keyword.arg == "path":
-            path_node = keyword.value
-        elif keyword.arg == "include_in_schema":
-            if isinstance(keyword.value, ast.Constant) and keyword.value.value is False:
-                include_in_schema = False
-        elif keyword.arg == "methods":
-            methods_arg = keyword.value
+    path_node, methods_arg, include_in_schema = _decorator_keyword_args(dec)
     if not include_in_schema:
         return []
-    raw_path = _string_constant(path_node, consts)
-    if raw_path is None:
-        raw_path = f"<unresolved:{ast.unparse(path_node) if path_node is not None else 'missing'}>"
-    methods = ([m.lower() for m in _machine_route_strings(methods_arg)] or ["get"]) if attr == "api_route" else [attr.lower()]
+    raw_path = _raw_decorator_path(path_node, consts)
+    methods = _decorator_methods(attr, methods_arg)
     full_path = _normalise_route_path(_join_route_path(prefix, raw_path))
     return [(method, full_path) for method in methods]
 
@@ -370,7 +409,7 @@ def _decorator_routes(dec: ast.Call, consts: dict[str, str], prefixes: dict[str,
 def extract_static_routes(source: str, relpath: str, repo_root: Path | None = None) -> list[StaticRoute]:
     """Parse one API module and return its route decorators (raises SyntaxError)."""
     tree = ast.parse(source, filename=relpath)
-    consts = _module_string_constants(tree, repo_root, relpath)
+    consts = _module_string_constants(tree, repo_root)
     prefixes = _router_prefixes(tree, consts)
     routes: list[StaticRoute] = []
     for node in ast.walk(tree):
@@ -385,32 +424,6 @@ def extract_static_routes(source: str, relpath: str, repo_root: Path | None = No
             for method, full_path in _decorator_routes(dec, consts, prefixes):
                 routes.append(StaticRoute(method=method, path=full_path, handler=node.name, file=relpath, start_line=start_line, end_line=end_line))
     return routes
-
-
-def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
-    """New-file changed line ranges per path from a ``git diff --unified=0``."""
-    ranges: dict[str, list[tuple[int, int]]] = {}
-    current: str | None = None
-    for line in diff_text.splitlines():
-        match = _DIFF_FILE_RE.match(line)
-        if match:
-            current = match.group(1)
-            ranges.setdefault(current, [])
-            continue
-        if line.startswith("+++ /dev/null"):
-            current = None
-            continue
-        hunk = _HUNK_RE.match(line)
-        if hunk is None or current is None:
-            continue
-        start = int(hunk.group(1))
-        count = int(hunk.group(2) or 1)
-        if count == 0:
-            ranges[current].append((start, start))
-            ranges[current].append((start + 1, start + 1))
-        else:
-            ranges[current].append((start, start + count - 1))
-    return {path: spans for path, spans in ranges.items() if spans}
 
 
 def changed_routes_from_diff(diff_text: str, sources: dict[str, str], repo_root: Path | None = None) -> list[StaticRoute]:
@@ -477,7 +490,7 @@ def load_samples(repo_root: Path) -> RoundtripSamples:
 
 
 def _git(repo_root: Path, *args: str) -> str:
-    completed = subprocess.run(
+    completed = subprocess.run(  # NOSONAR S8705 - fixed git argv, no shell; args are static flags plus repo-relative paths/base ref
         ["git", *args],
         cwd=str(repo_root),
         capture_output=True,

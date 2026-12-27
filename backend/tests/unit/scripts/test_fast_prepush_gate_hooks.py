@@ -18,9 +18,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+SCRIPTS_DIR = "scripts"
+README_NAME = "README.md"
+
 for _parent in Path(__file__).resolve().parents:
-    _quality = _parent / "scripts" / "run_test_suite_quality.py"
-    _checklist = _parent / "scripts" / "prepush_checklist.py"
+    _quality = _parent / SCRIPTS_DIR / "run_test_suite_quality.py"
+    _checklist = _parent / SCRIPTS_DIR / "prepush_checklist.py"
     if _quality.exists() and _checklist.exists():
         break
 else:
@@ -64,7 +67,7 @@ def _assert_prepush_wiring(hook_id: str, script_name: str) -> dict[str, object]:
     assert hook.get("language") == "system"
     assert hook.get("pass_filenames") is False
     assert script_name in str(hook.get("entry"))
-    assert Path(REPO_ROOT, "scripts", script_name).is_file()
+    assert Path(REPO_ROOT, SCRIPTS_DIR, script_name).is_file()
     return hook
 
 
@@ -83,7 +86,7 @@ def test_prepush_complexity_hook_wiring() -> None:
     assert pattern.search("backend/src/farna/example.py")
     assert pattern.search("frontend/src/views/Example.vue")
     assert pattern.search("frontend/src/lib/example.ts")
-    assert not pattern.search("README.md")
+    assert not pattern.search(README_NAME)
 
 
 def test_prepush_sonar_local_rules_hook_wiring() -> None:
@@ -93,7 +96,7 @@ def test_prepush_sonar_local_rules_hook_wiring() -> None:
     assert pattern.search("frontend/src/lib/agentEditorForm.ts")
     assert pattern.search("scripts/run_check_migration_heads.py")
     assert pattern.search(".semgrep/super-linear-regex.yml")
-    assert not pattern.search("README.md")
+    assert not pattern.search(README_NAME)
 
 
 def test_prepush_test_style_hook_wiring_and_noop_pattern() -> None:
@@ -139,8 +142,8 @@ def _git(repo: Path, *args: str) -> None:
 
 def test_test_style_scanner_noops_when_no_test_files_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     _git(tmp_path, "init", "-q")
-    (tmp_path / "README.md").write_text("no tests here\n", encoding="utf-8")
-    _git(tmp_path, "add", "README.md")
+    (tmp_path / README_NAME).write_text("no tests here\n", encoding="utf-8")
+    _git(tmp_path, "add", README_NAME)
     _git(tmp_path, "commit", "-q", "-m", "init")
     _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
     monkeypatch.setattr(quality, "REPO_ROOT", tmp_path)

@@ -42,7 +42,7 @@ DUPLICATE_PY_PREFIXES = ("backend/src/", "scripts/", ".github/scripts/")
 
 
 def _git_diff_names(repo_root: Path, base: str) -> list[str]:
-    completed = subprocess.run(
+    completed = subprocess.run(  # NOSONAR S8705 - fixed git argv, no shell; base is a local CLI ref
         ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"],
         cwd=str(repo_root),
         capture_output=True,
