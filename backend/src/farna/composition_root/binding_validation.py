@@ -235,9 +235,9 @@ async def drain_pending_capability_refusal_audits(session: Any) -> None:
         tracked: list[asyncio.Task[bool]] | None = session_info.get(_DEFERRED_AUDIT_TASKS_KEY)
         if not tracked:
             return
-        for task in list(tracked):
-            if task.done():
-                _discard_deferred_audit_task(tracked, task)
+        done = [task for task in tracked if task.done()]
+        for task in done:
+            _discard_deferred_audit_task(tracked, task)
         pending = [task for task in tracked if not task.done()]
         if not pending:
             return
