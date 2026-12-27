@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "batch_head_sha": "411d5326c4cb55a8338c5b921a313575c5bdb136",
+  "batch_head_sha": "9ca1afc6e935a0b33dbb9cf1796afff293e8db66",
   "batch_id": "1798357716-f6c2ac94",
   "branch": "batch/1798357716-f6c2ac94",
   "checkpointed_at": "2026-12-27T07:48:48Z",
@@ -179,11 +179,44 @@
       "group_total": 5,
       "partial": false,
       "sha": "411d5326c4cb55a8338c5b921a313575c5bdb136"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: coverage + changed lines",
+      "group_total": 2,
+      "partial": false,
+      "sha": "9ca1afc6e935a0b33dbb9cf1796afff293e8db66"
     }
   ],
-  "repair_commit": "411d5326c4cb55a8338c5b921a313575c5bdb136",
+  "repair_commit": "9ca1afc6e935a0b33dbb9cf1796afff293e8db66",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: coverage + changed lines"
+        ],
+        "key": "job:Validation: coverage + changed lines",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "job:Validation: frontend checks and build",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: coverage + changed lines"
+    ],
+    "run_id": 52090622458
+  },
   "run_id": 52090622458,
-  "updated_at": "2026-12-27T10:13:33Z",
+  "updated_at": "2026-12-27T10:30:49Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4800,
   "version": 1
