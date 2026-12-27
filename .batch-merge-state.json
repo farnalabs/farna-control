@@ -36,6 +36,67 @@
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
     }
   ],
+  "failed_at": "2026-12-27T00:27:58Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160872005931,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160872196850,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160872196870,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160872196932,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160878646822,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160872005931,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160872196850,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160872196870,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160872196932,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160878646822,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52029414175
+  },
   "included": [
     {
       "head_ref": "dist/far-3526-snippet-library",
@@ -157,10 +218,11 @@
     "batch_size": 8,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52029414175,
-  "updated_at": "2026-12-27T00:09:06Z",
+  "updated_at": "2026-12-27T00:27:58Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4789,
   "version": 1
 }
