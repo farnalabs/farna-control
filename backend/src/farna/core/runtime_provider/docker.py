@@ -785,10 +785,6 @@ class DockerRuntimeProvider(RuntimeProvider):
                         await self._harvest_workspace_output(provider_ref, preexisting_output)
                 finally:
                     process.done.set()
-                    # Release the hijacked exec stream on EVERY exit path - natural
-                    # end, stream error, or the consumer breaking out early. Only
-                    # ``process.kill()`` used to close it, so a normally-completed
-                    # stream leaked until GC (``Unclosed ExecStream``).
                     await self._close_stream(stream)
 
         process.chunks = _chunks()
