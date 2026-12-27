@@ -49,6 +49,9 @@ _SHA_PINNED_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-
 #: Commands the post-merge baseline job must never run: no tests, no builds.
 _BANNED_COMMAND_RE = re.compile(r"\b(?:pytest|pnpm|docker|npm)\b|\buv\s+run\b")
 
+#: Any SCAN_ARGS declaration or in-place element assignment in the scan script.
+_SCAN_ARGS_ASSIGN_RE = re.compile(r"(?m)^\s*SCAN_ARGS(?:\[[^\]]*\])?\+?=")
+
 
 def _load() -> dict:
     assert BASELINE_YML.exists(), f"workflow missing: {BASELINE_YML}"
@@ -107,8 +110,9 @@ def _code(step: dict) -> str:
 def _block(script: str, opener: str, closer: str) -> str:
     """Return the shell block starting at *opener* and ending at *closer*.
 
-    Returns an empty string when *opener* is absent, so a missing guard becomes
-    a named violation rather than an IndexError.
+    Returns an empty string when *opener* or *closer* is absent, so a missing
+    or malformed guard becomes a named violation instead of matching a later
+    guard's statements.
     """
     start = script.find(opener)
     if start == -1:
@@ -116,8 +120,25 @@ def _block(script: str, opener: str, closer: str) -> str:
     rest = script[start:]
     end = rest.find(closer)
     if end == -1:
-        return rest
+        return ""
     return rest[: end + len(closer)]
+
+
+def _guard_violations(block: str, label: str) -> list[str]:
+    """Return violations for one fail-closed guard block.
+
+    The block must carry exactly one error annotation and one non-zero exit, so
+    deleting the closer (`fi`/`done`) cannot let the guard borrow the adjacent
+    guard's fail-closed statements and still pass.
+    """
+    if not block:
+        return [f"  no fail-closed guard found for {label}"]
+    violations: list[str] = []
+    if block.count("::error::") != 1:
+        violations.append(f"  {label} guard has {block.count('::error::')} ::error:: annotation(s), expected 1")
+    if block.count("exit 1") != 1:
+        violations.append(f"  {label} guard has {block.count('exit 1')} exit 1 statement(s), expected 1")
+    return violations
 
 
 def test_workflow_triggers_only_on_push_to_main() -> None:
@@ -245,23 +266,16 @@ def test_resolves_the_successful_validation_run_for_the_landed_sha() -> None:
             violations.append(f"  resolve step is missing the run-lookup fragment {fragment!r}")
     guard = 'if [ -z "$RUN_ID" ]; then'
     guard_block = _block(run, guard, "\nfi\n")
-    if not guard_block:
-        violations.append("  no missing-run guard for an empty resolved RUN_ID")
-    else:
-        if "::error::" not in guard_block:
-            violations.append("  the missing-run guard does not emit a ::error:: annotation")
-        if "exit 1" not in guard_block:
-            violations.append("  the missing-run guard does not exit 1")
+    violations.extend(_guard_violations(guard_block, "missing validation run"))
+    runs_api_guard = _block(run, 'if ! gh api "repos/${REPO}/actions/workflows/merge-validate.yml/runs?event=workflow_dispatch&head_sha=${SHA}&per_page=30" > "$RUNS_JSON"; then', "\nfi\n")
+    violations.extend(_guard_violations(runs_api_guard, "runs API failure"))
+    artifacts_api_guard = _block(run, 'if ! gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" > "$ARTIFACTS_JSON"; then', "\nfi\n")
+    violations.extend(_guard_violations(artifacts_api_guard, "artifacts API failure"))
     artifact_guard = _block(run, "for ARTIFACT in coverage-report frontend-coverage; do", "\ndone\n")
-    if not artifact_guard:
-        violations.append("  no loop requiring both coverage-report and frontend-coverage artifacts")
-    else:
-        if ".expired == false" not in artifact_guard:
-            violations.append("  the artifact check no longer rejects an expired artifact")
-        if "::error::" not in artifact_guard:
-            violations.append("  the artifact check does not emit a ::error:: annotation")
-        if "exit 1" not in artifact_guard:
-            violations.append("  the artifact check does not exit 1")
+    violations.extend(_guard_violations(artifact_guard, "coverage artifact"))
+    jq_condition = '  if ! jq -e --arg name "$ARTIFACT" \'.artifacts | any(.name == $name and .expired == false)\' "$ARTIFACTS_JSON" >/dev/null; then'
+    if jq_condition not in run:
+        violations.append("  artifact check no longer requires exactly .name == $ARTIFACT and .expired == false through a negated jq -e predicate")
     assert not violations, "sonar-main-baseline.yml no longer fails closed on a missing validation run or artifact:\n" + "\n".join(violations)
 
 
@@ -279,28 +293,14 @@ def test_requires_and_downloads_both_coverage_artifacts() -> None:
         if command not in download_run:
             violations.append(f"  download step is missing: {command}")
         opener = f"if ! {command}; then"
-        guard_block = _block(download_run, opener, "\nfi\n")
-        if not guard_block:
-            violations.append(f"  download failure is not guarded (fail closed): {command}")
-        else:
-            if "::error::" not in guard_block:
-                violations.append(f"  download failure guard has no ::error:: annotation: {command}")
-            if "exit 1" not in guard_block:
-                violations.append(f"  download failure guard does not exit 1: {command}")
+        violations.extend(_guard_violations(_block(download_run, opener, "\nfi\n"), f"download failure ({command})"))
     if download_env.get("RUN_ID") != "${{ steps.resolve_run.outputs.run_id }}":
         violations.append(f"  download step RUN_ID is {download_env.get('RUN_ID')!r}, expected the resolve_run output")
     if download_env.get("GH_TOKEN") != "${{ github.token }}":
         violations.append(f"  download step GH_TOKEN is {download_env.get('GH_TOKEN')!r}, expected github.token")
     for path in ("backend/coverage.xml", "frontend/coverage/lcov.info"):
         opener = f"if ! test -s {path}; then"
-        guard_block = _block(download_run, opener, "\nfi\n")
-        if not guard_block:
-            violations.append(f"  download step does not verify {path} exists and is non-empty (test -s guard)")
-        else:
-            if "::error::" not in guard_block:
-                violations.append(f"  {path} guard has no ::error:: annotation")
-            if "exit 1" not in guard_block:
-                violations.append(f"  {path} guard does not exit 1")
+        violations.extend(_guard_violations(_block(download_run, opener, "\nfi\n"), f"{path} test -s guard"))
     assert not violations, "sonar-main-baseline.yml coverage artifact handling drifted:\n" + "\n".join(violations)
 
 
@@ -321,6 +321,8 @@ def test_scanner_install_is_gpg_verified_pinned_and_exported() -> None:
     ):
         if fragment not in run:
             violations.append(f"  install step is missing {fragment!r}")
+    if run.count("$GITHUB_ENV") != 1:
+        violations.append(f"  install step writes $GITHUB_ENV {run.count('$GITHUB_ENV')} time(s), expected only the SCANNER export")
     assert not violations, "sonar-main-baseline.yml SonarScanner install drifted from the pinned GPG-verified flow:\n" + "\n".join(violations)
 
 
@@ -338,11 +340,24 @@ def test_scan_pins_main_branch_without_pr_mode_or_gate_override() -> None:
     for key, value in expected_env.items():
         if env.get(key) != value:
             violations.append(f"  env {key} is {env.get(key)!r}, expected {value!r}")
+    extra_env = sorted(set(env) - set(expected_env))
+    if extra_env:
+        violations.append(f"  scan step has unexpected env key(s): {extra_env}")
+    if _load().get("env") is not None:
+        violations.append("  workflow-level env is set; SONAR_* variables would be mapped onto sonar.* properties")
+    if _only_job().get("env") is not None:
+        violations.append("  job-level env is set; SONAR_* variables would be mapped onto sonar.* properties")
+    for marker in ("SONAR_PULLREQUEST", "SONAR_QUALITYGATE", "SONAR_BRANCH_NAME"):
+        if marker in run:
+            violations.append(f"  scan run sets {marker}, which SonarScanner maps onto a sonar.* property")
+    assignments = _SCAN_ARGS_ASSIGN_RE.findall(run)
+    if len(assignments) != 1:
+        violations.append(f"  expected exactly one SCAN_ARGS assignment, found {len(assignments)}")
     if "SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)" not in run:
         violations.append("  scan does not define SCAN_ARGS containing -Dsonar.branch.name=main")
     if run.count("-Dsonar.branch.name=") != 1:
         violations.append(f"  expected exactly one -Dsonar.branch.name pin, found {run.count('-Dsonar.branch.name=')}")
-    if '"$SCANNER" "${SCAN_ARGS[@]}"' not in run:
+    if '"$SCANNER" "${SCAN_ARGS[@]}" 2>&1 | tee "$LOG"' not in run:
         violations.append("  scan does not invoke the scanner with SCAN_ARGS")
     if "sonar.pullrequest." in run:
         violations.append("  scan passes a sonar.pullrequest.* property; the main baseline must not run in PR mode")
