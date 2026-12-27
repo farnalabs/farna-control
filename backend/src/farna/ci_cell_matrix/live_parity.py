@@ -56,6 +56,7 @@ from farna.core.conformance_kit.workloads import (
     LOCAL_GATEWAY_MODEL,
     RUNTIME_SEAM,
     canonical_digest,
+    gateway_workload_output,
     reference_output_digest,
     reference_workload_output,
     workload_digest,
@@ -87,6 +88,9 @@ _RUNTIME_FIXTURE_NAME: Final[str] = "runtime-session-execute"
 _GATEWAY_FIXTURE_NAME: Final[str] = "gateway-chat-completion"
 _SLOW_TARGET_DELAY_MS: Final[int] = 200
 _SLOW_TARGET_TIMEOUT_SECONDS: Final[float] = 0.02
+# Repeated gateway edge workload prompts (S1192).
+_DUPLICATE_PROMPT: Final[str] = "duplicate prompt"
+_RETRY_PROMPT: Final[str] = "retry prompt"
 _RUNTIME_TIMEOUT_SECONDS: Final[float] = 0.000_001
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMITATIONS: Final[dict[str, str]] = {
@@ -279,15 +283,7 @@ def _runtime_workload_output(adapter: Any) -> dict[str, Any]:
 
 
 def _gateway_workload_output(adapter: Any) -> dict[str, Any]:
-    inputs = workload_input(GATEWAY_SEAM)
-    prompt = str(inputs["prompt"])
-    model = str(inputs["model"])
-    return {
-        "workload": str(inputs["workload_id"]),
-        "completion": adapter.complete(prompt, model=model),
-        "health": adapter.health(),
-        "models": adapter.models(),
-    }
+    return gateway_workload_output(adapter)
 
 
 def _gateway_parity_workload(target: LocalModelEndpointTarget) -> dict[str, Any]:
@@ -401,12 +397,12 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, targ
         "boundary gateway prompt was accepted",
     )
     duplicate_before = _calls()
-    duplicate_first = adapter.complete("duplicate prompt")
-    duplicate_second = adapter.complete("duplicate prompt")
+    duplicate_first = adapter.complete(_DUPLICATE_PROMPT)
+    duplicate_second = adapter.complete(_DUPLICATE_PROMPT)
     duplicate_writes = _calls() - duplicate_before
     retry_before = _calls()
-    retry_first = adapter.complete("retry prompt")
-    retry_second = adapter.complete("retry prompt")
+    retry_first = adapter.complete(_RETRY_PROMPT)
+    retry_second = adapter.complete(_RETRY_PROMPT)
     retry_writes = _calls() - retry_before
     replay_before = _calls()
     replay_first = _gateway_workload_output(adapter)
@@ -428,12 +424,12 @@ def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, targ
         EdgeScenario.EMPTY_INPUT: _measured_edge(lambda: adapter.complete(""), "empty gateway prompt was accepted"),
         EdgeScenario.BOUNDARY_SIZE: boundary,
         EdgeScenario.DUPLICATE_TRIGGER: EdgeOutcome(
-            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": "duplicate prompt"}) if duplicate_first == duplicate_second else None,
+            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": _DUPLICATE_PROMPT}) if duplicate_first == duplicate_second else None,
             external_writes=duplicate_writes,
             detail="repeated completion request returned the same response",
         ),
         EdgeScenario.RETRY: EdgeOutcome(
-            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": "retry prompt"}) if retry_first == retry_second else None,
+            idempotency_key=canonical_digest({"model": LOCAL_GATEWAY_MODEL, "prompt": _RETRY_PROMPT}) if retry_first == retry_second else None,
             external_writes=retry_writes,
             detail="retried completion request returned the same response",
         ),
@@ -872,18 +868,18 @@ def render_live_evidence_block(
     """Render the deterministic live parity and captured-wire markdown evidence block."""
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
-    lines.append("")
-    lines.append("Limitations:")
-    lines.append("")
+    lines.extend(["", "Limitations:", ""])
     lines.extend(f"- {result.seam}: {result.limitation}" for result in live_results)
     lines.append("")
     lines.extend(_captured_wire_table(wire_results))
-    lines.append("")
-    lines.append(
-        "The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.",
+    lines.extend(
+        [
+            "",
+            "The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.",
+            "",
+            LIVE_PARITY_EVIDENCE_END,
+        ]
     )
-    lines.append("")
-    lines.append(LIVE_PARITY_EVIDENCE_END)
     return "\n".join(lines)
 
 

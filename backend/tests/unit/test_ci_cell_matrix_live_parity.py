@@ -54,6 +54,9 @@ else:
 
 DOCS_PATH = REPO_ROOT / "docs" / "ci-cell-matrix.md"
 
+# These tests deliberately exercise the in-process loopback gateway over real HTTP.
+pytestmark = pytest.mark.transport_allow_live_http
+
 
 @pytest.fixture(scope="module")
 def definition() -> MatrixDefinition:
