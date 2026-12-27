@@ -31,11 +31,12 @@ Contract for callers
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.system_audit_event import SystemAuditEvent
 
 __all__ = ["append_system_audit_event"]
@@ -71,6 +72,8 @@ async def append_system_audit_event(
         payload.setdefault("organisation_id", str(org_id))
     if actor_user_id is not None:
         payload.setdefault("actor_user_id", str(actor_user_id))
+    scrubbed_payload, _ = scrub_credentials(payload, sentinel=REDACTED_VALUE, scrub_keys=True)
+    payload = cast(dict[str, Any], scrubbed_payload)
 
     await session.execute(
         insert(SystemAuditEvent).values(

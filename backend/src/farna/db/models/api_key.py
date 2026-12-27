@@ -1,10 +1,18 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import OrgScoped
+
+#: KEYS-04/KEYS-05 revocation reasons recorded on ``org_api_keys.revocation_reason``.
+#: Single-sourced here so the ORM, the API-key service and the SCIM
+#: deprovisioning seam cannot drift on the vocabulary.
+REVOCATION_REASON_OPERATOR = "operator"
+REVOCATION_REASON_KEY_ROTATION = "key_rotation"
+REVOCATION_REASON_RUN_TEARDOWN = "run_teardown"
+REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = "account_decommissioned"
 
 
 class OrgApiKey(OrgScoped):
@@ -20,6 +28,13 @@ class OrgApiKey(OrgScoped):
             name="ck_org_api_keys_role",
         ),
         CheckConstraint("scope IN ('org', 'user')", name="ck_org_api_keys_scope"),
+        # KEYS-05: a scheduled rotation interval must be a positive number of
+        # days when present. The due timestamp is derived metadata, never a
+        # credential; NULL means the key has no scheduled rotation policy.
+        CheckConstraint(
+            "rotation_interval_days IS NULL OR rotation_interval_days > 0",
+            name="ck_org_api_keys_rotation_interval",
+        ),
         UniqueConstraint("lookup_prefix", name="uq_org_api_keys_lookup_prefix"),
         # 0271_org_api_keys_revocation_sweep_indexes — per-run key revocation
         # (auth/api_key.py::revoke_run_api_key UPDATE + revoke_run_api_key_sweep
@@ -70,3 +85,12 @@ class OrgApiKey(OrgScoped):
     # security revocation (blocks new tokens) from the run-teardown seal
     # (recovery legitimately rotates to a fresh credential). NULL on legacy rows.
     revocation_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # KEYS-05: scheduled rotation policy (metadata only). ``rotation_due_at`` is
+    # derived from the interval at mint/update/rotation so the lifecycle sweep
+    # can select due keys without recomputing date arithmetic per row.
+    rotation_interval_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rotation_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # KEYS-05: when an expiry notice was emitted for this key. NULL means no
+    # notice has been sent yet; extending ``expires_at`` resets it so the new
+    # expiry gets its own notice.
+    expiry_notice_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

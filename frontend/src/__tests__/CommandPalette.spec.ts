@@ -259,6 +259,7 @@ describe('CommandPalette', () => {
     // The ungated Agent Catalogue route must not borrow the Agents label,
     // which would surface an "Agents" entry to a caller without agent.list.
     expect(labels).toContain('Agents catalogue')
+    expect(labels.filter((label) => label === 'Agents catalogue')).toHaveLength(1)
   })
 
   it('hides the placeholder Agents and Snippets routes while dev mode is off', async () => {

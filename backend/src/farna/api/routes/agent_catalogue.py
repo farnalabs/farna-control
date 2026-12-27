@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,11 @@ from farna.api.routes.pipelines import (
 from farna.api.team_scope import resolve_pipeline_team_scope
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.catalogue_bundle_requirements import (
+    CatalogueBundleRefusalError,
+    current_run_stack_tuple,
+    validate_catalogue_bundle_compatibility,
+)
 from farna.core.agent_catalogue import (
     AgentCatalogueBundle,
     agent_catalogue_bundle_payload,
@@ -47,9 +52,24 @@ _CODE_AGENT_CATALOGUE_COPY = "agent_catalogue.copy_bundle_endpoint"
 _CODE_AGENT_CATALOGUE_ADD = "agent_catalogue.add_to_pipeline_endpoint"
 
 _MSG_BUNDLE_NOT_FOUND = "Catalogue bundle not found"
+_MSG_BUNDLE_VERSION_NOT_FOUND = "Catalogue bundle version not found"
 _MSG_PIPELINE_NOT_FOUND = "Pipeline not found"
 
 router = APIRouter(tags=["agent_catalogue"])
+
+
+class AgentCatalogueBundleVersionResponse(BaseModel):
+    """One declared version of an Agents catalogue bundle."""
+
+    version: str
+    digest: str
+    description: str
+    required_environment_capabilities: list[str]
+    compatible_stack_tuples: list[str]
+    compatible_stack_names: list[str]
+    deprecated: bool
+    deprecation_notice: str | None
+    replaced_by_version: str | None
 
 
 class AgentCatalogueBundleResponse(BaseModel):
@@ -66,8 +86,13 @@ class AgentCatalogueBundleResponse(BaseModel):
     agent_commands: list[str] | None
     required_environment_capabilities: list[str]
     connector_type_refs: list[dict[str, Any]]
-    target_stack_tuple: str
+    compatible_stack_tuples: list[str]
+    compatible_stack_names: list[str]
     required_capabilities: list[str]
+    deprecated: bool
+    deprecation_notice: str | None
+    replaced_by_version: str | None
+    available_versions: list[AgentCatalogueBundleVersionResponse]
 
 
 class AgentCatalogueListResponse(BaseModel):
@@ -86,6 +111,21 @@ class AgentCatalogueAddToPipelineResponse(BaseModel):
 
 def _bundle_response(bundle: AgentCatalogueBundle) -> AgentCatalogueBundleResponse:
     return AgentCatalogueBundleResponse.model_validate(agent_catalogue_bundle_payload(bundle))
+
+
+def _select_catalogue_bundle(identifier: str, *, version: str | None) -> AgentCatalogueBundle:
+    """Resolve the selected bundle version and enforce its compatibility declaration."""
+    resolved_version = version.strip() if isinstance(version, str) and version.strip() else None
+    bundle = get_agent_catalogue_bundle(identifier, resolved_version)
+    if bundle is None:
+        if get_agent_catalogue_bundle(identifier) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_BUNDLE_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_BUNDLE_VERSION_NOT_FOUND)
+    try:
+        validate_catalogue_bundle_compatibility(bundle.identifier, bundle.version, current_run_stack_tuple())
+    except CatalogueBundleRefusalError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.detail) from None
+    return bundle
 
 
 @router.get("/api/v1/agents/catalogue")
@@ -116,12 +156,11 @@ async def list_agent_catalogue_bundles_endpoint(
 async def copy_agent_catalogue_bundle_endpoint(
     identifier: str,
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    version: Annotated[str | None, Query(description="Bundle version to pin; defaults to the current version")] = None,
     principal: TenantPrincipal = require_permission("agent.create"),
 ) -> AgentResponse:
-    """Create an editable Agent copy that keeps its source bundle provenance."""
-    bundle = get_agent_catalogue_bundle(identifier)
-    if bundle is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_BUNDLE_NOT_FOUND)
+    """Create an editable Agent copy pinned to the selected bundle version."""
+    bundle = _select_catalogue_bundle(identifier, version=version)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
@@ -168,14 +207,13 @@ async def add_catalogue_agent_to_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     identifier: str,
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    version: Annotated[str | None, Query(description="Bundle version to pin; defaults to the current version")] = None,
     principal: TenantPrincipal = require_permission("pipeline.graph.update"),
     _agent_permission: TenantPrincipal = require_permission("agent.create"),
     _team_gate: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),
 ) -> AgentCatalogueAddToPipelineResponse:
     """Create the existing Agent entity and add its agent node to a pipeline."""
-    bundle = get_agent_catalogue_bundle(identifier)
-    if bundle is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_BUNDLE_NOT_FOUND)
+    bundle = _select_catalogue_bundle(identifier, version=version)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

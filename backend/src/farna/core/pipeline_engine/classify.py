@@ -115,6 +115,7 @@ from uuid import UUID
 
 from farna.core.node_output_split import has_telemetry_entry, node_return, node_telemetry
 from farna.core.pipeline_engine.evidence import _declared_success_nodes
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 
 _log = logging.getLogger(__name__)
 
@@ -1199,10 +1200,13 @@ async def persist_classification(
     payload = result.to_dict()
     if extra:
         payload.update(extra)
+    # OBS-02: the classification record is a durable JSONB sink carrying
+    # output-derived PR urls and evidence metadata; scrub credentials first.
+    scrubbed_payload = cast(dict[str, Any], scrub_credentials(payload, sentinel=REDACTED_VALUE, scrub_keys=True)[0])
 
     async def _persist() -> Any:
         async with session.begin_nested():
-            return await session.execute(stmt.values(run_classification=payload))
+            return await session.execute(stmt.values(run_classification=scrubbed_payload))
 
     try:
         res = await asyncio.wait_for(_persist(), timeout=_CLASSIFICATION_WRITE_TIMEOUT_SECONDS)

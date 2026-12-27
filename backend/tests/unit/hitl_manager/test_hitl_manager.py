@@ -250,6 +250,38 @@ async def test_create_gate_stamps_gate_config_json():
     assert added.gate_config_json == {"human_only": True}
 
 
+async def test_create_gate_scrubs_credentials_from_context_and_config():
+    """OBS-02: the gate briefing JSONB columns are scrubbed at the write
+    boundary (defense-in-depth for callers passing raw dicts), and the email
+    dispatch derives from the same scrubbed briefing/label."""
+    session = _session_get(return_value=None)
+    mgr = HITLManager()
+    seeded = "ghp_" + ("a" * 40)
+    with patch("farna.core.hitl_email_alerts.schedule_hitl_email_dispatch") as mock_dispatch:
+        await mgr.create_gate(
+            session,
+            run_id=_RUN,
+            review_id=_GATE,
+            pipeline_id=_PIPELINE,
+            org_id=_ORG,
+            context_json={
+                "reason": f"because {seeded}",
+                "subject_parent": {"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+            },
+            gate_config_json={"label": f"Credential gate {seeded}", "human_only": True},
+        )
+    added = session.add.call_args[0][0]
+    assert seeded not in str(added.context_json)
+    assert "opaque-api-secret" not in str(added.context_json)
+    assert added.context_json["subject_parent"]["api_key"] == "<redacted>"
+    assert seeded not in str(added.gate_config_json)
+    assert added.gate_config_json["human_only"] is True
+    dispatched = mock_dispatch.call_args.kwargs
+    assert seeded not in dispatched["gate_label"]
+    assert seeded not in str(dispatched["briefing"])
+    assert "opaque-api-secret" not in str(dispatched["briefing"])
+
+
 async def test_create_gate_without_stamp_leaves_gate_config_null():
     session = _session_get(return_value=None)
     mgr = HITLManager()
@@ -1960,6 +1992,42 @@ async def test_approve_persists_decision_payload():
     assert values["decision_payload"] == {"action": "approved", "notes": "looks good", "review_id": _GATE}
     # The caller's dict is copied, not mutated (it feeds the direct resume too).
     assert payload == {"action": "approved", "notes": "looks good"}
+
+
+async def test_approve_scrubs_credentials_from_persisted_decision_payload():
+    """OBS-02: decision_payload is a durable JSONB sink — a seeded credential
+    and an opaque credential under a credential key must be scrubbed before the
+    hitl_claims UPDATE. The caller's dict stays untouched (direct resume uses
+    it in the same request)."""
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    gate = _gate(account_id=_USER, claim_token="good-token", expires_at=future)
+    gate_decided = _gate(account_id=None, claim_token=None, expires_at=None, decision="approved")
+    session, captured = _session_decide_capture(gate.id, gate_decided)
+    mgr = HITLManager()
+    seeded = "ghp_" + ("a" * 40)
+    payload: dict[str, Any] = {
+        "action": "approved",
+        "modified_output": {"summary": "human edit", "api_key": "opaque-api-secret", "note": f"used {seeded}"},
+        "notes": f"reviewed with {seeded}",
+        "reason": f"reason {seeded}",
+        "answer": {"kind": "choice", "option_id": "ship", "detail": seeded},
+    }
+    await mgr.approve(
+        session,
+        run_id=_RUN,
+        review_id=_GATE,
+        org_id=_ORG,
+        claim_token="good-token",
+        decision_payload=payload,
+    )
+    values = _update_values(captured[0])
+    persisted = values["decision_payload"]
+    assert persisted["review_id"] == _GATE
+    assert persisted["modified_output"]["api_key"] == "<redacted>"
+    assert seeded not in str(persisted)
+    assert "opaque-api-secret" not in str(persisted)
+    assert seeded in str(payload)
+    assert payload["modified_output"]["api_key"] == "opaque-api-secret"
 
 
 async def test_approve_without_payload_defaults_to_action():

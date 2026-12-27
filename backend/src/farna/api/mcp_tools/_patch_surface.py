@@ -266,6 +266,11 @@ def auth_revoke_api_key(*args: Any, **kwargs: Any) -> Any:
     return _resolve("auth_revoke_api_key")(*args, **kwargs)
 
 
+def auth_update_api_key(*args: Any, **kwargs: Any) -> Any:
+    """Forward to ``farna.api.mcp_server.auth_update_api_key`` at call time (live patch target)."""
+    return _resolve("auth_update_api_key")(*args, **kwargs)
+
+
 def clear_trigger_streak_after_reenable(*args: Any, **kwargs: Any) -> Any:
     """Forward to ``farna.api.mcp_server.clear_trigger_streak_after_reenable`` at call time (live patch target)."""
     return _resolve("clear_trigger_streak_after_reenable")(*args, **kwargs)

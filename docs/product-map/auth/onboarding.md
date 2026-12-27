@@ -5,6 +5,11 @@ adr: []
 code:
   - backend/src/farna/api/routes/onboarding.py
   - frontend/src/components/onboarding/OnboardingModelStep.vue
+  - frontend/src/components/onboarding/OnboardingOutcomeResult.vue
+  - frontend/src/components/onboarding/OnboardingNextSteps.vue
+  - frontend/src/components/onboarding/OnboardingChangeFacts.vue
+  - frontend/src/components/onboarding/onboardingOutcome.ts
+  - frontend/src/components/onboarding/FirstRunWizardResultScreen.vue
 unit-tests:
   - backend/tests/unit/api/test_onboarding.py
   - backend/tests/unit/api/test_onboarding_first_run.py
@@ -15,6 +20,10 @@ unit-tests:
   - frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts
   - frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts
   - frontend/src/__tests__/components/FirstRunWizardModal.spec.ts
+  - frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts
+  - frontend/src/__tests__/components/OnboardingOutcomeResult.spec.ts
+  - frontend/src/__tests__/components/OnboardingNextSteps.spec.ts
+  - frontend/src/__tests__/components/onboardingOutcome.spec.ts
   - frontend/src/__tests__/useFirstRun.spec.ts
 bdd:
   - backend/tests/bdd/features/onboarding/sdlc_onboarding.feature
@@ -121,6 +130,88 @@ on the chosen backend instead of hitting `model_backend_choice_required`, and en
 the same team-visibility rule before any write. Credentials stay out of emitted
 events, URLs, logs and persisted onboarding state.
 
+## Outcome-first result and next steps (FAR-3569)
+
+`FirstRunWizardResultScreen.vue` composes reusable components on the live `/`
+first-run surface: `OnboardingOutcomeResult.vue` (outcome headline, failure
+recovery and the compact evidence row plus receipt expander),
+`OnboardingChangeFacts.vue` (observed versus agent-reported change facts) and
+`OnboardingNextSteps.vue` (the capability-aware "What shall we do next?"
+panel). The pure derivation helpers live in `onboardingOutcome.ts`.
+
+- Outcome state is derived from the existing `useFirstRun` phase and the
+  observed run status (`deriveResultState`): a live `creating`/`running` phase
+  never resolves to success, an actionable HITL status (`awaiting_human`,
+  `claimed`, `hitl_parked`) renders the awaiting-human state, and terminal
+  statuses map to `success`, `failed`, `cancelled` or `other`. `handed_off`
+  keeps its own notice and live status.
+- Success shows only present facts: an observed change outcome supplied by a
+  future starter-job flow (`changeEvidence` prop; no current caller populates
+  it) gives the change headline, a posted review alone gives "The review is
+  ready", and everything else uses the generic run headline. The compact row
+  shows status, usage, gates, check results summary and attested audit event
+  count, and the agent output is labelled as reported by the agent.
+  Agent-reported PR URLs from `run_classification.delivered_pr_urls` render in
+  their own "Reported by the agent" block with a provenance qualifier, never
+  mixed into observed facts and never switching the headline to a change claim;
+  non-http(s) URLs are dropped. Observed change facts come only from
+  `changeEvidence` and render only the present fields (changed files, branch,
+  commit, worktree path, observed PR/MR URLs, posted review status/ID/URL).
+  Every `:href` sink is filtered through the shared `safeExternalUrl` guard
+  (`frontend/src/lib/safeUrl.ts`): only trimmed http(s) URLs render as links.
+- Failure shows the observed reason, the last successful step derived from the
+  run's recorded node outputs in snapshot graph order (`node_labels` +
+  `outputs_json`), a logs link to `/runs/:id#run-detail-logs` (the execution
+  trace card in `RunDetailView.vue` carries that anchor and the page scrolls to
+  it after the async run load), Retry, Change setup (returns to the action
+  screen) and View run details. Retry reuses the existing idempotent
+  `useFirstRun.startFirstRun` path. A failed outcome that carries preserved
+  change evidence keeps the observed change facts (branch, worktree path,
+  changed files, PR/review links) visible beside the failure recovery actions.
+- Evidence compact row plus a default-open `DataCard`/`Disclosure` receipt
+  expander (run/pipeline receipt fields, per-field provenance, binding snapshot,
+  attested audit line, check results and evidence-pack export) keeps the
+  observed-versus-reported separation and never renders raw secrets.
+- "What shall we do next?" offers the primary concrete outcome first (open PR/MR,
+  open posted review, inspect local change, or open the run), then only options
+  that actually exist: turn a posted review's findings into a fix (only when a
+  posted review is present), onboarding job options only for `availableJobs`
+  whose flow exists (none today; omitted rather than dead links or "coming
+  soon"), run the same task again (non-failure terminal runs), view this run's
+  evidence (opens and focuses the receipt expander), browse template pipelines
+  (`/library`), System Maps only when the published-read feature
+  (`system_maps_read`) is enabled, the plan is loaded, the caller holds
+  `system_maps.read` and the shared release gate permits the route
+  (`resolveSystemMapsReleased` in `stores/systemMaps.ts`, derived from the
+  manifest `/system-maps` route visibility and shared with the sidebar/router),
+  and Leave me to explore (the existing per-account
+  `POST /api/v1/onboarding/dismiss`). A failed dismissal surfaces its error on
+  the result surface and disables the action while in flight. The runner
+  prerequisite gate stays inside the panel. No MCP-token, persona or
+  knowledge-surface items are rendered.
+- Every terminal failure status (`failed`, `check_failed`, `stalled`,
+  `budget_exceeded`, `cost_ceiling_exceeded`, `router_no_match`,
+  `compensation_failed`) derives the `failed` outcome and shares one failure
+  reason (`resolveFailureReason`) between the rendered failure notice and the
+  modal's assertive error live region.
+- `FirstRunWizardModal.vue` passes `availableJobs` (normalized runnable goals
+  from its existing prop, empty until the full flow lands in FAR-3588),
+  `systemMapsAvailable` (from the plan store's `system_maps_read` flag, caller
+  visibility and the shared release gate) and the dismissal state, and handles
+  the result component's `change-setup`, `dismiss`, `start-job` and `fix-review`
+  events. The review-fix next step keeps its intent distinct at the boundary:
+  it emits a dedicated `fix-review` event carrying
+  `{ intent: 'fix_review', goal: 'deliver_ticket', review }` (and does not emit
+  `goal-continue`), so a consumer can distinguish it from a fresh deliver-ticket
+  goal choice. The existing operator/admin eligibility and per-user dismissal
+  semantics are unchanged.
+- Wired by `frontend/src/__tests__/components/OnboardingOutcomeResult.spec.ts`,
+  `frontend/src/__tests__/components/OnboardingNextSteps.spec.ts`,
+  `frontend/src/__tests__/components/onboardingOutcome.spec.ts`,
+  `frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts`,
+  `frontend/src/__tests__/components/FirstRunWizardModal.spec.ts` and the
+  `run-detail-logs` anchor assertion in `frontend/src/__tests__/RunDetailView.spec.ts`.
+
 ## Known Gaps
 
 - **No PRD section reference**: onboarding has no single PRD section mapped in code
@@ -128,6 +219,16 @@ events, URLs, logs and persisted onboarding state.
 
 ## QA History
 
+- 2026-12-25: **FAR-3569 outcome-first result and next steps**: added the reusable
+  `OnboardingOutcomeResult` and `OnboardingNextSteps` components on the live
+  first-run result surface, the pure `onboardingOutcome.ts` derivations, the
+  failure recovery actions (reason, last successful step, logs link, Retry,
+  Change setup, View run details), the awaiting-human state and the
+  capability-gated "What shall we do next?" panel (jobs only when available,
+  System Maps only when enabled/available, posted-review fix action only when a
+  review exists). The run detail execution-trace card gained the
+  `run-detail-logs` anchor for the failure logs link. Existing tests were
+  migrated in place and the new components are covered by unit specs.
 - 2026-12-18: **FAR-3288 onboarding frontend retirement**: the legacy
   `/onboarding` wizard view, `FirstRunFastPath`, `OnboardingBanner` checklist
   and `useOnboarding` store were deleted with their specs, `/onboarding` now

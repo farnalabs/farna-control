@@ -733,9 +733,11 @@ async def test_raw_output_redacts_bare_token_patterns():
 
 
 async def test_redaction_failure_never_blocks_retention():
-    """FAR-188 QA round 2: if redaction itself raises (best-effort), the ORIGINAL
-    content is retained and the marker still persists — retention must never be
-    blocked by the scrub step, and pr_url extraction still ran first."""
+    """FAR-188 QA round 2 + FAR-3421: if the node-level redaction raises
+    (best-effort), retention still persists the marker and the raw content is
+    not lost — retention must never be blocked by the scrub step, and pr_url
+    extraction still ran first. The durable-write scrubber is the defence-in-
+    depth backstop that still masks the credential before it reaches the row."""
     malformed = '{"log": "https://x-access-token:ghp_abc123@github.com/org/repo.git", "pr_url": "https://github.com/org/repo/pull/42", '
     fn, row, sandbox = _retention_env(output_json=malformed)
 
@@ -753,7 +755,8 @@ async def test_redaction_failure_never_blocks_retention():
         await fn(_run_state())
 
     marker = _single_marker(row)
-    assert "ghp_abc123" in marker["raw_output"], "on redaction failure the original content is kept (fail open)"
+    assert "ghp_abc123" not in marker["raw_output"], "the durable-write scrubber must still redact the credential (FAR-3421)"
+    assert "github.com/org/repo.git" in marker["raw_output"], "on redaction failure the rest of the original content is retained (fail open)"
     assert marker["pr_url"] == "https://github.com/org/repo/pull/42"
 
 

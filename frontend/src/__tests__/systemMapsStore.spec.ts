@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 const mockGet = vi.hoisted(() => vi.fn())
@@ -8,6 +8,7 @@ const mockIsSystemAdmin = vi.hoisted(() => ({ value: false }))
 const mockFlag = vi.hoisted(() => ({ systemMaps: false }))
 const mockPlanStore = vi.hoisted(() => ({
   loaded: false,
+  devMode: false,
   currentTier: 'community',
   userPermissions: [] as string[],
   fetchPlan: vi.fn(),
@@ -24,7 +25,7 @@ vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
 }))
 
-import { isReleaseGatedVisibility, useSystemMapsStore } from '../stores/systemMaps'
+import { isReleaseGatedVisibility, resolveSystemMapsReleased, useSystemMapsStore } from '../stores/systemMaps'
 
 function jwtFor(sub: string, claims: Record<string, unknown> = {}): string {
   const payload = btoa(JSON.stringify({ sub, ...claims }))
@@ -877,5 +878,29 @@ describe('isReleaseGatedVisibility (FAR-2638)', () => {
     expect(isReleaseGatedVisibility({ visibility: 'public' })).toBe(false)
     expect(isReleaseGatedVisibility({})).toBe(false)
     expect(isReleaseGatedVisibility({ visibility: null })).toBe(false)
+  })
+})
+
+describe('resolveSystemMapsReleased (FAR-3569 shared release gate)', () => {
+  afterEach(() => {
+    mockPlanStore.loaded = false
+    mockPlanStore.devMode = false
+  })
+
+  it('requires developer mode and a non-demo session for the release-gated route', () => {
+    expect(resolveSystemMapsReleased({ devMode: true, demoSession: false })).toBe(true)
+    expect(resolveSystemMapsReleased({ devMode: false, demoSession: false })).toBe(false)
+    expect(resolveSystemMapsReleased({ devMode: true, demoSession: true })).toBe(false)
+  })
+
+  it('matches the store computed for the manifest route', () => {
+    mockPlanStore.loaded = true
+    mockPlanStore.devMode = true
+    setActivePinia(createPinia())
+    expect(useSystemMapsStore().systemMapsReleased).toBe(true)
+
+    mockPlanStore.devMode = false
+    setActivePinia(createPinia())
+    expect(useSystemMapsStore().systemMapsReleased).toBe(false)
   })
 })
