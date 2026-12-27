@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -31,6 +31,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.routes.runs import _capability_delta_display_rows
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import RUNS_AGENT_ACTIVITY_PERMISSION
 from farna.capture.activity import (
@@ -39,6 +40,7 @@ from farna.capture.activity import (
     AgentActivityProjection,
     project_capture_rows,
 )
+from farna.core.audit_coverage import audited, bind_audit_resource
 from farna.db.crud.observation_capture import list_observation_captures
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -88,7 +90,27 @@ async def _load_binding_snapshot_rows(session: AsyncSession, run_id: uuid.UUID) 
     return list(result.scalars().all())
 
 
-@router.get("/runs/{run_id}/agent-activity")
+def _bind_agent_activity_audit_resource(request: Request) -> None:
+    run_id = request.path_params.get("run_id")
+    if run_id is not None:
+        bind_audit_resource(request, str(run_id))
+
+
+@router.get(
+    "/runs/{run_id}/agent-activity",
+    dependencies=[
+        Depends(_bind_agent_activity_audit_resource),
+        Depends(
+            audited(
+                "run_agent_activity_viewed",
+                "run",
+                principal_dep=get_current_tenant_user_or_api_key,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930
+        ),
+    ],
+)
 @handle_db_errors(_CODE_AGENT_ACTIVITY)
 async def get_run_agent_activity_endpoint(
     run_id: uuid.UUID,
@@ -103,7 +125,10 @@ async def get_run_agent_activity_endpoint(
     read; a non-allowlisted or degraded record is withheld and reported as
     capture-degraded. Capability deltas come from the run's frozen binding
     snapshot rows, never from live configuration. A failed capability-delta read
-    is reported as unavailable, distinct from a run with no deltas.
+    is reported as unavailable, distinct from a run with no deltas. Every
+    authorized access records an attributable ``run_agent_activity_viewed``
+    audit event naming the acting principal and the run; an audit append failure
+    refuses the view (fail-closed) instead of returning it unaudited.
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
