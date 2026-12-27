@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6ba60133656d2c213f18ee22a4cbe0caa27c6b1f",
-  "batch_head_sha": "b6eeb0fd1787e26f7cb09f21b89f996734a0702c",
+  "batch_head_sha": "4de2d07bed90b22104852a3bb3edc41b723a13cd",
   "batch_id": "1798326872-1ae8f0d0",
   "branch": "batch/1798326872-1ae8f0d0",
   "checkpointed_at": "2026-12-26T23:14:46Z",
@@ -136,13 +136,7 @@
       ],
       "number": 4786,
       "title": "fix(e2e): open agent catalogue specs at /agents/catalogue"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3367-no-ha-claims",
       "head_sha": "96fff15ad6db9cd792e86c500435c335bf6cd939",
@@ -159,8 +153,13 @@
       "title": "feat(FAR-3367): keep high-availability claims out of Beta and v1 surfaces"
     }
   ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-26T23:51:24Z",
+  "updated_at": "2026-12-27T00:07:29Z",
   "version": 1
 }
