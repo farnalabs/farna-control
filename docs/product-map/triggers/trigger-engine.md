@@ -72,9 +72,10 @@ status: partial
 
 # Triggers
 
-Manual, webhook, cron, polling, ongoing, and agent-signal triggers that start
-pipeline runs on demand or on a schedule, plus the org-wide pause kill-switch
-and the immutable per-trigger event log. Configured via `/settings/triggers`;
+Manual, webhook, cron, polling, ongoing, agent-signal, Slack app-mention and
+observability-alert triggers that start pipeline runs on demand or on a
+schedule, plus the org-wide pause kill-switch and the immutable per-trigger
+event log. Configured via `/settings/triggers`;
 webhook delivery is HMAC-authenticated, timestamp-bounded, deduplicated, and
 rate-limited by the `TriggerEngine`.
 
@@ -343,12 +344,13 @@ rate-limited by the `TriggerEngine`.
       a dedicated connector `webhook_signing_secret` credential on the same
       connector credential path (no second credential path): the Sentry Internal
       Integration Client Secret for `Sentry-Hook-Signature`, or a dedicated
-      Datadog signing secret for `X-Datadog-Webhook-Signature` (separate from
-      the REST auth token / `DD-API-KEY`, which are never used as the HMAC key;
-      Datadog's webhook integration does not natively HMAC-sign, so the delivery
-      path emits that header). Verification runs through the real SentryConnector
-      / DatadogConnector `verify_webhook_signature` helpers, rejects a missing or
-      invalid signature with 401 and no run, and maps alert fields
+      Datadog signing secret for `X-Datadog-Webhook-Signature` (separate from the
+      REST auth token / `DD-API-KEY`, which are never used). Datadog's webhook
+      integration can send that secret as a custom header via a hidden custom
+      variable (constant-time match), or a signing relay can send an HMAC-SHA256
+      digest of the body with the same secret. Verification runs through the real
+      SentryConnector / DatadogConnector `verify_webhook_signature` helpers,
+      rejects a missing or invalid signature with 401 and no run, and maps alert fields
       (`error_group`, `severity`, `stack_trace_ref`, plus
       alert_id/title/url/action) into the run input
       <!-- behaviour: trigger-engine-26 | tests: backend/tests/unit/trigger_engine/test_observability_alert.py::test_handle_sentry_alert_starts_run_with_mapped_fields, backend/tests/unit/api/test_observability_alert_route.py::test_observability_invalid_signature_returns_401_and_no_run -->

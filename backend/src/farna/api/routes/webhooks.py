@@ -877,7 +877,6 @@ def _require_authenticated_push_mode(
     trigger_id: uuid.UUID,
     push_mode: PushMode | None,
 ) -> None:
-    """Reject a ``push_mode`` request on an unauthenticated webhook delivery."""
     if push_mode is None:
         return
     hmac_configured = bool((trigger.config_json or {}).get("hmac_secret"))

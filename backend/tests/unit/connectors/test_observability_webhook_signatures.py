@@ -100,6 +100,12 @@ class TestDatadogWebhookSignature:
 
         assert _datadog().verify_webhook_signature(body, headers) is True
 
+    def test_shared_secret_custom_header_accepted(self) -> None:
+        body = b"payload"
+        headers = {"X-Datadog-Webhook-Signature": _SECRET}
+
+        assert _datadog().verify_webhook_signature(body, headers) is True
+
     def test_wrong_secret_rejected(self) -> None:
         body = b"payload"
         headers = {"X-Datadog-Webhook-Signature": _datadog_sig(body, "other-secret")}
@@ -110,6 +116,12 @@ class TestDatadogWebhookSignature:
         """DD-API-KEY is the REST credential; the HMAC key is the dedicated secret."""
         body = b"payload"
         headers = {"X-Datadog-Webhook-Signature": _datadog_sig(body, _DATADOG_API_KEY)}
+
+        assert _datadog().verify_webhook_signature(body, headers) is False
+
+    def test_rest_api_key_is_rejected_as_shared_secret_header(self) -> None:
+        body = b"payload"
+        headers = {"X-Datadog-Webhook-Signature": _DATADOG_API_KEY}
 
         assert _datadog().verify_webhook_signature(body, headers) is False
 

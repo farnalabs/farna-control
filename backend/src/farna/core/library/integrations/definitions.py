@@ -178,7 +178,7 @@ DATADOG_INTEGRATION: dict[str, Any] = {
         },
         "webhook_signing_secret": {
             "type": "string",
-            "description": "Dedicated HMAC-SHA256 secret for X-Datadog-Webhook-Signature webhook verification (optional; required by the observability_alert trigger; separate from DD-API-KEY)",
+            "description": "Dedicated secret for X-Datadog-Webhook-Signature webhook verification: matched constant-time as the native custom header value or as the HMAC-SHA256 key for a body-signed relay digest (optional; required by the observability_alert trigger; separate from DD-API-KEY)",
             "required": False,
         },
     },

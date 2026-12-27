@@ -396,6 +396,21 @@ async def test_valid_datadog_webhook_starts_run_with_mapped_fields(
     assert payload["stack_trace_ref"] == "trace-ref-42"
 
 
+async def test_native_datadog_custom_header_starts_run(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+    seeded_datadog: tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID],
+) -> None:
+    org_id, _user_id, _pipeline_id, trigger_id = seeded_datadog
+    body = _datadog_body()
+
+    resp = await _post_datadog(integration_client, trigger_id, body, _DATADOG_WEBHOOK_SECRET)
+
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "accepted"
+    assert await _count_runs(db_engine, org_id) == 1
+
+
 async def test_datadog_rest_api_key_cannot_sign_webhook(
     db_engine: AsyncEngine,
     integration_client: AsyncClient,

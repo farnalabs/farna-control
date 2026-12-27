@@ -1488,7 +1488,6 @@ async def _apply_trigger_config_update(
     trigger: Trigger,
     config_json: dict[str, Any],
 ) -> None:
-    """Merge, validate, resolve provider and encrypt a trigger config update."""
     merged = _merge_trigger_config(trigger.config_json, config_json)
     _validate_trigger_config_keys(merged, context="merged config_json")
     if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
@@ -1844,7 +1843,6 @@ class TestTriggerRequest(BaseModel):
 
 
 def _event_trigger_type(trigger: Trigger) -> str:
-    """Return the trigger's stored type when present, else its effective type."""
     stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
     return stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type
 

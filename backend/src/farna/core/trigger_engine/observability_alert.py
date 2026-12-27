@@ -19,8 +19,10 @@ from farna.core.connector_hub import (
     fetch_connector_raw_credentials,
 )
 from farna.core.exceptions import RateLimitConflictError
+from farna.core.run_admission import evaluate_backpressure
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.trigger_engine import (
+    PipelineBackpressureError,
     PipelineRateLimitError,
     TriggerEngine,
     WorkItemRefsRequiredHTTPError,
@@ -567,6 +569,18 @@ async def handle_observability_alert(
             input_payload=input_payload,
             payload_hash=dedup_hash,
         )
+        backpressured, reason = await evaluate_backpressure(session, pipeline_id=trigger.pipeline_id)
+        if backpressured:
+            await engine._log_event(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=dedup_hash,
+                result="backpressure_skipped",
+                error_detail=reason,
+                trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            )
+            raise PipelineBackpressureError(trigger.pipeline_id, reason)
         snapshot = await create_snapshot()
         run = await _create_accept_run(
             session,

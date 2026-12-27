@@ -37,8 +37,6 @@ class SentryConnector(ConnectorBase):
         self._token = token
         self._organization = organization
         self._base = f"{base_url.rstrip('/')}/api/0"
-        # Sentry signs webhook deliveries with the Internal Integration Client
-        # Secret, NOT the REST auth token (which is sent as a Bearer header).
         self._webhook_signing_secret = webhook_signing_secret
         self._redactor = CredentialRedactor([token, webhook_signing_secret])
 

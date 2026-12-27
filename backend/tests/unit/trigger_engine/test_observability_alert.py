@@ -18,6 +18,7 @@ from farna.core.trigger_engine import (
     ConcurrentRunLimitError,
     DuplicateWebhookError,
     EventNotAcceptedError,
+    PipelineBackpressureError,
     PipelineRateLimitError,
     WorkItemRefsRequiredHTTPError,
 )
@@ -574,6 +575,7 @@ def _patch_engine(
     guardrail_side_effect: Exception | None = None,
     guardrail_post_payload: dict[str, Any] | None = None,
     guardrail_results: list[Any] | None = None,
+    backpressure_reason: str | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]], AsyncMock]:
     logged: list[dict[str, Any]] = []
 
@@ -601,6 +603,11 @@ def _patch_engine(
         patch.object(alert_mod.TriggerEngine, "_run_pre_trigger_guardrail", new=_guardrail),
         patch.object(alert_mod, "create_run", new=create_run),
         patch.object(alert_mod, "ensure_triggers_resumable", new=AsyncMock(side_effect=resumable_side_effect)),
+        patch.object(
+            alert_mod,
+            "evaluate_backpressure",
+            new=AsyncMock(return_value=(backpressure_reason is not None, backpressure_reason or "")),
+        ),
     ]
     return patches, logged, create_run
 
@@ -661,6 +668,31 @@ async def test_handle_sentry_alert_starts_run_with_mapped_fields(stubbed_snapsho
 
     accepted = next(entry for entry in logged if entry.get("result") == "accepted")
     assert accepted["trigger_type"] == "webhook"
+
+
+async def test_handle_backpressure_refuses_without_creating_run(stubbed_snapshot: AsyncMock) -> None:
+    trigger = _trigger()
+    patches, logged, create_run = _patch_engine(trigger, backpressure_reason="queue_depth")
+    body = json.dumps(_sentry_payload()).encode()
+
+    with _PatchStack(patches), pytest.raises(PipelineBackpressureError):
+        await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=body,
+            raw_payload=_sentry_payload(),
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    create_run.assert_not_awaited()
+    stubbed_snapshot.assert_not_awaited()
+    backpressure_events = [entry for entry in logged if entry.get("result") == "backpressure_skipped"]
+    assert len(backpressure_events) == 1
+    assert backpressure_events[0]["error_detail"] == "queue_depth"
 
 
 async def test_handle_datadog_alert_starts_run_with_mapped_fields(stubbed_snapshot: AsyncMock) -> None:
