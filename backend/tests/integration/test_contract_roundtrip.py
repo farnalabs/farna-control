@@ -573,6 +573,28 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3424 changed these audit routes; pin their free-form response
+        # shapes deterministically against the inline response types.
+        "path": "/api/v1/admin/audit",
+        "method": "get",
+        "operation_id": "list_audit_events_endpoint_api_v1_admin_audit_get",
+    },
+    {
+        "path": "/api/v1/admin/audit/batch-detail",
+        "method": "post",
+        "operation_id": "batch_detail_endpoint_api_v1_admin_audit_batch_detail_post",
+    },
+    {
+        "path": "/api/v1/admin/audit/export",
+        "method": "get",
+        "operation_id": "export_chain_endpoint_api_v1_admin_audit_export_get",
+    },
+    {
+        "path": "/api/v1/admin/audit/scan",
+        "method": "get",
+        "operation_id": "scan_chain_endpoint_api_v1_admin_audit_scan_get",
+    },
+    {
         # FAR-3527 made ``get_agent_endpoint`` return the current-version
         # metadata (version no/status/digest/parent/harness and used_by_count).
         # The read needs an existing agent row, which the fixed-sample harness
@@ -2174,6 +2196,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
         },
     },
+    "/api/v1/admin/audit": {},
+    "/api/v1/admin/audit/batch-detail": [],
+    "/api/v1/admin/audit/export": {},
+    "/api/v1/admin/audit/scan": {},
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
         "pipeline_name": "Template pipeline",
