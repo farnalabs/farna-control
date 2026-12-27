@@ -234,7 +234,7 @@ def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
 
 
 def _iter_python_files(backend_root: Path) -> Iterable[Path]:
-    yield from backend_root.rglob("*.py")
+    yield from sorted(backend_root.rglob("*.py"))
 
 
 def find_raw_store_declarations(backend_root: Path) -> list[RawStoreDeclaration]:
@@ -756,20 +756,41 @@ def test_raw_store_detector_catches_raw_reasoning_and_memory_forms(tmp_path: Pat
     models = backend_root / "db" / "models"
     models.mkdir(parents=True)
     (models / "raw_reasoning.py").write_text(
-        'class RawMemory:\n    __tablename__ = "raw_memory"\n',
+        'class RawMemory:\n    __tablename__ = "raw_memory_table"\n',
         encoding="utf-8",
     )
     (models / "sql_ddl.py").write_text(
-        'DDL = "CREATE TABLE raw_reasoning (content text)"\n',
+        'DDL = "CREATE TABLE raw_reasoning_dump (content text)"\n',
         encoding="utf-8",
     )
     (models / "observation_capture.py").write_text(
-        'class ObservationCapture:\n    __tablename__ = "observation_captures"\n    raw_memory: str\n',
+        'class ObservationCapture:\n    __tablename__ = "observation_captures"\n    raw_memory_column: str\n',
         encoding="utf-8",
     )
     symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
     assert "raw_reasoning" in symbols
-    assert "raw_memory" in symbols
+    assert "raw_memory_table" in symbols
+    assert "raw_reasoning_dump" in symbols
+    assert "raw_memory_column" in symbols
+
+
+def test_raw_store_detector_catches_sqlalchemy_and_migration_declarations(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    models = backend_root / "db" / "models"
+    models.mkdir(parents=True)
+    (models / "schema_ops.py").write_text(
+        """\
+def upgrade(op, metadata):
+    op.create_table("raw_observation_blob")
+    Table("raw_payload_sink", metadata)
+    op.add_column("observation_captures", Column("raw_transcript_column"))
+""",
+        encoding="utf-8",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    assert "raw_observation_blob" in symbols
+    assert "raw_payload_sink" in symbols
+    assert "raw_transcript_column" in symbols
 
 
 def test_raw_store_detector_catches_raw_columns_on_observation_models(tmp_path: Path) -> None:
