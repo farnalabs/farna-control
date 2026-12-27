@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -133,6 +133,18 @@ async function flush() {
   await nextTick()
 }
 
+async function chooseOption(wrapper: VueWrapper, testid: string, value: string) {
+  const select = wrapper.find(`[data-testid="${testid}"]`)
+  expect(select.exists(), `select ${testid} exists`).toBe(true)
+  await select.trigger('click')
+  await flush()
+  const option = wrapper.find(`.p-select-option [data-value="${value}"]`)
+  expect(option.exists(), `option ${value} for ${testid} exists`).toBe(true)
+  await option.trigger('mousedown')
+  await option.trigger('click')
+  await flush()
+}
+
 describe('CheckEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -218,16 +230,14 @@ describe('CheckEditorView', () => {
         mocks: { $t: (key: string) => key },
       },
     })
+    await flush()
 
-    const vm = wrapper.vm as unknown as {
-      onDeterministicTypeChange: (value: string) => void
-      form: { check_type: string; config_json: string }
-    }
-    vm.onDeterministicTypeChange('custom_function')
-    await nextTick()
+    await chooseOption(wrapper, 'check-editor-check-type', 'deterministic')
+    await chooseOption(wrapper, 'check-editor-deterministic-type', 'custom_function')
 
-    expect(vm.form.check_type).toBe('custom_function')
-    const seeded = JSON.parse(vm.form.config_json) as {
+    const textarea = wrapper.find('textarea[data-testid="check-editor-config"]')
+    expect(textarea.exists()).toBe(true)
+    const seeded = JSON.parse((textarea.element as HTMLTextAreaElement).value) as {
       function: string
       function_config: { left_field: string; right_field: string; relation: string }
     }

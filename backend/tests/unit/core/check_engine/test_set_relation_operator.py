@@ -21,7 +21,8 @@ from farna.core.check_engine.check_definition_write import (
     create_or_update_check,
     validate_builtin_operator_request,
 )
-from farna.core.check_engine.typed_judge import JudgeOutcome
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
+from farna.core.check_engine.typed_judge.errors import JUDGE_CONFIGURATION_CODE
 from farna.db.models import Base
 from farna.db.models.check import Check
 
@@ -237,6 +238,17 @@ class TestSetRelationFailClosed:
             ({"expected": "a", "actual": ["a"]}, "must resolve to a list (got str)"),
             ({"expected": ["a"], "actual": {"a": True}}, "must resolve to a list (got dict)"),
             ({"expected": [object()], "actual": ["a"]}, "non-JSON element"),
+            ({"expected": [(1, 2)], "actual": [[1, 2]]}, "non-JSON element"),
+            ({"expected": [{1: "a"}], "actual": [{"1": "a"}]}, "non-JSON element"),
+        ],
+        ids=[
+            "missing-left-field",
+            "missing-right-field",
+            "non-list-left",
+            "non-list-right",
+            "opaque-object",
+            "python-tuple",
+            "non-string-dict-key",
         ],
     )
     def test_bad_runtime_values_fail_closed(self, output: dict[str, Any], expected_fragment: str) -> None:
@@ -246,6 +258,12 @@ class TestSetRelationFailClosed:
         assert result.outcome is JudgeOutcome.ERROR
         assert result.score is None
         assert expected_fragment in result.detail
+
+    def test_error_payload_uses_shared_judge_configuration_code(self) -> None:
+        payload = evaluate_set_relation({"expected": [object()], "actual": ["a"]}, _SUBSET_CONFIG)
+
+        assert payload["error_code"] == JUDGE_CONFIGURATION_CODE
+        assert payload["error_code"] == JudgeErrorCode.JUDGE_CONFIGURATION.value
 
     def test_deeply_nested_element_fails_closed_as_an_error(self) -> None:
         nested: list[Any] = []
