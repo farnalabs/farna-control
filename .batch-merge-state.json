@@ -46,7 +46,7 @@
   "continuation_run_id": "6a5513ed-4490-4f6a-b708-6e31ba3c72de",
   "created_at": "2026-12-27T17:08:30Z",
   "deterministic_repair": {
-    "at": "2026-12-27T18:11:06Z",
+    "at": "2026-12-27T18:18:51Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -298,25 +298,23 @@
   "repair_retries": {
     "52147584870::job:Validation: backend non-unit suites": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ing\":73,\"cache\":{\"write\":0,\"read\":46336}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798395443609,\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"part\":{\"id\":\"prt_2b8b8b992001YXtRg03YHbS1Ve\",\"messageID\":\"msg_2b8b8aad0001VyIAl5WbCtghtp\",\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798395447520,\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"part\":{\"id\":\"prt_2b8b8c79e001uds6f6Ts3JSqI6\",\"messageID\":\"msg_2b8b8aad0001VyIAl5WbCtghtp\",\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"type\":\"text\",\"text\":\"Fixed the failing behaviour-bindings baseline by adding the missing `runs-34` text fingerprint (`fd542c7b7203bc7e`) for the governance-posture behaviour added in PR #4808. Verified `git diff --check` and JSON parse cleanly.\",\"time\":{\"start\":1798395447198,\"end\":1798395447456}}}\n{\"type\":\"step_finish\",\"timestamp\":1798395447521,\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"part\":{\"id\":\"prt_2b8b8c8a4001K8T1STSMYtyHMe\",\"reason\":\"stop\",\"messageID\":\"msg_2b8b8aad0001VyIAl5WbCtghtp\",\"sessionID\":\"ses_d474a339dffeTAh546NQM96mKh\",\"type\":\"step-finish\",\"tokens\":{\"total\":55530,\"input\":628,\"output\":59,\"reasoning\":571,\"cache\":{\"write\":0,\"read\":54272}},\"cost\":0}}\n"
+        "agent_stdout": ",\"cache\":{\"write\":0,\"read\":125952}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798395914330,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfe85500183hYQbP4P7IEp8\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798395916031,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfe858001PDI2CpTPTIMOyZ\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"text\",\"text\":\"No safe repair was made. The only failing condition requires adding `runs-34` to the forbidden `backend/tests/architecture/behaviour_bindings_baseline.json`; changing product-map content would hide intended FAR-1706 behavior.\",\"time\":{\"start\":1798395914328,\"end\":1798395915935}}}\n{\"type\":\"step_finish\",\"timestamp\":1798395916032,\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"part\":{\"id\":\"prt_2b8bfeea40016nMBxzARDFG2rA\",\"reason\":\"stop\",\"messageID\":\"msg_2b8bf5c98001J20jfY2R8kj9Qy\",\"sessionID\":\"ses_d47432429ffeO0G39n0pBK9vS9\",\"type\":\"step-finish\",\"tokens\":{\"total\":116572,\"input\":85465,\"output\":53,\"reasoning\":1537,\"cache\":{\"write\":0,\"read\":29517}},\"cost\":0}}\n"
       },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
+      "forbidden_paths": [],
       "group_key": "job:Validation: backend non-unit suites",
-      "last_failure_at": "2026-12-27T18:17:27Z",
-      "last_reason": "repair_failed_forbidden_paths",
+      "last_failure_at": "2026-12-27T18:25:16Z",
+      "last_reason": "repair_failed_empty_diff",
       "run_id": 52147584870,
       "timed_out": false,
       "timeout_seconds": 1800.0
     }
   },
   "run_id": 52147584870,
-  "updated_at": "2026-12-27T18:17:29Z",
+  "updated_at": "2026-12-27T18:25:16Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4822,
   "version": 1
