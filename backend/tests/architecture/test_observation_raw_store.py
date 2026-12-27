@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from farna.auth.permissions import PERMISSIONS
-from farna.capture.contract import CAPTURE_CLASSES
+from farna.capture.contract import CAPTURE_CLASSES, FORBIDDEN_FIELD_CATEGORIES
+from farna.core.evidence_redaction import REDACTION_CLASS_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BACKEND_ROOT = REPO_ROOT / "backend" / "src" / "farna"
@@ -31,27 +32,18 @@ _BETA_CAPTURE_CLASSES = frozenset(
     }
 )
 _NARROW_STORE_MARKERS = frozenset({"capture", "captures", "observation", "observations", "trace", "traces", "transcript", "transcripts", "store", "stores"})
-_CONTENT_MARKERS = frozenset(
-    {
-        "reasoning",
-        "memory",
-        "memories",
-        "prompt",
-        "prompts",
-        "message",
-        "messages",
-        "text",
-        "texts",
-        "monologue",
-        "analysis",
-        "thinking",
-        "thoughts",
-        "scratchpad",
-    }
+_SHARED_CONTENT_TOKENS = frozenset(
+    token
+    for term in (
+        *(term for terms in FORBIDDEN_FIELD_CATEGORIES.values() for term in terms),
+        *(key for keys in REDACTION_CLASS_FIELDS.values() for key in keys),
+    )
+    for token in term.lower().replace("-", "_").split("_")
+    if token not in {"raw", "of", "the", "a", "an"}
 )
 _BROAD_STORE_MARKERS = (
     _NARROW_STORE_MARKERS
-    | _CONTENT_MARKERS
+    | _SHARED_CONTENT_TOKENS
     | frozenset(
         {
             "output",
@@ -80,8 +72,6 @@ _NON_STORE_SUFFIXES = frozenset(
     {
         "request",
         "requests",
-        "response",
-        "responses",
         "command",
         "commands",
         "event",
@@ -354,6 +344,17 @@ def _audit_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.C
     return calls
 
 
+def _call_value_identifiers(call: ast.Call) -> set[str]:
+    identifiers: set[str] = set()
+    for argument in [*call.args, *(keyword.value for keyword in call.keywords)]:
+        for node in ast.walk(argument):
+            if isinstance(node, ast.Name):
+                identifiers.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                identifiers.add(node.attr)
+    return identifiers
+
+
 def _is_audited_read_handler(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     break_glass_keys: set[str],
@@ -364,11 +365,12 @@ def _is_audited_read_handler(
     required = _required_argument_names(function)
     if "reason" not in required:
         return False
-    if not any(_has_time_bound_phrase(_normalised_term_text({name})) for name in required):
+    time_bound_arguments = {name for name in required if _has_time_bound_phrase(_normalised_term_text({name}))}
+    if not time_bound_arguments:
         return False
     for call in _audit_calls(function):
-        normalised = _normalised_term_text(_source_terms(call))
-        if " reason " in normalised and _has_time_bound_phrase(normalised):
+        identifiers = _call_value_identifiers(call)
+        if "reason" in identifiers and identifiers & time_bound_arguments:
             return True
     return False
 
@@ -432,9 +434,11 @@ def _contract_problems(
     wrong_role = sorted(key for key in keys if registered_permissions.get(key) not in {None, "admin"})
     if wrong_role:
         problems.append("break-glass permission key must resolve to admin: " + ", ".join(wrong_role))
-    audited_handlers = sum(1 for function in functions if _is_audited_read_handler(function, keys, global_assignments))
-    if audited_handlers == 0:
-        problems.append("missing a read handler that gates on the break-glass key and requires a reason and time bound and emits an audit event")
+    gated_functions = [function for function in functions if _gate_targets(function, global_assignments) & keys]
+    if not gated_functions:
+        problems.append("missing a read handler that calls the break-glass gate and requires a reason and time bound and emits an audit event")
+    elif any(not _is_audited_read_handler(function, keys, global_assignments) for function in gated_functions):
+        problems.append("every gated raw-store read handler must require a reason and time bound and emit an audit event carrying them")
     return problems
 
 
@@ -478,7 +482,7 @@ class RawCaptureStore:
 
 def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
     principal = require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason, "time_bound": time_bound})
     return {"reason": reason, "time_bound": time_bound, "principal": str(principal)}
 """
 
@@ -552,7 +556,7 @@ def test_raw_store_with_optional_reason_argument_fails_closed(tmp_path: Path) ->
         """\
 def read_raw_capture(*, reason: str | None = None, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason, "time_bound": time_bound})
     return {"reason": reason, "time_bound": time_bound}
 """,
     )
@@ -565,7 +569,7 @@ def test_raw_store_with_optional_time_bound_argument_fails_closed(tmp_path: Path
         """\
 def read_raw_capture(*, reason: str, time_bound: str | None = None) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason, "time_bound": time_bound})
     return {"reason": reason, "time_bound": time_bound}
 """,
     )
@@ -578,7 +582,7 @@ def test_raw_store_handler_missing_reason_argument_fails_closed(tmp_path: Path) 
         """\
 def read_raw_capture(*, why: str, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", reason=why, time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": why, "time_bound": time_bound})
     return {"why": why, "time_bound": time_bound}
 """,
     )
@@ -603,7 +607,7 @@ def test_raw_store_handler_audit_call_missing_reason_fails_closed(tmp_path: Path
         """\
 def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"time_bound": time_bound})
     return {"reason": reason, "time_bound": time_bound}
 """,
     )
@@ -616,8 +620,39 @@ def test_raw_store_handler_audit_call_missing_time_bound_fails_closed(tmp_path: 
         """\
 def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
-    append_audit_event("raw_capture.read", reason=reason)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason})
     return {"reason": reason, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_handler_audit_call_with_static_placeholders_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": "static", "time_bound": "1h"})
+    return {"reason": reason, "time_bound": time_bound}
+""",
+    )
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_mixed_valid_and_invalid_gated_handlers_fails_closed(tmp_path: Path) -> None:
+    problems = _handler_problems(
+        tmp_path,
+        """\
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason, "time_bound": time_bound})
+    return {"reason": reason, "time_bound": time_bound}
+
+
+def export_raw_capture() -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    return {"ok": "yes"}
 """,
     )
     assert any("read handler" in problem for problem in problems)
@@ -657,7 +692,7 @@ def read_raw_capture() -> dict[str, str]:
 
 
 def unrelated_note(reason: str, ttl: int) -> None:
-    append_audit_event("note", reason=reason, ttl=ttl)
+    append_audit_event(session, org_id=org_id, event_type="note", payload_json={"reason": reason, "ttl": ttl})
 """,
     )
     problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
@@ -693,7 +728,7 @@ class RawCaptureStore:
 def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
     require_permission(_CODE_BREAK_GLASS)
     require_permission(_CODE_EVIDENCE_READ)
-    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    append_audit_event(session, org_id=org_id, event_type="raw_capture.read", payload_json={"reason": reason, "time_bound": time_bound})
     return {"reason": reason, "time_bound": time_bound}
 """,
         encoding="utf-8",
@@ -791,6 +826,29 @@ def upgrade(op, metadata):
     assert "raw_observation_blob" in symbols
     assert "raw_payload_sink" in symbols
     assert "raw_transcript_column" in symbols
+
+
+def test_raw_store_detector_covers_shared_forbidden_vocabulary(tmp_path: Path) -> None:
+    names = ("raw_chain_of_thought", "raw_private_state", "raw_model_response", "raw_tool_input")
+    for name in names:
+        root = tmp_path / name
+        models = root / "db" / "models"
+        models.mkdir(parents=True)
+        (models / "schema_ops.py").write_text(
+            f'DDL = "CREATE TABLE {name} (content text)"\n',
+            encoding="utf-8",
+        )
+        symbols = {declaration.symbol for declaration in find_raw_store_declarations(root)}
+        assert name in symbols
+    observation_root = tmp_path / "observation"
+    models = observation_root / "db" / "models"
+    models.mkdir(parents=True)
+    (models / "observation_capture.py").write_text(
+        'class ObservationCapture:\n    __tablename__ = "observation_captures"\n    raw_chain_of_thought: str\n',
+        encoding="utf-8",
+    )
+    column_symbols = {declaration.symbol for declaration in find_raw_store_declarations(observation_root)}
+    assert "raw_chain_of_thought" in column_symbols
 
 
 def test_raw_store_detector_catches_raw_columns_on_observation_models(tmp_path: Path) -> None:

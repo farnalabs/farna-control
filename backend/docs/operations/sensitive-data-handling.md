@@ -321,17 +321,19 @@ and record a reason and a time bound for every read, and emit one audit event
 per read. The Beta architecture gate in
 `backend/tests/architecture/test_observation_raw_store.py` detects declared
 raw-store names, tables and raw columns on observation/capture models, and fails
-closed unless the related code carries a registered admin break-glass key and the
-read handler calls that permission gate with required reason and time-bound
-parameters that both pass to an audit-emission call (never reusing a redacted
-operator-view key, including a cross-area operator-view key, whether literal or
-resolved from an imported constant). The gate is a naming and structure check,
-not proof of runtime enforcement; a future raw-store change must also add unit
-and integration tests proving each read records reason and time bound and emits
-an audit event. Its negative controls separately pin optional reason and
-time-bound arguments, a missing reason argument, a missing audit emission, an
-audit call missing reason or time bound, an ungated key and a reused
-operator-view key.
+closed unless the related code carries a registered admin break-glass key and
+every gated read handler calls that permission gate with required reason and
+time-bound parameters whose values pass to an audit-emission call (never reusing
+a redacted operator-view key, including a cross-area operator-view key, whether
+literal or resolved from an imported constant). The gate is a naming and
+structure check, not proof of runtime enforcement; a future raw-store change
+must also add unit and integration tests proving each read records reason and
+time bound and emits an audit event. Its negative controls separately pin
+optional reason and time-bound arguments, a missing reason argument, a missing
+audit emission, an audit call missing reason or time bound, static placeholders,
+a mixed gated handler set, an ungated key and a reused operator-view key. The
+raw-content vocabulary is derived from the shared forbidden-field and evidence
+redaction vocabularies.
 
 ---
 
