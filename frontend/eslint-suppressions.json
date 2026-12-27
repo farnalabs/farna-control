@@ -164,11 +164,6 @@
       "count": 1
     }
   },
-  "src/__tests__/PortDefinitionPanel.coverage.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
   "src/__tests__/ProductAnalyticsConsentPrompt.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
