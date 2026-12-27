@@ -245,11 +245,15 @@ def test_credential_scope_explicit_empty_surface_lists_are_empty() -> None:
     assert not record.value["connectors"]
 
 
-def test_credential_scope_malformed_connector_type_refs_grant_nothing() -> None:
+def test_credential_scope_malformed_connector_type_refs_is_unavailable() -> None:
     agents = [_agent_surface(connector_type_refs=7)]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents))
+    records = _by_field(posture)
 
-    assert not _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value["agents"][0]["granted_connector_types"]
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
 def test_credential_scope_gated_agent_contributes_no_grant_and_absent_agent_none() -> None:
@@ -342,15 +346,23 @@ def test_absent_minimal_surface_entries_are_accepted() -> None:
         ([{"agent_id": "a1", "present": True, "connector_type_refs": ["github"]}], None),
         ([{"agent_id": "a1", "present": True, "registry_gated": False}], None),
         ([{"agent_id": "a1"}], None),
+        ([{"agent_id": None, "present": True, "registry_gated": False, "connector_type_refs": []}], None),
         (None, [{"connector_instance_id": "c1", "present": True}]),
         (None, [{"connector_instance_id": "c1"}]),
+        (None, [{"connector_instance_id": None, "present": True, "status": "active", "connector_type_id": "github", "allowed_operations": []}]),
+        (None, [{"connector_instance_id": "c1", "present": True, "status": 7, "connector_type_id": "github", "allowed_operations": []}]),
+        (None, [{"connector_instance_id": "c1", "present": True, "status": "active", "connector_type_id": None, "allowed_operations": []}]),
     ],
     ids=[
         "agent-missing-gated",
         "agent-missing-refs",
         "agent-missing-present",
+        "agent-null-id",
         "connector-missing-fields",
         "connector-missing-present",
+        "connector-null-id",
+        "connector-invalid-status",
+        "connector-null-type",
     ],
 )
 def test_present_surface_entry_missing_contract_fields_is_unavailable(
@@ -410,11 +422,8 @@ def test_run_scope_aggregates_grants_bound_ids_and_gated_agents_as_per_fact_fiel
 
 
 def test_run_scope_omits_absent_connector_ids_and_absent_agents() -> None:
-    agents = [_agent_surface(agent_id=None, present=False)]
-    connectors = [
-        _connector_surface(connector_instance_id=None, present=False),
-        _connector_surface(connector_instance_id="inst-missing", present=False),
-    ]
+    agents = [_agent_surface(agent_id="agent-missing", present=False)]
+    connectors = [_connector_surface(connector_instance_id="inst-missing", present=False)]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents, connectors=connectors))
     value = _by_field(posture)[FIELD_RUN_SCOPE].value
 

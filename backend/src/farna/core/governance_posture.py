@@ -190,19 +190,29 @@ def _egress_missing_reason(code: str) -> str:
 
 
 def _valid_agent_surface_entry(entry: Mapping[str, Any]) -> bool:
-    if "agent_id" not in entry or not isinstance(entry.get("present"), bool):
+    if _str_or_none(entry.get("agent_id")) is None or not isinstance(entry.get("present"), bool):
         return False
     if entry["present"] is False:
         return True
-    return isinstance(entry.get("registry_gated"), bool) and "connector_type_refs" in entry
+    if not isinstance(entry.get("registry_gated"), bool):
+        return False
+    raw_refs = entry.get("connector_type_refs")
+    if not isinstance(raw_refs, (list, tuple)):
+        return False
+    return not any(not isinstance(ref, (str, Mapping)) for ref in raw_refs)
 
 
 def _valid_connector_surface_entry(entry: Mapping[str, Any]) -> bool:
-    if "connector_instance_id" not in entry or not isinstance(entry.get("present"), bool):
+    if _str_or_none(entry.get("connector_instance_id")) is None or not isinstance(entry.get("present"), bool):
         return False
     if entry["present"] is False:
         return True
-    return all(key in entry for key in ("status", "connector_type_id", "allowed_operations"))
+    if _str_or_none(entry.get("status")) is None or _str_or_none(entry.get("connector_type_id")) is None:
+        return False
+    if "allowed_operations" not in entry:
+        return False
+    _allowed_operations, allowed_ok = _allowed_operations_value(entry.get("allowed_operations"))
+    return allowed_ok
 
 
 def _raw_surface_entries(
