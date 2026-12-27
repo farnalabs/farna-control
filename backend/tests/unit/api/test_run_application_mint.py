@@ -182,7 +182,10 @@ async def test_rerun_maps_a_binding_refusal_at_create_run_to_409() -> None:
         await run_application_module.create_rerun_run(session, principal, source_run)
 
     assert exc_info.value.status_code == status.HTTP_409_CONFLICT
-    assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."
+    assert exc_info.value.detail == ("This execution environment binding (port 'execution_environment', adapter 'test-adapter') does not provide required capabilities: workspace.exec.")
+    assert "test-adapter" in exc_info.value.detail
+    assert "execution_environment" in exc_info.value.detail
+    assert "workspace.exec" in exc_info.value.detail
 
 
 async def test_manual_run_maps_environment_profile_binding_error_to_422() -> None:

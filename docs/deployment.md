@@ -1311,10 +1311,13 @@ long-lived pods, ships on main (FAR-1051): an admin enables it with
 Profile whose `provider_type` is `kubernetes`, and agents then run as
 long-lived pods in the customer's cluster under that cluster's ServiceAccount
 (`FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT`). The kind conformance gate is green
-(FAR-1053); the scheduled managed-cluster leg has not run yet - its kubeconfig
-secrets are not provisioned - so no managed cluster is claimed
+(FAR-1053); the managed conformance rotation covers EKS, AKS, GKE and DOKS, but
+the scheduled managed-cluster leg has not run yet - its kubeconfig secrets are
+not provisioned - so no managed cluster is claimed
 (`docs/deployment/k8s-conformance-parity.md` records exactly what each leg
-proves). Chart setup and validation status: `deploy/helm/farna-control/README.md`.
+proves). DOKS and Droplet operator runbooks are in
+`docs/operations/digitalocean.md`. Chart setup and validation status:
+`deploy/helm/farna-control/README.md`.
 The reader-facing guide covering both halves - installing the stack and
 running agent workspaces as pods - is published at
 https://farna.dev/control/docs/kubernetes.

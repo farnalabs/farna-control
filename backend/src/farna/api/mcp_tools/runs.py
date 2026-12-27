@@ -96,7 +96,7 @@ from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
-from farna.ports import BindingRefusedError, UnboundSlotError
+from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
@@ -206,11 +206,7 @@ def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, d
 
 
 def _binding_refused_detail(exc: BindingRefusedError) -> str:
-    from farna.composition_root.execution_environment import execution_environment_refusal_message
-
-    if exc.detail:
-        return exc.detail
-    return execution_environment_refusal_message(exc.decision)
+    return binding_refusal_error_message(exc)
 
 
 class _EmptyPipelineGraphError(RuntimeError):

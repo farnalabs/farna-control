@@ -35,7 +35,8 @@ from farna.ci_cell_matrix import (
     pairwise_covering_array,
     validate_definition_data,
 )
-from farna.ci_cell_matrix.cell_execution import execute_matrix_cells
+from farna.ci_cell_matrix.cell_execution import CellExecutionError, PipelineDefinitionError, execute_matrix_cells
+from farna.ci_cell_matrix.live_parity import LiveParityError
 from farna.core.capability_manifest import Port
 from farna.version_manifest import VersionManifest, load_manifest
 
@@ -748,3 +749,58 @@ def test_generator_main_reports_meta_check_failure(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(GENERATOR, "load_generated_matrix", _broken_matrix)
 
     assert GENERATOR.main([]) == 1
+
+
+@pytest.mark.transport_allow_live_http
+def test_generator_main_reports_live_evidence_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def _fail(_definition: MatrixDefinition) -> Any:
+        raise LiveParityError("live parity evidence is unavailable")
+
+    monkeypatch.setattr(GENERATOR, "live_evidence_sources", _fail)
+
+    assert GENERATOR.main([]) == 1
+    assert "live parity evidence could not be produced" in capsys.readouterr().err
+
+
+@pytest.mark.transport_allow_live_http
+def test_generator_main_reports_cell_execution_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def _broken(_matrix: CellMatrix) -> tuple[None, list[str]]:
+        return None, ["cell execution proof failed"]
+
+    monkeypatch.setattr(GENERATOR, "_cell_execution_check_problems", _broken)
+
+    assert GENERATOR.main([]) == 1
+    assert "cell execution proof failed" in capsys.readouterr().err
+
+
+def test_generator_reports_render_and_pipeline_definition_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    _definition, _manifest, matrix = _generated_matrix()
+
+    def _render_failure(*_args: Any, **_kwargs: Any) -> str:
+        raise CellExecutionError("render failed")
+
+    monkeypatch.setattr(GENERATOR, "render_generated_block", _render_failure)
+    render_problems = GENERATOR.generated_block_problems("docs", matrix)
+    assert len(render_problems) == 1
+    assert "cell execution render failed" in render_problems[0]
+    monkeypatch.undo()
+
+    def _definition_failure() -> Any:
+        raise PipelineDefinitionError("definition failed")
+
+    monkeypatch.setattr(GENERATOR, "load_pipeline_definition", _definition_failure)
+    executions, execution_problems = GENERATOR._cell_execution_check_problems(matrix)
+    assert executions is None
+    assert len(execution_problems) == 1
+    assert "cell execution failed" in execution_problems[0]
+
+
+def test_generator_check_and_write_require_both_live_and_wire_results(tmp_path: Path) -> None:
+    _definition, _manifest, matrix = _generated_matrix()
+    docs = tmp_path / "ci-cell-matrix.md"
+    docs.write_text(GENERATOR.render_generated_block(matrix), encoding="utf-8")
+
+    check_problems = GENERATOR.check_document(docs, matrix, live_results=(), wire_results=None)
+    assert check_problems == ["live parity evidence requires both live parity and captured-wire results"]
+    write_problems = GENERATOR.write_document(docs, matrix, live_results=(), wire_results=None)
+    assert write_problems == ["live parity evidence requires both live parity and captured-wire results"]

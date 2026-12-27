@@ -11,6 +11,7 @@ import asyncio
 import json
 import math
 import ssl
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any, Final
 from urllib.parse import urlparse
@@ -32,6 +33,7 @@ _INVALID_ENDPOINT_CODE: Final[str] = "gateway.invalid_endpoint"
 _INVALID_TIMEOUT_DETAIL: Final[str] = "gateway timeout_seconds must be positive and finite"
 _CHAT_COMPLETIONS_PATH: Final[str] = "/v1/chat/completions"
 _PROBE_PROMPT: Final[str] = "probe prompt"
+_COMPLETION_CACHE_MAX_ENTRIES: Final[int] = 128
 
 
 class ModelEndpointError(RuntimeError):
@@ -125,7 +127,7 @@ class HttpModelEndpointAdapter:
         self._headers = dict(headers) if headers is not None else {}
         self._allow_networks = ("127.0.0.1/32", "::1/128") if parsed.hostname in {"127.0.0.1", "::1", "localhost"} else None
         self._ssl_context: ssl.SSLContext | None = None
-        self._completion_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._completion_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
     def manifest(self) -> CapabilityManifest:
         """Return the closed capability manifest for the model-endpoint binding."""
@@ -231,6 +233,7 @@ class HttpModelEndpointAdapter:
         cache_key = (model, prompt)
         cached = self._completion_cache.get(cache_key)
         if cached is not None:
+            self._completion_cache.move_to_end(cache_key)
             return {"model": cached["model"], "content": cached["content"], "usage": dict(cached["usage"])}
         payload = self._request("POST", _CHAT_COMPLETIONS_PATH, json_body=body, timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
@@ -246,6 +249,8 @@ class HttpModelEndpointAdapter:
         usage = _usage_map(payload.get("usage"))
         result: dict[str, Any] = {"model": response_model, "content": content, "usage": usage}
         self._completion_cache[cache_key] = result
+        if len(self._completion_cache) > _COMPLETION_CACHE_MAX_ENTRIES:
+            self._completion_cache.popitem(last=False)
         return {"model": response_model, "content": content, "usage": dict(usage)}
 
     async def _stream_http_error(self, response: httpx.Response) -> ModelEndpointError:

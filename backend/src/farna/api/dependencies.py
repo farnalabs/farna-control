@@ -1582,15 +1582,27 @@ async def get_db_session(
     Transaction management is left to the caller.  ``ProgrammingError``
     (missing DB table) is caught centrally and converted to a 501 so that
     unhandled migration gaps don't leak raw 500s to the client.
+
+    After the session closes (any open transaction rolled back or committed),
+    deferred refusal-audit emissions queued on that session are awaited so the
+    audit lands before request teardown completes.
     """
-    async with factory() as session:
-        try:
-            yield session
-        except ProgrammingError:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail="Feature is not available. Run database migrations to enable it.",
-            ) from None
+    from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
+
+    closed_session: AsyncSession | None = None
+    try:
+        async with factory() as session:
+            closed_session = session
+            try:
+                yield session
+            except ProgrammingError:
+                raise HTTPException(
+                    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                    detail="Feature is not available. Run database migrations to enable it.",
+                ) from None
+    finally:
+        if closed_session is not None:
+            await drain_pending_capability_refusal_audits(closed_session)
 
 
 async def get_anonymous_plan_context(

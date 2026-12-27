@@ -612,8 +612,9 @@ install, while the `.deb` postinst prints the equivalent
 - The macOS x86_64 DMG is built and smoke-tested by its workflow, while the
   default release path still centres on the amd64 Linux bundle and both macOS
   architectures; there is no universal macOS artifact and no `linux-arm64`
-  native bundle yet. Main-branch container images are published for
-  `linux/arm64`; versioned container release tags remain `linux/amd64` only.
+  native bundle yet. Main-branch and versioned container images are published
+  as multi-architecture indexes for `linux/amd64` and `linux/arm64`, built
+  natively without QEMU.
 
 ## QA History
 

@@ -385,7 +385,7 @@ The Bundled Runner is the self-hosted default Runner packaging: a first-party `g
 
 - **Dispatch adapter (`farna/core/bundled_runner/runner_dispatch.py`)** – the sandbox_agent dispatch branches on the node's effective profile's provider type (the per-node pin or the same-org-enforced pipeline snapshot default, consumed at dispatch). `runner_docker` routes through a per-dispatch `build_hub()`-resolved Docker provider with both `sandbox_mode` values supported; the E2B path is untouched and gains a LOUD dispatch-time timeout validation (GraphValidator parity at <=3300, no silent clamp). The D4 upgrade rule: pipeline-level refs to providers that were never dispatch-relevant (`local`, legacy-inert `local_docker`) raise a typed `SandboxDispatchUnboundError` at dispatch instead of silently activating old bindings.
 - **Streaming exec primitive** – the RuntimeProvider ABC gains `exec_command_stream` (async decoded chunks + a kill handle, `ExecProcess`) alongside the collect-then-return `exec_command`. Script-mode's live-log drain and stall/no-output detection work on Docker exactly as on E2B; an engine/proxy drop mid-stream surfaces as a stream ERROR – the dispatch classifies it retryable and a zero exit code is NEVER fabricated. A stall (no output within the stall window) or a total timeout fires the kill handle.
-- **Workspace hardening (at provision)** – non-root user (uid 1001 on first-party images), read-only rootfs + tmpfs `workdir`/`/tmp` (512m/128m), dropped capabilities + `no-new-privileges`, 1.0 CPU / 1 GiB, a dedicated workspace bridge network (never the compose/backend network; per-profile `none` egress opt-in), and provider-neutral `workspace_metadata` mapped to container Labels: `modulo.run.id`, `modulo.org.id`, `modulo.node.id`, plus the machine deployment-identity label (`modulo.machine.id`, from `FARNA_CONTROL_RUNNER_MACHINE_ID` with a hostname fallback) and a creation-marker label.
+- **Workspace hardening (at provision)** – non-root user (uid 1001 on first-party images), read-only rootfs + tmpfs `workdir`/`/tmp` (512m/128m; on a host-backed run the `workdir` tmpfs is the private per-run control directory, mode `0700`, and the selected host folder is bind-mounted at `/workspace`), dropped capabilities + `no-new-privileges`, 1.0 CPU / 1 GiB, a dedicated workspace bridge network (never the compose/backend network; per-profile `none` egress opt-in), and provider-neutral `workspace_metadata` mapped to container Labels: `modulo.run.id`, `modulo.org.id`, `modulo.node.id`, plus the machine deployment-identity label (`modulo.machine.id`, from `FARNA_CONTROL_RUNNER_MACHINE_ID` with a hostname fallback) and a creation-marker label.
 - **Compose overlay (`deploy/compose/runner.yml`)** – opt-in via the `runner` compose profile. It adds a digest-pinned **filtered socket proxy** (the linuxserver/socket-proxy class; per-category allowlist derived mechanically from the backend's real Docker API surface – containers list/create/start/stop/remove + inspect + exec-create, exec-start/inspect, images inspect/list/create, ping/version/info; no networks endpoints, the workspace network is compose-defined) as the DEFAULT Docker endpoint via `FARNA_CONTROL_DOCKER_HOST`, and guarantees the dedicated `modulo-runner-workspace` bridge network exists (compose never creates unreferenced networks under `--profile` – the holder service references it). Workspaces never join the compose network, so a provisioned workspace cannot reach the proxy endpoint; the proxy publishes no host ports. Full posture + residual exposure: [`docs/security/bundled-runner-trust-boundary.md`](security/bundled-runner-trust-boundary.md); setup: [`docs/security/bundled-runner-operator-guide.md`](security/bundled-runner-operator-guide.md).
 - **Native launcher and the workspace bridge (FAR-3050)** – a compose install gets `modulo-runner-workspace` from the overlay, but the desktop/native launcher owns its Docker engine directly, so nothing created it there and the first `sandbox_agent` run on a fresh install failed at container create with `network modulo-runner-workspace not found` (recorded as an opaque `harness.unknown` run failure). `farna/core/bundled_runner/workspace_network.py` closes that gap: the launcher boot inspects the engine and creates the bridge only when it is genuinely absent (typed `networks` API, idempotent, `present` is a no-op, a 409 create race re-inspects and counts as present), and a create the engine rejects is reported. It never fails the boot – a missing/stopped engine is `not_applicable`/`unreachable`, which is logged and reported by `farna-control doctor` (`runner-network`), where a REACHABLE engine with a missing bridge FAILS the check. An endpoint that refuses `/networks/*` (the filtered socket proxy) is reported as `unreachable`, never treated as "absent", so the ensure can never try to manage networks through a proxy that denies them.
 - **Orphan reconciler (`runner_reconciler.py`, system cron every 5 min)** – leak repair without WorkspaceLease: lists labelled workspace containers (machine-scoped by the deployment-identity label), cross-references active runs (fail-safe: ANY cross-reference error aborts the sweep destroying nothing and emits `runner.reconciler.sweep_aborted`), destroys orphans older than the 5-min grace period with a destroy-path false-positive re-check (`runner.reconciler.suspected_false_positive` is the D4 rollback signal), applies the 24h max-lifetime backstop regardless of run state (`runner.workspace.reclaimed_max_lifetime`), and runs in a LOG-ONLY soak mode until `RUNNER_RECONCILER_DESTROY_ENABLED=true`. Liveness rides the shared sweep-stats contract (`saq:cron:stats:runner_workspace_reconcile`), surfaced as the advisory `runner_workspace_reconcile` check on `/healthz/ready`.
@@ -1269,8 +1269,10 @@ only when that default provider is not configured or the hub cannot be built; a
 non-UUID profile id, a missing profile row, or a provider the hub cannot resolve
 fails closed with `UnboundSlotError` naming the slot and requirement, and an
 ineligible capability binding fails closed with
-`BindingRefusedError` naming the refusal and missing capabilities; REST surfaces
-map both to 409 via `mint_refusal_http`. The validation module is
+`BindingRefusedError` naming the refusal, port, bound adapter and missing
+capabilities; REST maps both to 409 via `mint_refusal_http` and the MCP
+`binding_refused` detail uses the same named message, so both surfaced
+contracts identify the refused port, missing capability and adapter. The validation module is
 adapter-free so the DB seam can invoke the composition root without making
 `farna.core` transitively import `farna.adapters`; the structural
 manifest/probe view is shared with the execution-environment adapter through
@@ -1489,11 +1491,22 @@ unbound slot state. An absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
 capability, optional requirement, reason, effect and snapshot reference) using
 the decision's computed reason and the declared degraded-mode reason and effect
-when one is declared. The run detail response exposes ``capability_deltas``
-display rows and the run detail page renders a Binding capability deltas section
-labelling port, adapter, capability, requirement, reason, effect and snapshot
-reference. A single-seam swap proof runs the production run-binding snapshot
-builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
+when one is declared. Required-capability mint refusals record the named
+``run.binding_capability_refused`` audit event (pipeline resource, attempted
+snapshot id, port, adapter and missing capability names, no credentials). The
+event is queued on the caller session and written from a fresh session only
+after the caller's outermost transaction ends (commit or rollback), so an
+earlier caller-side audit write that holds the organisation's audit-chain row
+lock (for example ``guardrail.skipped``) can never block or drop the refusal
+event; the rollback removes the caller's writes but not the deferred refusal
+audit. Each append attempt keeps a bounded row-lock wait (5s) and retries up to
+three times with backoff, and a persistent failure is logged at ERROR. The
+typed refusal still fails closed if the audit append is unavailable. The run detail response
+exposes ``capability_deltas`` display rows and the run detail page renders a
+Binding capability deltas section labelling port, adapter, capability,
+requirement, reason, effect and snapshot reference. Components view rendering is
+owned by FAR-3390. A single-seam swap proof runs the production run-binding
+snapshot builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
 (not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
