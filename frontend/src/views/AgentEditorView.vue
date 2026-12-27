@@ -1082,6 +1082,7 @@ const saveState = useAgentEditorSave({
   translate: (key, params) => t(key, params ?? {}),
 })
 const { submit, publishCurrent, saveHarnessDraft } = saveState
+defineExpose({ saveHarnessDraft })
 
 watch(
   () => [route.name, route.params.id],
