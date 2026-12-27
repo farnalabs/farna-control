@@ -1345,7 +1345,7 @@ error code) before any workspace or job is created; changing the live
 environment binding after mint leaves the historical snapshot unchanged.
 The unbound `agent_runtime` slot's configuration also records, per sandbox agent node,
 the skills and MCP servers offered by its pinned agent bundle, with digests derived from
-the bundle bytes, a `reported` tool-definition digest, and explicit `unavailable` or
+the bundle bytes, a `reported` tool-definition digest dating from agent version publish, and explicit `unavailable` or
 `not_observed` values for what Farna cannot observe (FAR-3612).
 Historical reads — the run-detail response (run
 record page and first-run receipt) and the signed evidence-pack run record — render the

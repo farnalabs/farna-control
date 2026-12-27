@@ -704,9 +704,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     control-plane policy bundle identity, version and digest. The tracker and
     source-host slots record the named Beta adapters only when a bound adapter is
     supplied; with no bound adapter they record the same honest unbound state as
-    every other unbound slot, never claiming the reference capability surface. The
-    agent runtime slot freezes the skills and MCP servers offered to sandbox
-    agent nodes by their pinned agent versions.
+    every other unbound slot, never claiming the reference capability surface.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
     resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
@@ -818,14 +816,14 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
+        if slot == Port.AGENT_RUNTIME.value:
+            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         if slot == Port.MODEL_ENDPOINT.value:
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
         elif slot == Port.RULES_PROJECTION.value:
             binding_config = {"compiled_artefact_digest": compiled_rules_digest}
-        else:  # agent_runtime: the only other slot that reaches the unbound path
-            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,

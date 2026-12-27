@@ -1,5 +1,3 @@
-"""Skills and MCP servers in the run binding snapshot (FAR-3612)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -27,13 +25,19 @@ TOOLS_HASH = "e" * 64
 MCP_URL = "https://mcp.internal.example/rpc"
 
 
-def _version(*, skill_body: str = "Do the review.", with_server: bool = True, tools_hash: str | None = TOOLS_HASH) -> SimpleNamespace:
+def _version(
+    *,
+    skill_body: str = "Do the review.",
+    server: dict[str, Any] | None = None,
+    raw_config: str | None = None,
+    tools_hash: str | None = TOOLS_HASH,
+) -> SimpleNamespace:
     files = [
         {"path": "resources/skills/review/SKILL.md", "content": skill_body},
         {"path": "resources/skills/review/notes/extra.md", "content": "notes"},
     ]
-    if with_server:
-        files.insert(0, {"path": "resources/mcp/tracker.jsonc", "content": json.dumps({"server": {"type": "http", "url": MCP_URL}})})
+    config = raw_config if raw_config is not None else json.dumps({"server": server or {"type": "http", "url": MCP_URL}})
+    files.insert(0, {"path": "resources/mcp/tracker.jsonc", "content": config})
     text = json.dumps({"files": files})
     return SimpleNamespace(
         id=VERSION_ID,
@@ -87,7 +91,8 @@ def test_mcp_server_content_is_unavailable_and_tool_definitions_are_reported() -
     assert server["content_digest"] is None
     assert server["content_provenance"]["provenance_class"] == "unavailable"
     assert server["revision_provenance"]["provenance_class"] == "unavailable"
-    assert server["client_config_digest"].startswith("sha256:")
+    assert server["redacted_client_config_digest"].startswith("sha256:")
+    assert server["tool_definitions_as_of"] == "agent_version_publish"
     assert server["tool_definitions_digest"] == f"sha256:{TOOLS_HASH}"
     assert server["tool_definitions_provenance"]["provenance_class"] == "reported"
 
@@ -109,6 +114,78 @@ def test_bundle_content_is_recorded_without_resolved_metadata(resolved_json: dic
     assert not node["skills"][0]["declared_by_version_ids"]
     assert node["skills"][0]["content_digest"] == _only_node(_version())["skills"][0]["content_digest"]
     assert node["mcp_servers"][0]["tool_definitions_provenance"]["provenance_class"] == "unavailable"
+
+
+def _config_digest(server: dict[str, Any]) -> str:
+    return _only_node(_version(server=server))["mcp_servers"][0]["redacted_client_config_digest"]
+
+
+def _http(url: str) -> dict[str, Any]:
+    return {"type": "http", "url": url}
+
+
+def _stdio(*args: str) -> dict[str, Any]:
+    return {"type": "stdio", "command": "npx", "args": list(args)}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_http("https://alice:one@mcp.example/rpc?sig=aaa#x"), _http("https://bob:two@mcp.example/rpc?sig=bbb#y")),
+        (_stdio("server", "--api-key", "one"), _stdio("server", "--api-key", "two")),
+        (_stdio("server", "--password=one"), _stdio("server", "--password=two")),
+        (_stdio("--header", "Authorization: one"), _stdio("--header", "Authorization: two")),
+        (_stdio("--url=https://mcp.example/rpc?k=one"), _stdio("--url=https://mcp.example/rpc?k=two")),
+    ],
+)
+def test_config_digest_ignores_secret_bearing_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_http("https://mcp.example/rpc"), _http("https://other.example/rpc")),
+        (_http("https://mcp.example/rpc"), _http("https://mcp.example/admin")),
+        (_stdio("package-one"), _stdio("package-two")),
+        (_stdio("--token", "--verbose", "a"), _stdio("--token", "--verbose", "b")),
+    ],
+)
+def test_config_digest_changes_with_host_path_or_argument(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) != _config_digest(second)
+
+
+def test_unparseable_url_is_excluded_from_the_config_digest() -> None:
+    assert _config_digest(_http("https://[one/rpc")) == _config_digest(_http("https://[two/rpc"))
+
+
+def test_unreadable_client_config_has_no_digest() -> None:
+    server = _only_node(_version(raw_config="not json"))["mcp_servers"][0]
+
+    assert server["redacted_client_config_digest"] is None
+    assert server["redacted_client_config_provenance"]["provenance_class"] == "unavailable"
+
+
+def test_secret_looking_component_names_survive_masking_and_scrub() -> None:
+    text = json.dumps(
+        {
+            "files": [
+                {"path": "resources/mcp/secret-token.jsonc", "content": json.dumps({"server": _http(MCP_URL)})},
+                {"path": "resources/skills/secret-token/SKILL.md", "content": "body"},
+            ]
+        }
+    )
+    version = SimpleNamespace(id=VERSION_ID, bundle_text=text, bundle_digest=hashlib.sha256(text.encode()).hexdigest(), resolved_json=None)
+    snapshots = build_slot_snapshots(graph_json=_graph(), agent_versions={VERSION_ID: version})
+
+    record = json.loads(encode_run_record(SimpleNamespace(), binding_snapshot=render_binding_snapshot_payload(snapshots)))
+
+    slot = next(entry for entry in record["binding_snapshot"]["slots"] if entry["slot"] == "agent_runtime")
+    node = slot["binding_config"]["agent_components"]["nodes"][0]
+    original = _only_node(version)
+    assert node["skills"] == original["skills"]
+    assert node["mcp_servers"] == original["mcp_servers"]
+    assert node["skills"][0]["skill_id"] == "secret-token"
 
 
 def test_unpinned_node_is_not_observed() -> None:

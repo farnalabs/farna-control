@@ -1,39 +1,32 @@
-"""Skills and MCP servers offered to a run's sandbox agent nodes.
-
-The record is frozen into the ``agent_runtime`` slot's ``binding_config`` at
-mint. The only skills and MCP servers Farna itself supplies are the ones inside
-a pinned agent version's bundle, so digests are derived from those stored bundle
-bytes after they are checked against the published bundle digest. Delivery to
-the sandbox and actual use are not observed at mint, and anything the sandbox
-image, the workspace repository or node commands configure is not observed at
-all. Every such gap is recorded as ``unavailable`` with a reason.
-
-No URL, command, argument, header or environment value is recorded: an MCP
-server is identified by its bundle id and the digest of its delivered
-client configuration.
-"""
-
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from farna.canonical_json import canonical_json_bytes
+from farna.credential_redaction import is_sensitive_key, mask_secret_values_in_text
 from farna.db.models.snapshot_agent_pin import RESOLVED_AGENT_VERSION_FIELD
 from farna.provenance_classes import ProvenanceClass
 
 AGENT_COMPONENTS_KEY = "agent_components"
 SKILL_DIGEST_METHOD = "agent_bundle.skill_files_sha256"
-MCP_CONFIG_DIGEST_METHOD = "agent_bundle.mcp_client_config_sha256"
+MCP_CONFIG_DIGEST_METHOD = "agent_bundle.mcp_client_config_sha256_excluding_url_userinfo_query_fragment_and_secret_arguments"
+TOOL_DEFINITIONS_AS_OF = "agent_version_publish"
 TOOL_DEFINITIONS_AUTHOR = "submitter of the MCP server tool observation"
 
 _SKILL_PREFIX = "resources/skills/"
 _MCP_PREFIX = "resources/mcp/"
 _MCP_SUFFIX = ".jsonc"
 _SOURCE_AGENT_BUNDLE = "agent_bundle"
+_EXCLUDED = "<excluded>"
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"']+")
+_ASSIGNMENT_RE = re.compile(r"^([^=:\s/]+)(\s*[=:](?!//)\s*)(.+)$", re.DOTALL)
+_SECRET_NAME_PARTS = ("auth", "cookie", "pass", "pwd")
 
 _REASON_USAGE = "Skill and MCP server use is not observed; the record lists what the pinned agent bundle offers."
 _REASON_UNLISTED = "Skills and MCP servers configured by the sandbox image, the workspace repository or node commands are not observed."
@@ -44,6 +37,7 @@ _REASON_DIGEST_MISMATCH = "The stored bundle bytes do not match the published bu
 _REASON_BUNDLE_UNREADABLE = "The stored bundle could not be read."
 _REASON_MCP_CONTENT = "The MCP server implementation is not available to Farna, so its content has no digest."
 _REASON_MCP_REVISION = "An MCP server reports no revision to Farna."
+_REASON_CONFIG_UNREADABLE = "The bundled MCP client configuration could not be read."
 _REASON_TOOLS_HASH_MISSING = "No tool definition hash was recorded for this MCP server."
 
 
@@ -57,6 +51,53 @@ def _unavailable(reason: str) -> dict[str, str]:
 
 def _derived(method: str) -> dict[str, str]:
     return {"provenance_class": ProvenanceClass.DERIVED.value, "method": method}
+
+
+def _strip_url(match: re.Match[str]) -> str:
+    try:
+        parts = urlsplit(match.group(0))
+    except ValueError:
+        return _EXCLUDED
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+def _is_secret_name(name: str) -> bool:
+    normalised = name.lstrip("-").lower().replace("-", "_")
+    return is_sensitive_key(normalised) or any(part in normalised for part in _SECRET_NAME_PARTS)
+
+
+def _without_secrets(text: str) -> str:
+    assignment = _ASSIGNMENT_RE.match(text)
+    if assignment and _is_secret_name(assignment.group(1)):
+        return f"{assignment.group(1)}{assignment.group(2)}{_EXCLUDED}"
+    return mask_secret_values_in_text(_URL_RE.sub(_strip_url, text))
+
+
+def _without_secret_arguments(arguments: list[Any]) -> list[str]:
+    cleaned: list[str] = []
+    exclude_next = False
+    for argument in map(str, arguments):
+        if exclude_next and not argument.startswith("-"):
+            cleaned.append(_EXCLUDED)
+            exclude_next = False
+            continue
+        exclude_next = argument.startswith("-") and "=" not in argument and _is_secret_name(argument)
+        cleaned.append(_without_secrets(argument))
+    return cleaned
+
+
+def _client_config_digest(content: str) -> str | None:
+    try:
+        document = json.loads(content)
+        server = dict(document["server"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    for field in ("url", "command"):
+        if isinstance(server.get(field), str):
+            server[field] = _without_secrets(server[field])
+    if isinstance(server.get("args"), list):
+        server["args"] = _without_secret_arguments(server["args"])
+    return _sha256(canonical_json_bytes({**document, "server": server}))
 
 
 def _graph_nodes(graph_json: Any) -> list[Mapping[str, Any]]:
@@ -74,12 +115,10 @@ def _pinned_version_id(node: Mapping[str, Any]) -> uuid.UUID | None:
 
 
 def pinned_agent_version_ids(graph_json: Any) -> set[uuid.UUID]:
-    """Agent version ids pinned by the frozen graph's nodes."""
     return {version_id for node in _graph_nodes(graph_json) if (version_id := _pinned_version_id(node)) is not None}
 
 
 def _bundle_files(version: Any) -> tuple[dict[str, str] | None, str | None]:
-    """The verified ``path -> content`` map of a version's bundle, or why it is unknown."""
     text = getattr(version, "bundle_text", None)
     if not isinstance(text, str) or not text:
         return None, _REASON_BUNDLE_MISSING
@@ -134,6 +173,7 @@ def _mcp_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]
         server_id = path.removeprefix(_MCP_PREFIX).removesuffix(_MCP_SUFFIX)
         entry = metadata.get(server_id, {})
         tools_hash = entry.get("toolsHash")
+        config_digest = _client_config_digest(files[path])
         records.append(
             {
                 "server_id": server_id,
@@ -144,9 +184,10 @@ def _mcp_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]
                 "revision_provenance": _unavailable(_REASON_MCP_REVISION),
                 "content_digest": None,
                 "content_provenance": _unavailable(_REASON_MCP_CONTENT),
-                "client_config_digest": _sha256(files[path].encode("utf-8")),
-                "client_config_provenance": _derived(MCP_CONFIG_DIGEST_METHOD),
+                "redacted_client_config_digest": config_digest,
+                "redacted_client_config_provenance": _derived(MCP_CONFIG_DIGEST_METHOD) if config_digest else _unavailable(_REASON_CONFIG_UNREADABLE),
                 "tool_definitions_digest": f"sha256:{tools_hash}" if tools_hash else None,
+                "tool_definitions_as_of": TOOL_DEFINITIONS_AS_OF if tools_hash else None,
                 "tool_definitions_provenance": ({"provenance_class": ProvenanceClass.REPORTED.value, "author": TOOL_DEFINITIONS_AUTHOR} if tools_hash else _unavailable(_REASON_TOOLS_HASH_MISSING)),
             }
         )
@@ -173,11 +214,6 @@ def _node_record(node: Mapping[str, Any], version_id: uuid.UUID | None, version:
 
 
 def build_agent_components(graph_json: Any, agent_versions: Mapping[uuid.UUID, Any]) -> dict[str, Any]:
-    """Record the skills and MCP servers each sandbox agent node is offered.
-
-    Only ``sandbox_agent`` nodes receive an agent bundle, so only they are
-    listed.
-    """
     nodes: list[dict[str, Any]] = []
     for node in _graph_nodes(graph_json):
         if node.get("node_type") != "sandbox_agent":
@@ -196,6 +232,7 @@ __all__ = [
     "AGENT_COMPONENTS_KEY",
     "MCP_CONFIG_DIGEST_METHOD",
     "SKILL_DIGEST_METHOD",
+    "TOOL_DEFINITIONS_AS_OF",
     "TOOL_DEFINITIONS_AUTHOR",
     "build_agent_components",
     "pinned_agent_version_ids",
