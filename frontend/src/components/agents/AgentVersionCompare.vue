@@ -29,7 +29,7 @@
     />
     <template v-else-if="hasBoth">
       <div class="mt-4 grid gap-4 md:grid-cols-2">
-        <div class="rounded border border-border p-3" data-testid="agent-version-compare-base">
+        <BaseCard padding="sm" data-testid="agent-version-compare-base">
           <h3 class="text-sm font-semibold">{{ t('components.agents.AgentVersionCompare.base_heading', { label: baseLabel }) }}</h3>
           <p class="mt-1 break-all font-mono text-xs text-muted-foreground">{{ safePreview(base?.resolved_digest || '') }}</p>
           <ul class="mt-2 space-y-1 text-xs">
@@ -39,8 +39,8 @@
               <span class="break-all text-muted-foreground">{{ safePreview(item.value) }}</span>
             </li>
           </ul>
-        </div>
-        <div class="rounded border border-border p-3" data-testid="agent-version-compare-target">
+        </BaseCard>
+        <BaseCard padding="sm" data-testid="agent-version-compare-target">
           <h3 class="text-sm font-semibold">{{ t('components.agents.AgentVersionCompare.target_heading', { label: compareLabel }) }}</h3>
           <p class="mt-1 break-all font-mono text-xs text-muted-foreground">{{ safePreview(compare?.resolved_digest || '') }}</p>
           <ul class="mt-2 space-y-1 text-xs">
@@ -50,7 +50,7 @@
               <span class="break-all text-muted-foreground">{{ safePreview(item.value) }}</span>
             </li>
           </ul>
-        </div>
+        </BaseCard>
       </div>
 
       <div class="mt-4 space-y-3">
@@ -102,6 +102,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
@@ -147,72 +148,86 @@ const { safePreview } = useAgentDisplay()
 
 const hasBoth = computed(() => Boolean(props.base && props.compare))
 
-function collectItems(model: AgentResolvedModel): CompareItem[] {
+function harnessItems(model: AgentResolvedModel): CompareItem[] {
+  return [
+    { key: 'harness', field: 'harness', targetKey: '', value: String(model.harness ?? '') },
+    { key: 'model_class', field: 'model_class', targetKey: '', value: String(model.model?.modelClass ?? '') },
+  ]
+}
+
+function permissionItems(model: AgentResolvedModel): CompareItem[] {
   const items: CompareItem[] = []
-  items.push({
-    key: 'harness',
-    field: 'harness',
-    targetKey: '',
-    value: String(model.harness ?? ''),
-  })
-  items.push({
-    key: 'model_class',
-    field: 'model_class',
-    targetKey: '',
-    value: String(model.model?.modelClass ?? ''),
-  })
   for (const [category, value] of Object.entries(model.permissions ?? {})) {
     items.push({ key: `permission-${category}`, field: 'permission', targetKey: category, value: String(value) })
   }
   for (const capability of model.requiredEnvironmentCapabilities ?? []) {
     items.push({ key: `capability-${capability}`, field: 'capability', targetKey: String(capability), value: '' })
   }
-  for (const entry of model.roleSnippets ?? []) {
+  return items
+}
+
+function snippetItems(
+  entries: AgentResolvedModel['roleSnippets'],
+  field: string,
+  prefix: string,
+): CompareItem[] {
+  return (entries ?? []).map((entry) => {
     const targetKey = String(entry.targetKey ?? '')
-    items.push({
-      key: `snippet-role-${targetKey}`,
-      field: 'snippet_role',
+    return {
+      key: `${prefix}-${targetKey}`,
+      field,
       targetKey,
       value: `${entry.snippetVersionId ?? ''} ${entry.bodySha256 ?? ''}`.trim(),
-    })
-  }
-  for (const entry of model.guidanceSnippets ?? []) {
-    const targetKey = String(entry.targetKey ?? '')
-    items.push({
-      key: `snippet-guidance-${targetKey}`,
-      field: 'snippet_guidance',
-      targetKey,
-      value: `${entry.snippetVersionId ?? ''} ${entry.bodySha256 ?? ''}`.trim(),
-    })
-  }
-  for (const entry of model.files ?? []) {
+    }
+  })
+}
+
+function fileItems(model: AgentResolvedModel): CompareItem[] {
+  return (model.files ?? []).map((entry) => {
     const path = String(entry.path ?? '')
-    items.push({
+    return {
       key: `file-${path}`,
       field: 'file',
       targetKey: path,
       value: `${entry.sha256 ?? ''} ${entry.content ?? ''}`.trim(),
-    })
-  }
-  for (const entry of model.mcpServers ?? []) {
+    }
+  })
+}
+
+function mcpItems(model: AgentResolvedModel): CompareItem[] {
+  return (model.mcpServers ?? []).map((entry) => {
     const id = String(entry.mcpServerId ?? '')
-    items.push({
+    return {
       key: `mcp-${id}`,
       field: 'mcp_server',
       targetKey: id,
       value: `${entry.toolsHash ?? ''} ${(entry.allowedTools ?? []).join(',')}`.trim(),
-    })
-  }
-  for (const entry of model.secretRefs ?? []) {
+    }
+  })
+}
+
+function secretItems(model: AgentResolvedModel): CompareItem[] {
+  return (model.secretRefs ?? []).map((entry) => {
     const envVar = String(entry.envVar ?? '')
-    items.push({
+    return {
       key: `secret-${envVar}`,
       field: 'secret_ref',
       targetKey: envVar,
       value: `${entry.vaultKey ?? entry.reference ?? ''} ${entry.purpose ?? ''}`.trim(),
-    })
-  }
-  return items
+    }
+  })
+}
+
+function collectItems(model: AgentResolvedModel): CompareItem[] {
+  return [
+    ...harnessItems(model),
+    ...permissionItems(model),
+    ...snippetItems(model.roleSnippets, 'snippet_role', 'snippet-role'),
+    ...snippetItems(model.guidanceSnippets, 'snippet_guidance', 'snippet-guidance'),
+    ...fileItems(model),
+    ...mcpItems(model),
+    ...secretItems(model),
+  ]
 }
 
 const baseItems = computed(() => collectItems(resolvedModelOf(props.base)))

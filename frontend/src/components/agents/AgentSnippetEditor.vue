@@ -1,53 +1,49 @@
 <template>
   <div class="space-y-4">
-    <div class="rounded-lg border border-border p-3">
+    <BaseCard padding="sm">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentSnippetEditor.add_title') }}</h3>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label for="agent-snippet-picker" class="mb-1 block text-xs font-medium">{{ t('components.agents.AgentSnippetEditor.snippet') }}</label>
-          <select
-            id="agent-snippet-picker"
-            v-model="pickerSnippetId"
+          <AppSelect
+            :model-value="pickerSnippetId"
+            input-id="agent-snippet-picker"
             :aria-label="t('components.agents.AgentSnippetEditor.snippet')"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            :options="snippetOptions"
+            option-label="label"
+            option-value="value"
+            class="w-full"
             data-testid="agent-snippet-editor-picker"
-            @change="onSnippetChange"
-          >
-            <option value="">{{ t('components.agents.AgentSnippetEditor.snippet_placeholder') }}</option>
-            <option v-for="snippet in catalog" :key="snippet.id" :value="snippet.id">
-              {{ snippet.name }} ({{ snippet.kind }})
-            </option>
-          </select>
+            @update:model-value="onPickerSelect"
+          />
         </div>
         <div>
           <label for="agent-snippet-version" class="mb-1 block text-xs font-medium">{{ t('components.agents.AgentSnippetEditor.version') }}</label>
-          <select
-            id="agent-snippet-version"
-            v-model="pickerVersionId"
+          <AppSelect
+            :model-value="pickerVersionId"
+            input-id="agent-snippet-version"
             :aria-label="t('components.agents.AgentSnippetEditor.version')"
+            :options="versionOptions"
+            option-label="label"
+            option-value="value"
             :disabled="versionsLoading || versions.length === 0"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            class="w-full"
             data-testid="agent-snippet-editor-version"
-            @change="onVersionChange"
-          >
-            <option value="">{{ t('components.agents.AgentSnippetEditor.version_placeholder') }}</option>
-            <option v-for="version in versions" :key="version.id" :value="version.id">
-              {{ t('components.agents.AgentSnippetEditor.version_option', { version: version.version_no }) }}
-            </option>
-          </select>
+            @update:model-value="onVersionSelect"
+          />
         </div>
         <div>
           <label for="agent-snippet-mode" class="mb-1 block text-xs font-medium">{{ t('components.agents.AgentSnippetEditor.mode') }}</label>
-          <select
-            id="agent-snippet-mode"
+          <AppSelect
             v-model="pickerMode"
+            input-id="agent-snippet-mode"
             :aria-label="t('components.agents.AgentSnippetEditor.mode')"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            :options="modeOptions"
+            option-label="label"
+            option-value="value"
+            class="w-full"
             data-testid="agent-snippet-editor-mode"
-          >
-            <option value="include">{{ t('components.agents.AgentSnippetEditor.mode_include') }}</option>
-            <option value="append">{{ t('components.agents.AgentSnippetEditor.mode_append') }}</option>
-          </select>
+          />
         </div>
         <div>
           <label for="agent-snippet-target-key" class="mb-1 block text-xs font-medium">{{ t('components.agents.AgentSnippetEditor.target_key') }}</label>
@@ -84,7 +80,7 @@
         <p class="text-xs font-medium text-muted-foreground">{{ t('components.agents.AgentSnippetEditor.preview_label') }}</p>
         <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 font-mono text-xs" data-testid="agent-snippet-editor-preview">{{ safePreview(pickerPreviewBody) }}</pre>
       </div>
-    </div>
+    </BaseCard>
 
     <div v-if="inherited.length > 0">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentSnippetEditor.inherited_title') }}</h3>
@@ -191,6 +187,8 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
+import AppSelect from '../shared/AppSelect.vue'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import Input from '../ui/Input.vue'
 import {
@@ -262,6 +260,24 @@ const localRows = computed(() =>
 )
 
 const selectedSnippet = computed(() => props.catalog.find((item) => item.id === pickerSnippetId.value) ?? null)
+const snippetOptions = computed(() => [
+  { value: '', label: t('components.agents.AgentSnippetEditor.snippet_placeholder') },
+  ...props.catalog.map((snippet) => ({
+    value: snippet.id,
+    label: `${snippet.name} (${snippet.kind})`,
+  })),
+])
+const versionOptions = computed(() => [
+  { value: '', label: t('components.agents.AgentSnippetEditor.version_placeholder') },
+  ...versions.value.map((version) => ({
+    value: version.id,
+    label: t('components.agents.AgentSnippetEditor.version_option', { version: version.version_no }),
+  })),
+])
+const modeOptions = computed(() => [
+  { value: 'include', label: t('components.agents.AgentSnippetEditor.mode_include') },
+  { value: 'append', label: t('components.agents.AgentSnippetEditor.mode_append') },
+])
 const selectedVersion = computed(() => versions.value.find((item) => item.id === pickerVersionId.value) ?? null)
 const pickerPreviewBody = computed(() => selectedVersion.value?.body ?? null)
 const hasPickerSelection = computed(() => Boolean(pickerSnippetId.value && pickerVersionId.value))
@@ -278,6 +294,16 @@ watch(
     }
   },
 )
+
+function onPickerSelect(value: unknown): void {
+  pickerSnippetId.value = typeof value === 'string' ? value : ''
+  void onSnippetChange()
+}
+
+function onVersionSelect(value: unknown): void {
+  pickerVersionId.value = typeof value === 'string' ? value : ''
+  onVersionChange()
+}
 
 async function onSnippetChange(): Promise<void> {
   versions.value = []

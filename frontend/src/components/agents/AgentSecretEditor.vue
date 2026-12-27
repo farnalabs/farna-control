@@ -11,7 +11,7 @@
       {{ t('components.agents.AgentSecretEditor.read_only_notice') }}
     </Notice>
 
-    <div v-if="canUseSecrets" class="rounded-lg border border-border p-3">
+    <BaseCard v-if="canUseSecrets" padding="sm">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentSecretEditor.add_title') }}</h3>
       <div class="mt-3 grid gap-3 sm:grid-cols-3">
         <div>
@@ -60,7 +60,7 @@
         </Button>
         <span class="text-xs text-muted-foreground">{{ t('components.agents.AgentSecretEditor.picker_help') }}</span>
       </div>
-    </div>
+    </BaseCard>
 
     <div v-if="inherited.length > 0">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentSecretEditor.inherited_title') }}</h3>
@@ -135,6 +135,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import Input from '../ui/Input.vue'
 import Notice from '../shared/Notice.vue'

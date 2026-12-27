@@ -11,7 +11,7 @@
       :description="$t('views.AgentVersionsView.empty_description')"
     />
     <template v-else>
-      <div v-if="versions.length > 1" class="mt-6 rounded-lg border border-border bg-card p-4" data-testid="agent-versions-compare-controls">
+      <BaseCard v-if="versions.length > 1" padding="md" class="mt-6" data-testid="agent-versions-compare-controls">
         <h2 class="text-sm font-semibold">{{ $t('views.AgentVersionsView.compare_title') }}</h2>
         <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AgentVersionsView.compare_note') }}</p>
         <div class="mt-3 grid gap-3 sm:grid-cols-2">
@@ -19,40 +19,36 @@
             <label for="agent-versions-compare-base" class="mb-1 block text-xs font-medium">
               {{ $t('views.AgentVersionsView.compare_base') }}
             </label>
-            <select
-              id="agent-versions-compare-base"
-              v-model="compareBaseId"
+            <AppSelect
+              :model-value="compareBaseId"
+              input-id="agent-versions-compare-base"
               :aria-label="$t('views.AgentVersionsView.compare_base')"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              :options="compareVersionOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
               data-testid="agent-versions-compare-base"
-              @change="onCompareChange"
-            >
-              <option value="">{{ $t('views.AgentVersionsView.compare_placeholder') }}</option>
-              <option v-for="version in versions" :key="version.id" :value="version.id">
-                {{ $t('views.AgentVersionsView.compare_option', { version: version.version_no, status: label('status', version.status) }) }}
-              </option>
-            </select>
+              @update:model-value="onCompareBaseChange"
+            />
           </div>
           <div>
             <label for="agent-versions-compare-target" class="mb-1 block text-xs font-medium">
               {{ $t('views.AgentVersionsView.compare_target') }}
             </label>
-            <select
-              id="agent-versions-compare-target"
-              v-model="compareTargetId"
+            <AppSelect
+              :model-value="compareTargetId"
+              input-id="agent-versions-compare-target"
               :aria-label="$t('views.AgentVersionsView.compare_target')"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              :options="compareVersionOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
               data-testid="agent-versions-compare-target"
-              @change="onCompareChange"
-            >
-              <option value="">{{ $t('views.AgentVersionsView.compare_placeholder') }}</option>
-              <option v-for="version in versions" :key="version.id" :value="version.id">
-                {{ $t('views.AgentVersionsView.compare_option', { version: version.version_no, status: label('status', version.status) }) }}
-              </option>
-            </select>
+              @update:model-value="onCompareTargetChange"
+            />
           </div>
         </div>
-      </div>
+      </BaseCard>
 
       <AgentVersionCompare
         v-if="compareActive"
@@ -142,6 +138,7 @@ import { useAgentDisplay } from '../../composables/useAgentDisplay'
 import { asAgentPreviewView, type AgentPreviewView } from '../../composables/useAgentInheritance'
 import BackLink from '../../components/BackLink.vue'
 import AgentVersionCompare from '../../components/agents/AgentVersionCompare.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
@@ -174,6 +171,16 @@ const compareTargetPreview = ref<AgentPreviewView | null>(null)
 const compareLoading = ref(false)
 const compareError = ref<string | null>(null)
 const compareActive = computed(() => Boolean(compareBaseId.value && compareTargetId.value))
+const compareVersionOptions = computed(() => [
+  { value: '', label: t('views.AgentVersionsView.compare_placeholder') },
+  ...versions.value.map((version) => ({
+    value: version.id,
+    label: t('views.AgentVersionsView.compare_option', {
+      version: version.version_no,
+      status: label('status', version.status),
+    }),
+  })),
+])
 const compareBaseLabel = computed(() => versionLabel(compareBaseId.value))
 const compareTargetLabel = computed(() => versionLabel(compareTargetId.value))
 
@@ -181,6 +188,16 @@ function versionLabel(versionId: string): string {
   const version = versions.value.find((item) => item.id === versionId)
   if (!version) return ''
   return t('views.AgentVersionsView.version_number', { version: version.version_no })
+}
+
+function onCompareBaseChange(value: unknown): void {
+  compareBaseId.value = typeof value === 'string' ? value : ''
+  onCompareChange()
+}
+
+function onCompareTargetChange(value: unknown): void {
+  compareTargetId.value = typeof value === 'string' ? value : ''
+  onCompareChange()
 }
 
 function onCompareChange(): void {

@@ -20,22 +20,17 @@
         </div>
         <div class="sm:col-span-2">
           <label :for="`agent-permission-${category}`" class="sr-only">{{ category }}</label>
-          <select
-            :id="`agent-permission-${category}`"
-            :value="selectValue(category)"
+          <AppSelect
+            :model-value="selectValue(category)"
+            :input-id="`agent-permission-${category}`"
             :aria-label="t('components.agents.AgentPermissionsEditor.permission_for', { category })"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            :options="categoryOptions(category)"
+            option-label="label"
+            option-value="value"
+            class="w-full"
             :data-testid="`agent-permission-${category}`"
-            @change="onChange(category, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">{{ inheritOptionLabel(category) }}</option>
-            <option v-for="value in optionsFor(category)" :key="value" :value="value">
-              {{ value }}
-            </option>
-            <option v-if="showsRemoveOption(category)" value="__remove__">
-              {{ t('components.agents.AgentPermissionsEditor.remove_inherited', { value: inheritedPermissions[category] ?? 'allow' }) }}
-            </option>
-          </select>
+            @update:model-value="onSelect(category, $event)"
+          />
           <p v-if="validationError(category)" class="mt-1 text-xs text-destructive" role="alert">
             {{ validationError(category) }}
           </p>
@@ -48,6 +43,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AppSelect from '../shared/AppSelect.vue'
 import {
   AGENT_PERMISSION_CATEGORIES,
   allowedPermissionValues,
@@ -115,6 +111,24 @@ function inheritOptionLabel(category: string): string {
 
 function optionsFor(category: AgentPermissionCategory): AgentPermissionValue[] {
   return allowedPermissionValues(inheritedValue(category))
+}
+
+function categoryOptions(category: AgentPermissionCategory): Array<{ value: string; label: string }> {
+  const options = [{ value: '', label: inheritOptionLabel(category) }]
+  for (const value of optionsFor(category)) options.push({ value, label: value })
+  if (showsRemoveOption(category)) {
+    options.push({
+      value: '__remove__',
+      label: t('components.agents.AgentPermissionsEditor.remove_inherited', {
+        value: inheritedPermissions.value[category] ?? 'allow',
+      }),
+    })
+  }
+  return options
+}
+
+function onSelect(category: AgentPermissionCategory, value: unknown): void {
+  onChange(category, typeof value === 'string' ? value : '')
 }
 
 function validationError(category: AgentPermissionCategory): string {

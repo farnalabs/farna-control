@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useRoute } from 'vue-router'
@@ -14,6 +14,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AgentEditorView from '../views/AgentEditorView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import { api } from '../lib/api/client'
 
 const apiGET = api.GET as ReturnType<typeof vi.fn>
@@ -27,6 +28,38 @@ const route = (useRoute as unknown as () => {
 const VERSION_URL = '/api/v1/agents/{agent_id}/versions'
 const VERSION_PATCH_URL = '/api/v1/agents/{agent_id}/versions/{version_id}'
 const PREVIEW_URL = '/api/v1/agents/{agent_id}/versions/{version_id}/preview'
+
+function selectByTestId(wrapper: VueWrapper, testid: string) {
+  const target = wrapper.find(`[data-testid="${testid}"]`)
+  expect(target.exists(), `${testid} must render`).toBe(true)
+  const matches = wrapper.findAllComponents(AppSelect).filter((candidate) => {
+    const el = candidate.element as HTMLElement
+    return el === target.element || el.contains(target.element) || target.element.contains(el)
+  })
+  expect(matches.length, `${testid} must be one AppSelect`).toBe(1)
+  return matches[0]
+}
+
+async function choose(wrapper: VueWrapper, testid: string, value: string) {
+  selectByTestId(wrapper, testid).vm.$emit('update:modelValue', value)
+  await nextTick()
+}
+
+function optionValues(wrapper: VueWrapper, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as Array<{ value: unknown }> | undefined) ?? []
+  return options.map((option) => String(option.value))
+}
+
+function optionLabels(wrapper: VueWrapper, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as Array<{ label: unknown }> | undefined) ?? []
+  return options.map((option) => String(option.label))
+}
+
+function selectedValue(wrapper: VueWrapper, testid: string): string {
+  return String(selectByTestId(wrapper, testid).props('modelValue') ?? '')
+}
+
+
 
 const previewPayload = {
   resolved_digest: 'resolved-digest',
@@ -186,9 +219,9 @@ describe('AgentEditorView resource editors and inheritance', () => {
     seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'])
     const wrapper = await mountEdit()
 
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
-    await wrapper.find('[data-testid="agent-snippet-editor-version"]').setValue('sv-2')
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
     await nextTick()
     await wrapper.find('[data-testid="agent-snippet-editor-add"]').trigger('click')
 
@@ -196,7 +229,7 @@ describe('AgentEditorView resource editors and inheritance', () => {
     await wrapper.find('[data-testid="agent-file-editor-content"]').setValue('Check this')
     await wrapper.find('[data-testid="agent-file-editor-add"]').trigger('click')
 
-    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-2')
+    await choose(wrapper, 'agent-mcp-editor-server', 'mcp-2')
     await nextTick()
     await wrapper.find('[data-testid="agent-mcp-editor-add"]').trigger('click')
 
@@ -205,7 +238,7 @@ describe('AgentEditorView resource editors and inheritance', () => {
     await wrapper.find('[data-testid="agent-secret-editor-purpose"]').setValue('review model')
     await wrapper.find('[data-testid="agent-secret-editor-add"]').trigger('click')
 
-    await wrapper.find('[data-testid="agent-permission-write"]').setValue('deny')
+    await choose(wrapper, 'agent-permission-write', 'deny')
     await nextTick()
 
     await wrapper.find('form').trigger('submit.prevent')
@@ -674,9 +707,9 @@ describe('AgentEditorView resource editors and inheritance', () => {
     const wrapper = mount(AgentEditorView, { global: { plugins: [createPinia()] } })
     await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
     await flushPromises()
-    await wrapper.find('[data-testid="agent-editor-start-agent"]').setValue('source-agent')
-    await vi.waitFor(() => expect(wrapper.findAll('[data-testid="agent-editor-start-version"] option').length).toBe(3))
-    await wrapper.find('[data-testid="agent-editor-start-version"]').setValue('source-v1')
+    await choose(wrapper, 'agent-editor-start-agent', 'source-agent')
+    await vi.waitFor(() => expect(optionValues(wrapper, 'agent-editor-start-version')).toHaveLength(3))
+    await choose(wrapper, 'agent-editor-start-version', 'source-v1')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').text()).toContain('v2')
     const previewCalls = apiGET.mock.calls.filter((call) => call[0] === PREVIEW_URL).length
@@ -815,8 +848,7 @@ describe('AgentEditorView resource editors and inheritance', () => {
     )
     const wrapper = await mountEdit()
     expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
-    const options = wrapper.findAll('[data-testid="agent-permission-shell"] option').map((option) => option.attributes('value'))
-    expect(options).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
+    expect(optionValues(wrapper, 'agent-permission-shell')).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
     wrapper.unmount()
   })
 
@@ -837,10 +869,9 @@ describe('AgentEditorView resource editors and inheritance', () => {
     )
     const wrapper = await mountEdit()
     expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
-    const select = wrapper.find('[data-testid="agent-permission-read"]')
-    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
-    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
-    expect(select.text()).toContain('Remove inherited allow')
+    expect(selectedValue(wrapper, 'agent-permission-read')).toBe('__remove__')
+    expect(optionValues(wrapper, 'agent-permission-read')).toContain('__remove__')
+    expect(optionLabels(wrapper, 'agent-permission-read').join(' ')).toContain('Remove inherited allow')
     await wrapper.find('form').trigger('submit.prevent')
     await vi.waitFor(() => expect(apiPATCH.mock.calls.some((call) => call[0] === VERSION_PATCH_URL)).toBe(true))
     const patch = apiPATCH.mock.calls.find((call) => call[0] === VERSION_PATCH_URL)
@@ -1203,11 +1234,11 @@ describe('AgentEditorView resource editors and inheritance', () => {
     })
     const wrapper = mount(AgentEditorView, { global: { plugins: [createPinia()] } })
     await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
-    await wrapper.find('[data-testid="agent-editor-start-agent"]').setValue('source-agent')
-    await vi.waitFor(() => expect(wrapper.findAll('[data-testid="agent-editor-start-version"] option').length).toBe(2))
-    await wrapper.find('[data-testid="agent-editor-start-version"]').setValue('inline-v1')
+    await choose(wrapper, 'agent-editor-start-agent', 'source-agent')
+    await vi.waitFor(() => expect(optionValues(wrapper, 'agent-editor-start-version')).toHaveLength(2))
+    await choose(wrapper, 'agent-editor-start-version', 'inline-v1')
     await nextTick()
-    expect((wrapper.find('[data-testid="agent-editor-kind"]').element as HTMLSelectElement).value).toBe('inline_llm')
+    expect(selectedValue(wrapper, 'agent-editor-kind')).toBe('inline_llm')
     expect(apiGET.mock.calls.filter((call) => call[0] === PREVIEW_URL)).toHaveLength(0)
     wrapper.unmount()
   })
