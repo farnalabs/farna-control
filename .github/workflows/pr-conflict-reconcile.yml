@@ -229,13 +229,14 @@ jobs:
             FIXER_NAMES_JSON=$(jq -cn --arg canonical "$BRANCH_FIXER_CANONICAL_COMMITTER" --arg legacy "$BRANCH_FIXER_LEGACY_COMMITTERS" '[$canonical] + ($legacy | split(",") | map(select(length > 0)))')
             FIXER_MATCH=$(jq -nr --argjson names "$FIXER_NAMES_JSON" '$names | map(".commit.committer.name == " + @json) | join(" or ")')
             COMMITS_RC=0
-            FIXER_COMMIT_PAGES=$(gh api --paginate --slurp "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+            COMMITS_ERR=$(mktemp)
+            FIXER_COMMIT_PAGES=$(gh api --paginate --slurp "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" 2>"$COMMITS_ERR") || COMMITS_RC=$?
             FIXER_DATE=""
             if [ "$COMMITS_RC" -eq 0 ] && [ -n "$FIXER_COMMIT_PAGES" ]; then
-              FIXER_DATE=$(printf '%s' "$FIXER_COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH})] | last | .commit.committer.date // empty" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+              FIXER_DATE=$(printf '%s' "$FIXER_COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH})] | last | .commit.committer.date // empty" 2>"$COMMITS_ERR") || COMMITS_RC=$?
             fi
             if [ "$COMMITS_RC" -ne 0 ]; then
-              ERR=$(head -c 300 /tmp/fixer_commits_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+              ERR=$(head -c 300 "$COMMITS_ERR" 2>/dev/null | tr '\n' ' ' || true)
               echo "::warning::Could not read commits for PR #${PR_NUM} (rc=${COMMITS_RC}) to check recent Branch Fixer activity; skipping this PR this cycle rather than dispatching without the 30m recency guard.${ERR:+ gh api stderr: $ERR}"
               SKIPPED=$((SKIPPED + 1))
               continue

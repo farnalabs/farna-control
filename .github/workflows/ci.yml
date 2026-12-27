@@ -1987,12 +1987,13 @@ jobs:
           # Fail SAFE: an unreadable commit list skips the dispatch and warns
           # rather than assuming zero commits.
           COMMITS_RC=0
-          COMMIT_PAGES=$(gh api --paginate --slurp "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+          COMMITS_ERR=$(mktemp)
+          COMMIT_PAGES=$(gh api --paginate --slurp "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" 2>"$COMMITS_ERR") || COMMITS_RC=$?
           if [ "$COMMITS_RC" -eq 0 ] && [ -n "$COMMIT_PAGES" ]; then
-            FIX_COUNT=$(printf '%s' "$COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>/tmp/fixer_commits_stderr.txt) || COMMITS_RC=$?
+            FIX_COUNT=$(printf '%s' "$COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>"$COMMITS_ERR") || COMMITS_RC=$?
           fi
           if [ "$COMMITS_RC" -ne 0 ] || [ -z "${FIX_COUNT:-}" ]; then
-            ERR=$(head -c 300 /tmp/fixer_commits_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            ERR=$(head -c 300 "$COMMITS_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read PR #${PR_NUM} fixer commits (rc=${COMMITS_RC}) to apply the rolling 24h retry window; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -2009,12 +2010,13 @@ jobs:
           # repeated failure could not be bounded, so skip the dispatch and
           # warn rather than guess.
           COMMENTS_RC=0
-          COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
+          COMMENTS_ERR=$(mktemp)
+          COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
           if [ "$COMMENTS_RC" -eq 0 ] && [ -n "$COMMENT_PAGES" ]; then
-            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: .user.login}))}' 2>/tmp/retry_comments_stderr.txt) || COMMENTS_RC=$?
+            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: .user.login}))}' 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
           fi
           if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
-            ERR=$(head -c 300 /tmp/retry_comments_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            ERR=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read PR #${PR_NUM} comments (rc=${COMMENTS_RC}) to read the Branch Fixer attempt markers; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -2029,11 +2031,12 @@ jobs:
           # job's own state. Fail SAFE on an unreadable check-runs list: skip
           # the dispatch and warn rather than run unbudgeted.
           CHECK_RC=0
+          CHECK_ERR=$(mktemp)
           FAILING_CHECKS=$(gh api --paginate "/repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
             --jq '.check_runs[] | select(.name != "Trigger Branch Fixer") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required" or .conclusion == "startup_failure") | .name' \
-            2>/tmp/check_runs_stderr.txt) || CHECK_RC=$?
+            2>"$CHECK_ERR") || CHECK_RC=$?
           if [ "$CHECK_RC" -ne 0 ]; then
-            ERR=$(head -c 300 /tmp/check_runs_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            ERR=$(head -c 300 "$CHECK_ERR" 2>/dev/null | tr '\n' ' ' || true)
             echo "::warning::Could not read the check runs for ${HEAD_SHA} (rc=${CHECK_RC}) to compute the failure signature; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
             echo "exhausted=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -2368,8 +2371,9 @@ jobs:
           # failure is a WARNING only: the dispatch itself was delivered.
           NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"
           if [ -n "${SIGNATURE:-}" ]; then
-            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->" > /dev/null 2>/tmp/attempt_marker_stderr.txt; then
-              ERR=$(head -c 300 /tmp/attempt_marker_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+            ATTEMPT_ERR=$(mktemp)
+            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->" > /dev/null 2>"$ATTEMPT_ERR"; then
+              ERR=$(head -c 300 "$ATTEMPT_ERR" 2>/dev/null | tr '\n' ' ' || true)
               echo "::warning::Branch Fixer was dispatched, but the attempt marker for signature ${SIGNATURE} could not be posted${ERR:+: $ERR} — the per-signature retry budget may undercount."
             fi
           fi
