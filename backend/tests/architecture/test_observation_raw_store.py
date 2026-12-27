@@ -128,7 +128,8 @@ def _is_raw_store_identifier(name: str, *, broad: bool = False) -> bool:
     if tokens & _NON_STORE_MARKERS:
         return False
     token_list = _identifier_token_list(name)
-    if token_list and token_list[-1] in _NON_STORE_SUFFIXES:
+    narrow_store = bool(tokens & _NARROW_STORE_MARKERS)
+    if token_list and token_list[-1] in _NON_STORE_SUFFIXES and not narrow_store:
         return False
     store_markers = _BROAD_STORE_MARKERS if broad else _NARROW_STORE_MARKERS
     return bool(tokens & _RAW_MARKERS) and bool(tokens & store_markers)
@@ -300,7 +301,7 @@ def _gate_targets(tree: ast.AST, assignments: Mapping[str, str]) -> set[str]:
         if not isinstance(node, ast.Call):
             continue
         name = (_call_name(node.func) or "").lower()
-        if "permission" not in name and not name.startswith("require"):
+        if "permission" not in name or not name.startswith("require"):
             continue
         for arg in [*node.args, *(keyword.value for keyword in node.keywords)]:
             value = _literal_str(arg)
@@ -419,7 +420,7 @@ def _contract_problems(
     problems: list[str] = []
     if not keys:
         problems.append("missing a separate break-glass permission key")
-    reused = sorted(terms & _operator_view_keys(registered_permissions))
+    reused = sorted((terms | gate_targets) & _operator_view_keys(registered_permissions))
     if reused:
         problems.append("reuses a redacted operator-view permission key: " + ", ".join(reused))
     unregistered = sorted(key for key in keys if key not in registered_permissions)
@@ -594,6 +595,37 @@ def test_raw_store_reusing_cross_area_operator_view_key_fails_closed(tmp_path: P
     assert any("reuses a redacted operator-view permission key" in problem for problem in problems)
 
 
+def test_raw_store_reusing_imported_operator_view_constant_fails_closed(tmp_path: Path) -> None:
+    backend_root = tmp_path / "farna"
+    models = backend_root / "db" / "models"
+    auth = backend_root / "auth"
+    models.mkdir(parents=True)
+    auth.mkdir(parents=True)
+    (auth / "perm_codes.py").write_text(
+        '_CODE_BREAK_GLASS = "capture.break_glass.read"\n_CODE_EVIDENCE_READ = "evidence.read"\n',
+        encoding="utf-8",
+    )
+    (models / "raw_capture.py").write_text(
+        """\
+from somewhere import append_audit_event, require_permission
+
+
+class RawCaptureStore:
+    __tablename__ = "raw_capture_store"
+
+
+def read_raw_capture(*, reason: str, time_bound: str) -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    require_permission(_CODE_EVIDENCE_READ)
+    append_audit_event("raw_capture.read", reason=reason, time_bound=time_bound)
+    return {"reason": reason, "time_bound": time_bound}
+""",
+        encoding="utf-8",
+    )
+    problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+    assert any("reuses a redacted operator-view permission key" in problem for problem in problems)
+
+
 def test_raw_store_may_also_require_another_permission_alongside_break_glass(tmp_path: Path) -> None:
     body = _COMPLETE_BREAK_GLASS_BODY + '\n_OTHER = "pipeline.graph.read"\n'
     backend_root = _write_fixture(tmp_path, body)
@@ -626,6 +658,10 @@ def test_raw_store_detector_catches_broad_names_and_unredacted_identifier(tmp_pa
         """\
 class RawOutputStore:
     __tablename__ = "raw_outputs"
+
+
+class RawCaptureEvents:
+    __tablename__ = "raw_capture_events"
 """,
         filename="unredacted_store.py",
     )
@@ -633,6 +669,7 @@ class RawOutputStore:
     assert "RawOutputStore" in symbols
     assert "raw_outputs" in symbols
     assert "unredacted_store" in symbols
+    assert "raw_capture_events" in symbols
 
 
 def test_raw_store_detector_catches_raw_reasoning_and_memory_forms(tmp_path: Path) -> None:
