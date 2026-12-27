@@ -83,8 +83,6 @@ def validate_set_relation_config(raw: Any) -> None:
 
 
 def _error_payload(detail: str) -> dict[str, Any]:
-    # Import from the typed-judge leaf module rather than the package: the
-    # package imports this module at package import time.
     from farna.core.check_engine.typed_judge.errors import JUDGE_CONFIGURATION_CODE
 
     return {"outcome": "error", "error_code": JUDGE_CONFIGURATION_CODE, "detail": detail}
@@ -95,13 +93,6 @@ def _verdict_payload(passed: bool, detail: str) -> dict[str, Any]:
 
 
 def _assert_json_safe(value: Any) -> None:
-    """Reject types ``json.dumps`` would coerce rather than serialise as JSON.
-
-    JSON has no tuple or non-string object-key concept. Without this guard
-    ``json.dumps`` silently serialises a tuple as an array and coerces a
-    mapping's non-string keys to strings, making distinct Python values
-    compare equal. Fail closed instead.
-    """
     if isinstance(value, (type(None), bool, int, float, str)):
         return
     if isinstance(value, list):

@@ -13,9 +13,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-#: Shared value for the judge configuration error code. Kept in this leaf
-#: module so built-in operators can use it without importing the envelope and
-#: creating a typed-judge import cycle.
 JUDGE_CONFIGURATION_CODE = "judge.configuration"
 
 #: The dialect marker on a typed judge config.
