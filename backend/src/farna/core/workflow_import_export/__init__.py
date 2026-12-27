@@ -25,8 +25,11 @@ from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.agent_resolution import validate_node_agent_version_bindings
+from farna.core.agent_version_transfer import export_agent_version_fields as _export_agent_version_fields
+from farna.core.agent_version_transfer import materialize_agent_version
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
@@ -65,11 +68,13 @@ from farna.db.crud.schema import create_schema, create_schema_version
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.agent_version import AgentVersion, AgentVersionSnippet
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.schema import Schema, SchemaVersion
+from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.models.team import Team
 from farna.db.models.trigger import Trigger
 from farna.util import sanitise_log_value as _sanitise_log_value
@@ -143,6 +148,7 @@ class _ImportContext:
     warnings: list[str]
     owner_team_id: uuid.UUID | None = None
     overrides: _ImportOverrides = field(default_factory=_ImportOverrides)
+    secret_use_allowed: bool = False
     secret_use_actor: SecretUseActor | None = None
 
 
@@ -696,7 +702,12 @@ async def _build_agents_list(
         return agents_list
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
     for a in agent_result.scalars():
-        agents_list.append(_agent_export_dict(a))
+        version_data = await _current_agent_version(session, a)
+        entry = _agent_export_dict(a, version_data)
+        if version_data is not None:
+            version, refs, snippets = version_data
+            entry.update(await _export_agent_version_fields(session, a, version, refs, snippets))
+        agents_list.append(entry)
         if a.input_schema_id:
             schema_ids.add(a.input_schema_id)
         if a.output_schema_id:
@@ -710,9 +721,119 @@ async def _build_agents_list(
     return agents_list
 
 
-def _agent_export_dict(a: Agent) -> dict[str, Any]:
-    """Serialise one agent row into the bundle's agents-section shape."""
+async def _current_agent_version(
+    session: AsyncSession,
+    agent: Agent,
+) -> tuple[AgentVersion, list[AgentVersionSnippet], list[dict[str, Any]]] | None:
+    """Load the current published version and portable snippet definitions."""
+    current_version_id = getattr(agent, "current_version_id", None)
+    if current_version_id is None:
+        return None
+    version = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.id == current_version_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.organisation_id == agent.organisation_id,
+                AgentVersion.status.in_(("published", "archived")),
+            )
+        )
+    ).scalar_one_or_none()
+    if version is None:
+        return None
+    refs = list(
+        (
+            await session.execute(
+                select(AgentVersionSnippet)
+                .where(
+                    AgentVersionSnippet.agent_version_id == version.id,
+                    AgentVersionSnippet.organisation_id == agent.organisation_id,
+                    AgentVersionSnippet.mode != "remove",
+                )
+                .order_by(AgentVersionSnippet.ordinal, AgentVersionSnippet.id)
+            )
+        ).scalars()
+    )
+    snippet_ids = {row.snippet_version_id for row in refs}
+    snippet_rows = (
+        (
+            await session.execute(
+                select(SnippetVersion, Snippet)
+                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+                .where(
+                    SnippetVersion.id.in_(snippet_ids),
+                    SnippetVersion.organisation_id == agent.organisation_id,
+                    Snippet.organisation_id == agent.organisation_id,
+                    Snippet.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        if snippet_ids
+        else []
+    )
+    snippets = [
+        {
+            "id": str(snippet.id),
+            "snippet_version_id": str(snippet_version.id),
+            "slug": snippet.slug,
+            "kind": snippet.kind,
+            "version": snippet_version.version_no,
+            "body": snippet_version.body,
+            "body_sha256": snippet_version.body_sha256,
+            "config_json": dict(snippet_version.config_json or {}),
+        }
+        for snippet_version, snippet in snippet_rows
+    ]
+    return version, refs, snippets
+
+
+def _agent_export_optional_fields(a: Agent) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    slug = getattr(a, "slug", None)
+    if isinstance(slug, str) and slug:
+        extras["slug"] = slug
+    schema_profile = getattr(a, "schema_profile", None)
+    if isinstance(schema_profile, str) and schema_profile:
+        extras["schema_profile"] = schema_profile
+    capabilities = getattr(a, "required_environment_capabilities", None)
+    if isinstance(capabilities, list) and capabilities:
+        extras["required_environment_capabilities"] = [item for item in capabilities if isinstance(item, str)]
+    agent_commands = getattr(a, "agent_commands", None)
+    if isinstance(agent_commands, list) and agent_commands and not any(not isinstance(item, str) or not item for item in agent_commands):
+        extras["agent_commands"] = list(agent_commands)
+    return extras
+
+
+def _agent_version_export_fields(
+    a: Agent,
+    version: AgentVersion,
+    refs: list[AgentVersionSnippet],
+    snippets: list[dict[str, Any]],
+) -> dict[str, Any]:
     return {
+        "kind": version.kind,
+        "agent_version_id": str(version.id),
+        "agent_version": version.version_no,
+        "agent_version_source": version.source,
+        "agent_version_status": getattr(version, "status", "published"),
+        "slug": getattr(a, "slug", None),
+        "snippet_refs": [
+            {
+                "snippet_version_id": str(ref.snippet_version_id),
+                "mode": ref.mode,
+                "target_key": ref.target_key,
+                "ordinal": ref.ordinal,
+            }
+            for ref in refs
+        ],
+        "snippets": snippets,
+    }
+
+
+def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVersionSnippet], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+    """Serialise one agent row into the bundle's agents-section shape."""
+    version, refs, snippets = version_data or (None, [], [])
+    payload = {
         "id": str(a.id),
         "name": a.name,
         "description": a.description,
@@ -726,7 +847,12 @@ def _agent_export_dict(a: Agent) -> dict[str, Any]:
         "checks": list(a.checks or []),
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
+        "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
     }
+    payload.update(_agent_export_optional_fields(a))
+    if version is not None:
+        payload.update(_agent_version_export_fields(a, version, refs, snippets))
+    return payload
 
 
 async def _agent_runner_bindings(
@@ -913,6 +1039,37 @@ def _collect_agent_and_schema_ids(
     return agent_ids, schema_ids
 
 
+def _v2_agent_entry(a: Agent) -> dict[str, Any]:
+    return {
+        "id": str(a.id),
+        "name": a.name,
+        "description": a.description,
+        "input_schema": str(a.input_schema_id) if a.input_schema_id else None,
+        "output_schema": str(a.output_schema_id) if a.output_schema_id else None,
+        "prompt_template": a.prompt_template,
+        "template_id": a.template_id,
+        "agent_commands": a.agent_commands,
+        "connector_type_refs": list(a.connector_type_refs or []),
+        "checks": list(a.checks or []),
+        "retry_policy": dict(a.retry_policy or {}),
+        "token_budget": a.token_budget,
+        "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
+        "agent_version_id": None,
+        "agent_version": None,
+        "agent_version_source": None,
+        "agent_version_status": None,
+        "snippet_refs": [],
+        "snippets": [],
+    }
+
+
+def _add_v2_agent_schema_ids(schema_ids: set[uuid.UUID], a: Agent) -> None:
+    if a.input_schema_id:
+        schema_ids.add(a.input_schema_id)
+    if a.output_schema_id:
+        schema_ids.add(a.output_schema_id)
+
+
 async def _build_v2_agents_list(
     session: AsyncSession,
     agent_ids: set[uuid.UUID],
@@ -923,27 +1080,14 @@ async def _build_v2_agents_list(
     if not agent_ids:
         return agents_list
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
-    agents = list(agent_result.scalars())
-    for a in agents:
-        agent_entry: dict[str, Any] = {
-            "id": str(a.id),
-            "name": a.name,
-            "description": a.description,
-            "input_schema": str(a.input_schema_id) if a.input_schema_id else None,
-            "output_schema": str(a.output_schema_id) if a.output_schema_id else None,
-            "prompt_template": a.prompt_template,
-            "template_id": a.template_id,
-            "agent_commands": a.agent_commands,
-            "connector_type_refs": list(a.connector_type_refs or []),
-            "checks": list(a.checks or []),
-            "retry_policy": dict(a.retry_policy or {}),
-            "token_budget": a.token_budget,
-        }
+    for a in agent_result.scalars():
+        agent_entry = _v2_agent_entry(a)
+        version_data = await _current_agent_version(session, a)
+        if version_data is not None:
+            version, refs, snippets = version_data
+            agent_entry.update(await _export_agent_version_fields(session, a, version, refs, snippets))
         agents_list.append(agent_entry)
-        if a.input_schema_id:
-            schema_ids.add(a.input_schema_id)
-        if a.output_schema_id:
-            schema_ids.add(a.output_schema_id)
+        _add_v2_agent_schema_ids(schema_ids, a)
     return agents_list
 
 
@@ -1429,6 +1573,7 @@ async def materialize_import(
     schema_version_overrides: dict[str, str] | None = None,
     connector_instance_overrides: dict[str, str] | None = None,
     warnings: list[str] | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Create pipeline, agents, schemas, and edges from an import bundle.
@@ -1460,8 +1605,21 @@ async def materialize_import(
             schema_versions=schema_version_overrides or {},
             connector_instances=connector_instance_overrides or {},
         ),
+        secret_use_allowed=secret_use_allowed,
     )
     sections = _resolve_bundle_sections(bundle, pipeline_name_override)
+
+    # FAR-3531: deny a bundle that declares any agent secret reference (even a
+    # remove) unless the caller effectively holds secret.use — fail closed
+    # BEFORE any schema/agent/pipeline write, not only when a version row is
+    # materialised.
+    if not secret_use_allowed and any(isinstance(agent, dict) and agent.get("secret_refs") for agent in sections.agents_data):
+        raise PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role=resolve_required(SECRET_USE_PERMISSION),
+            actual_role=None,
+            reason="not_granted",
+        )
 
     # FAR-1846: reject a bundle that smuggles a sandbox-only field onto a
     # non-sandbox node BEFORE anything is materialised. The schema and agent
@@ -2158,6 +2316,45 @@ async def _create_schema_with_retry(
             raise
 
 
+async def _materialize_agent_version(
+    ctx: _ImportContext,
+    agent: Agent,
+    ad: dict[str, Any],
+    resolved_agent_fields: dict[str, Any] | None = None,
+) -> None:
+    """Materialise an imported portable agent version via the shared transfer module."""
+    await materialize_agent_version(
+        ctx.session,
+        org_id=ctx.org_id,
+        created_by=ctx.created_by,
+        agent=agent,
+        ad=ad,
+        resolved_agent_fields=resolved_agent_fields or _resolved_agent_version_fields(agent, ad),
+        warnings=ctx.warnings,
+        secret_use_allowed=ctx.secret_use_allowed,
+        secret_use_actor=ctx.secret_use_actor,
+    )
+
+
+def _resolved_agent_version_fields(agent: Agent, ad: dict[str, Any]) -> dict[str, Any]:
+    """Build the fallback version fields from the created Agent row and bundle entry."""
+    return {
+        "harness": getattr(agent, "harness", None) or ad.get("harness"),
+        "model_class": ad.get("model_class"),
+        "prompt_template": getattr(agent, "prompt_template", None) or ad.get("prompt_template"),
+        "agent_commands": getattr(agent, "agent_commands", None),
+        "token_budget": getattr(agent, "token_budget", None),
+        "parameter_schema_id": getattr(agent, "parameter_schema_id", None),
+        "input_schema_id": getattr(agent, "input_schema_id", None),
+        "input_schema_version": getattr(agent, "input_schema_version", None),
+        "output_schema_id": getattr(agent, "output_schema_id", None),
+        "output_schema_version": getattr(agent, "output_schema_version", None),
+        "schema_profile": getattr(agent, "schema_profile", None),
+        "required_environment_capabilities": list(getattr(agent, "required_environment_capabilities", None) or []),
+        "model_backend_id": getattr(agent, "model_backend_id", None),
+    }
+
+
 async def _materialize_agents(
     ctx: _ImportContext,
     agents_data: list[dict[str, Any]],
@@ -2174,6 +2371,10 @@ async def _materialize_agents(
         existing_agent_names.add(aname)
 
         agent_args = _base_agent_args(ctx, aname, ad)
+        kind = ad.get("kind", "inline_llm")
+        if kind not in ("inline_llm", "harness"):
+            raise ValueError(f"Agent '{aname}' declares unsupported kind {kind!r}")
+        agent_args["kind"] = kind
         try:
             validate_agent_git_content_values(prompt_template=agent_args.get("prompt_template"))
         except GitContentRefError as exc:
@@ -2199,6 +2400,7 @@ async def _materialize_agents(
         )
 
         agent = await _create_agent_with_retry(ctx, agent_args, existing_agent_names, ad.get("name", "Imported Agent"))
+        await _materialize_agent_version(ctx, agent, ad, agent_args)
 
         agent_id_map[export_agent_id] = str(agent.id)
 
@@ -2257,6 +2459,14 @@ def _base_agent_args(
             ctx.warnings.append(f"Agent '{aname}' declares malformed agent_commands (expected a non-empty list of non-empty strings). The commands will be omitted.")
         else:
             resolved_commands = list(agent_commands)
+    schema_profile = ad.get("schema_profile")
+    if schema_profile is not None and schema_profile not in ("verbatim", "provider-strict", "runtime-sdk"):
+        ctx.warnings.append(f"Agent '{aname}' declares malformed schema_profile (expected verbatim, provider-strict or runtime-sdk). The profile will be omitted.")
+        schema_profile = None
+    capabilities = ad.get("required_environment_capabilities")
+    if capabilities is not None and (not isinstance(capabilities, list) or any(not isinstance(item, str) for item in capabilities)):
+        ctx.warnings.append(f"Agent '{aname}' declares malformed required_environment_capabilities (expected a list of strings). The capabilities will be omitted.")
+        capabilities = None
     return {
         "session": ctx.session,
         "org_id": ctx.org_id,
@@ -2269,6 +2479,9 @@ def _base_agent_args(
         "retry_policy": ad.get("retry_policy"),
         "token_budget": ad.get("token_budget"),
         "agent_commands": resolved_commands,
+        "kind": ad.get("kind", "inline_llm"),
+        "schema_profile": schema_profile,
+        "required_environment_capabilities": capabilities,
     }
 
 

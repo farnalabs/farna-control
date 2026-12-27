@@ -326,7 +326,6 @@
     "post /api/v1/libraries/collections/{primitive_id}/versions",
     "post /api/v1/libraries/export/{pipeline_id}",
     "post /api/v1/libraries/import/analyse",
-    "post /api/v1/libraries/import/confirm",
     "post /api/v1/libraries/{primitive_id}/create-lifecycle-map",
     "post /api/v1/libraries/{primitive_id}/ratings",
     "post /api/v1/libraries/{primitive_id}/ratings/abuse",

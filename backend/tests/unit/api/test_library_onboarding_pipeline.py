@@ -1084,3 +1084,19 @@ class TestOnboardingPipelineCarriesTheTierMapping:
         assert resp.status_code == 422, resp.text
         assert "unknown review tier" in resp.json()["detail"]
         assert "bundle" not in resp.json()["detail"].lower()
+
+
+def test_onboarding_pipeline_permission_denied_is_403(client: TestClient) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    with patch(
+        "farna.api.routes.library.install_library_item",
+        new_callable=AsyncMock,
+        side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{uuid.uuid4()}/onboarding-pipeline",
+            json={"name": "Onboarding Pipeline"},
+        )
+    assert resp.status_code == 403
+    assert "secret.use" in resp.json()["detail"]
