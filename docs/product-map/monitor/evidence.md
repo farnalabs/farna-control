@@ -155,11 +155,12 @@ compatibility alias to the same view.
       <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->
 - [x] OBS-06 Beta absence guard: no raw observation or capture store exists in
       Beta. The architecture gate detects declared raw-store names/tables and
-      fails closed if a future raw store is introduced without a registered
-      admin break-glass permission key (never a redacted operator-view key)
-      that gates the read route and an audited read handler requiring a reason
-      and time bound
-      <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_be_registered_and_gate_a_route -->
+      raw columns on observation/capture models, and fails closed if a future
+      raw store is introduced without a registered admin break-glass permission
+      key (never a redacted operator-view key, including a cross-area
+      operator-view key) that gates the read route and an audited read handler
+      requiring a reason and time bound
+      <!-- behaviour: evidence-12 | tests: backend/tests/architecture/test_observation_raw_store.py::test_beta_has_no_raw_observation_store, backend/tests/architecture/test_observation_raw_store.py::test_future_raw_store_declares_separate_break_glass_contract, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_without_break_glass_controls_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_with_unrelated_audited_function_is_not_a_read_handler, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_redacted_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_reusing_cross_area_operator_view_key_fails_closed, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_break_glass_key_must_gate_a_route, backend/tests/architecture/test_observation_raw_store.py::test_raw_store_detector_catches_raw_columns_on_observation_models -->
 
 ## OBS-06 conditional contract
 
@@ -172,13 +173,13 @@ key; require and record a reason and time bound for every read; and emit one
 audit event per read. The architecture gate in
 `backend/tests/architecture/test_observation_raw_store.py` is the Beta absence
 check and a structural precondition check for that future contract: it detects
-declared raw-store names and tables, and fails closed unless the related code
-carries a registered admin break-glass key that gates the read route and an
-audited read handler requiring a reason and time bound. It is a naming and
-structure check, not proof of runtime enforcement; a future raw-store change
-must also add unit and integration tests proving each read records reason and
-time bound and emits an audit event. The gate does not create a raw store or
-imply that one exists.
+declared raw-store names, tables and raw columns on observation/capture models,
+and fails closed unless the related code carries a registered admin break-glass
+key that gates the read route and an audited read handler requiring a reason and
+time bound. It is a naming and structure check, not proof of runtime
+enforcement; a future raw-store change must also add unit and integration tests
+proving each read records reason and time bound and emits an audit event. The
+gate does not create a raw store or imply that one exists.
 
 ## Redaction rule editor
 

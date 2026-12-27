@@ -41,12 +41,13 @@ _BROAD_STORE_MARKERS = _NARROW_STORE_MARKERS | frozenset(
         "records",
     }
 )
+_RAW_COLUMN_MARKERS = _BROAD_STORE_MARKERS | frozenset({"reasoning", "prompt", "prompts", "message", "messages", "text", "texts"})
 _NON_STORE_MARKERS = frozenset({"error", "errors", "exception", "denied", "deny", "forbidden", "rejected", "refused", "invalid", "not", "allowed"})
 _NON_STORE_SUFFIXES = frozenset({"request", "response", "command", "event", "marker", "markers", "error", "exception"})
 # These are the shipped redacted read keys. A break-glass raw-store key must
 # never be one of them (OBS-04 redacted operator-view key is cross-area).
 _OPERATOR_VIEW_KEYS = frozenset({"evidence.read", "observability.view"})
-_OPERATOR_VIEW_KEY_PATTERN = re.compile(r"operator[._-]?view|redact", re.IGNORECASE)
+_OPERATOR_VIEW_KEY_PATTERN = re.compile(r"operator[._-]?view|redacted", re.IGNORECASE)
 _IDENT_SPLIT = re.compile(r"[^a-z0-9]+")
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -112,11 +113,55 @@ def _target_names(node: ast.AST) -> set[str]:
     return {target.id for target in targets if isinstance(target, ast.Name)}
 
 
+def _has_raw_marker(tokens: set[str], markers: set[str] | frozenset[str]) -> bool:
+    return bool(tokens & _RAW_MARKERS) and bool(tokens & markers)
+
+
+def _class_table_name(node: ast.ClassDef) -> str | None:
+    for child in node.body:
+        if isinstance(child, (ast.Assign, ast.AnnAssign)) and "__tablename__" in _target_names(child):
+            return _literal_str(child.value)
+    return None
+
+
+def _raw_column_names(node: ast.ClassDef, table_name: str) -> list[str]:
+    if not _identifier_tokens(table_name) & _NARROW_STORE_MARKERS:
+        return []
+    names: list[str] = []
+    for child in node.body:
+        if isinstance(child, (ast.Assign, ast.AnnAssign)):
+            for target in _target_names(child):
+                tokens = _identifier_tokens(target)
+                if _has_raw_marker(tokens, _RAW_COLUMN_MARKERS):
+                    names.append(target)
+    return names
+
+
+def _add_column_raw_name(node: ast.Call) -> tuple[str, str] | None:
+    if _call_name(node.func) != "add_column" or len(node.args) < 2:
+        return None
+    table_name = _literal_str(node.args[0])
+    column_node = node.args[1]
+    if table_name is None or not isinstance(column_node, ast.Call) or not column_node.args:
+        return None
+    column_name = _literal_str(column_node.args[0])
+    if column_name is None:
+        return None
+    if not _identifier_tokens(table_name) & _NARROW_STORE_MARKERS:
+        return None
+    if not _has_raw_marker(_identifier_tokens(column_name), _RAW_COLUMN_MARKERS):
+        return None
+    return table_name, column_name
+
+
 def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
     names: list[tuple[str, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             names.append(("class", node.name))
+            table_name = _class_table_name(node)
+            if table_name is not None:
+                names.extend(("raw_column", column) for column in _raw_column_names(node, table_name))
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and "__tablename__" in _target_names(node):
             table_name = _literal_str(node.value)
             if table_name is not None:
@@ -126,6 +171,10 @@ def _declared_names(tree: ast.AST) -> list[tuple[str, str]]:
                 table_name = _literal_str(node.args[0])
                 if table_name is not None:
                     names.append(("table", table_name))
+            raw_column = _add_column_raw_name(node)
+            if raw_column is not None:
+                _table_name, column_name = raw_column
+                names.append(("raw_column", column_name))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if _is_simple_identifier(node.value):
                 names.append(("constant", node.value))
@@ -151,7 +200,10 @@ def find_raw_store_declarations(backend_root: Path) -> list[RawStoreDeclaration]
             findings.append(RawStoreDeclaration(path=path, symbol=path.stem, kind="filename"))
         for kind, name in _declared_names(tree):
             broad = kind in {"class", "table", "sql_table"}
-            if _is_raw_store_identifier(name, broad=broad):
+            if kind == "raw_column":
+                if _has_raw_marker(_identifier_tokens(name), _RAW_COLUMN_MARKERS):
+                    findings.append(RawStoreDeclaration(path=path, symbol=name, kind=kind))
+            elif _is_raw_store_identifier(name, broad=broad):
                 findings.append(RawStoreDeclaration(path=path, symbol=name, kind=kind))
     return findings
 
@@ -238,8 +290,12 @@ def _function_call_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> se
     return names
 
 
-def _is_audited_read_handler(function: ast.AST) -> bool:
-    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+def _is_audited_read_handler(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    break_glass_keys: set[str],
+    assignments: Mapping[str, str],
+) -> bool:
+    if _gate_targets(function, assignments) & break_glass_keys == set():
         return False
     normalised = _normalised_term_text(_source_terms(function))
     if " reason " not in normalised:
@@ -259,16 +315,19 @@ def _break_glass_keys(terms: set[str]) -> set[str]:
     return {term for term in terms if "." in term and _BREAK_GLASS_KEY.fullmatch(term) is not None}
 
 
-def _related_facts(paths: list[Path], global_assignments: Mapping[str, str]) -> tuple[set[str], set[str], int]:
+def _related_facts(
+    paths: list[Path],
+    global_assignments: Mapping[str, str],
+) -> tuple[set[str], set[str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
     terms: set[str] = set()
     gate_targets: set[str] = set()
-    audited_handlers = 0
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         terms.update(_source_terms(tree))
         gate_targets.update(_gate_targets(tree, global_assignments))
-        audited_handlers += sum(1 for node in ast.walk(tree) if _is_audited_read_handler(node))
-    return terms, gate_targets, audited_handlers
+        functions.extend(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    return terms, gate_targets, functions
 
 
 def _global_assignments(backend_root: Path) -> dict[str, str]:
@@ -287,7 +346,8 @@ def _contract_problems(
     if not declarations:
         return []
     related = _related_files(backend_root, declarations)
-    terms, gate_targets, audited_handlers = _related_facts(related, _global_assignments(backend_root))
+    global_assignments = _global_assignments(backend_root)
+    terms, gate_targets, functions = _related_facts(related, global_assignments)
     keys = _break_glass_keys(terms) | {target for target in gate_targets if _BREAK_GLASS_KEY.fullmatch(target)}
     problems: list[str] = []
     if not keys:
@@ -295,9 +355,6 @@ def _contract_problems(
     reused = sorted(terms & _operator_view_keys(registered_permissions))
     if reused:
         problems.append("reuses a redacted operator-view permission key: " + ", ".join(reused))
-    other_permission_keys = sorted(term for term in terms if "." in term and term in registered_permissions and _BREAK_GLASS_KEY.fullmatch(term) is None)
-    if other_permission_keys:
-        problems.append("references a non-break-glass permission key: " + ", ".join(other_permission_keys))
     unregistered = sorted(key for key in keys if key not in registered_permissions)
     if unregistered:
         problems.append("break-glass permission key is not in the permission registry: " + ", ".join(unregistered))
@@ -307,8 +364,9 @@ def _contract_problems(
     wrong_role = sorted(key for key in keys if registered_permissions.get(key) not in {None, "admin"})
     if wrong_role:
         problems.append("break-glass permission key must resolve to admin: " + ", ".join(wrong_role))
+    audited_handlers = sum(1 for function in functions if _is_audited_read_handler(function, keys, global_assignments))
     if audited_handlers == 0:
-        problems.append("missing a read handler that requires a reason and time bound and emits an audit event")
+        problems.append("missing a read handler that gates on the break-glass key and requires a reason and time bound and emits an audit event")
     return problems
 
 
@@ -412,17 +470,57 @@ def test_raw_store_reusing_observability_view_key_fails_closed(tmp_path: Path) -
     assert any("reuses a redacted operator-view permission key" in problem for problem in problems)
 
 
-def test_raw_store_referencing_another_registered_permission_fails_closed(tmp_path: Path) -> None:
-    body = _COMPLETE_BREAK_GLASS_BODY + '\n_OTHER = "pipeline.graph.update"\n'
+def test_raw_store_with_unrelated_audited_function_is_not_a_read_handler(tmp_path: Path) -> None:
+    backend_root = _write_fixture(
+        tmp_path,
+        """\
+from somewhere import append_audit_event, require_permission
+
+_CODE_BREAK_GLASS = "capture.break_glass.read"
+
+
+class RawCaptureStore:
+    __tablename__ = "raw_capture_store"
+
+
+def read_raw_capture() -> dict[str, str]:
+    require_permission(_CODE_BREAK_GLASS)
+    return {"ok": "yes"}
+
+
+def unrelated_note(reason: str, ttl: int) -> None:
+    append_audit_event("note", reason=reason, ttl=ttl)
+""",
+    )
+    problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+    assert any("read handler" in problem for problem in problems)
+
+
+def test_raw_store_reusing_cross_area_operator_view_key_fails_closed(tmp_path: Path) -> None:
+    body = _COMPLETE_BREAK_GLASS_BODY.replace("capture.break_glass.read", "observability.operator_view.read")
+    backend_root = _write_fixture(tmp_path, body)
+    problems = _contract_problems(backend_root, {**PERMISSIONS, "observability.operator_view.read": "viewer"})
+    assert any("reuses a redacted operator-view permission key" in problem for problem in problems)
+
+
+def test_raw_store_may_also_require_another_permission_alongside_break_glass(tmp_path: Path) -> None:
+    body = _COMPLETE_BREAK_GLASS_BODY + '\n_OTHER = "pipeline.graph.read"\n'
     backend_root = _write_fixture(tmp_path, body)
     problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
-    assert any("non-break-glass permission key" in problem for problem in problems)
+    assert not problems, "; ".join(problems)
 
 
-def test_raw_store_break_glass_key_must_be_registered_and_gate_a_route(tmp_path: Path) -> None:
+def test_raw_store_break_glass_key_must_be_registered(tmp_path: Path) -> None:
     backend_root = _write_fixture(tmp_path, _COMPLETE_BREAK_GLASS_BODY)
     problems = _contract_problems(backend_root, PERMISSIONS)
     assert any("not in the permission registry" in problem for problem in problems)
+
+
+def test_raw_store_break_glass_key_must_gate_a_route(tmp_path: Path) -> None:
+    body = _COMPLETE_BREAK_GLASS_BODY.replace("principal = require_permission(_CODE_BREAK_GLASS)", "principal = None")
+    backend_root = _write_fixture(tmp_path, body)
+    problems = _contract_problems(backend_root, {**PERMISSIONS, "capture.break_glass.read": "admin"})
+    assert any("does not gate a route" in problem for problem in problems)
 
 
 def test_raw_store_break_glass_key_must_resolve_to_admin(tmp_path: Path) -> None:
@@ -444,6 +542,20 @@ class RawOutputStore:
     assert "RawOutputStore" in symbols
     assert "raw_outputs" in symbols
     assert "unredacted_store" in symbols
+
+
+def test_raw_store_detector_catches_raw_columns_on_observation_models(tmp_path: Path) -> None:
+    backend_root = _write_fixture(
+        tmp_path,
+        """\
+class ObservationCapture:
+    __tablename__ = "observation_captures"
+    raw_payload: str
+""",
+        filename="observation_capture.py",
+    )
+    symbols = {declaration.symbol for declaration in find_raw_store_declarations(backend_root)}
+    assert "raw_payload" in symbols
 
 
 def test_raw_store_detector_ignores_refusal_names(tmp_path: Path) -> None:
