@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "80b713d972c2a0f61dc546ae0105873538fdf8e0",
-  "batch_head_sha": "eefdd648774952975966ff29fa7fb35ca37074dd",
+  "batch_head_sha": "cad9444cfcda20c25e780af0cdad099b08196ab1",
   "batch_id": "1798380038-fd0fd6a4",
   "branch": "batch/1798380038-fd0fd6a4",
   "checkpointed_at": "2026-12-27T14:00:51Z",
@@ -100,13 +100,7 @@
       ],
       "number": 4801,
       "title": "test(FAR-3175) [partial]: type planStore.spec.ts"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-further",
       "head_sha": "d92914a89824a2c25147d1cb0749ffe6a1e5d152",
@@ -119,7 +113,13 @@
       ],
       "number": 4802,
       "title": "refactor(FAR-3293) [partial]: extract toolbar popovers from PipelineEditorView"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3614-child-resume-tests",
       "head_sha": "b2823447519c2c003376e5411ef092ba220ce354",
@@ -203,6 +203,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:14:19Z",
+  "updated_at": "2026-12-27T14:18:15Z",
   "version": 1
 }
