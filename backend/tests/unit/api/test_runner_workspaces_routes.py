@@ -12,7 +12,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
 from farna.api.main import app
 from farna.api.routes import environment_profiles as env_profiles_routes
 from farna.api.routes import runners as runners_routes
@@ -112,6 +112,7 @@ def _make_client(
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: mock_plan
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
