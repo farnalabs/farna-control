@@ -996,6 +996,9 @@ async def test_map_workspace_input_dest_canonicalises_validated_destinations(pro
         control_dir = Path(provider._control_dirs[ref])
         for dest in ("repo", "/home/user/repo/", "/home/user/./repo", " /home/user/repo ", "/home/user/a/../repo"):
             assert provider.map_workspace_input_dest(ref, dest) == "/workspace/repo"
+        for empty in ("", "   "):
+            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+                provider.map_workspace_input_dest(ref, empty)
         assert provider.map_agent_text(ref, "read /home/user/repo/file.txt") == f"read {folder.resolve() / 'repo' / 'file.txt'}"
         argv = provider.sandbox_shell_argv(ref, "cat /home/user/repo/../other.txt")
         assert str(control_dir / "other.txt") in " ".join(argv)
@@ -1030,6 +1033,23 @@ async def test_registered_input_root_dotdot_normalises_to_control_or_registered_
         assert "/home/user/../escape" in " ".join(provider.sandbox_shell_argv(ref, "cat /home/user/../escape"))
     finally:
         await provider.destroy_workspace(ref)
+
+
+def test_provider_seam_mapping_helpers_pass_through_without_a_mapper() -> None:
+    from types import SimpleNamespace
+
+    from farna.core.pipeline_engine.node_provider_seams import (
+        _map_agent_command_for_provider,
+        _map_agent_path_for_provider,
+        _map_agent_text_for_provider,
+        _ProviderMediatedHandle,
+    )
+
+    assert _map_agent_text_for_provider(None, "ref", "text") == "text"
+    assert _map_agent_command_for_provider(None, "ref", "cmd") == "cmd"
+    assert _map_agent_path_for_provider(None, "ref", "/home/user/prompt.md") == "/home/user/prompt.md"
+    handle = _ProviderMediatedHandle(SimpleNamespace(), "ref")
+    assert handle.map_workspace_input_dest("/home/user/repo") == "/home/user/repo"
 
 
 async def test_register_workspace_input_dests_rejects_invalid_destination(provider: LocalRuntimeProvider, tmp_path: Path) -> None:

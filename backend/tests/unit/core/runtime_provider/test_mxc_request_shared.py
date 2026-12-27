@@ -164,3 +164,11 @@ def test_control_dir_is_appended_to_readwrite_paths(tmp_path: Path) -> None:
         container_id="cid",
     )
     assert without_control["filesystem"]["readwritePaths"] == [str(workspace.resolve())]
+    same_as_workspace = shared.build_request(
+        containment="bubblewrap",
+        workspace_dir=str(workspace),
+        control_dir=str(workspace),
+        command="./probe.sh",
+        container_id="cid",
+    )
+    assert same_as_workspace["filesystem"]["readwritePaths"] == [str(workspace.resolve())]
