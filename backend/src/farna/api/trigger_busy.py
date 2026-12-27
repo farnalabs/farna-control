@@ -87,7 +87,6 @@ async def _record_refused_delivery(
             bootstrap helper already resolved the row).
         org_id: the trigger's organisation (RLS pin for the fresh session).
         trigger_type: e.g. ``webhook`` or ``slack_app_mention``.
-        alert_provider: the observability alert provider for an ``observability_alert`` delivery.
         validation_result: the refused-outcome vocabulary value.
         error_detail: human-readable refusal reason for the event log.
         payload_hash: hash of the refused raw body, when the route holds it.

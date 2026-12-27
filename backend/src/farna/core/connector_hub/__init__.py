@@ -1292,11 +1292,6 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
       ``personal_access_token``) → token-keyed, with an override mapping the
       type to its actual key.
 
-    A definition whose only REQUIRED field is ``token`` is also token-keyed even
-    when it declares optional additional credentials (e.g. Sentry's optional
-    ``webhook_signing_secret``): a legacy bare-scalar ciphertext can only be the
-    REST auth token, so it heals under ``token``.
-
     Multi-field types (jira, confluence, rest, datadog, jenkins) and the
     family/plugin labels (``ci_runner``, ``custom``) carry no single-field
     contract and are excluded so the derivation never mis-classifies them.
