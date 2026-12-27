@@ -35,25 +35,43 @@ class DatadogConnector(ConnectorBase):
     _WEBHOOK_SIGNATURE_HEADER = "x-datadog-webhook-signature"
     _SIGNATURE_PREFIX = "sha256="
 
-    def __init__(self, api_key: str, app_key: str, site: str = "us") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        app_key: str,
+        site: str = "us",
+        *,
+        webhook_signing_secret: str = "",
+    ) -> None:
         self._api_key = api_key
         self._app_key = app_key
         base = _SITES.get(site)
         if base is None:
             raise ValueError(f"Unknown Datadog site: {site!r}. Choose from: {', '.join(_SITES)}")
         self._base = base
-        self._redactor = CredentialRedactor([api_key, app_key])
+        # DD-API-KEY is the REST API credential, not a webhook signing key.
+        self._webhook_signing_secret = webhook_signing_secret
+        self._redactor = CredentialRedactor([api_key, app_key, webhook_signing_secret])
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
-        if not self._api_key:
+        """Verify ``X-Datadog-Webhook-Signature`` against the dedicated signing secret.
+
+        Datadog's webhook integration does not natively HMAC-sign deliveries
+        (custom headers carry static/variable-substituted values, and
+        ``DD-API-KEY`` is the REST API credential). The connector therefore
+        verifies the header with a dedicated ``webhook_signing_secret`` HMAC-SHA256
+        key, separate from ``api_key``. A connector without a signing secret
+        rejects every delivery.
+        """
+        if not self._webhook_signing_secret:
             return False
         signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
         if signature is None:
             return False
-        digest = hmac.new(self._api_key.encode(), raw_body, hashlib.sha256).hexdigest()
+        digest = hmac.new(self._webhook_signing_secret.encode(), raw_body, hashlib.sha256).hexdigest()
         expected = self._SIGNATURE_PREFIX + digest if signature.startswith(self._SIGNATURE_PREFIX) else digest
         return hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8"))
 

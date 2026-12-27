@@ -26,22 +26,40 @@ from farna.core.ssrf import pinned_async_client_sync
 class SentryConnector(ConnectorBase):
     _WEBHOOK_SIGNATURE_HEADER = "sentry-hook-signature"
 
-    def __init__(self, token: str, organization: str, base_url: str = "https://sentry.io") -> None:
+    def __init__(
+        self,
+        token: str,
+        organization: str,
+        base_url: str = "https://sentry.io",
+        *,
+        webhook_signing_secret: str = "",
+    ) -> None:
         self._token = token
         self._organization = organization
         self._base = f"{base_url.rstrip('/')}/api/0"
-        self._redactor = CredentialRedactor([token])
+        # Sentry signs webhook deliveries with the Internal Integration Client
+        # Secret, NOT the REST auth token (which is sent as a Bearer header).
+        self._webhook_signing_secret = webhook_signing_secret
+        self._redactor = CredentialRedactor([token, webhook_signing_secret])
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
 
     def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
-        if not self._token:
+        """Verify ``Sentry-Hook-Signature`` against the integration Client Secret.
+
+        Sentry computes an HMAC-SHA256 hex digest over the exact request body
+        bytes using the Internal Integration Client Secret as the key. That
+        secret is carried in the connector's dedicated ``webhook_signing_secret``
+        credential; the REST ``token`` is never used as the signing key. A
+        connector without a signing secret rejects every delivery.
+        """
+        if not self._webhook_signing_secret:
             return False
         signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
         if signature is None:
             return False
-        expected = hmac.new(self._token.encode(), raw_body, hashlib.sha256).hexdigest()
+        expected = hmac.new(self._webhook_signing_secret.encode(), raw_body, hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8"))
 
     @property

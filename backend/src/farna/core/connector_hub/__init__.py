@@ -160,6 +160,64 @@ class ConnectorDecryptError(ValueError):
         self.connector_id = connector_id
 
 
+def decrypt_connector_ciphertext(ci: ConnectorInstance, *, fernet_key: str | None = None) -> str:
+    """Decrypt the ``credentials_ciphertext`` column fallback (FAR-496 read-side heal).
+
+    Shared by :class:`ConnectorHub` and the observability-alert webhook path so
+    decrypt error handling and bare-scalar key wrapping cannot drift between the
+    two callers. A JSON dict in the ciphertext is used as-is (REST auth_mode/
+    token/api_key/...); a bare scalar is wrapped under the connector type's own
+    single credential key (``_bare_credential_key``), falling back to the legacy
+    single api_key wrapper for unlisted types. No ciphertext yields ``"{}"``. A
+    decrypt/parse failure logs and raises :class:`ConnectorDecryptError`.
+    """
+    ciphertext = getattr(ci, "credentials_ciphertext", None)
+    if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
+        return "{}"
+    try:
+        from cryptography.fernet import Fernet
+
+        key = fernet_key
+        if key is None:
+            from farna.settings import get_settings
+
+            key = get_settings().fernet_key
+        plaintext = Fernet(key.encode()).decrypt(ciphertext).decode("utf-8")
+        try:
+            parsed_plain = json.loads(plaintext)
+        except json.JSONDecodeError:
+            parsed_plain = None
+        if isinstance(parsed_plain, dict):
+            return plaintext
+        cred_key = _bare_credential_key(ci.connector_type_id)
+        return json.dumps({cred_key: plaintext})
+    except Exception:
+        logger.warning("Failed to decrypt credentials_ciphertext for connector %s", ci.id, exc_info=True)
+        raise ConnectorDecryptError(ci.id) from None
+
+
+async def fetch_connector_raw_credentials(
+    ci: ConnectorInstance,
+    *,
+    secrets_backend: SecretsBackend,
+    fernet_key: str | None = None,
+) -> str | None:
+    """Fetch raw credential text: secrets backend first, ciphertext column on KeyError.
+
+    Shared by :class:`ConnectorHub` and the observability-alert webhook path.
+    ``fernet_key`` may be supplied (the observability path already holds
+    ``Settings``); when omitted the settings are read lazily on the ciphertext
+    fallback.
+    """
+    try:
+        return await asyncio.wait_for(
+            secrets_backend.get_secret(str(ci.id)),
+            timeout=30.0,
+        )
+    except KeyError:
+        return decrypt_connector_ciphertext(ci, fernet_key=fernet_key)
+
+
 class AirGapConnectorRefusedError(ValueError):
     """Raised when air-gap mode blocks a configured connector's use (FAR-2978).
 
@@ -602,48 +660,7 @@ class ConnectorHub:
 
     async def _fetch_raw_credentials(self, ci: ConnectorInstance) -> str | None:
         """Fetch the raw credential text: secrets backend first, ciphertext column on KeyError."""
-        try:
-            return await asyncio.wait_for(
-                self._secrets_backend.get_secret(str(ci.id)),
-                timeout=30.0,
-            )
-        except KeyError:
-            return self._decrypt_ciphertext_credentials(ci)
-
-    def _decrypt_ciphertext_credentials(self, ci: ConnectorInstance) -> str:
-        """FAR-496 read-side heal: decrypt the ``credentials_ciphertext`` column fallback.
-
-        A JSON dict in the ciphertext is used as-is (REST auth_mode/token/
-        api_key/...); a bare scalar is wrapped under the connector type's own
-        single credential key (see ``_bare_credential_key``), falling back to
-        the legacy single api_key wrapper for unlisted types — so token-keyed
-        types (github, linear, slack, ...) heal instead of failing with
-        "Missing credential key 'token'". No ciphertext (or a non-bytes /
-        empty value) yields ``"{}"``. A decrypt/parse failure logs and raises
-        :class:`ConnectorDecryptError` — it never silently degrades.
-        """
-        ciphertext = getattr(ci, "credentials_ciphertext", None)
-        if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
-            return "{}"
-        try:
-            from cryptography.fernet import Fernet
-
-            from farna.settings import get_settings
-
-            _settings = get_settings()
-            f = Fernet(_settings.fernet_key.encode())
-            plaintext = f.decrypt(ciphertext).decode("utf-8")
-            try:
-                parsed_plain = json.loads(plaintext)
-            except json.JSONDecodeError:
-                parsed_plain = None
-            if isinstance(parsed_plain, dict):
-                return plaintext
-            cred_key = _bare_credential_key(ci.connector_type_id)
-            return json.dumps({cred_key: plaintext})
-        except Exception:
-            logger.warning("Failed to decrypt credentials_ciphertext for connector %s", ci.id, exc_info=True)
-            raise ConnectorDecryptError(ci.id) from None
+        return await fetch_connector_raw_credentials(ci, secrets_backend=self._secrets_backend)
 
     def _register_connector(self, ci: ConnectorInstance, creds: dict[str, Any]) -> None:
         """Bind a redactor, build + wrap the connector, and store it with its ACL."""
@@ -1292,6 +1309,11 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
       ``personal_access_token``) → token-keyed, with an override mapping the
       type to its actual key.
 
+    A definition whose only REQUIRED field is ``token`` is also token-keyed even
+    when it declares optional additional credentials (e.g. Sentry's optional
+    ``webhook_signing_secret``): a legacy bare-scalar ciphertext can only be the
+    REST auth token, so it heals under ``token``.
+
     Multi-field types (jira, confluence, rest, datadog, jenkins) and the
     family/plugin labels (``ci_runner``, ``custom``) carry no single-field
     contract and are excluded so the derivation never mis-classifies them.
@@ -1311,13 +1333,16 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
         if not type_id or type_id in family_labels:
             continue
         fields = definition.get("credential_fields") or {}
-        if len(fields) != 1:
-            continue  # multi-field (jira/confluence/rest/datadog/jenkins)
-        key = next(iter(fields))
-        if key == "token":
+        if len(fields) == 1:
+            key = next(iter(fields))
+            if key == "token":
+                token_types.add(type_id)
+            elif key != "api_key":
+                overrides[type_id] = key  # single non-default token name (e.g. bot_token)
+            continue
+        required_keys = [key for key, spec in fields.items() if bool((spec or {}).get("required", False))]
+        if required_keys == ["token"]:
             token_types.add(type_id)
-        elif key != "api_key":
-            overrides[type_id] = key  # single non-default token name (e.g. bot_token)
     return frozenset(token_types), overrides
 
 
@@ -1655,12 +1680,14 @@ def _build_connector(
                 api_key=_get_cred(creds, "api_key", type_id),
                 app_key=_get_cred(creds, "application_key", type_id),
                 site=config.get("site", "us"),
+                webhook_signing_secret=str(creds.get("webhook_signing_secret") or ""),
             )
         case "sentry":
             return SentryConnector(
                 token=_get_cred(creds, "token", type_id),
                 organization=config.get("organization", ""),
                 base_url=config.get("base_url", "https://sentry.io"),
+                webhook_signing_secret=str(creds.get("webhook_signing_secret") or ""),
             )
         case "pagerduty":
             return PagerDutyConnector(token=_get_cred(creds, "token", type_id))

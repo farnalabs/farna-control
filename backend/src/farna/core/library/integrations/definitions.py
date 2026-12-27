@@ -46,6 +46,11 @@ SENTRY_INTEGRATION: dict[str, Any] = {
             "description": "Sentry authentication token (org-level)",
             "required": True,
         },
+        "webhook_signing_secret": {
+            "type": "string",
+            "description": "Sentry Internal Integration Client Secret used to verify Sentry-Hook-Signature webhooks (optional; required by the observability_alert trigger; not the REST auth token)",
+            "required": False,
+        },
     },
     "tool_group": "monitoring",
 }
@@ -170,6 +175,11 @@ DATADOG_INTEGRATION: dict[str, Any] = {
             "type": "string",
             "description": "Datadog application key",
             "required": True,
+        },
+        "webhook_signing_secret": {
+            "type": "string",
+            "description": "Dedicated HMAC-SHA256 secret for X-Datadog-Webhook-Signature webhook verification (optional; required by the observability_alert trigger; separate from DD-API-KEY)",
+            "required": False,
         },
     },
     "tool_group": "monitoring",

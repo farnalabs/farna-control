@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import uuid
 from types import SimpleNamespace
@@ -269,6 +271,25 @@ class TestCredentialLoading:
         with patch.object(alert_mod, "create_secrets_backend", return_value=backend), pytest.raises(ObservabilityAlertConfigError):
             await _load_connector_credentials(AsyncMock(), _connector(), settings)
 
+    async def test_backend_returning_none_is_unconfigured(self) -> None:
+        settings = _settings()
+        backend = MagicMock()
+        backend.get_secret = AsyncMock(return_value=None)
+
+        with patch.object(alert_mod, "create_secrets_backend", return_value=backend), pytest.raises(ObservabilityAlertConfigError, match="not configured"):
+            await _load_connector_credentials(AsyncMock(), _connector(), settings)
+
+    async def test_empty_json_credentials_with_ciphertext_present_return_empty_dict(self) -> None:
+        settings = _settings()
+        backend = MagicMock()
+        backend.get_secret = AsyncMock(return_value="{}")
+        connector = _connector(ciphertext=_encrypted("{}", settings.fernet_key))
+
+        with patch.object(alert_mod, "create_secrets_backend", return_value=backend):
+            creds = await _load_connector_credentials(AsyncMock(), connector, settings)
+
+        assert not creds
+
     async def test_undecryptable_ciphertext_rejected(self) -> None:
         settings = _settings()
         backend = MagicMock()
@@ -312,7 +333,7 @@ class TestConnectorBuildAndAuth:
         connector = _connector(
             connector_type_id="sentry",
             config_json={"organization": "acme"},
-            ciphertext=_encrypted(json.dumps({"token": "t"}), key),
+            ciphertext=_encrypted(json.dumps({"token": "t", "webhook_signing_secret": "s"}), key),
         )
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
@@ -327,6 +348,9 @@ class TestConnectorBuildAndAuth:
             )
 
         assert isinstance(built, SentryConnector)
+        body = b"body"
+        sig = hmac.new(b"s", body, hashlib.sha256).hexdigest()
+        assert built.verify_webhook_signature(body, {"Sentry-Hook-Signature": sig}) is True
 
     async def test_resolve_datadog_connector_with_site_alias(self) -> None:
         settings = _settings()
@@ -334,7 +358,7 @@ class TestConnectorBuildAndAuth:
         connector = _connector(
             connector_type_id="datadog",
             config_json={"site": "datadoghq.com"},
-            ciphertext=_encrypted(json.dumps({"api_key": "a", "application_key": "b"}), key),
+            ciphertext=_encrypted(json.dumps({"api_key": "a", "application_key": "b", "webhook_signing_secret": "s"}), key),
         )
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
@@ -349,11 +373,31 @@ class TestConnectorBuildAndAuth:
             )
 
         assert isinstance(built, DatadogConnector)
+        body = b"body"
+        sig = "sha256=" + hmac.new(b"s", body, hashlib.sha256).hexdigest()
+        assert built.verify_webhook_signature(body, {"X-Datadog-Webhook-Signature": sig}) is True
 
     async def test_connector_missing_required_credential_rejected(self) -> None:
         settings = _settings()
         key = settings.fernet_key
-        connector = _connector(ciphertext=_encrypted(json.dumps({"token": ""}), key))
+        connector = _connector(ciphertext=_encrypted(json.dumps({"token": "", "webhook_signing_secret": "s"}), key))
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=_result(connector))
+
+        with patch.object(alert_mod, "create_secrets_backend") as factory:
+            factory.return_value.get_secret = AsyncMock(side_effect=KeyError("missing"))
+            with pytest.raises(ObservabilityAlertConfigError):
+                await resolve_observability_connector(
+                    session,
+                    trigger=SimpleNamespace(alert_provider="sentry", config_json={"connector_instance_id": str(_CONNECTOR)}, pipeline_id=_PIPELINE),
+                    org_id=_ORG,
+                    settings=settings,
+                )
+
+    async def test_connector_missing_signing_secret_rejected(self) -> None:
+        settings = _settings()
+        key = settings.fernet_key
+        connector = _connector(ciphertext=_encrypted(json.dumps({"token": "t"}), key))
         session = AsyncMock()
         session.execute = AsyncMock(return_value=_result(connector))
 

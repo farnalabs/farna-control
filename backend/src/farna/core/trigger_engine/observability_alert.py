@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -9,13 +8,16 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.sentry import SentryConnector
+from farna.core.connector_hub import (
+    _bare_credential_key,
+    fetch_connector_raw_credentials,
+)
 from farna.core.exceptions import RateLimitConflictError
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.trigger_engine import (
@@ -44,7 +46,6 @@ from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
 
-_SECRETS_FETCH_TIMEOUT_SECONDS = 30.0
 _DATADOG_SITE_ALIASES: dict[str, str] = {
     "us": "us",
     "datadoghq.com": "us",
@@ -169,8 +170,7 @@ def _decode_connector_credentials(raw: str, connector_type_id: str) -> dict[str,
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
-        key = "token" if connector_type_id == "sentry" else "api_key"
-        return {key: raw}
+        return {_bare_credential_key(connector_type_id): raw}
     if not isinstance(parsed, dict):
         raise ObservabilityAlertConfigError("connector credentials must be a JSON object")
     return parsed
@@ -186,11 +186,12 @@ async def _load_connector_credentials(
         old_fernet_key=settings.fernet_key_old,
         session=session,
     )
-    raw: str | None
     try:
-        raw = await asyncio.wait_for(backend.get_secret(str(connector.id)), timeout=_SECRETS_FETCH_TIMEOUT_SECONDS)
-    except KeyError:
-        raw = None
+        raw = await fetch_connector_raw_credentials(
+            connector,
+            secrets_backend=backend,
+            fernet_key=settings.fernet_key,
+        )
     except ValueError:
         _log.warning("observability_alert.connector_credentials_decrypt_failed connector=%s", connector.id)
         raise ObservabilityAlertConfigError("connector credentials could not be decrypted") from None
@@ -198,13 +199,9 @@ async def _load_connector_credentials(
         _log.warning("observability_alert.connector_credentials_timeout connector=%s", connector.id)
         raise ObservabilityAlertConfigError("connector credentials lookup timed out") from None
     if raw is None:
-        if not connector.credentials_ciphertext:
-            raise ObservabilityAlertConfigError("connector credentials are not configured")
-        try:
-            raw = Fernet(settings.fernet_key.encode()).decrypt(connector.credentials_ciphertext).decode("utf-8")
-        except Exception:
-            _log.warning("observability_alert.connector_credentials_ciphertext_decrypt_failed connector=%s", connector.id)
-            raise ObservabilityAlertConfigError("connector credentials could not be decrypted") from None
+        raise ObservabilityAlertConfigError("connector credentials are not configured")
+    if raw == "{}" and not getattr(connector, "credentials_ciphertext", None):
+        raise ObservabilityAlertConfigError("connector credentials are not configured")
     return _decode_connector_credentials(raw, connector.connector_type_id)
 
 
@@ -227,6 +224,7 @@ def _build_alert_connector(
     credentials: dict[str, Any],
     config: dict[str, Any],
 ) -> SentryConnector | DatadogConnector:
+    signing_secret = _require_credential(credentials, "webhook_signing_secret")
     if provider == "sentry":
         organization = config.get("organization") or config.get("organization_slug") or ""
         base_url = config.get("base_url") or "https://sentry.io"
@@ -234,20 +232,29 @@ def _build_alert_connector(
             token=_require_credential(credentials, "token"),
             organization=str(organization),
             base_url=base_url,
+            webhook_signing_secret=signing_secret,
         )
     return DatadogConnector(
         api_key=_require_credential(credentials, "api_key"),
         app_key=_require_credential(credentials, "application_key"),
         site=_datadog_site(config.get("site", "us")),
+        webhook_signing_secret=signing_secret,
     )
 
 
-async def _lookup_connector(session: AsyncSession, *, trigger: Trigger, org_id: uuid.UUID) -> ConnectorInstance:
-    raw_id = (trigger.config_json or {}).get("connector_instance_id")
+async def _load_connector_instance(
+    session: AsyncSession,
+    *,
+    config: dict[str, Any] | None,
+    org_id: uuid.UUID,
+    invalid_message: str,
+    not_found_message: str,
+) -> ConnectorInstance:
+    raw_id = (config or {}).get("connector_instance_id")
     try:
         connector_id = uuid.UUID(str(raw_id))
     except (ValueError, TypeError):
-        raise ObservabilityAlertConfigError("observability alert trigger requires a connector_instance_id UUID") from None
+        raise ObservabilityAlertConfigError(invalid_message) from None
     result = await session.execute(
         select(ConnectorInstance).where(
             ConnectorInstance.id == connector_id,
@@ -257,8 +264,18 @@ async def _lookup_connector(session: AsyncSession, *, trigger: Trigger, org_id: 
     )
     connector = result.scalar_one_or_none()
     if connector is None:
-        raise ObservabilityAlertConfigError("configured connector instance was not found")
+        raise ObservabilityAlertConfigError(not_found_message)
     return connector
+
+
+async def _lookup_connector(session: AsyncSession, *, trigger: Trigger, org_id: uuid.UUID) -> ConnectorInstance:
+    return await _load_connector_instance(
+        session,
+        config=trigger.config_json,
+        org_id=org_id,
+        invalid_message="observability alert trigger requires a connector_instance_id UUID",
+        not_found_message="configured connector instance was not found",
+    )
 
 
 async def resolve_alert_provider_from_config(
@@ -267,21 +284,13 @@ async def resolve_alert_provider_from_config(
     config: dict[str, Any] | None,
     org_id: uuid.UUID,
 ) -> str:
-    raw_id = (config or {}).get("connector_instance_id")
-    try:
-        connector_id = uuid.UUID(str(raw_id))
-    except (ValueError, TypeError):
-        raise ObservabilityAlertConfigError("observability_alert triggers require config_json.connector_instance_id (a connector UUID)") from None
-    result = await session.execute(
-        select(ConnectorInstance).where(
-            ConnectorInstance.id == connector_id,
-            ConnectorInstance.organisation_id == org_id,
-            ConnectorInstance.deleted_at.is_(None),
-        )
+    connector = await _load_connector_instance(
+        session,
+        config=config,
+        org_id=org_id,
+        invalid_message="observability_alert triggers require config_json.connector_instance_id (a connector UUID)",
+        not_found_message="configured connector_instance_id was not found",
     )
-    connector = result.scalar_one_or_none()
-    if connector is None:
-        raise ObservabilityAlertConfigError("configured connector_instance_id was not found")
     if connector.connector_type_id not in OBSERVABILITY_ALERT_PROVIDERS:
         raise ObservabilityAlertConfigError(
             f"connector type {connector.connector_type_id!r} is not a supported observability alert provider (sentry, datadog)",

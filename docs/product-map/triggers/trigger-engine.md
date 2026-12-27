@@ -336,13 +336,20 @@ rate-limited by the `TriggerEngine`.
 
 - [x] Observability alert triggers (FAR-59): the first-class
       `observability_alert` trigger type (stored as `webhook` + `alert_provider`
-      inside the frozen CHECK vocabulary, migration 0405) receives Sentry and
-      Datadog alert webhooks on the trigger's webhook URL, authenticates the raw
-      body using the connector's own API credential (Sentry token / Datadog
-      api_key) through the real SentryConnector / DatadogConnector
-      `verify_webhook_signature` helpers (no second credential path), rejects
-      invalid signatures with 401 and no run,
-      and maps alert fields (`error_group`, `severity`, `stack_trace_ref`, plus
+      inside the frozen CHECK vocabulary, migration 0405) is created through
+      POST `/api/v1/pipelines/{pipeline_id}/triggers`, which refuses an
+      unresolvable or non-Sentry/Datadog connector with 422. Sentry and Datadog
+      alert webhooks on the trigger's webhook URL authenticate the raw body with
+      a dedicated connector `webhook_signing_secret` credential on the same
+      connector credential path (no second credential path): the Sentry Internal
+      Integration Client Secret for `Sentry-Hook-Signature`, or a dedicated
+      Datadog signing secret for `X-Datadog-Webhook-Signature` (separate from
+      the REST auth token / `DD-API-KEY`, which are never used as the HMAC key;
+      Datadog's webhook integration does not natively HMAC-sign, so the delivery
+      path emits that header). Verification runs through the real SentryConnector
+      / DatadogConnector `verify_webhook_signature` helpers, rejects a missing or
+      invalid signature with 401 and no run, and maps alert fields
+      (`error_group`, `severity`, `stack_trace_ref`, plus
       alert_id/title/url/action) into the run input
       <!-- behaviour: trigger-engine-26 | tests: backend/tests/unit/trigger_engine/test_observability_alert.py::test_handle_sentry_alert_starts_run_with_mapped_fields, backend/tests/unit/api/test_observability_alert_route.py::test_observability_invalid_signature_returns_401_and_no_run -->
 
