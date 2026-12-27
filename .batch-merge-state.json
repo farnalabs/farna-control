@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-27T02:11:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798337488-55fa5028::4788": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798337488-55fa5028",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "\":25311,\"input\":597,\"output\":122,\"reasoning\":16,\"cache\":{\"write\":0,\"read\":24576}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798339035923,\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"part\":{\"id\":\"prt_2b55c030a0015QQhll42WkReuJ\",\"messageID\":\"msg_2b55bf981001PXRoTwvL2AEY6E\",\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798339036644,\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"part\":{\"id\":\"prt_2b55c048d001VGoCDluxFpVMZ1\",\"messageID\":\"msg_2b55bf981001PXRoTwvL2AEY6E\",\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"type\":\"text\",\"text\":\"Resolved `backend/tests/architecture/brand_consistency_baseline.txt` by keeping both baseline entries (FAR-3367 and FAR-3601). `git diff --check` passed and no conflict markers remain.\",\"time\":{\"start\":1798339036301,\"end\":1798339036575}}}\n{\"type\":\"step_finish\",\"timestamp\":1798339036644,\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"part\":{\"id\":\"prt_2b55c05a400163u0R60MBjUDhh\",\"reason\":\"stop\",\"messageID\":\"msg_2b55bf981001PXRoTwvL2AEY6E\",\"sessionID\":\"ses_d4aa468ddffesCZOUlZl73T1HL\",\"type\":\"step-finish\",\"tokens\":{\"total\":26068,\"input\":886,\"output\":49,\"reasoning\":45,\"cache\":{\"write\":0,\"read\":25088}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/brand_consistency_baseline.txt"
-      ],
-      "last_failure_at": "2026-12-27T02:37:16Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4788,
-      "timed_out": false,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "85fa69bc-a37a-412a-8cfe-82e307255feb",
   "created_at": "2026-12-27T02:11:29Z",
   "dispatched_at": null,
@@ -53,6 +34,22 @@
       "number": 4724,
       "reason": "base is not main",
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "OyKpp6iq\",\"messageID\":\"msg_2b5610965001lf1pREn5kvN7YX\",\"sessionID\":\"ses_d4aa0354effeqUVji7p5gpSHtK\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798339381639,\"sessionID\":\"ses_d4aa0354effeqUVji7p5gpSHtK\",\"part\":{\"id\":\"prt_2b5614723001kXGxkm21RkCvUT\",\"messageID\":\"msg_2b5610965001lf1pREn5kvN7YX\",\"sessionID\":\"ses_d4aa0354effeqUVji7p5gpSHtK\",\"type\":\"text\",\"text\":\"I did not edit any files. The only conflicted path, `backend/tests/architecture/brand_consistency_baseline.txt`, is a forbidden gate-baseline path, and both sides only add incompatible baseline entries. Resolving it would require editing that forbidden path (which failed the previous attempt), so per the safe-stop rule I left the conflict markers untouched for the orchestrator to abort/drop this PR.\",\"time\":{\"start\":1798339381027,\"end\":1798339381588}}}\n{\"type\":\"step_finish\",\"timestamp\":1798339381639,\"sessionID\":\"ses_d4aa0354effeqUVji7p5gpSHtK\",\"part\":{\"id\":\"prt_2b5614957001JsihYmBVe8y2Fa\",\"reason\":\"stop\",\"messageID\":\"msg_2b5610965001lf1pREn5kvN7YX\",\"sessionID\":\"ses_d4aa0354effeqUVji7p5gpSHtK\",\"type\":\"step-finish\",\"tokens\":{\"total\":52094,\"input\":2735,\"output\":87,\"reasoning\":1912,\"cache\":{\"write\":0,\"read\":47360}},\"cost\":0}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "drop_notice_status": "posted",
+      "forbidden_paths": [
+        "backend/tests/architecture/brand_consistency_baseline.txt"
+      ],
+      "head_sha": "2743bb3225fca090dd7cc3fafe71147937819a86",
+      "number": 4788,
+      "reason": "merge conflict unresolved",
+      "title": "fix(FAR-3601): rolling 24h Branch Fixer retry window and canonical committer identity"
     }
   ],
   "included": [],
@@ -61,19 +58,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "fix/branch-fixer-retry-window",
-      "head_sha": "2743bb3225fca090dd7cc3fafe71147937819a86",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci"
-      ],
-      "number": 4788,
-      "title": "fix(FAR-3601): rolling 24h Branch Fixer retry window and canonical committer identity"
-    },
     {
       "head_ref": "dist/far-3379-stack-proof-gate",
       "head_sha": "a94c3acdb7660c7da6f1722bfad2ed62556ed614",
@@ -90,6 +74,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T02:38:20Z",
+  "updated_at": "2026-12-27T02:43:03Z",
   "version": 1
 }
