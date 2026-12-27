@@ -98,9 +98,7 @@ const provenanceText = computed<string>(() =>
   props.record.provenance || t('components.AgentActivityRecord.provenance_not_recorded'),
 )
 
-const formattedCapturedAt = computed<string>(() =>
-  props.record.captured_at ? formatDateShortWithTime(props.record.captured_at) : '—',
-)
+const formattedCapturedAt = computed<string>(() => formatDateShortWithTime(props.record.captured_at))
 
 function formatFieldValue(value: unknown): string {
   if (value === null || value === undefined) return t('components.AgentActivityRecord.value_unavailable')
