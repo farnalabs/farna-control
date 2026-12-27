@@ -192,7 +192,10 @@ jobs:
             fi
             if grep -qF "CE Task finished abnormally with status: FAILED" "$LOG"; then
               CE_FAILURES=$((CE_FAILURES + 1))
-              TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//')"
+              TASK_ID=""
+              if TASK_MATCH="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1)"; then
+                TASK_ID="${TASK_MATCH#*id=}"
+              fi
               CE_REASON=""
               if [ -n "$TASK_ID" ]; then
                 if CE_JSON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null)"; then
