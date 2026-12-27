@@ -9,6 +9,7 @@ instead of being emitted. Nothing outside the allowlist is ever projected.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,6 +22,8 @@ from farna.capture.contract import (
     validate_capture_payload,
 )
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
+
+_log = logging.getLogger(__name__)
 
 AGENT_ACTIVITY_CAPTURE_SCOPE: Final[str] = "metadata_and_configuration"
 AGENT_ACTIVITY_SCOPE_NOTE: Final[str] = "Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded."
@@ -99,6 +102,7 @@ def project_capture_record(row: Any) -> dict[str, Any] | None:
     try:
         _, contains_credentials = scrub_credentials(dict(validated), sentinel=REDACTED_VALUE, scrub_keys=True)
     except Exception:
+        _log.warning("capture.activity.scrub_check_failed capture_class=%s", capture_class)
         return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
     if contains_credentials:
         return _degraded_record(capture_class=capture_class, captured_at=captured_at, schema_version=schema_version)
