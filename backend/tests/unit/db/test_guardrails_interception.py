@@ -345,11 +345,11 @@ async def test_create_run_replay_is_detection_only(session: AsyncSession):
     # created pending with detection results only (item 10).
     run = await _create(
         session,
-        input_payload={"credentials": {"api_key": "sk-live-123"}, "body": "leak SECRET_ABC12345"},
+        input_payload={"payload": {"note": "sk-live-123"}, "body": "leak SECRET_ABC12345"},
         is_replay=True,
     )
     assert run.status == "pending"
-    assert run.input_payload["credentials"]["api_key"] == "sk-live-123"
+    assert run.input_payload["payload"]["note"] == "sk-live-123"
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].passed is True  # raw regex matched → violation detected, no act
@@ -546,16 +546,16 @@ async def test_create_run_kill_switch_never_redacts(session: AsyncSession):
         session,
         name="redact-key",
         action="redact",
-        config={"redaction": [{"path": "credentials.api_key", "mode": "transform"}]},
+        config={"redaction": [{"path": "payload.note", "mode": "transform"}]},
     )
     run = await _create(
         session,
-        input_payload={"credentials": {"api_key": "sk-live-123"}, "body": "clean"},
+        input_payload={"payload": {"note": "sk-live-123"}, "body": "clean"},
     )
     assert run.status == "pending"
     # Shadow-only: the raw value is NOT redacted because the kill-switch
     # downgraded the action to observe before the pass.
-    assert run.input_payload["credentials"]["api_key"] == "sk-live-123"
+    assert run.input_payload["payload"]["note"] == "sk-live-123"
 
 
 async def test_create_run_kill_switch_off_still_blocks(session: AsyncSession):

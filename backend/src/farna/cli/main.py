@@ -78,9 +78,10 @@ from farna.core.secret_patterns import WHOLESALE_REDACT_FIELDS, is_sensitive_fie
 _DEFAULT_COMMAND = "backup"
 _PACKAGE_NAME = "farna-control"
 
-# Canonical sensitive-field vocabulary (single source of truth: FAR-2305).
+# Canonical sensitive-field vocabulary (single source of truth: FAR-2305), defined
+# in ``farna.credential_redaction`` and re-exported by ``farna.core.secret_patterns``.
 # ``farna-control env``, ``farna-control doctor --report`` and the support bundle all
-# classify through ``farna.core.secret_patterns`` so a credential carrier can
+# classify through that one classifier so a credential carrier can
 # never be redacted in one surface and leaked in another.
 _WHOLESALE_REDACT_FIELDS = WHOLESALE_REDACT_FIELDS
 _URL_FIELD_SUFFIX = "_url"
@@ -284,7 +285,8 @@ def _is_sensitive_field(name: str) -> bool:
     The ad-hoc token list missed real credential carriers (``users``
     is an email:password list, ``oidc_providers`` embeds OIDC client
     secrets, webhook URLs carry their token in the URL path) — delegation to
-    ``farna.core.secret_patterns.is_sensitive_field_name`` keeps the CLI's
+    ``farna.credential_redaction.is_sensitive_field_name`` (re-exported by
+    ``farna.core.secret_patterns``) keeps the CLI's
     redaction in lockstep with the API's, the doctor report's and the support
     bundle's.
     """

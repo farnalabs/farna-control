@@ -316,7 +316,7 @@ def validate_sha256(value: Any, *, code: str, field: str) -> str:
 _JWT_RE = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.")
 _LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[a-z0-9._~+/=-]{16,}")
-_SUPPLEMENTAL_SECRET_PREFIXES: tuple[str, ...] = ("sk-", "sk_", "glpat-", "npm_")
+_SUPPLEMENTAL_SECRET_PREFIXES: tuple[str, ...] = ("sk-", "sk_", "rk_live_", "glpat-", "npm_")
 _SUPPLEMENTAL_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in _SUPPLEMENTAL_SECRET_PREFIXES) + r")[A-Za-z0-9._~+/=-]+")
 _CANONICAL_SECRET_PATTERNS = tuple(pattern for pattern, _replacement in SECRET_VALUE_PATTERNS if not pattern.pattern.startswith("(?i)(Bearer"))
 _CANONICAL_SCAN_OVERLAP = 1024

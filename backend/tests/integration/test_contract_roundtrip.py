@@ -1534,6 +1534,9 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
     },
     {
+        # Deterministic-only: the handler returns raw bundle bytes with an inline
+        # free-form JSON response and a live call needs a seeded agent-bundle
+        # grant.
         "path": "/api/v1/agent-versions/{version_id}/bundle",
         "method": "get",
         "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",
@@ -3100,8 +3103,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "agent_commands": None,
                 "required_environment_capabilities": [],
                 "connector_type_refs": [],
-                "target_stack_tuple": "python-uv-pytest",
+                "compatible_stack_tuples": ["python-uv-pytest"],
+                "compatible_stack_names": ["Python with uv and pytest"],
                 "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
+                "deprecated": False,
+                "deprecation_notice": None,
+                "replaced_by_version": None,
+                "available_versions": [
+                    {
+                        "version": "1.0.0",
+                        "digest": "sha256:" + "a" * 64,
+                        "description": "Reviews a pull request.",
+                        "required_environment_capabilities": [],
+                        "compatible_stack_tuples": ["python-uv-pytest"],
+                        "compatible_stack_names": ["Python with uv and pytest"],
+                        "deprecated": False,
+                        "deprecation_notice": None,
+                        "replaced_by_version": None,
+                    }
+                ],
             }
         ],
         "total": 1,

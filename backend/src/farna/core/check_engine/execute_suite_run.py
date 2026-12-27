@@ -57,7 +57,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -73,6 +73,7 @@ from farna.core.check_engine.suite_run import (
     suite_cumulative_exceeded,
 )
 from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.check import Check as CheckRow
 from farna.db.models.check_dataset import CheckCase, CheckDataset
 from farna.db.models.check_result import CheckResult
@@ -397,6 +398,14 @@ def build_suite_run_tuple(
 # --------------------------------------------------------------------------- #
 # Per-case evaluation                                                         #
 # --------------------------------------------------------------------------- #
+def _scrub_optional_json(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Scrub credential-shaped values from an optional persisted JSONB payload."""
+    if value is None:
+        return None
+    scrubbed, _changed = scrub_credentials(value, sentinel=REDACTED_VALUE, scrub_keys=True)
+    return cast(dict[str, Any], scrubbed)
+
+
 def _discovery_result_json(result: Any) -> dict[str, Any] | None:
     if not isinstance(getattr(result, "detail", None), str):
         return None
@@ -424,10 +433,10 @@ def _case_result_row(
         outcome=result.outcome.value,
         passed=bool(result.passed),
         score=result.score,
-        judge_result_json=_discovery_result_json(result) or (verdict.to_json() if verdict is not None else None),
+        judge_result_json=_scrub_optional_json(_discovery_result_json(result) or (verdict.to_json() if verdict is not None else None)),
         judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None and not is_error else None),
         error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
-        detail=(result.detail or "")[:2000],
+        detail=(scrub_text_credentials(result.detail or "") or "")[:2000],
         observed=True,
         check_definition_version=check_definition_version,
     )
@@ -943,7 +952,7 @@ async def _fail_run(session: AsyncSession, run: CheckSuiteRun, detail: str) -> N
     broken sink (transient DB error, missing table) rolls back only the sink and
     can never roll back the terminal ``failed`` transition below it.
     """
-    run.error_detail = detail[:2000]
+    run.error_detail = (scrub_text_credentials(detail) or "")[:2000]
     try:
         if run.state == CheckSuiteRunState.PENDING.value:
             # A fresh re-read after a rolled-back transaction is PENDING again;

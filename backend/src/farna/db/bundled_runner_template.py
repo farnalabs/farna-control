@@ -308,7 +308,7 @@ def build_kubernetes_runner_profile_values() -> dict[str, Any]:
         "description": ("Run agent workspaces as Kubernetes pods in this cluster using the first-party runner-opencode image (provider_type 'kubernetes')."),
         "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
-        "capabilities_json": [],
+        "capabilities_json": list(BUNDLED_RUNNER_CAPABILITIES),
         "config_json": KUBERNETES_TEMPLATE_CONFIG_JSON,
         "network_policy": "outbound",
         "initialisation_strategy": "git_clone",
