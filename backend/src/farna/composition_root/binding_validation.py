@@ -172,10 +172,10 @@ async def _emit_deferred_refusal_audit(item: _DeferredRefusalAudit) -> bool:
     Retries bounded-lock-wait failures so transient audit-chain contention does
     not silently lose the event; a final failure logs at ERROR.
     """
-    from farna.core.audit_logger.background import append_background_audit_event
-    from farna.db.session import AsyncSessionLocal
-
     try:
+        from farna.core.audit_logger.background import append_background_audit_event
+        from farna.db.session import AsyncSessionLocal
+
         for attempt in range(1, CAPABILITY_BINDING_REFUSAL_AUDIT_MAX_ATTEMPTS + 1):
             recorded = await append_background_audit_event(
                 AsyncSessionLocal,

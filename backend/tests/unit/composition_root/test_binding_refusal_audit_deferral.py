@@ -230,3 +230,48 @@ async def test_mcp_session_teardown_skips_drain_when_session_factory_raises(
         async with mcp_server._session(_ORG):
             pass
     drain.assert_not_awaited()
+
+
+async def test_get_db_session_teardown_drains_real_deferred_audit_after_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.api.dependencies import get_db_session
+
+    append = AsyncMock(return_value=True)
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", append)
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    try:
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        gen = get_db_session(factory=maker)
+        session = await gen.__anext__()
+        await session.begin()
+        _defer(session)
+        assert append.await_count == 0
+        with pytest.raises(StopAsyncIteration):
+            await gen.__anext__()
+        assert append.await_count == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_mcp_session_teardown_drains_real_deferred_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.api.mcp_server as mcp_server
+
+    append = AsyncMock(return_value=True)
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", append)
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    try:
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(mcp_server, "_get_session_factory", lambda: maker)
+        token = mcp_server._ctx_user_id.set(_ORG)
+        try:
+            async with mcp_server._session(_ORG) as session:
+                _defer(session)
+                assert append.await_count == 0
+            assert append.await_count == 1
+        finally:
+            mcp_server._ctx_user_id.reset(token)
+    finally:
+        await engine.dispose()

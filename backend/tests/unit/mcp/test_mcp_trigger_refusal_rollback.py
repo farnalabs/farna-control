@@ -271,8 +271,7 @@ async def test_mcp_session_warns_and_still_yields_when_user_context_is_invalid(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A missing MCP user context is logged (never masks the session) and the
-    session-boundary drain still runs on teardown."""
+    """A missing MCP user context is logged and never masks the yielded session."""
     monkeypatch.setattr(ms, "_get_session_factory", MagicMock(return_value=sqlite_factory))
     caplog.set_level(logging.WARNING, logger="farna.api.mcp_server")
     token = ms._ctx_user_id.set(None)
