@@ -231,8 +231,8 @@
       "title": "fix(FAR-3057): recognise canonical check.blocked in run guardrail override"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T17:09:01Z",
+  "updated_at": "2026-12-27T17:09:05Z",
   "version": 1
 }
