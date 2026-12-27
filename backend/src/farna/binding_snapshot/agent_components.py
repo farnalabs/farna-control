@@ -25,7 +25,7 @@ _MCP_SUFFIX = ".jsonc"
 _SOURCE_AGENT_BUNDLE = "agent_bundle"
 _EXCLUDED = "<excluded>"
 _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"']+")
-_ASSIGNMENT_RE = re.compile(r"^([^=:\s/]+)(\s*[=:](?!//)\s*)(.+)$", re.DOTALL)
+_ASSIGNMENT_RE = re.compile(r"^([^=:\s/]++)(\s*+[=:](?!//)\s*+)(.++)$", re.DOTALL)
 _SECRET_NAME_PARTS = ("auth", "cookie", "pass", "pwd")
 
 _REASON_USAGE = "Skill and MCP server use is not observed; the record lists what the pinned agent bundle offers."
