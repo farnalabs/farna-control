@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { nextTick } from 'vue'
 
 const { apiGET, apiPOST } = vi.hoisted(() => ({ apiGET: vi.fn(), apiPOST: vi.fn() }))
 vi.mock('../lib/api/client', () => ({
@@ -20,6 +21,23 @@ import AppSelect from '../components/shared/AppSelect.vue'
 
 let permissions: string[] = ['agent.list', 'agent.create', 'agent.update', 'agent.publish']
 let agents: Array<Record<string, unknown>> = []
+
+
+function selectByTestId(wrapper: VueWrapper, testid: string) {
+  const target = wrapper.find(`[data-testid="${testid}"]`)
+  expect(target.exists(), `${testid} must render`).toBe(true)
+  const matches = wrapper.findAllComponents(AppSelect).filter((candidate) => {
+    const el = candidate.element as HTMLElement
+    return el === target.element || el.contains(target.element) || target.element.contains(el)
+  })
+  expect(matches.length, `${testid} must be one AppSelect`).toBe(1)
+  return matches[0]
+}
+
+async function choose(wrapper: VueWrapper, testid: string, value: string) {
+  selectByTestId(wrapper, testid).vm.$emit('update:modelValue', value)
+  await nextTick()
+}
 
 function mountWithPinia(component: object) {
   const pinia = createPinia()
@@ -790,17 +808,15 @@ describe('agent management views', () => {
     const wrapper = mountWithPinia(AgentVersionsView)
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-versions-compare-controls"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="agent-versions-compare-base"]').setValue('version-1')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-2')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await choose(wrapper, 'agent-versions-compare-base', 'version-1')
+    await choose(wrapper, 'agent-versions-compare-target', 'version-2')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agent-version-compare-added"]').text()).toContain('role-new')
     expect(wrapper.find('[data-testid="agent-version-compare-changed"]').text()).toContain('reviewer')
     expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('resolved-1')
     expect(wrapper.find('[data-testid="agent-version-compare-target"]').text()).toContain('resolved-2')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-1')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await choose(wrapper, 'agent-versions-compare-target', 'version-1')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('Select two different versions')
     wrapper.unmount()
@@ -892,9 +908,8 @@ describe('agent management views', () => {
     })
     const wrapper = mountWithPinia(AgentVersionsView)
     await flushPromises()
-    await wrapper.find('[data-testid="agent-versions-compare-base"]').setValue('version-1')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-2')
-    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await choose(wrapper, 'agent-versions-compare-base', 'version-1')
+    await choose(wrapper, 'agent-versions-compare-target', 'version-2')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('base preview failed')
     mode = 'target'
@@ -930,12 +945,19 @@ describe('agent management views', () => {
       compareBaseId: string
       compareTargetId: string
       runCompare: () => Promise<void>
+      onCompareBaseChange: (value: unknown) => void
+      onCompareTargetChange: (value: unknown) => void
     }
     vm.compareBaseId = 'ghost-version'
     vm.compareTargetId = 'version-2'
     await vm.runCompare()
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('Base:')
+    vm.onCompareBaseChange(null)
+    vm.onCompareTargetChange(123)
+    await flushPromises()
+    expect(vm.compareBaseId).toBe('')
+    expect(vm.compareTargetId).toBe('')
     wrapper.unmount()
   })
 })

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 const { apiGET } = vi.hoisted(() => ({ apiGET: vi.fn() }))
@@ -17,8 +17,40 @@ import AgentInheritanceSummary from '../components/agents/AgentInheritanceSummar
 import AgentResolvedPreview from '../components/agents/AgentResolvedPreview.vue'
 import AgentVersionCompare from '../components/agents/AgentVersionCompare.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import type { AgentPreviewView } from '../composables/useAgentInheritance'
 import type { AgentMcpOperation, AgentSnippetOperation } from '../composables/useAgentResources'
+
+
+function selectByTestId(wrapper: VueWrapper, testid: string) {
+  const target = wrapper.find(`[data-testid="${testid}"]`)
+  expect(target.exists(), `${testid} must render`).toBe(true)
+  const matches = wrapper.findAllComponents(AppSelect).filter((candidate) => {
+    const el = candidate.element as HTMLElement
+    return el === target.element || el.contains(target.element) || target.element.contains(el)
+  })
+  expect(matches.length, `${testid} must be one AppSelect`).toBe(1)
+  return matches[0]
+}
+
+async function choose(wrapper: VueWrapper, testid: string, value: string) {
+  selectByTestId(wrapper, testid).vm.$emit('update:modelValue', value)
+  await nextTick()
+}
+
+function optionValues(wrapper: VueWrapper, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as Array<{ value: unknown }> | undefined) ?? []
+  return options.map((option) => String(option.value))
+}
+
+function optionLabels(wrapper: VueWrapper, testid: string): string[] {
+  const options = (selectByTestId(wrapper, testid).props('options') as Array<{ label: unknown }> | undefined) ?? []
+  return options.map((option) => String(option.label))
+}
+
+function selectedValue(wrapper: VueWrapper, testid: string): string {
+  return String(selectByTestId(wrapper, testid).props('modelValue') ?? '')
+}
 
 function serversWithTools() {
   return [
@@ -54,9 +86,9 @@ describe('AgentSnippetEditor', () => {
 
   it('pins an exact snippet version and previews its body as escaped text', async () => {
     const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog } })
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
-    await wrapper.find('[data-testid="agent-snippet-editor-version"]').setValue('sv-2')
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
     await nextTick()
     const preview = wrapper.find('[data-testid="agent-snippet-editor-preview"]')
     expect(preview.text()).toContain('<script>alert(1)</script>')
@@ -81,9 +113,9 @@ describe('AgentSnippetEditor', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
       { mode: 'remove', target_key: 'role-base', snippet_version_id: null, ordinal: 0 },
     ])
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
-    await wrapper.find('[data-testid="agent-snippet-editor-version"]').setValue('sv-2')
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
     await nextTick()
     await wrapper.find('[data-testid="agent-snippet-editor-override-inherited"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
@@ -109,7 +141,7 @@ describe('AgentSnippetEditor', () => {
   it('shows a versions load error without blocking the editor', async () => {
     apiGET.mockResolvedValueOnce({ data: undefined, error: { detail: 'versions unavailable' } })
     const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog } })
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-snippet-editor-versions-error"]').text()).toContain('versions unavailable')
     wrapper.unmount()
@@ -183,11 +215,10 @@ describe('AgentMcpEditor', () => {
 
   it('lists approved servers only and pins the observed tools hash', async () => {
     const wrapper = mount(AgentMcpEditor, { props: { modelValue: [], inherited: [], servers } })
-    const options = wrapper.findAll('[data-testid="agent-mcp-editor-server"] option')
-    expect(options.length).toBe(2)
-    expect(wrapper.text()).toContain('Approved server')
-    expect(wrapper.find('[data-testid="agent-mcp-editor-server"]').text()).not.toContain('Blocked server')
-    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-approved')
+    expect(optionValues(wrapper, 'agent-mcp-editor-server')).toEqual(['', 'mcp-approved'])
+    expect(optionLabels(wrapper, 'agent-mcp-editor-server').join(' ')).toContain('Approved server')
+    expect(optionLabels(wrapper, 'agent-mcp-editor-server').join(' ')).not.toContain('Blocked server')
+    await choose(wrapper, 'agent-mcp-editor-server', 'mcp-approved')
     await nextTick()
     expect(wrapper.find('[data-testid="agent-mcp-editor-pin-display"]').text()).toBe('a'.repeat(64))
     await wrapper.find('[data-testid="agent-mcp-editor-add"]').trigger('click')
@@ -270,6 +301,7 @@ describe('AgentMcpEditor', () => {
     const vm = wrapper.vm as unknown as {
       serverId: string
       addServer: () => void
+      onServerSelect: (value: unknown) => void
       repinToolsFor: (entry: Record<string, unknown>) => string[]
       toggleRepinTool: (entry: Record<string, unknown>, tool: string, checked: boolean) => void
     }
@@ -283,6 +315,9 @@ describe('AgentMcpEditor', () => {
     expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').text()).toContain('Only approved MCP servers')
     expect(vm.repinToolsFor({})).toEqual([])
     vm.toggleRepinTool({}, 'read', true)
+    vm.onServerSelect(123)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-mcp-editor-server')).toBe('')
     wrapper.unmount()
   })
 
@@ -376,11 +411,9 @@ describe('AgentPermissionsEditor', () => {
 
   it('offers only narrowing values for an inherited restriction and prevents removing denials', async () => {
     const wrapper = mount(AgentPermissionsEditor, { props: { modelValue: {}, preview } })
-    const shellOptions = wrapper.findAll('[data-testid="agent-permission-shell"] option').map((option) => option.attributes('value'))
-    expect(shellOptions).toEqual(['', 'deny'])
-    const readOptions = wrapper.findAll('[data-testid="agent-permission-read"] option').map((option) => option.attributes('value'))
-    expect(readOptions).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
-    await wrapper.find('[data-testid="agent-permission-read"]').setValue('ask')
+    expect(optionValues(wrapper, 'agent-permission-shell')).toEqual(['', 'deny'])
+    expect(optionValues(wrapper, 'agent-permission-read')).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
+    await choose(wrapper, 'agent-permission-read', 'ask')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: 'ask' })
     wrapper.unmount()
   })
@@ -399,11 +432,10 @@ describe('AgentPermissionsEditor', () => {
     const wrapper = mount(AgentPermissionsEditor, {
       props: { modelValue: { shell: 'deny', edit: 'ask' }, preview: overridePreview },
     })
-    const shellOptions = wrapper.findAll('[data-testid="agent-permission-shell"] option').map((option) => option.attributes('value'))
-    expect(shellOptions).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
-    expect(wrapper.find('[data-testid="agent-permission-shell"]').text()).toContain('Inherit (allow)')
-    expect(wrapper.find('[data-testid="agent-permission-edit"]').text()).not.toContain('Inherit (')
-    await wrapper.find('[data-testid="agent-permission-shell"]').setValue('ask')
+    expect(optionValues(wrapper, 'agent-permission-shell')).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
+    expect(optionLabels(wrapper, 'agent-permission-shell').join(' ')).toContain('Inherit (allow)')
+    expect(optionLabels(wrapper, 'agent-permission-edit').join(' ')).not.toContain('Inherit (')
+    await choose(wrapper, 'agent-permission-shell', 'ask')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ shell: 'ask', edit: 'ask' })
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     wrapper.unmount()
@@ -433,10 +465,9 @@ describe('AgentPermissionsEditor', () => {
     const wrapper = mount(AgentPermissionsEditor, {
       props: { modelValue: { read: null }, preview: removedPreview },
     })
-    const select = wrapper.find('[data-testid="agent-permission-read"]')
-    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
-    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
-    expect(select.text()).toContain('Remove inherited allow')
+    expect(selectedValue(wrapper, 'agent-permission-read')).toBe('__remove__')
+    expect(optionValues(wrapper, 'agent-permission-read')).toContain('__remove__')
+    expect(optionLabels(wrapper, 'agent-permission-read').join(' ')).toContain('Remove inherited allow')
     wrapper.unmount()
   })
 
@@ -444,11 +475,21 @@ describe('AgentPermissionsEditor', () => {
     const wrapper = mount(AgentPermissionsEditor, {
       props: { modelValue: { read: null }, preview: { resolved_json: {}, provenance: {} } },
     })
-    const select = wrapper.find('[data-testid="agent-permission-read"]')
-    expect((select.element as HTMLSelectElement).value).toBe('__remove__')
-    expect(select.findAll('option').map((option) => option.attributes('value'))).toContain('__remove__')
-    await select.setValue('__remove__')
+    expect(selectedValue(wrapper, 'agent-permission-read')).toBe('__remove__')
+    expect(optionValues(wrapper, 'agent-permission-read')).toContain('__remove__')
+    await choose(wrapper, 'agent-permission-read', '__remove__')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null })
+    wrapper.unmount()
+  })
+
+  it('treats a non-string select value as inherit', async () => {
+    const wrapper = mount(AgentPermissionsEditor, { props: { modelValue: { read: 'allow' }, preview } })
+    const vm = wrapper.vm as unknown as { onSelect: (category: string, value: unknown) => void }
+    vm.onSelect('read', null)
+    const emitted = wrapper.emitted('update:modelValue')?.at(-1)?.[0]
+    expect(emitted).toEqual({})
+    await wrapper.setProps({ modelValue: emitted as Record<string, null> })
+    expect(selectedValue(wrapper, 'agent-permission-read')).toBe('')
     wrapper.unmount()
   })
 })
@@ -479,8 +520,16 @@ describe('AgentInheritanceSummary and AgentResolvedPreview', () => {
         { field: 'role', targetKey: 'role-base', origin: 'parent' },
         { field: 'guidance', targetKey: 'guide-new', origin: 'version' },
       ],
-      permission: [{ targetKey: 'read', value: 'ask', origin: 'override' }],
-      capability: [{ targetKey: 'harness:opencodev1', origin: 'parent' }],
+      permission: [
+        { targetKey: 'read', value: 'ask', origin: 'override' },
+        { targetKey: 'write' },
+        { origin: 'parent' },
+      ],
+      capability: [
+        { targetKey: 'harness:opencodev1', origin: 'parent' },
+        { targetKey: 'docker' },
+        {},
+      ],
       override: [{ field: 'modelClass', targetKey: 'modelClass', value: 'reviewer', previousValue: 'builder' }],
       removed: [{ field: 'file', targetKey: 'command/old.md' }],
     },
@@ -735,10 +784,10 @@ describe('AgentPermissionsEditor branch coverage', () => {
         preview: emptyPreview,
       },
     })
-    expect(wrapper.findAll('option').length).toBeGreaterThan(0)
-    await wrapper.find('[data-testid="agent-permission-read"]').setValue('')
+    expect(optionValues(wrapper, 'agent-permission-read').length).toBeGreaterThan(0)
+    await choose(wrapper, 'agent-permission-read', '')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ write: undefined })
-    await wrapper.find('[data-testid="agent-permission-write"]').setValue('deny')
+    await choose(wrapper, 'agent-permission-write', 'deny')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null, write: 'deny' })
     wrapper.unmount()
 
@@ -751,8 +800,8 @@ describe('AgentPermissionsEditor branch coverage', () => {
         },
       },
     })
-    expect(withOrigin.find('[data-testid="agent-permission-read"]').text()).toContain('Inherit (allow)')
-    await withOrigin.find('[data-testid="agent-permission-read"]').setValue('__remove__')
+    expect(optionLabels(withOrigin, 'agent-permission-read').join(' ')).toContain('Inherit (allow)')
+    await choose(withOrigin, 'agent-permission-read', '__remove__')
     expect(withOrigin.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null })
     withOrigin.unmount()
   })
@@ -897,7 +946,7 @@ describe('AgentMcpEditor branch coverage', () => {
         servers: servers as never,
       },
     })
-    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-nullary')
+    await choose(wrapper, 'agent-mcp-editor-server', 'mcp-nullary')
     await nextTick()
     expect(wrapper.find('[data-testid="agent-mcp-editor-pin-display"]').text()).toContain('No observed tools hash')
     const boxes = wrapper.findAllComponents(Checkbox)
@@ -912,7 +961,7 @@ describe('AgentMcpEditor branch coverage', () => {
     ]
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual(afterAdd)
     await wrapper.setProps({ modelValue: afterAdd })
-    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-nullary')
+    await choose(wrapper, 'agent-mcp-editor-server', 'mcp-nullary')
     await wrapper.find('[data-testid="agent-mcp-editor-add"]').trigger('click')
     expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').text()).toContain('already has a local operation')
     await wrapper.findAll('[data-testid="agent-mcp-editor-remove-inherited"]')[0].trigger('click')
@@ -1005,16 +1054,16 @@ describe('AgentSnippetEditor branch coverage', () => {
     const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog: [] } })
     await wrapper.setProps({ catalog: [twoSnippets[0]] })
     await flushPromises()
-    expect((wrapper.find('[data-testid="agent-snippet-editor-picker"]').element as HTMLSelectElement).value).toBe('s1')
-    expect((wrapper.find('[data-testid="agent-snippet-editor-version"]').element as HTMLSelectElement).value).toBe('sv-2')
+    expect(selectedValue(wrapper, 'agent-snippet-editor-picker')).toBe('s1')
+    expect(selectedValue(wrapper, 'agent-snippet-editor-version')).toBe('sv-2')
     await wrapper.setProps({ catalog: twoSnippets })
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s2')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's2')
     await flushPromises()
     await wrapper.find('[data-testid="agent-snippet-editor-target-key"]').setValue('custom-key')
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('custom-key')
-    await wrapper.find('[data-testid="agent-snippet-editor-version"]').setValue('sv-2')
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
     await wrapper.find('[data-testid="agent-snippet-editor-add"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toBeTruthy()
     wrapper.unmount()
@@ -1036,7 +1085,7 @@ describe('AgentSnippetEditor branch coverage', () => {
       },
     })
     expect(wrapper.text()).toContain('Guidance')
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     await wrapper.find('[data-testid="agent-snippet-editor-target-key"]').setValue('role-base')
     await wrapper.find('[data-testid="agent-snippet-editor-add"]').trigger('click')
@@ -1097,14 +1146,14 @@ describe('AgentSnippetEditor branch coverage', () => {
     vm.moveRow(0, -1)
     vm.moveRow(0, 1)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     await wrapper.find('[data-testid="agent-snippet-editor-override-inherited"]').trigger('click')
     await wrapper.find('[data-testid="agent-snippet-editor-remove-inherited"]').trigger('click')
     vm.overrideInherited({})
     vm.removeInherited({})
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('')
+    await choose(wrapper, 'agent-snippet-editor-picker', '')
     await flushPromises()
     wrapper.unmount()
   })
@@ -1122,15 +1171,34 @@ describe('AgentSnippetEditor branch coverage', () => {
         inherited: [],
       },
     })
-    expect(wrapper.text()).toContain('Has Slug')
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    expect(optionLabels(wrapper, 'agent-snippet-editor-picker').join(' ')).toContain('Has Slug')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
     await flushPromises()
     expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('no-slug')
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s2')
+    await choose(wrapper, 'agent-snippet-editor-picker', 's2')
     await flushPromises()
     expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('slug-2')
-    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('')
+    await choose(wrapper, 'agent-snippet-editor-picker', '')
     await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('clears picker and version selections for non-string select values', async () => {
+    const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog: twoSnippets } })
+    await choose(wrapper, 'agent-snippet-editor-picker', 's1')
+    await flushPromises()
+    await choose(wrapper, 'agent-snippet-editor-version', 'sv-2')
+    await nextTick()
+    const vm = wrapper.vm as unknown as {
+      onPickerSelect: (value: unknown) => void
+      onVersionSelect: (value: unknown) => void
+    }
+    vm.onPickerSelect(null)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-snippet-editor-picker')).toBe('')
+    vm.onVersionSelect(42)
+    await nextTick()
+    expect(selectedValue(wrapper, 'agent-snippet-editor-version')).toBe('')
     wrapper.unmount()
   })
 })

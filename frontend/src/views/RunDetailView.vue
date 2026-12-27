@@ -51,19 +51,8 @@
             {{ $t('views.RunDetailView.total_label') }} {{ formatMoney(Number(formattedCost), currencyCode, 6) }}
           </div>
           <router-link :to="`/runs/diff?run_a=${encodeURIComponent(run.run_id)}`" data-testid="run-detail-compare-output" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.compare_output') }}</router-link>
-          <router-link
-            v-if="canViewAgentActivity"
-            :to="`/runs/${run.run_id}/activity`"
-            data-testid="run-detail-agent-activity-link"
-            class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >{{ $t('views.RunDetailView.agent_activity_link') }}</router-link>
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="run-detail-share-summary"
-            class="mt-2 gap-1"
-            @click="copySupportReference"
-          >
+          <router-link v-if="canViewAgentActivity" :to="`/runs/${run.run_id}/activity`" data-testid="run-detail-agent-activity-link" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.agent_activity_link') }}</router-link>
+          <Button variant="ghost" size="sm" data-testid="run-detail-share-summary" class="mt-2 gap-1" @click="copySupportReference">
             {{ supportCopied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.support_reference') }}
           </Button>
         </div>

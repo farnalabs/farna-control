@@ -1,24 +1,22 @@
 <template>
   <div class="space-y-4" data-testid="agent-mcp-editor">
-    <div class="rounded-lg border border-border p-3">
+    <BaseCard padding="sm">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentMcpEditor.add_title') }}</h3>
       <p class="mt-1 text-xs text-muted-foreground">{{ t('components.agents.AgentMcpEditor.add_help') }}</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label for="agent-mcp-server" class="mb-1 block text-xs font-medium">{{ t('components.agents.AgentMcpEditor.server') }}</label>
-          <select
-            id="agent-mcp-server"
-            v-model="serverId"
+          <AppSelect
+            :model-value="serverId"
+            input-id="agent-mcp-server"
             :aria-label="t('components.agents.AgentMcpEditor.server')"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            :options="serverOptions"
+            option-label="label"
+            option-value="value"
+            class="w-full"
             data-testid="agent-mcp-editor-server"
-            @change="onServerChange"
-          >
-            <option value="">{{ t('components.agents.AgentMcpEditor.server_placeholder') }}</option>
-            <option v-for="server in approvedServers" :key="server.id" :value="server.id">
-              {{ server.name }} ({{ server.transport }})
-            </option>
-          </select>
+            @update:model-value="onServerSelect"
+          />
         </div>
         <div>
           <p class="mb-1 text-xs font-medium">{{ t('components.agents.AgentMcpEditor.pinned_tools') }}</p>
@@ -49,7 +47,7 @@
         </Button>
         <span class="text-xs text-muted-foreground">{{ t('components.agents.AgentMcpEditor.approved_only_help') }}</span>
       </div>
-    </div>
+    </BaseCard>
 
     <div v-if="inherited.length > 0">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentMcpEditor.inherited_title') }}</h3>
@@ -161,6 +159,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AppSelect from '../shared/AppSelect.vue'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import Checkbox from '../ui/Checkbox.vue'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
@@ -199,6 +199,13 @@ const repinSelections = ref<Record<string, string[]>>({})
 const error = ref<string | null>(null)
 
 const approvedServers = computed(() => props.servers.filter((server) => server.approval_status === 'approved'))
+const serverOptions = computed(() => [
+  { value: '', label: t('components.agents.AgentMcpEditor.server_placeholder') },
+  ...approvedServers.value.map((server) => ({
+    value: server.id,
+    label: `${server.name} (${server.transport})`,
+  })),
+])
 const selectedServer = computed(() => props.servers.find((server) => server.id === serverId.value) ?? null)
 const selectedToolNames = computed(() => toolNamesFor(selectedServer.value))
 const localIds = computed(() => new Set(props.modelValue.map((op) => op.mcp_server_id)))
@@ -210,7 +217,12 @@ function toolNamesFor(server: McpServerLite | null): string[] {
     const name = item && typeof item === 'object' ? (item as Record<string, unknown>).name : undefined
     if (typeof name === 'string' && name.length > 0) names.add(name)
   }
-  return [...names].sort()
+  return [...names].sort((a, b) => a.localeCompare(b))
+}
+
+function onServerSelect(value: unknown): void {
+  serverId.value = typeof value === 'string' ? value : ''
+  onServerChange()
 }
 
 function onServerChange(): void {
@@ -222,7 +234,7 @@ function toggleTool(tool: string, checked: boolean | undefined): void {
   const next = new Set(allowedTools.value)
   if (checked) next.add(tool)
   else next.delete(tool)
-  allowedTools.value = [...next].sort()
+  allowedTools.value = [...next].sort((a, b) => a.localeCompare(b))
 }
 
 function addServer(): void {
@@ -286,7 +298,7 @@ function toggleRepinTool(entry: ResolvedMcpServerEntry, tool: string, checked: b
   const next = new Set(repinToolsFor(entry))
   if (checked) next.add(tool)
   else next.delete(tool)
-  repinSelections.value = { ...repinSelections.value, [entry.mcpServerId]: [...next].sort() }
+  repinSelections.value = { ...repinSelections.value, [entry.mcpServerId]: [...next].sort((a, b) => a.localeCompare(b)) }
 }
 
 function repinInherited(entry: ResolvedMcpServerEntry): void {

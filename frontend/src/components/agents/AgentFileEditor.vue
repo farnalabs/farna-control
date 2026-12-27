@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-4" data-testid="agent-file-editor">
-    <div class="rounded-lg border border-border p-3">
+    <BaseCard padding="sm">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentFileEditor.add_title') }}</h3>
       <p class="mt-1 text-xs text-muted-foreground">{{ t('components.agents.AgentFileEditor.add_help') }}</p>
       <div class="mt-3 space-y-3">
@@ -34,7 +34,7 @@
           {{ t('components.agents.AgentFileEditor.add_button') }}
         </Button>
       </div>
-    </div>
+    </BaseCard>
 
     <div v-if="inherited.length > 0">
       <h3 class="text-sm font-semibold">{{ t('components.agents.AgentFileEditor.inherited_title') }}</h3>
@@ -121,6 +121,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'

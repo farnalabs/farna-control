@@ -424,15 +424,8 @@ const router = createRouter({
       name: 'run-detail',
       component: RunDetailView,
     },
-    {
-      path: '/runs/:id/activity',
-      name: 'run-agent-activity',
-      component: RunAgentActivityView,
-    },
-    {
-      path: '/admin',
-      redirect: '/admin/assistant',
-    },
+    { path: '/runs/:id/activity', name: 'run-agent-activity', component: RunAgentActivityView },
+    { path: '/admin', redirect: '/admin/assistant' },
     {
       path: '/admin/my-profile',
       name: 'my-profile',

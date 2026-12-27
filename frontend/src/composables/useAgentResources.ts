@@ -38,7 +38,7 @@ export interface AgentSecretRefOperation {
 
 const PERMISSION_RANK: Record<AgentPermissionValue, number> = { allow: 1, ask: 2, deny: 3 }
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+const ENV_NAME_RE = /^[A-Za-z_]\w*$/
 const CAPABILITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SECRET_TEMPLATE_RE = /^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$/
 const SECRET_REF_RE = /^secretref:\/\/(\S+)$/
@@ -76,31 +76,40 @@ export function isValidCapability(value: string): boolean {
   return CAPABILITY_RE.test(value)
 }
 
+function hasUnsafePathCharacters(path: string): boolean {
+  if (path.includes('\\') || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return true
+  for (const char of path) {
+    const code = char.codePointAt(0)!
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+function validateScopedPath(
+  kind: string,
+  segments: string[],
+): '' | 'file_path_unsafe' | 'file_path_identifier_invalid' {
+  const remainder = segments.slice(1)
+  if (kind === 'skill') {
+    if (remainder.length < 2) return 'file_path_unsafe'
+    return ID_RE.test(remainder[0]) ? '' : 'file_path_identifier_invalid'
+  }
+  if (kind === 'command' || kind === 'hook') {
+    const extension = kind === 'command' ? '.md' : '.jsonc'
+    if (remainder.length !== 1 || !remainder[0].endsWith(extension)) return 'file_path_unsafe'
+    return ID_RE.test(remainder[0].slice(0, -extension.length)) ? '' : 'file_path_identifier_invalid'
+  }
+  return 'file_path_unsafe'
+}
+
 export function filePathError(path: string): '' | 'file_path_unsafe' | 'file_path_identifier_invalid' {
   if (!path || path.length > MAX_FILE_PATH_LENGTH) return 'file_path_unsafe'
-  if (path.includes('\\') || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return 'file_path_unsafe'
-  for (const char of path) {
-    const code = char.codePointAt(0) ?? 0
-    if (code < 0x20 || code === 0x7f) return 'file_path_unsafe'
-  }
+  if (hasUnsafePathCharacters(path)) return 'file_path_unsafe'
   const segments = path.split('/')
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..' || segment.startsWith('.'))) {
     return 'file_path_unsafe'
   }
-  const kind = segments[0]
-  if (kind === 'skill') {
-    if (segments.length < 3) return 'file_path_unsafe'
-    return ID_RE.test(segments[1]) ? '' : 'file_path_identifier_invalid'
-  }
-  if (kind === 'command') {
-    if (segments.length !== 2 || !segments[1].endsWith('.md')) return 'file_path_unsafe'
-    return ID_RE.test(segments[1].slice(0, -3)) ? '' : 'file_path_identifier_invalid'
-  }
-  if (kind === 'hook') {
-    if (segments.length !== 2 || !segments[1].endsWith('.jsonc')) return 'file_path_unsafe'
-    return ID_RE.test(segments[1].slice(0, -6)) ? '' : 'file_path_identifier_invalid'
-  }
-  return 'file_path_unsafe'
+  return validateScopedPath(segments[0], segments)
 }
 
 export function normalizeAgentSecretReference(raw: string): string | null {
@@ -126,7 +135,8 @@ export function uniqueTargetKey(base: string, taken: Set<string>): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'snippet'
+    .replace(/^-+/, '')
+    .replace(/-+$/, '') || 'snippet'
   if (!taken.has(normalised)) return normalised
   let index = 2
   while (taken.has(`${normalised}-${index}`)) index += 1

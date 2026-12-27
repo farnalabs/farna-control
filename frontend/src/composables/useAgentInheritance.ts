@@ -182,6 +182,43 @@ export function originLabelKey(origin: string | null | undefined): string {
  * parent's value is recorded on the matching `override` entry as
  * `previousValue`; a `version` entry was added by the child and has none.
  */
+function stringPermissions(permissions: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [category, value] of Object.entries(permissions)) {
+    if (typeof value === 'string') result[category] = value
+  }
+  return result
+}
+
+function permissionOverridePreviousValues(provenance: AgentProvenance): Map<string, unknown> {
+  const previousByCategory = new Map<string, unknown>()
+  for (const entry of provenance.override ?? []) {
+    if (entry.field === 'permission' && entry.targetKey) {
+      previousByCategory.set(entry.targetKey, entry.previousValue)
+    }
+  }
+  return previousByCategory
+}
+
+function applyPermissionProvenanceEntry(
+  inherited: Record<string, string>,
+  entry: AgentProvenancePermission,
+  resolvedPermissions: Record<string, string>,
+  previousByCategory: Map<string, unknown>,
+): void {
+  const category = entry.targetKey
+  if (!category) return
+  const origin = entry.origin ?? 'parent'
+  if (origin === 'parent') {
+    const value = typeof entry.value === 'string' ? entry.value : resolvedPermissions[category]
+    if (typeof value === 'string') inherited[category] = value
+    return
+  }
+  if (origin !== 'override') return
+  const previous = previousByCategory.get(category)
+  if (typeof previous === 'string') inherited[category] = previous
+}
+
 export function inheritedPermissionValues(
   preview: AgentPreviewView | null | undefined,
 ): Record<string, string> {
@@ -189,31 +226,14 @@ export function inheritedPermissionValues(
   const resolvedPermissions = resolvedModelOf(preview).permissions ?? {}
   const entries = provenance.permission
   if (!entries) {
-    const fallback: Record<string, string> = {}
-    for (const [category, value] of Object.entries(resolvedPermissions)) {
-      if (typeof value === 'string') fallback[category] = value
-    }
+    const fallback = stringPermissions(resolvedPermissions)
     applyRemovedPermissions(fallback, provenance.removed)
     return fallback
   }
-  const previousByCategory = new Map<string, unknown>()
-  for (const entry of provenance.override ?? []) {
-    if (entry.field === 'permission' && entry.targetKey) {
-      previousByCategory.set(entry.targetKey, entry.previousValue)
-    }
-  }
+  const previousByCategory = permissionOverridePreviousValues(provenance)
   const inherited: Record<string, string> = {}
   for (const entry of entries) {
-    const category = entry.targetKey
-    if (!category) continue
-    const origin = entry.origin ?? 'parent'
-    if (origin === 'parent') {
-      const value = typeof entry.value === 'string' ? entry.value : resolvedPermissions[category]
-      if (typeof value === 'string') inherited[category] = value
-    } else if (origin === 'override') {
-      const previous = previousByCategory.get(category)
-      if (typeof previous === 'string') inherited[category] = previous
-    }
+    applyPermissionProvenanceEntry(inherited, entry, resolvedPermissions, previousByCategory)
   }
   applyRemovedPermissions(inherited, provenance.removed)
   return inherited
@@ -235,130 +255,135 @@ function itemOrigin(origin: string | null | undefined): 'inherited' | 'changed' 
   return isAddedOrChangedOrigin(origin) ? 'changed' : 'inherited'
 }
 
-export function summariseInheritance(preview: AgentPreviewView | null | undefined): InheritanceSummary {
-  const provenance = provenanceOf(preview)
-  const resolved = resolvedModelOf(preview)
-  const inherited: InheritanceItem[] = []
-  const changed: InheritanceItem[] = []
-  const removed: InheritanceItem[] = []
-
-  for (const entry of provenance.snippet ?? []) {
+function snippetInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
+  return (provenance.snippet ?? []).map((entry) => {
     const targetKey = String(entry.targetKey ?? '')
     const field = entry.field === 'guidance' ? 'guidance' : 'role'
-    const origin = String(entry.origin ?? 'parent')
-    const item: InheritanceItem = {
+    return {
       key: `snippet-${field}-${targetKey}`,
       field: `snippet_${field}`,
       targetKey,
-      origin,
+      origin: String(entry.origin ?? 'parent'),
       detail: entry.snippetVersionId ? `v ${entry.snippetVersionId}` : '',
     }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+  })
+}
 
-  for (const entry of resolved.files ?? []) {
-    const origin = String(entry.origin ?? 'parent')
-    const item: InheritanceItem = {
-      key: `file-${entry.path ?? ''}`,
-      field: 'file',
-      targetKey: String(entry.path ?? ''),
-      origin,
-      detail: entry.sha256 ? String(entry.sha256).slice(0, 12) : '',
-    }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+function fileInheritanceItems(resolved: AgentResolvedModel): InheritanceItem[] {
+  return (resolved.files ?? []).map((entry) => ({
+    key: `file-${entry.path ?? ''}`,
+    field: 'file',
+    targetKey: String(entry.path ?? ''),
+    origin: String(entry.origin ?? 'parent'),
+    detail: entry.sha256 ? String(entry.sha256).slice(0, 12) : '',
+  }))
+}
 
-  for (const entry of resolved.mcpServers ?? []) {
-    const origin = String(entry.origin ?? 'parent')
-    const item: InheritanceItem = {
-      key: `mcp-${entry.mcpServerId ?? ''}`,
-      field: 'mcp_server',
-      targetKey: String(entry.mcpServerId ?? ''),
-      origin,
-      detail: entry.toolsHash ? String(entry.toolsHash).slice(0, 12) : '',
-    }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+function mcpInheritanceItems(resolved: AgentResolvedModel): InheritanceItem[] {
+  return (resolved.mcpServers ?? []).map((entry) => ({
+    key: `mcp-${entry.mcpServerId ?? ''}`,
+    field: 'mcp_server',
+    targetKey: String(entry.mcpServerId ?? ''),
+    origin: String(entry.origin ?? 'parent'),
+    detail: entry.toolsHash ? String(entry.toolsHash).slice(0, 12) : '',
+  }))
+}
 
-  for (const entry of resolved.secretRefs ?? []) {
-    const origin = String(entry.origin ?? 'parent')
-    const item: InheritanceItem = {
-      key: `secret-${entry.envVar ?? ''}`,
-      field: 'secret_ref',
-      targetKey: String(entry.envVar ?? ''),
-      origin,
-      detail: entry.purpose ?? '',
-    }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+function secretInheritanceItems(resolved: AgentResolvedModel): InheritanceItem[] {
+  return (resolved.secretRefs ?? []).map((entry) => ({
+    key: `secret-${entry.envVar ?? ''}`,
+    field: 'secret_ref',
+    targetKey: String(entry.envVar ?? ''),
+    origin: String(entry.origin ?? 'parent'),
+    detail: entry.purpose ?? '',
+  }))
+}
 
-  for (const entry of provenance.permission ?? []) {
-    const origin = String(entry.origin ?? 'parent')
-    const targetKey = String(entry.targetKey ?? '')
-    const item: InheritanceItem = {
-      key: `permission-${targetKey}`,
-      field: 'permission',
-      targetKey,
-      origin,
-      value: entry.value,
-    }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+function permissionInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
+  return (provenance.permission ?? []).map((entry) => ({
+    key: `permission-${String(entry.targetKey ?? '')}`,
+    field: 'permission',
+    targetKey: String(entry.targetKey ?? ''),
+    origin: String(entry.origin ?? 'parent'),
+    value: entry.value,
+  }))
+}
 
-  for (const entry of provenance.capability ?? []) {
-    const origin = String(entry.origin ?? 'parent')
-    const targetKey = String(entry.targetKey ?? '')
-    const item: InheritanceItem = {
-      key: `capability-${targetKey}`,
-      field: 'capability',
-      targetKey,
-      origin,
-    }
-    if (itemOrigin(origin) === 'changed') changed.push(item)
-    else inherited.push(item)
-  }
+function capabilityInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
+  return (provenance.capability ?? []).map((entry) => ({
+    key: `capability-${String(entry.targetKey ?? '')}`,
+    field: 'capability',
+    targetKey: String(entry.targetKey ?? ''),
+    origin: String(entry.origin ?? 'parent'),
+  }))
+}
 
-  const derivedOverrideFields = new Set([
-    'permission',
-    'capability',
-    'snippet',
-    'file',
-    'mcpServer',
-    'mcp_server',
-    'secretRef',
-    'secret_ref',
-  ])
+const DERIVED_OVERRIDE_FIELDS = new Set([
+  'permission',
+  'capability',
+  'snippet',
+  'file',
+  'mcpServer',
+  'mcp_server',
+  'secretRef',
+  'secret_ref',
+])
+
+function formatProvenanceValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (value == null) return ''
+  return JSON.stringify(value) ?? ''
+}
+
+function overrideInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
+  const items: InheritanceItem[] = []
   for (const entry of provenance.override ?? []) {
     const field = String(entry.field ?? '')
-    if (derivedOverrideFields.has(field)) continue
+    if (DERIVED_OVERRIDE_FIELDS.has(field)) continue
     const targetKey = String(entry.targetKey ?? '')
     const normalisedField = normaliseInheritanceField(field)
-    changed.push({
+    items.push({
       key: `override-${normalisedField}-${targetKey}`,
       field: normalisedField,
       targetKey,
       origin: 'override',
-      detail: entry.previousValue != null ? `${String(entry.previousValue)} -> ${String(entry.value ?? '')}` : '',
+      detail: entry.previousValue != null ? `${formatProvenanceValue(entry.previousValue)} -> ${formatProvenanceValue(entry.value)}` : '',
     })
   }
+  return items
+}
 
-  for (const entry of provenance.removed ?? []) {
+function removedInheritanceItems(provenance: AgentProvenance): InheritanceItem[] {
+  return (provenance.removed ?? []).map((entry) => {
     const field = normaliseInheritanceField(String(entry.field ?? ''))
     const targetKey = String(entry.targetKey ?? '')
-    removed.push({
+    return {
       key: `removed-${field}-${targetKey}`,
       field,
       targetKey,
       origin: 'removed',
-    })
-  }
+    }
+  })
+}
 
-  return { inherited, changed, removed }
+export function summariseInheritance(preview: AgentPreviewView | null | undefined): InheritanceSummary {
+  const provenance = provenanceOf(preview)
+  const resolved = resolvedModelOf(preview)
+  const sourceItems = [
+    ...snippetInheritanceItems(provenance),
+    ...fileInheritanceItems(resolved),
+    ...mcpInheritanceItems(resolved),
+    ...secretInheritanceItems(resolved),
+    ...permissionInheritanceItems(provenance),
+    ...capabilityInheritanceItems(provenance),
+  ]
+  const inherited = sourceItems.filter((item) => itemOrigin(item.origin) === 'inherited')
+  const changed = [
+    ...sourceItems.filter((item) => itemOrigin(item.origin) === 'changed'),
+    ...overrideInheritanceItems(provenance),
+  ]
+  return { inherited, changed, removed: removedInheritanceItems(provenance) }
 }
 
 export function findNewerPublishedParent<T extends { version_no?: number; status?: string }>(
@@ -370,8 +395,9 @@ export function findNewerPublishedParent<T extends { version_no?: number; status
     (version) => version.status === 'published' && (version.version_no ?? 0) > currentParentVersionNo,
   )
   if (candidates.length === 0) return null
-  return candidates.reduce((latest, candidate) =>
-    (candidate.version_no ?? 0) > (latest.version_no ?? 0) ? candidate : latest,
+  return candidates.reduce(
+    (latest, candidate) => ((candidate.version_no ?? 0) > (latest.version_no ?? 0) ? candidate : latest),
+    candidates[0],
   )
 }
 

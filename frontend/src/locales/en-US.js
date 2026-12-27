@@ -1953,6 +1953,7 @@ export default {
     },
     "AgentCatalogueView": {
       "title": "Agents",
+      "nav_label": "Agents catalogue",
       "subtitle": "Start from a prebuilt runtime or persona bundle, then copy it to edit or add it to a pipeline.",
       "intro": "Each copy records the bundle it came from, including its version and digest, and keeps that record after you edit it.",
       "bundles_heading": "Prebuilt bundles",
