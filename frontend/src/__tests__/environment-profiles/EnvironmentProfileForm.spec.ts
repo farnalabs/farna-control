@@ -876,7 +876,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     apiGetMock.mockReset()
     apiGetMock.mockResolvedValueOnce({
       error: {
-        type: 'urn:problem:modulo:forbidden',
+        type: 'about:blank',
         title: 'Forbidden',
         status: 403,
         detail: 'Insufficient scope for environment_profile.test',
@@ -1098,7 +1098,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     apiGetMock.mockReset()
     apiGetMock.mockResolvedValue({
       error: {
-        type: 'urn:problem:modulo:forbidden',
+        type: 'about:blank',
         title: 'Forbidden',
         status: 403,
         detail: 'Insufficient scope for environment_profile.test',

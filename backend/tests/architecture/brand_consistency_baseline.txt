@@ -818,7 +818,7 @@ frontend/src/__tests__/composables/workspaceFolderSelection.spec.ts	1
 frontend/src/__tests__/demo-handoff.spec.ts	3
 frontend/src/__tests__/determination/DeterminationEvidence.spec.ts	1
 frontend/src/__tests__/determination/useDetermination.spec.ts	1
-frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts	5
+frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts	3
 frontend/src/__tests__/error-tracking.spec.ts	2
 frontend/src/__tests__/evidence-index.spec.ts	3
 frontend/src/__tests__/formatError.spec.ts	3

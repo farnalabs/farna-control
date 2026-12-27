@@ -420,7 +420,7 @@ function workspaceErrorKey(issue: ReturnType<typeof workspaceSelectionIssue>): s
 
 function buildProfileConfigJson(): Record<string, unknown> | undefined {
   const stored = { ...loadedConfigJson.value }
-  const hadWorkspaceKey = Object.prototype.hasOwnProperty.call(stored, 'workspace_folder_id')
+  const hadWorkspaceKey = Object.hasOwn(stored, 'workspace_folder_id')
   if (workspaceSupported.value) {
     const selected = (form.workspace_folder_id ?? '').trim()
     if (selected) stored.workspace_folder_id = selected
