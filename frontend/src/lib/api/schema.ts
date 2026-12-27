@@ -6133,6 +6133,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/agent-activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Agent Activity Endpoint
+         * @description Return the run's allowlisted metadata and configuration activity.
+         *
+         *     The run is resolved through the shared org-scoped loader (team boundary
+         *     included), so a missing or out-of-scope run answers 404 and never an empty
+         *     view. Stored capture rows are re-validated through the closed allowlist on
+         *     read; a non-allowlisted or degraded record is withheld and reported as
+         *     capture-degraded. Capability deltas come from the run's frozen binding
+         *     snapshot rows, never from live configuration. A failed capability-delta read
+         *     is reported as unavailable, distinct from a run with no deltas.
+         */
+        get: operations["get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/detection-only-outputs": {
         parameters: {
             query?: never;
@@ -12964,6 +12992,84 @@ export interface components {
             url: string;
             /** Affected */
             affected: boolean;
+        };
+        /**
+         * AgentActivityCaptureRecord
+         * @description One allowlisted capture record rendered in the Agent activity view.
+         */
+        AgentActivityCaptureRecord: {
+            /** Capture Class */
+            capture_class: string;
+            /** Captured At */
+            captured_at?: string | null;
+            /** Schema Version */
+            schema_version: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /** Provenance */
+            provenance?: string | null;
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * AgentActivityResponse
+         * @description The run's metadata-only Agent activity, grouped by allowlisted class.
+         */
+        AgentActivityResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Capture Scope
+             * @default metadata_and_configuration
+             * @constant
+             */
+            capture_scope: "metadata_and_configuration";
+            /**
+             * Scope Note
+             * @default Allowlisted metadata and configuration only. Only capture records whose fields are admitted by the capture allowlist are shown; records that fail the allowlist or scrub check are withheld and marked capture degraded.
+             */
+            scope_note: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
+            /** Configuration Snapshots */
+            configuration_snapshots?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Governance Events */
+            governance_events?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Tool Calls */
+            tool_calls?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Model Calls */
+            model_calls?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Approvals */
+            approvals?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Policy Decisions */
+            policy_decisions?: components["schemas"]["AgentActivityCaptureRecord"][];
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[];
+            /**
+             * Capability Deltas Unavailable
+             * @default false
+             */
+            capability_deltas_unavailable: boolean;
         };
         /** AgentBindingListResponse */
         AgentBindingListResponse: {
@@ -41753,6 +41859,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentActivityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };

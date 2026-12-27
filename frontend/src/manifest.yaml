@@ -421,6 +421,21 @@ routes:
         <<: *community
         deprecated: false
 
+    /runs/:id/activity:
+        name: run-agent-activity
+        breadcrumb: Agent activity
+        parent: /runs/:id
+        product_map: [feat-runs]
+        sidebar_group: runs
+        sidebar_order: 9
+        type: detail_page
+        pattern: /runs/:id/activity
+        dynamic_params:
+          - id
+        required_permissions: [runs.agent_activity.read]
+        <<: *community
+        deprecated: false
+
     /composites/:id/editor:
         name: composite-editor
         breadcrumb: Composite Editor
@@ -7055,6 +7070,9 @@ elements:
       - testid: run-detail-compare-output
         type: link
         dynamic_testid: false
+      - testid: run-detail-agent-activity-link
+        type: link
+        dynamic_testid: false
       - testid: run-detail-export-evidence-pack
         type: button
         dynamic_testid: false
@@ -7647,6 +7665,76 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-detail-deadline-triage-entry
+        type: element
+        dynamic_testid: false
+    /runs/:id/activity:
+      - testid: agent-activity-title
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-back-to-run
+        type: link
+        dynamic_testid: false
+      - testid: agent-activity-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-retry
+        type: button
+        dynamic_testid: false
+      - testid: agent-activity-capture-degraded
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capture-degraded-classes
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-scope
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-scope-note
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-section
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-section-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-deltas-unavailable
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-capability-delta-row
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-provenance
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-degraded
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-withheld
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-no-fields
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-fields
+        type: element
+        dynamic_testid: false
+      - testid: agent-activity-record-field
         type: element
         dynamic_testid: false
     /runs/diff:
@@ -10583,6 +10671,8 @@ features:
             - "[x] The run detail page renders the attempt history (RunAttemptHistory.vue) as a STATIC record, deliberately NOT an aria-live region: 1-based attempt numbers over the 0-based wire index, started time, duration (an OPEN attempt reads as running and an unparseable interval as a dash, never a fabricated duration), terminal reason translated from the closed vocabulary (an unrecognised value reads as a translated Unknown, never the raw enum), model and error code; loading, empty (older runs with no recorded attempts) and an inline unavailable + Retry state are all handled without breaking the rest of the page (a 404 or generic fetch failure degrades to unavailable), a monotonic request id discards a stale response when the run id changes mid-flight, and a truncation note appears when total exceeds the returned items (frontend/src/components/runs/RunAttemptHistory.vue, frontend/src/views/RunDetailView.vue, frontend/src/__tests__/RunAttemptHistory.spec.ts)"
             # FAR-3530: run detail and evidence provenance for Farna Agent pins
             - "[x] Run detail and the signed evidence-pack run record expose Farna Agent pin provenance for the run's frozen snapshot (FAR-3530): the run detail response carries agent_provenance with three separate blocks (derived snapshot pins from agent_pins_json and environment_profile_pins_json — agent name/id/version id/version_no, parent version, resolved_digest, bundle_digest, harness, model class/id, bootstrapper requirement/target, effective environment profile id/scope/digest, capabilities and snippet/file/MCP summaries with no secret references or values; observed run status/error code, typed bootstrap failure code/stage and observed runner exit codes from telemetry; reported agent output.json status/summary/pr_url with author agent, secret values masked), and the evidence run-record.json carries the derived pins and run-level observed status/error/bootstrap failure (empty exit-code and reported-output lists because the evidence path loads neither telemetry nor outputs; omitted for pin-less runs) and canonical error code; the release-evidence record_sha256 matches that signed record; the run-detail Dispatched with card renders the three classes with distinct provenance badges, links to the viewer-permitted Agent Version read view (/agents/:id/version?version=...) when the caller holds agent.list and shows the exact pinned version id, shows typed bootstrap/mismatch codes and stages, and never styles agent-reported output as observed (backend/src/farna/core/run_field_provenance.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/audit.py, backend/src/farna/api/routes/agent_versions.py, backend/src/farna/core/evidence_pack/run_record.py, backend/src/farna/core/release_evidence/collect.py, frontend/src/components/runs/RunAgentProvenance.vue, frontend/src/views/RunDetailView.vue, frontend/src/views/AgentVersionView.vue, backend/tests/unit/core/test_run_agent_provenance.py, backend/tests/unit/api/test_runs_agent_provenance.py, backend/tests/unit/api/test_agent_version_read_endpoint.py, backend/tests/integration/test_run_agent_provenance_e2e.py, backend/tests/unit/core/release_evidence/test_collect.py, frontend/src/__tests__/RunAgentProvenance.spec.ts, frontend/src/__tests__/AgentVersionView.spec.ts)"
+            - "[x] The metadata-only Agent activity view reads GET /api/v1/runs/{run_id}/agent-activity behind the dedicated non-delegable runs.agent_activity.read permission key (admin floor; viewer, runner and operator denied): the org-scoped run loader resolves missing/out-of-scope runs to 404, stored observation_captures rows are re-validated through the closed capture allowlist on read and grouped into configuration snapshots, governance events, tool-call and model-call metadata, approvals and policy decisions (a stored capture_degraded row or any non-allowlisted/forbidden/raw field is withheld with empty fields and marks the view capture-degraded, never emitted), capability deltas come from the run's frozen binding snapshot rows (a failed capability-delta read surfaces as unavailable, distinct from no deltas recorded), and the response is metadata and configuration only with no raw capture store; today run creation writes only the configuration snapshot capture while the other allowlisted classes are rendered when recorded and have no production writer yet (backend/src/farna/capture/activity.py, backend/src/farna/api/routes/agent_activity.py, backend/src/farna/db/crud/observation_capture.py, backend/src/farna/auth/permissions.py, backend/tests/unit/core/test_agent_activity_capture_scope.py, backend/tests/unit/api/test_agent_activity_endpoint.py, backend/tests/architecture/test_agent_activity_copy.py)"
+            - "[x] The /runs/:id/activity route renders RunAgentActivityView.vue with a linked entry from run detail (run-detail-agent-activity-link, admin only): loading, error-with-retry and empty states, a metadata-and-configuration-only scope card, a capture-degraded warning naming affected capture classes, per-section record cards with provenance labels and allowlisted fields, withheld degraded records, and frozen capability deltas; interface copy never uses the excluded phrase \"see every internals\" or any equivalent raw-internals claim, enforced by the copy/architecture check (frontend/src/views/RunAgentActivityView.vue, frontend/src/components/runs/AgentActivityRecord.vue, frontend/src/views/RunDetailView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/RunAgentActivityView.spec.ts, backend/tests/architecture/test_agent_activity_copy.py)"
     feat-runtime:
         description: Runtime configuration, rate limits, retention, sandbox concurrency, and the Runners page (D5)
         status: covered

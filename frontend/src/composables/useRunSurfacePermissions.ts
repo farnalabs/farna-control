@@ -22,6 +22,7 @@ export const RUN_SURFACE_PERMISSION_ROLES = {
   // POST .../reject
   'hitl.reject': 'operator',
   'agent.list': 'viewer',
+  'runs.agent_activity.read': 'admin',
 } as const
 
 export type RunSurfacePermission = keyof typeof RUN_SURFACE_PERMISSION_ROLES
@@ -51,5 +52,6 @@ export function useRunSurfacePermissions() {
     // is admin-only (`audit.manage`), on the Community tier.
     canExportEvidencePack: allows('audit.manage'),
     canViewAgentVersion: allows('agent.list'),
+    canViewAgentActivity: allows('runs.agent_activity.read'),
   }
 }
