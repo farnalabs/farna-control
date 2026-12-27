@@ -456,13 +456,17 @@ def _top_level_assignment(prefix: str) -> int:
 
 
 def _arrow_rhs_end(rhs: str) -> int | None:
+    offset = 0
     if rhs.startswith("async") and len(rhs) > 5 and rhs[5].isspace():
-        rhs = rhs[5:].lstrip()
-    if rhs.startswith("("):
-        close = rhs.find(")")
-        return None if close == -1 else close + 1
-    match = re.match(r"[A-Za-z_$][A-Za-z0-9_$]*", rhs)
-    return match.end() if match else None
+        offset = 5
+        while offset < len(rhs) and rhs[offset].isspace():
+            offset += 1
+    rest = rhs[offset:]
+    if rest.startswith("("):
+        close = rest.find(")")
+        return None if close == -1 else offset + close + 1
+    match = re.match(r"[A-Za-z_$][A-Za-z0-9_$]*", rest)
+    return offset + match.end() if match else None
 
 
 def _arrow_name(masked: str, arrow_pos: int, stmt_start: int) -> str:
