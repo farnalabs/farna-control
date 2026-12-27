@@ -22,6 +22,7 @@ from farna.composition_root import build_tracker_adapter
 from farna.db.models.base import Base
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
+from farna.ports.tracker import CAPABILITY_WORK_ITEM_LIST
 
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 
@@ -50,7 +51,7 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
     await eng.dispose()
 
 
-async def _seed_snapshot_rows(engine: AsyncEngine, *, run_id: uuid.UUID) -> None:
+async def _seed_snapshot_rows(engine: AsyncEngine, *, run_id: uuid.UUID, tracker_binding: Any | None = None) -> None:
     maker = async_sessionmaker(engine, expire_on_commit=False)
     profile = SimpleNamespace(
         id=uuid.uuid4(),
@@ -70,13 +71,32 @@ async def _seed_snapshot_rows(engine: AsyncEngine, *, run_id: uuid.UUID) -> None
     )
     snapshots = build_slot_snapshots(
         environment_profile=profile,
-        tracker_binding=build_tracker_adapter(_FakeTrackerConnector()),
+        tracker_binding=tracker_binding if tracker_binding is not None else build_tracker_adapter(_FakeTrackerConnector()),
     )
     async with maker() as session:
         for slot in snapshots:
             if slot.slot == "tracker":
                 session.add(RunBindingSnapshot(run_id=run_id, **slot.to_record()))
         await session.commit()
+
+
+async def test_capability_deltas_helper_surfaces_fault_injected_optional_delta_on_run_record(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.adapters.tracker import TrackerAdapter
+
+    adapter = TrackerAdapter(_FakeTrackerConnector(), optional_capabilities=(CAPABILITY_WORK_ITEM_LIST,))
+    await _seed_snapshot_rows(engine, run_id=_RUN_ID, tracker_binding=adapter)
+    monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock())
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    rows = await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID)
+    assert rows is not None
+    delta = next(row for row in rows if row["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    assert delta["port"] == "tracker"
+    assert delta["adapter_identifier"] == "linear"
+    assert delta["adapter_version"] == "1"
+    assert delta["requirement"] == "optional"
+    assert delta["reason"].strip()
+    assert delta["effect"].strip()
+    assert delta["reference"] == "binding_snapshot.tracker:linear"
 
 
 async def test_capability_deltas_helper_reads_snapshot_rows_for_display(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:

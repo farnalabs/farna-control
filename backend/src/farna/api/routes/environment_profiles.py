@@ -1297,7 +1297,7 @@ def _bind_stream_environment(profile: EnvironmentProfile, hub: RuntimeProviderHu
     except UnboundSlotError as exc:
         return None, _sse_event("failed", str(exc))
     except BindingRefusedError as exc:
-        return None, _sse_event("failed", execution_environment_refusal_message(exc.decision))
+        return None, _sse_event("failed", execution_environment_refusal_message(exc.decision, adapter_identity=exc.adapter_identity))
     return assembled.execution_environment, None
 
 
