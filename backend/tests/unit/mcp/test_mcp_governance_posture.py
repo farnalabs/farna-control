@@ -139,6 +139,21 @@ async def test_load_governance_posture_reads_frozen_snapshot_and_binding_records
     assert posture["egress_posture"]["value"]["posture"] == "enforced_by_substrate"
 
 
+async def test_load_governance_posture_marks_malformed_frozen_pins_unverifiable() -> None:
+    snapshot = _snapshot()
+    snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {_NODE: "corrupt-leaf"}}
+    run = _run(snapshot)
+    binding_snapshot = _binding_snapshot(run)
+    session = _FakeSession(snapshot)
+    with (
+        patch("farna.binding_snapshot.load_run_binding_snapshot_in_session", AsyncMock(return_value=("rows",))),
+        patch("farna.core.binding_snapshot_render.render_binding_snapshot_payload", return_value=binding_snapshot),
+    ):
+        posture = await mcp_runs_module._load_governance_posture(session, run, _ORG)
+
+    assert posture["launched_config_verification"]["value"]["verification_state"] == "unverifiable"
+
+
 async def test_load_governance_posture_ignores_a_snapshot_from_another_organisation() -> None:
     foreign = _snapshot(org_id=uuid.uuid4())
     run = _run(None)

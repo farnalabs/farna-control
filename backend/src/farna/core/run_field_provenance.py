@@ -440,25 +440,44 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
 
 
 def agent_pins_malformed(snapshot: Any | None) -> bool:
-    raw_pins = getattr(snapshot, "agent_pins_json", None) if snapshot is not None else None
-    if raw_pins is None:
+    if snapshot is None:
         return False
-    if not isinstance(raw_pins, Mapping):
-        return True
-    nodes = raw_pins.get("nodes")
-    if nodes is None:
-        return False
-    if not isinstance(nodes, Mapping):
-        return True
-    for node_id, entry in nodes.items():
-        if not isinstance(node_id, str) or not node_id.strip():
+    raw_pins = getattr(snapshot, "agent_pins_json", None)
+    if raw_pins is not None:
+        if not isinstance(raw_pins, Mapping):
             return True
-        if not isinstance(entry, Mapping):
+        nodes = raw_pins.get("nodes")
+        if nodes is not None:
+            if not isinstance(nodes, Mapping):
+                return True
+            for node_id, entry in nodes.items():
+                if not isinstance(node_id, str) or not node_id.strip():
+                    return True
+                if not isinstance(entry, Mapping):
+                    return True
+                agent_id = entry.get("agent_id")
+                agent_version_id = entry.get("agent_version_id")
+                if not isinstance(agent_id, str) or not agent_id.strip():
+                    return True
+                if not isinstance(agent_version_id, str) or not agent_version_id.strip():
+                    return True
+    raw_env = getattr(snapshot, "environment_profile_pins_json", None)
+    if raw_env is not None:
+        if not isinstance(raw_env, Mapping):
             return True
-        agent_id = entry.get("agent_id")
-        agent_version_id = entry.get("agent_version_id")
-        if not isinstance(agent_id, str) or not agent_id.strip() or not isinstance(agent_version_id, str) or not agent_version_id.strip():
-            return True
+        leaves = raw_env.get("leaves")
+        if leaves is not None:
+            if not isinstance(leaves, Mapping):
+                return True
+            for node_id, leaf in leaves.items():
+                if not isinstance(node_id, str) or not node_id.strip():
+                    return True
+                if not isinstance(leaf, Mapping):
+                    return True
+                for key in ("effective_profile_id", "scope_source", "profile_runtime_digest"):
+                    value = leaf.get(key)
+                    if value is not None and (not isinstance(value, str) or not value.strip()):
+                        return True
     return False
 
 

@@ -43,7 +43,7 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict
 
 from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
-from farna.core.capability_scope import agent_granted_connector_types
+from farna.core.connector_refs import connector_ref_type_id
 
 __all__ = [
     "GOVERNANCE_POSTURE_SCHEMA_VERSION",
@@ -189,6 +189,15 @@ def _egress_missing_reason(code: str) -> str:
     return REASON_NO_EXECUTION_CONFIG_FOR_EGRESS
 
 
+def _valid_connector_ref(ref: Any) -> bool:
+    if isinstance(ref, str):
+        return bool(ref.strip())
+    if isinstance(ref, Mapping):
+        selected = next((ref.get(key) for key in ("connector_type_id", "connector_type", "type") if ref.get(key)), None)
+        return isinstance(selected, str) and bool(selected.strip())
+    return False
+
+
 def _valid_agent_surface_entry(entry: Mapping[str, Any]) -> bool:
     if _str_or_none(entry.get("agent_id")) is None or not isinstance(entry.get("present"), bool):
         return False
@@ -199,7 +208,7 @@ def _valid_agent_surface_entry(entry: Mapping[str, Any]) -> bool:
     raw_refs = entry.get("connector_type_refs")
     if not isinstance(raw_refs, (list, tuple)):
         return False
-    return not any(not isinstance(ref, (str, Mapping)) for ref in raw_refs)
+    return not any(not _valid_connector_ref(ref) for ref in raw_refs)
 
 
 def _valid_connector_surface_entry(entry: Mapping[str, Any]) -> bool:
@@ -233,7 +242,7 @@ def _agent_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     registry_gated = entry.get("registry_gated") is True
     raw_refs = entry.get("connector_type_refs")
     refs = raw_refs if isinstance(raw_refs, (list, tuple)) else []
-    granted = sorted(agent_granted_connector_types(refs)) if present and not registry_gated else []
+    granted = sorted({connector_ref_type_id(ref) for ref in refs}) if present and not registry_gated else []
     return {
         "agent_id": _str_or_none(entry.get("agent_id")),
         "present": present,
@@ -445,6 +454,7 @@ def _launched_config_verification_record(
         pins_present=bool(pins),
         pins_malformed=pins_malformed,
         binding_snapshot_present=parsed.snapshot_provided,
+        binding_malformed=parsed.config is None or parsed.surfaces is None or parsed.profile is None or parsed.egress_profile_malformed,
         checks=checks,
     )
     value = {
@@ -461,9 +471,10 @@ def _verification_state(
     pins_present: bool,
     pins_malformed: bool,
     binding_snapshot_present: bool,
+    binding_malformed: bool,
     checks: Mapping[str, Any],
 ) -> str:
-    if not pins_present or pins_malformed or not binding_snapshot_present:
+    if not pins_present or pins_malformed or not binding_snapshot_present or binding_malformed:
         return VERIFICATION_STATE_UNVERIFIABLE
     run_matches = checks["binding_snapshot_run_matches"]
     every_agent_present = checks["every_pinned_agent_in_frozen_surface"]

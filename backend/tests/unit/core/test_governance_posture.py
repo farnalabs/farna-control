@@ -256,6 +256,16 @@ def test_credential_scope_malformed_connector_type_refs_is_unavailable() -> None
     assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
+def test_credential_scope_reads_supported_connector_ref_shapes() -> None:
+    refs = ["github", {"type": "linear"}, {"connector_type_id": "slack"}, {"connector_type": "notion"}]
+    agents = [_agent_surface(connector_type_refs=refs)]
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents))
+    record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["agents"][0]["granted_connector_types"] == ["github", "linear", "notion", "slack"]
+
+
 def test_credential_scope_gated_agent_contributes_no_grant_and_absent_agent_none() -> None:
     agents = [
         _agent_surface(agent_id="agent-gated", registry_gated=True),
@@ -347,6 +357,11 @@ def test_absent_minimal_surface_entries_are_accepted() -> None:
         ([{"agent_id": "a1", "present": True, "registry_gated": False}], None),
         ([{"agent_id": "a1"}], None),
         ([{"agent_id": None, "present": True, "registry_gated": False, "connector_type_refs": []}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [""]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{"connector_type": 7}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{"type": ""}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [7]}], None),
         (None, [{"connector_instance_id": "c1", "present": True}]),
         (None, [{"connector_instance_id": "c1", "present": True, "status": "active", "connector_type_id": "github"}]),
         (None, [{"connector_instance_id": "c1"}]),
@@ -359,6 +374,11 @@ def test_absent_minimal_surface_entries_are_accepted() -> None:
         "agent-missing-refs",
         "agent-missing-present",
         "agent-null-id",
+        "agent-blank-ref",
+        "agent-non-string-ref-type",
+        "agent-blank-ref-type",
+        "agent-empty-ref-mapping",
+        "agent-non-string-ref",
         "connector-missing-fields",
         "connector-missing-allowed-operations",
         "connector-missing-present",
@@ -614,6 +634,35 @@ def test_launched_config_verification_unavailable_without_any_record(agent_prove
 
     assert record.provenance_class is ProvenanceClass.UNAVAILABLE
     assert record.reason == REASON_NO_LAUNCHED_CONFIG_SOURCE
+
+
+def test_launched_config_verification_is_unverifiable_when_connector_surfaces_are_malformed() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(),
+        binding_snapshot=_binding_snapshot(connectors=[{"bad": "shape"}]),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_egress_profile_is_malformed() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = {"provider_type": "e2b", "network_policy": 123}
+    posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_frozen_profile_is_absent() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = None
+    posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
 def test_launched_config_verification_is_unverifiable_with_malformed_pins_and_no_record() -> None:

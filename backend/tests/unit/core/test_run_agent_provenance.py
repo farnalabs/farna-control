@@ -217,6 +217,34 @@ def test_pin_without_environment_leaf_has_no_profile_fields() -> None:
         (_snapshot({_NODE_ID: {"agent_id": _AGENT_ID}}), True),
         (_snapshot({_NODE_ID: {"agent_id": _AGENT_ID, "agent_version_id": "   "}}), True),
         (_snapshot({_NODE_ID: _entry()}), False),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json="not-a-mapping"), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"schemaVersion": 1}), False),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": []}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {"   ": {}}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: "not-a-leaf"}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": 7}}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: {"scope_source": "   "}}}), True),
+        (
+            SimpleNamespace(
+                agent_pins_json=None,
+                environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": _PROFILE_ID, "scope_source": "node", "profile_runtime_digest": _PROFILE_DIGEST}}},
+            ),
+            False,
+        ),
+        (
+            SimpleNamespace(
+                agent_pins_json=None,
+                environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": None, "scope_source": None, "profile_runtime_digest": None}}},
+            ),
+            False,
+        ),
+        (
+            SimpleNamespace(
+                agent_pins_json={"nodes": {_NODE_ID: _entry()}},
+                environment_profile_pins_json={"leaves": {_NODE_ID: "not-a-leaf"}},
+            ),
+            True,
+        ),
     ],
     ids=[
         "no-snapshot",
@@ -230,6 +258,16 @@ def test_pin_without_environment_leaf_has_no_profile_fields() -> None:
         "missing-version-id",
         "blank-version-id",
         "valid",
+        "env-not-mapping",
+        "env-leaves-absent",
+        "env-leaves-not-mapping",
+        "env-blank-node-key",
+        "env-leaf-not-mapping",
+        "env-leaf-non-string-field",
+        "env-leaf-blank-field",
+        "env-leaf-valid",
+        "env-leaf-explicit-none",
+        "valid-pins-with-malformed-env",
     ],
 )
 def test_agent_pins_malformed_detects_unrepresentable_frozen_pins(snapshot: Any, expected: bool) -> None:

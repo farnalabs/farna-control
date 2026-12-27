@@ -308,6 +308,18 @@ def test_build_run_response_governance_posture_is_unverifiable_when_a_frozen_pin
     assert response.governance_posture.launched_config_verification.value["verification_state"] == "unverifiable"
 
 
+def test_build_run_response_governance_posture_is_unverifiable_when_environment_profile_pins_are_malformed() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {_NODE: "corrupt-leaf"}}
+    run = _run(snapshot)
+    binding_snapshot = _governance_binding_snapshot(run)
+
+    response = runs_module._build_run_response(run, binding_snapshot=binding_snapshot, historical_read=True)
+
+    assert response.governance_posture is not None
+    assert response.governance_posture.launched_config_verification.value["verification_state"] == "unverifiable"
+
+
 def test_build_run_response_governance_posture_is_honest_without_binding_snapshot() -> None:
     snapshot = _snapshot(pins=_pins_nodes())
     run = _run(snapshot)
