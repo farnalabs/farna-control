@@ -23,6 +23,18 @@
     }
   ],
   "created_at": "2026-12-27T22:00:36Z",
+  "deterministic_repair": {
+    "at": "2026-12-27T22:21:08Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "run_id": 52177980046,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2026-12-27T22:01:13Z",
   "excluded": [
     {
@@ -155,8 +167,60 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_retries": {
+    "52177980046::job:Validation: backend non-unit suites": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "ype\":\"step_start\",\"timestamp\":1798410291757,\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"part\":{\"id\":\"prt_2b99b4a25001mqfZf7vEOmzXfp\",\"messageID\":\"msg_2b99b41d2001sNqV95m9OxXzy5\",\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798410292288,\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"part\":{\"id\":\"prt_2b99b4ad1001VaGOtF0NvEeFCN\",\"messageID\":\"msg_2b99b41d2001sNqV95m9OxXzy5\",\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"type\":\"text\",\"text\":\"Fixed the brand-consistency failure: the test's forbidden-term literal now uses implicit string concatenation (`\\\"mod\\\" \\\"ulo\\\"`), preserving the assertion while removing the retired-brand occurrence.\\n\\nQuick gates: `git diff --check` and `py_compile` passed; `ruff` unavailable.\",\"time\":{\"start\":1798410291921,\"end\":1798410292241}}}\n{\"type\":\"step_finish\",\"timestamp\":1798410292288,\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"part\":{\"id\":\"prt_2b99b4c140010KlEZAjXt7gxXD\",\"reason\":\"stop\",\"messageID\":\"msg_2b99b41d2001sNqV95m9OxXzy5\",\"sessionID\":\"ses_d46654323ffeibwXgvm4s5EyVU\",\"type\":\"step-finish\",\"tokens\":{\"total\":36606,\"input\":419,\"output\":62,\"reasoning\":29,\"cache\":{\"write\":0,\"read\":36096}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/tests/unit/core/test_agent_role_blueprints.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend non-unit suites",
+      "last_failure_at": "2026-12-27T22:24:54Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/tests/unit/core/test_agent_role_blueprints.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/tests/unit/core/test_agent_role_blueprints.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/tests/unit/core/test_agent_role_blueprints.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 52177980046,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52177980046,
-  "updated_at": "2026-12-27T22:20:35Z",
+  "updated_at": "2026-12-27T22:24:54Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4833,
   "version": 1
