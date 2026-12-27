@@ -625,3 +625,189 @@ async def test_ephemeral_exec_keeps_no_separate_control_dir() -> None:
         assert ref not in provider._control_dirs
     finally:
         await provider.destroy_workspace(ref)
+
+
+async def test_control_dir_mkdtemp_failure_is_typed(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+
+    def _fail(*_args: object, **_kwargs: object) -> str:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _fail)
+    with pytest.raises(RuntimeError, match="Failed to create private control directory"):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    assert folder.is_dir()
+    assert not provider._workspaces
+    assert not provider._control_dirs
+
+
+async def test_control_dir_chmod_failure_cleans_created_dir(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    created: list[Path] = []
+    real_mkdtemp = local_mod.tempfile.mkdtemp
+
+    def _record(*args: object, **kwargs: object) -> str:
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(Path(path))
+        return path
+
+    def _deny_chmod(self: Path, mode: int) -> None:
+        del self, mode
+        raise OSError("chmod denied")
+
+    monkeypatch.setattr(local_mod.tempfile, "mkdtemp", _record)
+    monkeypatch.setattr(local_mod.Path, "chmod", _deny_chmod)
+    with pytest.raises(RuntimeError, match="Failed to secure private control directory"):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    assert len(created) == 1
+    assert not await anyio.Path(created[0]).exists()
+    assert not provider._workspaces
+
+
+async def test_control_dir_equal_to_host_workspace_is_refused_without_deletion(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "host-folder"
+    folder.mkdir()
+    marker = folder / "keep.txt"
+    marker.write_text("host data", encoding="utf-8")
+
+    def _same_as_workspace(*_args: object, **_kwargs: object) -> str:
+        return str(folder)
+
+    monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _same_as_workspace)
+    with pytest.raises(RuntimeProviderError, match="inside the selected host workspace"):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    assert folder.is_dir()
+    assert marker.read_text(encoding="utf-8") == "host data"
+    assert not provider._workspaces
+
+
+async def test_remove_private_control_dir_handles_absent_path_and_os_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+    from farna.core.runtime_provider.local import _remove_private_control_dir
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _remove_private_control_dir(str(tmp_path / "absent-control"), str(workspace))
+
+    control = tmp_path / "control"
+    control.mkdir()
+
+    def _deny_lstat(_path: object) -> object:
+        raise OSError("lstat denied")
+
+    monkeypatch.setattr(local_mod.os, "lstat", _deny_lstat)
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(control), str(workspace))
+    assert "could not be inspected" in caplog.text
+    monkeypatch.undo()
+
+    def _deny_resolve(self: Path) -> Path:
+        del self
+        raise OSError("resolve denied")
+
+    monkeypatch.setattr(local_mod.Path, "resolve", _deny_resolve)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(control), str(workspace))
+    assert "could not be resolved" in caplog.text
+    monkeypatch.undo()
+
+    def _deny_rmtree(_path: object) -> None:
+        raise OSError("rmtree denied")
+
+    monkeypatch.setattr(local_mod.shutil, "rmtree", _deny_rmtree)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(control), str(workspace))
+    assert "cleanup failed" in caplog.text
+    assert await anyio.Path(control).is_dir()
+
+
+async def test_remove_private_control_dir_handles_links_and_non_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import farna.core.runtime_provider.local as local_mod
+    from farna.core.runtime_provider.local import _remove_private_control_dir
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    control_file = tmp_path / "control-file"
+    control_file.write_text("orphan", encoding="utf-8")
+    _remove_private_control_dir(str(control_file), str(workspace))
+    assert not await anyio.Path(control_file).exists()
+
+    control_file.write_text("orphan", encoding="utf-8")
+    real_unlink = local_mod.Path.unlink
+
+    def _deny_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        del self, args, kwargs
+        raise OSError("unlink denied")
+
+    monkeypatch.setattr(local_mod.Path, "unlink", _deny_unlink)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(control_file), str(workspace))
+    assert "cleanup failed" in caplog.text
+    assert await anyio.Path(control_file).exists()
+    monkeypatch.setattr(local_mod.Path, "unlink", real_unlink)
+
+    link = tmp_path / "control-link"
+    await asyncio.to_thread(link.symlink_to, workspace, target_is_directory=True)
+    monkeypatch.setattr(local_mod.Path, "unlink", _deny_unlink)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="farna.core.runtime_provider.local"):
+        _remove_private_control_dir(str(link), str(workspace))
+    assert "link cleanup failed" in caplog.text
+    assert await anyio.Path(link).is_symlink()
+    monkeypatch.setattr(local_mod.Path, "unlink", real_unlink)
+
+
+async def test_destroy_unknown_workspace_removes_orphaned_control_dir(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+) -> None:
+    control = tmp_path / "orphan-control"
+    control.mkdir()
+    provider._control_dirs["stale-control-ref"] = str(control)
+    await provider.destroy_workspace("stale-control-ref")
+    assert not await anyio.Path(control).exists()
+    assert "stale-control-ref" not in provider._control_dirs
+
+
+async def test_destroy_host_backed_without_control_dir_preserves_host_folder(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "legacy-host-folder"
+    folder.mkdir()
+    marker = folder / "keep.txt"
+    marker.write_text("host data", encoding="utf-8")
+    provider._workspaces["legacy-ref"] = str(folder.resolve())
+    provider._host_workspaces.add("legacy-ref")
+    await provider.destroy_workspace("legacy-ref")
+    assert folder.is_dir()
+    assert marker.read_text(encoding="utf-8") == "host data"
+    assert "legacy-ref" not in provider._workspaces
+    assert "legacy-ref" not in provider._host_workspaces

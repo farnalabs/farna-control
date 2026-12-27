@@ -49,7 +49,7 @@ import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from farna.core.runtime_provider import (
     WORKSPACE_DIR_PREFIX,
@@ -675,8 +675,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             self._configs[ref] = config
             if host_backed:
                 self._host_workspaces.add(ref)
-                if control_dir is not None:
-                    self._control_dirs[ref] = control_dir
+                self._control_dirs[ref] = cast(str, control_dir)
         except Exception:
             if control_dir is not None:
                 await asyncio.to_thread(_remove_private_control_dir, control_dir, workspace_dir)
