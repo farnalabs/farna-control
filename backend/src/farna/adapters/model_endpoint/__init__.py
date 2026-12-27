@@ -1,3 +1,10 @@
+"""HTTP model-endpoint adapter for the named loopback-http-model-endpoint binding.
+
+Issues HTTP requests to an OpenAI-compatible model endpoint for completions,
+streaming, structured output, embeddings, model listing, usage and health via
+the closed model-endpoint capability contract.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -22,6 +29,8 @@ _FIXTURE_PROMPT: Final[str] = "fixture prompt"
 
 
 class ModelEndpointError(RuntimeError):
+    """Named model-endpoint failure carrying an error_code."""
+
     def __init__(self, error_code: str, message: str) -> None:
         self.error_code = error_code
         super().__init__(f"{error_code}: {message}")
@@ -88,6 +97,8 @@ def _stream_event_content(payload_text: str) -> str | None:
 
 
 class HttpModelEndpointAdapter:
+    """HTTP adapter for an OpenAI-compatible model endpoint."""
+
     adapter_identity = LOOPBACK_GATEWAY_BINDING
 
     def __init__(
@@ -111,9 +122,11 @@ class HttpModelEndpointAdapter:
         self._completion_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def manifest(self) -> CapabilityManifest:
+        """Return the closed capability manifest for the model-endpoint binding."""
         return load_capability_manifest(named_binding_payload(Port.MODEL_ENDPOINT, self.adapter_identity))
 
     def probe(self) -> CapabilityProbeResult:
+        """Exercise the endpoint operations and report the observed capability probe."""
         manifest = self.manifest()
         try:
             observed = self.exercise_capabilities()
@@ -205,6 +218,7 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        """Return the model completion for a prompt, reusing the cached response for a repeated request."""
         if timeout_seconds is not None:
             _resolve_timeout(timeout_seconds, self._timeout_seconds)
         body = self._chat_body(prompt, model=model)
@@ -281,6 +295,7 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        """Return the streamed model completion for a prompt."""
         body = self._chat_body(prompt, model=model)
         body["stream"] = True
         timeout = _resolve_timeout(timeout_seconds, self._timeout_seconds)
@@ -293,6 +308,7 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        """Return the structured JSON completion for a prompt."""
         payload = self._request(
             "POST",
             "/v1/chat/completions",
@@ -323,6 +339,7 @@ class HttpModelEndpointAdapter:
         model: str = DEFAULT_MODEL,
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        """Return the embedding vector and usage for input text."""
         if not isinstance(text, str) or not text.strip():
             raise ModelEndpointError("gateway.invalid_input", "gateway embeddings requires non-empty input")
         if len(text) > MAX_INPUT_CHARS:
@@ -345,12 +362,14 @@ class HttpModelEndpointAdapter:
         return {"model": response_model, "embedding": embedding, "usage": _usage_map(payload.get("usage"))}
 
     def health(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+        """Return the endpoint health payload."""
         payload = self._request("GET", "/health", timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
             raise ModelEndpointError("gateway.invalid_response", "gateway health response is not a mapping")
         return dict(payload)
 
     def models(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+        """Return the endpoint model-list payload."""
         payload = self._request("GET", "/v1/models", timeout_seconds=timeout_seconds)
         listed = payload.get("models") if isinstance(payload, Mapping) else None
         if not isinstance(listed, list):
@@ -358,12 +377,14 @@ class HttpModelEndpointAdapter:
         return {"models": list(listed)}
 
     def usage(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+        """Return the endpoint usage payload."""
         payload = self._request("GET", "/v1/usage", timeout_seconds=timeout_seconds)
         if not isinstance(payload, Mapping):
             raise ModelEndpointError("gateway.invalid_response", "gateway usage response is not a mapping")
         return dict(payload)
 
     def exercise_capabilities(self) -> frozenset[str]:
+        """Exercise endpoint operations and return the capabilities actually observed."""
         observed: set[str] = set()
         self.health()
         observed.add("health.probe")
@@ -382,6 +403,7 @@ class HttpModelEndpointAdapter:
         return frozenset(observed)
 
     def replay_wire_fixture(self) -> WireReplayResult:
+        """Issue the fixture completion request and return its wire fixture."""
         body = self._chat_body(_FIXTURE_PROMPT, model=DEFAULT_MODEL)
         payload = self._request("POST", "/v1/chat/completions", json_body=body)
         return WireReplayResult(request={"method": "POST", "path": "/v1/chat/completions", "body": body}, response={"status": 200, "body": payload})

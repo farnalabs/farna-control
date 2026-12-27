@@ -1,3 +1,11 @@
+"""Named Beta reference bindings for the runtime, model-endpoint, tracker, source-host and rules-projection ports.
+
+Neutral leaf shared by the concrete adapters, the run-binding snapshot builder
+and the version-manifest consistency checks. It declares the named bindings and
+the closed capability-manifest payload builder the adapters and composition-root
+helpers consume.
+"""
+
 from __future__ import annotations
 
 import hashlib

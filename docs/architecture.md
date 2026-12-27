@@ -1468,10 +1468,12 @@ builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
 (not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match. Each added named binding (`jira` tracker, `gitlab` source host)
-also has a single-seam swap cell resolved through the production configured-
-connector resolver and swapped through the same snapshot builder with no
-pipeline change; no live parity is claimed for these low-risk ports.
+fields match. The added low-risk named bindings (`jira` tracker, `gitlab`
+source host) also have single-seam swap cells resolved through the production
+configured-connector resolver and swapped through the same snapshot builder with
+no pipeline change; no live parity is claimed for these low-risk ports. The
+agent-runtime and model-endpoint named bindings record separate local live
+parity evidence as described above.
 
 ### Governed ticket-to-PR loop
 

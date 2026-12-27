@@ -1,3 +1,10 @@
+"""Local-process agent-runtime adapter for the named local-process-runtime binding.
+
+Creates isolated runtime sessions and executes each task in a local subprocess,
+exposing stream, tool, artifact, log, usage, cancel and teardown operations
+through the closed agent-runtime capability contract.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -43,6 +50,8 @@ _ENV_ALLOWLIST: Final[tuple[str, ...]] = (
 
 
 class AgentRuntimeError(RuntimeError):
+    """Named agent-runtime failure carrying an error_code."""
+
     def __init__(self, error_code: str, message: str) -> None:
         self.error_code = error_code
         super().__init__(f"{error_code}: {message}")
@@ -61,6 +70,7 @@ class _Session:
 
 
 def session_id_for(workload_key: str) -> str:
+    """Return the deterministic session id for *workload_key*."""
     return _SESSION_PREFIX + hashlib.sha256(workload_key.encode("utf-8")).hexdigest()[:12]
 
 
@@ -81,6 +91,8 @@ def _subprocess_env() -> dict[str, str]:
 
 
 class LocalProcessAgentRuntimeAdapter:
+    """Agent-runtime adapter backed by one local subprocess per executed task."""
+
     adapter_identity = LOCAL_AGENT_RUNTIME_BINDING
 
     def __init__(self, *, executable: str | None = None) -> None:
@@ -88,9 +100,11 @@ class LocalProcessAgentRuntimeAdapter:
         self._executable = executable if executable is not None else sys.executable
 
     def manifest(self) -> CapabilityManifest:
+        """Return the closed capability manifest for the local-process runtime binding."""
         return load_capability_manifest(named_binding_payload(Port.AGENT_RUNTIME, self.adapter_identity))
 
     def probe(self) -> CapabilityProbeResult:
+        """Exercise the runtime operations and report the observed capability probe."""
         manifest = self.manifest()
         try:
             observed = self.exercise_capabilities()
@@ -126,6 +140,7 @@ class LocalProcessAgentRuntimeAdapter:
         return session.workspace
 
     def create_session(self, workload_key: str) -> dict[str, Any]:
+        """Return the session id for a workload key, creating the session when absent."""
         if not isinstance(workload_key, str) or not workload_key.strip():
             raise AgentRuntimeError("runtime.invalid_input", "create_session requires a non-empty workload key")
         session_id = session_id_for(workload_key)
@@ -136,6 +151,7 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "state": session.state}
 
     def execute(self, session_id: str, task: str, *, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
+        """Execute a task in the session's local subprocess and return its exit status and output."""
         session = self._session(session_id)
         if not isinstance(task, str) or not task.strip() or "\x00" in task:
             raise AgentRuntimeError("runtime.invalid_input", "execute requires a non-empty task without NUL bytes")
@@ -189,16 +205,19 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "exit": completed.returncode, "output": output}
 
     def stream(self, session_id: str) -> dict[str, Any]:
+        """Return the recorded stdout chunks for a session."""
         session = self._session(session_id)
         chunks = [] if session.output is None else [{"seq": 0, "stream": "stdout", "data": session.output}]
         return {"session_id": session_id, "chunks": chunks}
 
     def cancel(self, session_id: str) -> dict[str, Any]:
+        """Mark a session cancelled and return its state."""
         session = self._session(session_id)
         session.state = "cancelled"
         return {"session_id": session_id, "state": session.state}
 
     def teardown(self, session_id: str) -> dict[str, Any]:
+        """Remove a session's workspace and mark it torn down."""
         session = self._sessions.get(session_id)
         if session is None:
             return {"session_id": session_id, "state": "torn_down"}
@@ -212,6 +231,7 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "state": session.state}
 
     def tool_call(self, session_id: str, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """Invoke an allowed runtime tool for a session and return its result."""
         self._session(session_id)
         if not isinstance(tool, str) or not tool.strip():
             raise AgentRuntimeError("runtime.invalid_input", "tool_call requires a non-empty tool name")
@@ -222,6 +242,7 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "tool": tool, "result": {"echo": dict(arguments)}}
 
     def artifact_read(self, session_id: str, path: str) -> dict[str, Any]:
+        """Read a workspace-relative artifact from a session's workspace."""
         session = self._session(session_id)
         if session.workspace is None or not isinstance(path, str) or not path.strip() or "\x00" in path:
             raise AgentRuntimeError("runtime.artifact_not_found", f"artifact {path!r} does not exist")
@@ -242,6 +263,7 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "path": path, "content": content}
 
     def log_tail(self, session_id: str, *, max_bytes: int = 4096) -> dict[str, Any]:
+        """Return the final *max_bytes* of a session's log."""
         session = self._session(session_id)
         if max_bytes <= 0:
             return {"session_id": session_id, "tail": ""}
@@ -250,10 +272,12 @@ class LocalProcessAgentRuntimeAdapter:
         return {"session_id": session_id, "tail": tail}
 
     def usage_report(self, session_id: str) -> dict[str, Any]:
+        """Return the session's cumulative call and token counts."""
         session = self._session(session_id)
         return {"session_id": session_id, "calls": session.calls, "tokens": 0}
 
     def exercise_capabilities(self) -> frozenset[str]:
+        """Exercise runtime operations and return the capabilities actually observed."""
         observed: set[str] = set()
         probe_session = str(self.create_session("capability-probe")["session_id"])
         observed.add("session.create")
@@ -278,6 +302,7 @@ class LocalProcessAgentRuntimeAdapter:
         return frozenset(observed)
 
     def replay_wire_fixture(self) -> WireReplayResult:
+        """Execute the fixture session workload and return its wire fixture."""
         session_id = str(self.create_session("fixture-workload")["session_id"])
         try:
             executed = self.execute(session_id, "fixture-task")
