@@ -67,8 +67,8 @@
       "title": "test(FAR-3429): guard Beta absence of raw observation store and break-glass contract"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T20:19:43Z",
+  "updated_at": "2026-12-27T20:19:48Z",
   "version": 1
 }
