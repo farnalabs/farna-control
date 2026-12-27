@@ -2080,7 +2080,12 @@ class TriggerEngine:
         trigger_type: str | None = None,
     ) -> TriggerEvent:
         stored_type = getattr(trigger, "stored_trigger_type", None)
-        resolved_type = trigger_type if trigger_type is not None else (stored_type if isinstance(stored_type, str) else trigger.trigger_type)
+        if trigger_type is not None:
+            resolved_type = trigger_type
+        elif isinstance(stored_type, str):
+            resolved_type = stored_type
+        else:
+            resolved_type = trigger.trigger_type
         event = TriggerEvent(
             organisation_id=org_id,
             trigger_id=trigger.id,
