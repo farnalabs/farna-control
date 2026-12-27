@@ -32,13 +32,13 @@ from farna.core.secret_use import actor_from_principal
 from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
+    agent_names_by_id,
     children_for_version,
     children_for_versions,
     get_agent_version,
     list_agent_versions,
 )
 from farna.db.crud.agent_version import require_agent as _require_agent
-from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -280,15 +280,7 @@ async def _parent_agent_names(
     agent_ids = {parent_agent_id for _, parent_agent_id in metadata.values()}
     if not agent_ids:
         return {}
-    rows = (
-        await session.execute(
-            select(Agent.id, Agent.name).where(
-                Agent.organisation_id == org_id,
-                Agent.id.in_(agent_ids),
-            )
-        )
-    ).all()
-    return {row[0]: row[1] for row in rows}
+    return await agent_names_by_id(session, org_id=org_id, agent_ids=agent_ids)
 
 
 async def _version_response(

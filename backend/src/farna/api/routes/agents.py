@@ -59,7 +59,7 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
-from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS
+from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS, agent_names_by_id
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
@@ -662,25 +662,6 @@ async def _parent_version_metadata_by_id(
     return {row[0]: (row[1], row[2]) for row in rows}
 
 
-async def _agent_names_by_id(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    agent_ids: set[uuid.UUID],
-) -> dict[uuid.UUID, str]:
-    if not agent_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(Agent.id, Agent.name).where(
-                Agent.organisation_id == org_id,
-                Agent.id.in_(agent_ids),
-            )
-        )
-    ).all()
-    return {row[0]: row[1] for row in rows}
-
-
 def _parent_version_ids(versions_by_id: dict[uuid.UUID, AgentVersion]) -> set[uuid.UUID]:
     parent_ids: set[uuid.UUID] = set()
     for version in versions_by_id.values():
@@ -735,7 +716,7 @@ async def _agent_version_metadata(
     version_ids: set[uuid.UUID] = {current_version_id for agent in agents if (current_version_id := getattr(agent, "current_version_id", None)) is not None}
     versions_by_id = await _agent_versions_by_id(session, org_id=org_id, version_ids=version_ids)
     parent_metadata = await _parent_version_metadata_by_id(session, org_id=org_id, version_ids=_parent_version_ids(versions_by_id))
-    parent_agent_names = await _agent_names_by_id(session, org_id=org_id, agent_ids={parent_agent_id for _, parent_agent_id in parent_metadata.values()})
+    parent_agent_names = await agent_names_by_id(session, org_id=org_id, agent_ids={parent_agent_id for _, parent_agent_id in parent_metadata.values()})
     return {
         agent.id: _agent_version_fields(
             agent,
