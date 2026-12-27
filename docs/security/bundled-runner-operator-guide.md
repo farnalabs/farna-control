@@ -599,7 +599,9 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   of the control artefacts (prompt, input, output.json, agent.log, schemas,
   bridge/config or bootstrap files), which stay in the private control
   directory and are removed at teardown — the host folder is never deleted or
-  recursively cleaned. A file created before the grant (for example the node's
+  recursively cleaned. Managed workspace inputs configured under `/home/user/...`
+  are cloned under `/workspace/...` in the selected host folder and survive
+  teardown there. A file created before the grant (for example the node's
   `prompt.md`) is readable inside the sandbox — proven against the real
   executor (FAR-3279).
 - **Network:** **denied by default** via capability-based controls (an empty
@@ -618,7 +620,12 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
   workspace `/home/user/...` (and the log file) maps to the private control
   directory and `/workspace/...` (plus relative paths / cwd) maps to the
-  selected host folder. The command runs in a shell the
+  selected host folder. Agent-visible paths follow the same mapping on
+  host-backed local runs: schema paths injected into the prompt and the runner
+  manifest `prompt_path` carry the mapped control-directory path, and an
+  `output.json` written at that mapped control path or relative to the
+  workspace cwd lands in the private control directory and is read back from
+  there. The command runs in a shell the
   host actually ships: on Windows the mapped command line is passed directly to
   `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
   agent-writable workspace, so there is no fixed path a pre-seeded reparse point

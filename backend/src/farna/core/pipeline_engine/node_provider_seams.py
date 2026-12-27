@@ -751,6 +751,20 @@ def _require_dispatch_spec(spec: "WorkspaceSpec | None") -> "WorkspaceSpec":
     return spec
 
 
+def _map_agent_text_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+    mapper = getattr(type(provider), "map_agent_text", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, text))
+    return text
+
+
+def _map_agent_path_for_provider(provider: "RuntimeProvider | None", provider_ref: str, path: str) -> str:
+    mapper = getattr(type(provider), "map_agent_path", None)
+    if callable(mapper):
+        return str(mapper(provider, provider_ref, path))
+    return path
+
+
 class _ProviderCommands:
     """``sandbox.commands`` stand-in on the FAR-1050 R4 dispatch path.
 
@@ -843,6 +857,13 @@ class _ProviderMediatedHandle:
     async def kill(self, **_kwargs: Any) -> None:
         """T5 kill site: ``destroy_workspace`` on the provider that created it."""
         await self._provider.destroy_workspace(self.sandbox_id)
+
+    def map_workspace_input_dest(self, dest: str) -> str:
+        """Map a managed workspace-input destination through the provider seam."""
+        mapper = getattr(type(self._provider), "map_workspace_input_dest", None)
+        if callable(mapper):
+            return str(mapper(self._provider, self.sandbox_id, dest))
+        return dest
 
     async def get_metrics(self) -> list[WorkspaceMetrics]:
         """Resource-cap poll site: the ABC's ``get_metrics`` primitive (FAR-1050 R6).

@@ -25,8 +25,6 @@ async def test_host_workspace_separates_control_tmpfs_from_code_bind(
 ) -> None:
     folder = tmp_path / "host-workspace"
     folder.mkdir()
-    # Models a prepared allowlisted folder accessible to the Docker runner
-    # user (uid/gid 1001) as workspace-init prepares the default folder.
     folder.chmod(0o777)
     marker = folder / "keep.txt"
     marker.write_text("host data", encoding="utf-8")

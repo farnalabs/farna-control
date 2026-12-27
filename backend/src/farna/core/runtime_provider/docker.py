@@ -54,13 +54,7 @@ _DEFAULT_HARDENING_MEMORY_MB = 1024
 # for an opencode session (verified by the GA opencode scenario).
 _TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
-# Host-backed runs: /home/user is the per-run private control
-# directory (0700, owned by the container runner user) while the selected host
-# folder is bind-mounted at /workspace. Ephemeral runs keep the historical
-# 1777 workdir tmpfs where /home/user is the workspace root itself.
 _TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
-# Root opt-out images run as uid 0 (capabilities dropped, so a 0700 tmpfs must
-# be root-owned for the process to traverse it).
 _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
 _TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
@@ -422,8 +416,6 @@ class DockerRuntimeProvider(RuntimeProvider):
             # user. umask 0002 makes files this container creates group-writable
             # (0664) so the app user can edit them too; Docker's default 0022
             # would leave them 0644 and app-write fails.
-            # Docker's API expects HostConfig.Umask as an unsigned integer
-            # (octal 0002 == 2); a string is rejected by the daemon.
             host_config["Umask"] = 0o0002
             config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
             config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")

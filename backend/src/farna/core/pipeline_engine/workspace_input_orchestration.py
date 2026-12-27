@@ -610,6 +610,13 @@ async def resolve_managed_inputs_host_side(
 # ---------------------------------------------------------------------------
 
 
+def _runtime_input_dest(sandbox: Any, dest: str) -> str:
+    mapper = getattr(type(sandbox), "map_workspace_input_dest", None)
+    if callable(mapper):
+        return str(mapper(sandbox, dest))
+    return dest
+
+
 async def provision_workspace_inputs_in_sandbox(
     sandbox: Any,
     resolved_inputs: list[ResolvedInput],
@@ -650,7 +657,7 @@ async def provision_workspace_inputs_in_sandbox(
         # (b) Clone with resolved SHA
         clone_script = build_input_clone_script(
             url=inp.url,
-            dest=inp.dest,
+            dest=_runtime_input_dest(sandbox, inp.dest),
             resolved_sha=inp.resolved_sha,
         )
         try:
@@ -718,7 +725,7 @@ async def detect_workspace_input_drift(
     results: list[DriftResult] = []
     for inp in resolved_inputs:
         try:
-            check_script = f"#!/bin/sh\ngit -C {shlex.quote(inp.dest)} rev-parse HEAD\n"
+            check_script = f"#!/bin/sh\ngit -C {shlex.quote(_runtime_input_dest(sandbox, inp.dest))} rev-parse HEAD\n"
             proc = await asyncio.wait_for(
                 asyncio.shield(
                     sandbox.commands.run(

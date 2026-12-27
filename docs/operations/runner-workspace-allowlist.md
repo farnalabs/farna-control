@@ -82,9 +82,14 @@ under WSL2.
 File-level read/write works both ways: the setgid directory makes every new file
 inherit group `1001`, each app service joins group `1001` (`group_add: ["1001"]`)
 and runs with `umask 0002`, and the Docker runner container sets `HostConfig.Umask`
-to `2` (octal `0002`, Docker 20.10+). Files either side creates are therefore mode `0664`
-(owner rw, group rw) — the other side is in group `1001` and can edit them.
-No world access is granted, and container privileges are unchanged.
+to the integer `2` (octal `0002`). `HostConfig.Umask` is honoured only by engines
+that implement it: it is absent from the Docker Engine API through v28.5.1, so
+those daemons ignore the unknown JSON field and the container's umask stays at
+the daemon default (`0022`, files created `0644` rather than group-writable). It
+is supported on Docker 29.x (observed 29.9.0). Where the umask applies, files
+either side creates are mode `0664` (owner rw, group rw) — the other side is in
+group `1001` and can edit them. No world access is granted, and container
+privileges are unchanged.
 
 `workspace-init` is **non-blocking and best-effort**: no app service depends on
 it (`depends_on` does not reference it), and the script logs a visible
@@ -156,9 +161,17 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   directory (`0700`, created outside the selected folder) is granted
   read-write alongside the workspace; logical `/home/user/...` references and
   the agent log map there, while relative and `/workspace/...` references map
-  to the selected host folder. Writes to the workspace are live on the host
-  folder (no copy-back; nothing is lost). Teardown removes only the private
-  control directory and **never deletes** the host folder.
+  to the selected host folder. Agent-visible paths are mapped to those host
+  locations too: schema paths injected into the prompt, the runner manifest
+  `prompt_path` / `FARNA_AGENT_PROMPT_PATH` and the command environment carry
+  the mapped control-directory paths, and an `output.json` written either at
+  the mapped absolute control path or relative to the workspace cwd is read
+  from (and claimed into) the private control directory. Managed workspace
+  inputs configured under `/home/user/...` are cloned under
+  `/workspace/...` in the selected host folder and survive teardown there.
+  Writes to the workspace are live on the host folder (no copy-back; nothing
+  is lost). Teardown removes only the private control directory and **never
+  deletes** the host folder.
 - **Read-only folders work on the Docker runner only.** Read-only is stored on
   the allowlist folder entry (per-folder, not per-task/run — every selection of
   that folder gets the same mode). The Docker provider bind-mounts the selected

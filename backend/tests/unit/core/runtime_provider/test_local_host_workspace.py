@@ -350,7 +350,6 @@ class TestHostBackedControlIsolation:
                 control_stat = await anyio.Path(control_dir).stat()
                 assert stat.S_IMODE(control_stat.st_mode) == 0o700
 
-            # Control artefacts (logical /home/user) go to the private control dir.
             await provider.write_file(ref, "/home/user/prompt.md", b"PROMPT")
             await provider.write_file(ref, "/home/user/input.json", b"{}")
             await provider.write_file(ref, "/home/user/output.json", b'{"status":"ok"}')
@@ -359,7 +358,6 @@ class TestHostBackedControlIsolation:
             await provider.write_file(ref, "/home/user/agent.log", b"CONTROL_LOG")
             await provider.write_file(ref, "/home/user/context.md", b"CTX")
 
-            # Workspace content (logical /workspace or relative) goes to the host folder.
             await provider.write_file(ref, "/workspace/src/app.py", b"print('ok')")
             await provider.write_file(ref, "relative.txt", b"rel")
 
@@ -375,7 +373,6 @@ class TestHostBackedControlIsolation:
             assert (folder / "relative.txt").read_bytes() == b"rel"
             assert sorted(p.name for p in folder.iterdir()) == ["keep.txt", "relative.txt", "src"]
 
-            # Read/list/stat/log-tail route each logical root to its own host dir.
             assert await provider.read_file(ref, "/home/user/output.json") == b'{"status":"ok"}'
             assert await provider.read_file(ref, "/workspace/relative.txt") == b"rel"
             listed_control = await provider.list_files(ref, "/home/user")
@@ -386,7 +383,6 @@ class TestHostBackedControlIsolation:
             assert info.size == 3
             assert await provider.read_log_tail(ref, max_bytes=11) == b"CONTROL_LOG"
 
-            # Environment and command mapping follow the same split.
             mapped_env = provider.map_sandbox_env(
                 ref,
                 {
@@ -468,12 +464,11 @@ class TestHostBackedControlIsolation:
         marker.write_text("host data", encoding="utf-8")
         ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
         control_dir = Path(provider._control_dirs[ref])
-        # Simulate a corrupted registration pointing cleanup at the host folder.
         provider._control_dirs[ref] = str(folder)
         await provider.destroy_workspace(ref)
         assert folder.is_dir()
         assert marker.read_text(encoding="utf-8") == "host data"
-        assert await anyio.Path(control_dir).exists()  # the real control dir was not cleaned via the wrong path
+        assert await anyio.Path(control_dir).exists()
 
     async def test_control_path_containment_rejects_traversal_and_symlink_escape(
         self,
@@ -921,3 +916,308 @@ async def test_cancelled_creation_removes_private_control_dir(
     assert not await anyio.Path(created[0]).exists()
     assert not provider._workspaces
     assert not provider._control_dirs
+
+
+async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        text = "write /home/user/output.json and /home/user/schemas/node/input.active.json; read /workspace/src/app.py; keep /home/userish/x /home/user-x"
+        mapped = provider.map_agent_text(ref, text)
+        assert str(control_dir / "output.json") in mapped
+        assert str(control_dir / "schemas" / "node" / "input.active.json") in mapped
+        assert str(folder.resolve() / "src" / "app.py") in mapped
+        assert "/home/userish/x" in mapped
+        assert "/home/user-x" in mapped
+        assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(control_dir / "prompt.md")
+        assert provider.map_agent_path(ref, "/workspace/src/app.py") == str(folder.resolve() / "src" / "app.py")
+        assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/workspace/repo"
+        assert provider.map_workspace_input_dest(ref, "/home/user") == "/workspace"
+        assert provider.map_workspace_input_dest(ref, "/workspace/other") == "/workspace/other"
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_map_agent_text_and_workspace_input_dest_on_ephemeral_workspace(provider: LocalRuntimeProvider) -> None:
+    ref = await provider.create_workspace(_spec())
+    try:
+        workspace_dir = await asyncio.to_thread(lambda: Path(provider._workspaces[ref]).resolve())
+        assert provider.map_agent_text(ref, "read /home/user/schemas/x and /workspace/other") == f"read {workspace_dir / 'schemas' / 'x'} and /workspace/other"
+        assert provider.map_agent_path(ref, "/home/user/prompt.md") == str(workspace_dir / "prompt.md")
+        assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/home/user/repo"
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+def test_harvest_workspace_output_moves_relative_output_to_control_dir(tmp_path: Path) -> None:
+    from farna.core.runtime_provider.local import _harvest_workspace_output
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    control = tmp_path / "control"
+    control.mkdir()
+    (workspace / "output.json").write_text("payload", encoding="utf-8")
+    _harvest_workspace_output(str(workspace), str(control), False)
+    assert (control / "output.json").read_text(encoding="utf-8") == "payload"
+    assert not (workspace / "output.json").exists()
+
+
+def test_harvest_workspace_output_skips_preexisting_target_missing_and_nonfile(tmp_path: Path) -> None:
+    from farna.core.runtime_provider.local import _harvest_workspace_output
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    control = tmp_path / "control"
+    control.mkdir()
+    (workspace / "output.json").write_text("new", encoding="utf-8")
+    _harvest_workspace_output(str(workspace), str(control), True)
+    assert (workspace / "output.json").read_text(encoding="utf-8") == "new"
+    assert not (control / "output.json").exists()
+
+    (control / "output.json").write_text("control", encoding="utf-8")
+    _harvest_workspace_output(str(workspace), str(control), False)
+    assert (workspace / "output.json").read_text(encoding="utf-8") == "new"
+    assert (control / "output.json").read_text(encoding="utf-8") == "control"
+
+    control_target = tmp_path / "control-two"
+    control_target.mkdir()
+    clean_workspace = tmp_path / "workspace-two"
+    clean_workspace.mkdir()
+    _harvest_workspace_output(str(clean_workspace), str(control_target), False)
+    assert not (control_target / "output.json").exists()
+
+    (clean_workspace / "output.json").mkdir()
+    _harvest_workspace_output(str(clean_workspace), str(control_target), False)
+    assert (clean_workspace / "output.json").is_dir()
+    assert not (control_target / "output.json").exists()
+
+    symlink_workspace = tmp_path / "workspace-three"
+    symlink_workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    link = symlink_workspace / "output.json"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this host")
+    _harvest_workspace_output(str(symlink_workspace), str(control_target), False)
+    assert link.is_symlink()
+    assert not (control_target / "output.json").exists()
+
+
+async def test_provisioning_maps_agent_visible_prompt_paths(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_write_prompt_or_input
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        input_json = await _sandbox_write_prompt_or_input(
+            sandbox_mode="llm",
+            sandbox_id=ref,
+            dispatch_provider=provider,
+            _resolved_provider="local",
+            rendered_prompt="schema /home/user/schemas/n1/input.active.json workspace /workspace/src/app.py",
+            raw_input={"task": "x"},
+        )
+        assert input_json == '{"task": "x"}'
+        written = (await provider.read_file(ref, "/home/user/prompt.md")).decode("utf-8")
+        assert str(control_dir / "schemas" / "n1" / "input.active.json") in written
+        assert str(folder.resolve() / "src" / "app.py") in written
+        assert "/home/user/schemas" not in written
+        assert "/workspace/src" not in written
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_schema_contract_prompt_injection_is_mapped_for_host_backed_agent(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_write_prompt_or_input, _sandbox_write_schema_contract
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+        node_def = {"id": "node-1", "agent_id": str(uuid.uuid4())}
+        config = SimpleNamespace(input_schema_json=schema, output_schema_json=schema)
+        rendered_prompt, _profile = await _sandbox_write_schema_contract(
+            node_id="node-1",
+            node_def=node_def,
+            config=config,  # type: ignore[arg-type]
+            sandbox_mode="llm",
+            sandbox_id=ref,
+            dispatch_provider=provider,
+            _resolved_provider="local",
+            session_factory=None,
+            rendered_prompt="BASE PROMPT",
+        )
+        await _sandbox_write_prompt_or_input(
+            sandbox_mode="llm",
+            sandbox_id=ref,
+            dispatch_provider=provider,
+            _resolved_provider="local",
+            rendered_prompt=rendered_prompt,
+            raw_input={},
+        )
+        written = (await provider.read_file(ref, "/home/user/prompt.md")).decode("utf-8")
+        assert str(control_dir / "schemas" / "node-1" / "input.active.json") in written
+        assert str(control_dir / "schemas" / "node-1" / "output.active.json") in written
+        assert f"FARNA_CONTROL_SCHEMA_DIR={control_dir / 'schemas'}" in written
+        assert "/home/user/schemas" not in written
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_real_executor_host_backed_command_keeps_control_files_private(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    import sys
+
+    from farna.core.pipeline_engine.node_runner import (
+        _SANDBOX_LOG_PATH,
+        _sandbox_command_argv_for_provider,
+        _sandbox_map_exec_environment,
+    )
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    keep = folder / "keep.txt"
+    keep.write_text("host data", encoding="utf-8")
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        control_dir = Path(provider._control_dirs[ref])
+        await provider.write_file(ref, "/home/user/schemas/node-1/input.active.json", b"{}")
+        mapped_prompt = provider.map_agent_text(
+            ref,
+            "schema=/home/user/schemas/node-1/input.active.json output=/home/user/output.json",
+        )
+        await provider.write_file(ref, "/home/user/prompt.md", mapped_prompt.encode("utf-8"))
+        mapped_env = _sandbox_map_exec_environment(provider, ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas"})
+        assert mapped_env["FARNA_CONTROL_SCHEMA_DIR"] == str(control_dir / "schemas")
+        if sys.platform == "win32":
+            raw_command = 'type /home/user/prompt.md > output.json && if exist "%FARNA_CONTROL_SCHEMA_DIR%" (echo SCHEMA_OK> /home/user/schema_env.txt) && echo HOST_OK > workspace_change.txt && echo LOG_LINE'
+        else:
+            raw_command = 'cat /home/user/prompt.md > output.json && [ -d "$FARNA_CONTROL_SCHEMA_DIR" ] && echo SCHEMA_OK > /home/user/schema_env.txt && echo HOST_OK > workspace_change.txt && echo LOG_LINE'
+        argv = _sandbox_command_argv_for_provider(
+            provider,
+            ref,
+            wrapped_command="ignored-by-local-provider",
+            raw_command=raw_command,
+            log_path=_SANDBOX_LOG_PATH,
+        )
+        assert not any("/home/user" in token for token in argv)
+        process = await provider.exec_command_stream(ref, argv, environment=mapped_env, cmd_timeout=20)
+        chunks = [chunk async for chunk in process.chunks]
+        assert process.exit_code == 0, [c.data for c in chunks] + [str(process.error)]
+        assert await provider.read_file(ref, "/home/user/output.json") == mapped_prompt.encode("utf-8")
+        assert (control_dir / "output.json").read_bytes() == mapped_prompt.encode("utf-8")
+        assert (control_dir / "schema_env.txt").read_text(encoding="utf-8").strip() == "SCHEMA_OK"
+        log_text = (await provider.read_log_tail(ref, max_bytes=200)).decode("utf-8", errors="replace")
+        assert "LOG_LINE" in log_text
+        assert (control_dir / "agent.log").is_file()
+        assert (folder / "workspace_change.txt").read_text(encoding="utf-8").strip() == "HOST_OK"
+        assert sorted(path.name for path in folder.iterdir()) == ["keep.txt", "workspace_change.txt"]
+        assert keep.read_text(encoding="utf-8") == "host data"
+    finally:
+        await provider.destroy_workspace(ref)
+    assert folder.is_dir()
+    assert (folder / "keep.txt").read_text(encoding="utf-8") == "host data"
+    assert not await anyio.Path(control_dir).exists()
+
+
+async def test_host_backed_command_absolute_control_output_is_read_back(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    try:
+        argv = provider.sandbox_shell_argv(ref, "echo ABSOLUTE_CONTROL_OUTPUT > /home/user/output.json", log_path="/home/user/agent.log")
+        process = await provider.exec_command_stream(ref, argv, cmd_timeout=20)
+        _chunks = [chunk async for chunk in process.chunks]
+        assert process.exit_code == 0
+        assert (await provider.read_file(ref, "/home/user/output.json")).decode("utf-8").strip() == "ABSOLUTE_CONTROL_OUTPUT"
+        assert not list(folder.iterdir())
+    finally:
+        await provider.destroy_workspace(ref)
+
+
+async def test_host_backed_workspace_input_clones_into_selected_folder_and_survives_teardown(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    from farna.core.pipeline_engine.node_provider_seams import _ProviderMediatedHandle
+    from farna.core.pipeline_engine.workspace_input_orchestration import (
+        ResolvedInput,
+        detect_workspace_input_drift,
+        provision_workspace_inputs_in_sandbox,
+    )
+
+    source = tmp_path / "source-repo"
+    source.mkdir()
+    git_env = {
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": os.environ.get("PATH", ""),
+    }
+
+    def _git(*args: str) -> str:
+        result = subprocess.run(["git", *args], cwd=source, env=git_env, capture_output=True, text=True, check=False, timeout=30)  # noqa: S603, S607 - fixed git argv against a local synthetic repository
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    _git("init", "-q")
+    (source / "file.txt").write_text("managed", encoding="utf-8")
+    _git("add", "file.txt")
+    _git("commit", "-qm", "initial")
+    sha = _git("rev-parse", "HEAD")
+
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    control_dir = Path(provider._control_dirs[ref])
+    handle = _ProviderMediatedHandle(provider, ref)
+    resolved = [ResolvedInput(url=str(source), dest="/home/user/managed", resolved_sha=sha)]
+    try:
+        await provision_workspace_inputs_in_sandbox(handle, resolved)
+        assert (folder / "managed" / "file.txt").read_text(encoding="utf-8") == "managed"
+        assert not (control_dir / "managed").exists()
+        drift = await detect_workspace_input_drift(handle, resolved)
+        assert drift[0].dest == "/home/user/managed"
+        assert drift[0].final_sha == sha
+        assert drift[0].drift_detected is False
+    finally:
+        await provider.destroy_workspace(ref)
+    assert (folder / "managed" / "file.txt").read_text(encoding="utf-8") == "managed"
+    assert not await anyio.Path(control_dir).exists()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows junction semantics")
+async def test_remove_private_control_dir_unlinks_real_windows_junction_and_keeps_target(tmp_path: Path) -> None:
+    import subprocess
+
+    from farna.core.runtime_provider.local import _remove_private_control_dir
+
+    sentinel_dir = tmp_path / "sentinel"
+    sentinel_dir.mkdir()
+    sentinel_file = sentinel_dir / "keep.txt"
+    sentinel_file.write_text("SENTINEL", encoding="utf-8")
+    junction = tmp_path / "control-junction"
+    created = await asyncio.to_thread(
+        subprocess.run,
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(sentinel_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert created.returncode == 0, created.stderr
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _remove_private_control_dir(str(junction), str(workspace))
+    assert not junction.exists()
+    assert sentinel_file.read_text(encoding="utf-8") == "SENTINEL"

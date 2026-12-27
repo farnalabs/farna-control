@@ -1960,8 +1960,10 @@ async def _sandbox_prepare_exec_environment(
         _state.agent_bundle_bootstrap = bootstrap
         if bootstrap is not None:
             from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV
+            from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
 
             sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
+            sandbox_envs["FARNA_BOOTSTRAP_ERROR_PATH"] = ERROR_FILE
         assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
@@ -2142,7 +2144,7 @@ async def _maybe_wrap_agent_bundle_command(
         harness=_bootstrap_grant.agent_harness or "opencodev1",
         persona=_bootstrap_grant.agent_persona or "default",
         model=_bootstrap_grant.model_id or "default",
-        prompt_path="/home/user/prompt.md",
+        prompt_path=_provider_seams._map_agent_path_for_provider(_state.dispatch_provider, _state.sandbox_id or "", "/home/user/prompt.md"),
         source="farna-control",
     )
     await asyncio.wait_for(
@@ -2402,6 +2404,7 @@ async def _sandbox_exec_command(
     if _bundle_bootstrap is not None:
         from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
 
+        _bundle_bootstrap.fetch_env.update(_sandbox_map_exec_environment(_dispatch_provider, _state.sandbox_id or "", _bundle_bootstrap.fetch_env))
         await run_agent_bundle_bootstrap_fetch(
             _dispatch_provider,
             _state.sandbox_id or "",

@@ -19,11 +19,8 @@ contract cannot drift between tiers.
 
 from __future__ import annotations
 
-#: Private per-run control root on host-backed runs.
 CONTROL_HOME = "/home/user"
-#: Selected host folder exposed as the code workspace on host-backed runs.
 WORKSPACE_MOUNT = "/workspace"
-#: Environment variable naming the workspace root inside the run environment.
 WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
 
 __all__ = ["CONTROL_HOME", "WORKSPACE_DIR_ENV", "WORKSPACE_MOUNT"]

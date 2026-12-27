@@ -799,11 +799,12 @@ async def _sandbox_write_prompt_or_input(
     else:
         if len(_input_json) > 10240:
             _input_json = json.dumps({"_truncated": True, "_key_count": len(raw_input) if isinstance(raw_input, dict) else 0})
+        mapped_prompt = _provider_seams._map_agent_text_for_provider(dispatch_provider, sandbox_id, rendered_prompt)
         await asyncio.wait_for(
             _provider_seams._write_file_via_provider(
                 sandbox_id,
                 "/home/user/prompt.md",
-                rendered_prompt,
+                mapped_prompt,
                 provider_type=_resolved_provider,
                 borrowed_provider=dispatch_provider,
             ),

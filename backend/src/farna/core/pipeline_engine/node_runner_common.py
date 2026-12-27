@@ -38,9 +38,7 @@ _log = logging.getLogger("farna.core.pipeline_engine.node_runner")
 # idle watchdog's output-liveness channel (the `output`/`heartbeat` channels),
 # while the probe's mere SUCCESS — a sandbox-CONNECTION signal, not agent
 # output — feeds only the separate `connection` channel (FAR-1088), so a
-# healthy connection can never mask output silence again. On a host-backed
-# workspace the provider resolves `/home/user/...` into the private per-run
-# control directory, never into the selected host folder.
+# healthy connection can never mask output silence again.
 _SANDBOX_LOG_PATH = "/home/user/agent.log"
 
 # Cap for the stored artifact stdout/stderr blobs. 512KB keeps storage bounded

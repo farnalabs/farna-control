@@ -246,6 +246,33 @@ async def test_sandbox_prepare_leaves_legacy_node_command_unchanged(monkeypatch:
     assert await execution._maybe_wrap_agent_bundle_command(state, "echo legacy", _resolved_provider="e2b") == "echo legacy"
 
 
+async def test_sandbox_prepare_maps_manifest_prompt_path_through_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.pipeline_engine.sandbox_agent import execution
+
+    writes: list[tuple[str, str]] = []
+
+    async def _write(sandbox_id: str | None, path: str, content: str, *, provider_type: str | None = None, borrowed_provider: object = None) -> None:
+        writes.append((path, content))
+
+    monkeypatch.setattr(execution._provider_seams, "_write_file_via_provider", _write)
+
+    async def _exec(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(exit_code=0)
+
+    monkeypatch.setattr(execution._provider_seams, "_exec_command_via_provider", _exec)
+
+    class _MappingProvider:
+        def map_agent_path(self, provider_ref: str, path: str) -> str:
+            assert provider_ref == "sbx-mapped"
+            assert path == "/home/user/prompt.md"
+            return "/control/prompt.md"
+
+    state = SimpleNamespace(agent_bundle_bootstrap=_bootstrap(), sandbox_id="sbx-mapped", dispatch_provider=_MappingProvider())
+    await execution._maybe_wrap_agent_bundle_command(state, "echo harness", _resolved_provider="local")
+    payload = json.loads(writes[0][1])
+    assert payload["prompt_path"] == "/control/prompt.md"
+
+
 async def test_sandbox_wrapper_error_envelope_is_typed(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.core.agent_bundle_grants import AgentBundleGrantError
     from farna.core.pipeline_engine.sandbox_agent import execution
