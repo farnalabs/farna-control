@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "80b713d972c2a0f61dc546ae0105873538fdf8e0",
-  "batch_head_sha": "cad9444cfcda20c25e780af0cdad099b08196ab1",
+  "batch_head_sha": "009d1b47cd823ae6ade1dd33d5ecde26ef7ef10b",
   "batch_id": "1798380038-fd0fd6a4",
   "branch": "batch/1798380038-fd0fd6a4",
   "checkpointed_at": "2026-12-27T14:00:51Z",
@@ -119,13 +119,7 @@
       ],
       "number": 4802,
       "title": "refactor(FAR-3293) [partial]: extract toolbar popovers from PipelineEditorView"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3612-snapshot-skills-mcp",
       "head_sha": "58e3590b9d761c263ff8e9f28ee0956f33a1c1d8",
@@ -140,7 +134,13 @@
       ],
       "number": 4804,
       "title": "feat(FAR-3612): record skills and MCP servers in the run binding snapshot"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "sonar/main-baseline-refresh",
       "head_sha": "a8e5fe017885e051c04fea8b9bdac798002711bf",
@@ -198,6 +198,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-27T14:19:22Z",
+  "updated_at": "2026-12-27T14:24:02Z",
   "version": 1
 }
