@@ -1,5 +1,3 @@
-"""FAR-1706: MCP run-status governance posture reads through the shared composer."""
-
 from __future__ import annotations
 
 import uuid

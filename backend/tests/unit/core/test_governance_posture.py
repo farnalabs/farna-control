@@ -1,5 +1,3 @@
-"""FAR-1706: the read-time per-run governance-posture composer."""
-
 from __future__ import annotations
 
 import json
@@ -26,6 +24,8 @@ from farna.core.governance_posture import (
     REASON_CONFORMANCE_NOT_RECORDED,
     REASON_MALFORMED_CREDENTIAL_SURFACES,
     REASON_MALFORMED_EGRESS_PROFILE,
+    REASON_MALFORMED_SNAPSHOT_FOR_EGRESS,
+    REASON_MALFORMED_SNAPSHOT_FOR_SCOPE,
     REASON_NO_EGRESS_PROFILE,
     REASON_NO_EXECUTION_CONFIG,
     REASON_NO_EXECUTION_CONFIG_FOR_EGRESS,
@@ -321,6 +321,51 @@ def test_unrecognised_credential_surface_entry_is_unavailable(slot_key: str) -> 
     assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
+def test_absent_minimal_surface_entries_are_accepted() -> None:
+    posture = build_governance_posture(
+        _run(),
+        binding_snapshot=_binding_snapshot(
+            agents=[{"agent_id": "a-absent", "present": False}],
+            connectors=[{"connector_instance_id": "c-absent", "present": False}],
+        ),
+    )
+    record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["agents"][0]["agent_id"] == "a-absent"
+    assert record.value["connectors"][0]["connector_instance_id"] == "c-absent"
+
+
+@pytest.mark.parametrize(
+    ("agents", "connectors"),
+    [
+        ([{"agent_id": "a1", "present": True, "connector_type_refs": ["github"]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False}], None),
+        ([{"agent_id": "a1"}], None),
+        (None, [{"connector_instance_id": "c1", "present": True}]),
+        (None, [{"connector_instance_id": "c1"}]),
+    ],
+    ids=[
+        "agent-missing-gated",
+        "agent-missing-refs",
+        "agent-missing-present",
+        "connector-missing-fields",
+        "connector-missing-present",
+    ],
+)
+def test_present_surface_entry_missing_contract_fields_is_unavailable(
+    agents: Any,
+    connectors: Any,
+) -> None:
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents, connectors=connectors))
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
 def test_malformed_credential_surface_entry_is_unavailable() -> None:
     snapshot = _binding_snapshot()
     snapshot["slots"][1]["binding_config"]["conformance_agents"] = ["not-a-mapping"]
@@ -478,10 +523,20 @@ def test_launched_config_verification_is_unverifiable_with_non_mapping_frozen_ag
     assert _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION].value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
-def test_launched_config_verification_is_unverifiable_when_a_pin_entry_is_malformed() -> None:
+@pytest.mark.parametrize(
+    "pins",
+    [
+        [_pin_entry(), "corrupt-entry"],
+        [{"agent_id": _AGENT_ID}],
+        [_pin_entry(node_id=None)],
+        [_pin_entry(agent_version_id="   ")],
+    ],
+    ids=["non-mapping-entry", "only-agent-id", "missing-node-id", "blank-version-id"],
+)
+def test_launched_config_verification_is_unverifiable_when_a_pin_entry_is_malformed(pins: list[Any]) -> None:
     posture = build_governance_posture(
         _run(),
-        agent_provenance=_agent_provenance(pins=[_pin_entry(), "corrupt-entry"]),
+        agent_provenance=_agent_provenance(pins=pins),
         binding_snapshot=_binding_snapshot(),
     )
     record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
@@ -595,6 +650,15 @@ def test_egress_posture_kubernetes_declared_only_with_deployed_manifest(monkeypa
     assert declared_value["refusal"] is None
 
 
+def test_non_mapping_binding_snapshot_is_unavailable_as_malformed() -> None:
+    posture = build_governance_posture(_run(), binding_snapshot="not-a-mapping")
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_SNAPSHOT_FOR_SCOPE
+    assert records[FIELD_EGRESS_POSTURE].reason == REASON_MALFORMED_SNAPSHOT_FOR_EGRESS
+    assert records[FIELD_LAUNCHED_CONFIG_VERIFICATION].value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
 @pytest.mark.parametrize("raw_policy", [123, None, "", "   ", ["none"]], ids=["int", "none", "empty", "blank", "list"])
 def test_egress_posture_malformed_network_policy_is_unavailable(raw_policy: Any) -> None:
     snapshot = _binding_snapshot(profile={"provider_type": "e2b", "network_policy": raw_policy})
@@ -623,6 +687,17 @@ def test_egress_posture_selected_profile_without_allowlist_is_refused() -> None:
     assert value["policy"] == "selected"
     assert value["posture"] == "none"
     assert value["refusal"]
+
+
+def test_egress_posture_non_mapping_profile_is_unavailable_as_malformed() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = "not-a-mapping"
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    records = _by_field(posture)
+
+    assert records[FIELD_EGRESS_POSTURE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_EGRESS_POSTURE].reason == REASON_MALFORMED_EGRESS_PROFILE
+    assert records[FIELD_CREDENTIAL_SCOPE].value["runtime_tier"] is None
 
 
 def test_egress_posture_missing_profile_or_provider_fails_closed() -> None:

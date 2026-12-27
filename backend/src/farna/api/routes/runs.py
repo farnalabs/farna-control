@@ -1473,8 +1473,6 @@ class RunResponse(BaseModel):
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
     agent_provenance: RunAgentProvenance | None = None
-    # Read-time per-field governance posture from the frozen snapshot pins and
-    # binding snapshot; null on non-historical responses (like binding_snapshot).
     governance_posture: RunGovernancePosture | None = None
     # SNAP-02: the immutable mint-time binding snapshot rendered for this
     # historical read (slot adapter identity/capabilities, model identity with
