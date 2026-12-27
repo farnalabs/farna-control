@@ -240,11 +240,6 @@ async def drain_pending_capability_refusal_audits(session: Any) -> None:
                 _discard_deferred_audit_task(tracked, task)
         pending = [task for task in tracked if not task.done()]
         if not pending:
-            if not tracked:
-                return
-            # Tasks that are still running would be in ``pending``; an empty
-            # pending set with a non-empty tracked list is unreachable, but
-            # returning here prevents any possible spin.
             return
         # shield so a cancelled caller does not cancel an in-flight audit write
         # it can no longer wait for; the task completes on the loop.

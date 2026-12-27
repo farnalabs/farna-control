@@ -215,3 +215,18 @@ async def test_mcp_session_teardown_awaits_refusal_audit_drain(
     finally:
         mcp_server._ctx_user_id.reset(token)
     drain.assert_awaited_once_with(session)
+
+
+async def test_mcp_session_teardown_skips_drain_when_session_factory_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.api.mcp_server as mcp_server
+
+    drain = AsyncMock()
+    monkeypatch.setattr(binding_validation, "drain_pending_capability_refusal_audits", drain)
+    failing_factory = MagicMock(side_effect=RuntimeError("session unavailable"))
+    monkeypatch.setattr(mcp_server, "_get_session_factory", lambda: failing_factory)
+    with pytest.raises(RuntimeError, match="session unavailable"):
+        async with mcp_server._session(_ORG):
+            pass
+    drain.assert_not_awaited()
