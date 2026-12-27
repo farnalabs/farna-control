@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "59827bbe89bb502758416e5e58fee3aca8f60c53",
   "batch_head_sha": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
   "batch_id": "1798349307-6e1ae400",
@@ -22,9 +22,8 @@
       "pr_number": 4788
     }
   ],
-  "continuation_run_id": "d9ec65ae-93dc-4c14-b617-e49d529a7d18",
   "created_at": "2026-12-27T05:28:27Z",
-  "dispatched_at": "2026-12-27T06:33:35Z",
+  "dispatched_at": "2026-12-27T07:13:52Z",
   "excluded": [
     {
       "head_sha": "aefed993555c3e0ab6cd433151ee3ec540225368",
@@ -51,37 +50,6 @@
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
     }
   ],
-  "failed_at": "2026-12-27T07:06:46Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161009448179,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161011267098,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161009448179,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161011267098,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52069489391
-  },
   "included": [
     {
       "head_ref": "dist/far-3527-agent-ui",
@@ -143,9 +111,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52064087273
+    52064087273,
+    52069489391
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -178,23 +147,7 @@
     }
   ],
   "repair_commit": "33e9ffd52b7f8bb35e4e617d84e4c7acfc7bf58d",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: sonarcloud"
-    ],
-    "run_id": 52069489391
-  },
-  "run_id": 52069489391,
+  "run_id": 52073639739,
   "sonar_exceptions": [
     {
       "action": "nosonar",
@@ -217,8 +170,7 @@
       "timestamp": "2026-12-27T07:13:47Z"
     }
   ],
-  "updated_at": "2026-12-27T07:13:49Z",
-  "validation_conclusion": "failure",
+  "updated_at": "2026-12-27T07:14:23Z",
   "validation_pr_number": 4796,
   "version": 1
 }
