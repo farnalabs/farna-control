@@ -162,6 +162,7 @@ async def test_list_seeds_default_folder_and_capability(
     assert summaries[0]["name"] == folders[0]["name"]
     assert summaries[0]["is_default"] is True
     assert summaries[0]["read_only"] is False
+    assert summaries[0]["exists_on_disk"] is True
     assert "path" not in summaries[0]
 
 
@@ -256,8 +257,29 @@ async def test_capability_route_returns_no_host_path(operator_client: AsyncClien
     assert len(summaries) == 1
     assert summaries[0]["is_default"] is True
     assert summaries[0]["name"]
+    assert summaries[0]["exists_on_disk"] is True
     assert "path" not in summaries[0]
     assert str(tmp_path) not in str(summaries)
+
+
+async def test_capability_reports_a_missing_folder_without_exposing_its_path(
+    admin_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "vanished-folder"
+    folder.mkdir()
+    created = await admin_client.post("/api/v1/runners/workspaces", json={"path": str(folder), "name": "Vanished"})
+    assert created.status_code == 201
+    folder_id = created.json()["id"]
+    folder.rmdir()
+
+    resp = await admin_client.get("/api/v1/runners/workspaces/capability")
+    assert resp.status_code == 200
+    summaries = {item["id"]: item for item in resp.json()["folders"]}
+    assert summaries[folder_id]["name"] == "Vanished"
+    assert summaries[folder_id]["exists_on_disk"] is False
+    assert "path" not in summaries[folder_id]
+    assert str(folder) not in resp.text
 
 
 async def test_operator_can_read_capability_but_not_the_admin_folder_list_or_mutate(

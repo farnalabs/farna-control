@@ -68,6 +68,7 @@ from farna.core.workspace_selection import (
     emit_workspace_mount_audit,
     reject_unsupported_workspace_selection,
     resolve_selected_workspace,
+    validate_profile_workspace_selection,
 )
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
@@ -334,6 +335,12 @@ async def create_profile(
             if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
                 network_policy = "none"
             _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
+            await validate_profile_workspace_selection(
+                session,
+                org_id=principal.organisation_id,
+                profile_config=req.config_json,
+                provider_type=req.provider_type,
+            )
             validate_profile_capability_tokens(req.capabilities, subject=f"environment profile '{req.name}'")
             incoming_profile = {
                 "provider_type": req.provider_type,
@@ -397,6 +404,11 @@ async def create_profile(
     except WorkspaceNetworkValidationError as exc:
         # FAR-1020: workspace_network validation failure is a user-input error.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except WorkspaceSelectionRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": exc.code, "detail": exc.detail},
+        ) from exc
     except ValueError as exc:
         # Model/crud policy violations (e.g. the Bundled Runner's locked
         # ephemeral persistence — FAR-590 D4) are user-input errors, 422.
@@ -681,10 +693,11 @@ def _normalize_omitted_local_network_policy(
         updates["network_policy"] = "none"
 
 
-async def _revalidate_local_profile_update(
+async def _revalidate_profile_update(
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,
+    org_id: uuid.UUID,
     updates: dict[str, Any],
 ) -> None:
     # FAR-3279: re-validate a `local` profile against the MERGED state
@@ -699,6 +712,12 @@ async def _revalidate_local_profile_update(
     merged_provider_type = updates.get("provider_type", current_local.provider_type)
     merged_config = updates.get("config_json", current_local.config_json)
     merged_policy = _merged_local_network_policy(current_local, updates)
+    await validate_profile_workspace_selection(
+        session,
+        org_id=org_id,
+        profile_config=merged_config,
+        provider_type=merged_provider_type,
+    )
     _assert_local_profile_config(merged_provider_type, merged_config, merged_policy)
     _normalize_omitted_local_network_policy(current_local, updates, merged_provider_type)
 
@@ -725,7 +744,7 @@ async def update_profile(
                 principal=principal,
                 updates=updates,
             )
-            await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
+            await _revalidate_profile_update(session, profile_id=profile_id, org_id=principal.organisation_id, updates=updates)
             if updates.get("capabilities_json") is not None:
                 validate_profile_capability_tokens(updates["capabilities_json"], subject=f"environment profile '{profile_id}'")
             secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "persistence_policy", "workspace_inputs", "max_node_seconds", "secret_refs", "secret_refs_json"}
@@ -777,6 +796,11 @@ async def update_profile(
     except WorkspaceNetworkValidationError as exc:
         # FAR-1020: workspace_network validation failure is a user-input error.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except WorkspaceSelectionRefusedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": exc.code, "detail": exc.detail},
+        ) from exc
     except ValueError as exc:
         # Model/crud policy violations (e.g. the Bundled Runner's locked
         # ephemeral persistence — FAR-590 D4) are user-input errors, 422.

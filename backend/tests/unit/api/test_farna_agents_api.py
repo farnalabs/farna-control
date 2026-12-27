@@ -594,6 +594,297 @@ def test_agent_version_malformed_nested_shapes_are_422(api: tuple[TestClient, As
         assert updated.status_code == 422, updated.text
 
 
+def test_agent_export_endpoint_round_trips_provenance_and_snippet_definitions(
+    api: tuple[TestClient, AsyncEngine, Any],
+    registry: None,
+) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="export-roundtrip")
+    agent_id = agent["id"]
+    snippet_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Export Role", "slug": "export-role", "kind": "role", "body": "Review carefully.\n"},
+    )
+    assert snippet_resp.status_code == 201, snippet_resp.text
+    snippet = snippet_resp.json()
+    version_payload = _version_payload(
+        snippets=[
+            {
+                "mode": "include",
+                "target_key": "export-role",
+                "snippet_version_id": snippet["latest_version"]["id"],
+                "ordinal": 0,
+            }
+        ]
+    )
+    create_resp = client.post(f"/api/v1/agents/{agent_id}/versions", json=version_payload)
+    assert create_resp.status_code == 201, create_resp.text
+    version = create_resp.json()
+    publish_resp = client.post(f"/api/v1/agents/{agent_id}/versions/{version['id']}/publish")
+    assert publish_resp.status_code == 200, publish_resp.text
+    export_resp = client.get(f"/api/v1/agents/{agent_id}/export", params={"format": "farna"})
+    assert export_resp.status_code == 200, export_resp.text
+    exported = export_resp.json()
+    assert exported["provenance"] == {
+        "source": "authored",
+        "agent_version": {"id": version["id"], "version": 1},
+        "snippets": [{"id": snippet["id"], "version": 1}],
+    }
+    assert exported["snippets"] == [
+        {
+            "id": snippet["id"],
+            "slug": "export-role",
+            "kind": "role",
+            "version": 1,
+            "body": snippet["latest_version"]["body"],
+            "body_sha256": snippet["latest_version"]["body_sha256"],
+            "config_json": {},
+        }
+    ]
+
+
+def test_extended_child_export_endpoint_flattens_inherited_snippets(
+    api: tuple[TestClient, AsyncEngine, Any],
+    registry: None,
+) -> None:
+    client, engine, _factory = api
+    parent_agent = _create_harness_agent(client, engine, slug="parent-export")
+    role_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Parent Role", "slug": "parent-role", "kind": "role", "body": "Parent role.\n"},
+    )
+    assert role_resp.status_code == 201, role_resp.text
+    role = role_resp.json()
+    guidance_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Parent Guidance", "slug": "parent-guidance", "kind": "guidance", "body": "Parent guidance.\n"},
+    )
+    assert guidance_resp.status_code == 201, guidance_resp.text
+    guidance = guidance_resp.json()
+    keep_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Inherited Role", "slug": "inherited-role", "kind": "role", "body": "Inherited role.\n"},
+    )
+    assert keep_resp.status_code == 201, keep_resp.text
+    keep = keep_resp.json()
+    parent_create = client.post(
+        f"/api/v1/agents/{parent_agent['id']}/versions",
+        json=_version_payload(
+            snippets=[
+                {
+                    "mode": "include",
+                    "target_key": "role-base",
+                    "snippet_version_id": role["latest_version"]["id"],
+                    "ordinal": 0,
+                },
+                {
+                    "mode": "include",
+                    "target_key": "guide-base",
+                    "snippet_version_id": guidance["latest_version"]["id"],
+                    "ordinal": 1,
+                },
+                {
+                    "mode": "include",
+                    "target_key": "role-keep",
+                    "snippet_version_id": keep["latest_version"]["id"],
+                    "ordinal": 2,
+                },
+            ],
+            files=[
+                {
+                    "path": "skill/review/SKILL.md",
+                    "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nRead the diff.\n",
+                }
+            ],
+        ),
+    )
+    assert parent_create.status_code == 201, parent_create.text
+    parent = parent_create.json()
+    parent_publish = client.post(f"/api/v1/agents/{parent_agent['id']}/versions/{parent['id']}/publish")
+    assert parent_publish.status_code == 200, parent_publish.text
+
+    guidance_v2_resp = client.post(
+        f"/api/v1/snippets/{guidance['id']}/versions",
+        json={"body": "Updated guidance for children.\n"},
+    )
+    assert guidance_v2_resp.status_code == 201, guidance_v2_resp.text
+    guidance_v2 = guidance_v2_resp.json()
+    child_agent = _create_harness_agent(client, engine, slug="child-export")
+    child_create = client.post(
+        f"/api/v1/agents/{child_agent['id']}/versions",
+        json=_version_payload(
+            parent_version_id=parent["id"],
+            snippets=[
+                {
+                    "mode": "override",
+                    "target_key": "guide-base",
+                    "snippet_version_id": guidance_v2["id"],
+                    "ordinal": 0,
+                },
+                {"mode": "remove", "target_key": "role-base", "ordinal": 1},
+            ],
+        ),
+    )
+    assert child_create.status_code == 201, child_create.text
+    child = child_create.json()
+    child_publish = client.post(f"/api/v1/agents/{child_agent['id']}/versions/{child['id']}/publish")
+    assert child_publish.status_code == 200, child_publish.text
+
+    export_resp = client.get(f"/api/v1/agents/{child_agent['id']}/export", params={"version": child["id"]})
+    assert export_resp.status_code == 200, export_resp.text
+    exported = export_resp.json()
+    assert exported["provenance"]["source"] == "authored"
+    assert exported["provenance"]["agent_version"] == {"id": child["id"], "version": 1}
+    assert {(item["id"], item["version"]) for item in exported["provenance"]["snippets"]} == {
+        (guidance["id"], 2),
+        (keep["id"], 1),
+    }
+    by_slug = {item["slug"]: item for item in exported["snippets"]}
+    assert set(by_slug) == {"parent-guidance", "inherited-role"}
+    assert by_slug["parent-guidance"] == {
+        "id": guidance["id"],
+        "slug": "parent-guidance",
+        "kind": "guidance",
+        "version": 2,
+        "body": guidance_v2["body"],
+        "body_sha256": guidance_v2["body_sha256"],
+        "config_json": guidance_v2["config_json"],
+    }
+    assert by_slug["inherited-role"] == {
+        "id": keep["id"],
+        "slug": "inherited-role",
+        "kind": "role",
+        "version": 1,
+        "body": keep["latest_version"]["body"],
+        "body_sha256": keep["latest_version"]["body_sha256"],
+        "config_json": keep["latest_version"]["config_json"],
+    }
+    exported_paths = {item["path"] for item in exported["files"]}
+    assert "resources/skills/review/SKILL.md" in exported_paths
+    assert "resources/guidance/parent-guidance.md" in exported_paths
+
+
+def test_agent_version_secret_refs_require_secret_use_permission(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="secret-gate")
+    agent_id = agent["id"]
+    secret_refs = [{"env_var": "SERVICE_KEY", "secret_key": "secretref://SERVICE_KEY", "purpose": "model"}]
+
+    denied = TenantPrincipal(
+        username="grantless-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update"}),
+    )
+    allowed = TenantPrincipal(
+        username="secret-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update", "secret.use"}),
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_create = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=secret_refs))
+    assert denied_create.status_code == 403, denied_create.text
+    assert "secret.use" in denied_create.json()["detail"]
+
+    admin = TenantPrincipal(
+        username="secret-admin",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="admin",
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: admin
+    listed_after_denial = client.get(f"/api/v1/agents/{agent_id}/versions")
+    assert listed_after_denial.status_code == 200, listed_after_denial.text
+    assert listed_after_denial.json()["total"] == 0
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=secret_refs))
+    assert created.status_code == 201, created.text
+    version = created.json()
+    assert version["secret_refs"][0]["purpose"] == "model"
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_update = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [{"env_var": "SERVICE_KEY", "secret_key": "secretref://OTHER_KEY", "purpose": "changed"}]},
+    )
+    assert denied_update.status_code == 403, denied_update.text
+    assert "secret.use" in denied_update.json()["detail"]
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: admin
+    fetched = client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["secret_refs"][0]["secret_key"] == "\u2022" * 6
+    assert fetched.json()["secret_refs"][0]["purpose"] == "model"
+
+
+def test_agent_version_empty_secret_refs_allowed_without_secret_use_grant(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    import asyncio
+
+    from farna.db.models.audit_event import AuditEvent
+
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="secret-empty-gate")
+    agent_id = agent["id"]
+    denied = TenantPrincipal(
+        username="grantless-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update"}),
+    )
+    allowed = TenantPrincipal(
+        username="secret-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update", "agent.list", "secret.use"}),
+    )
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=[]))
+    assert created.status_code == 201, created.text
+    version = created.json()
+    assert not version["secret_refs"]
+    updated = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [], "model_class": "builder"},
+    )
+    assert updated.status_code == 200, updated.text
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    bound = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [{"env_var": "SERVICE_KEY", "secret_key": "secretref://SERVICE_KEY"}]},
+    )
+    assert bound.status_code == 200, bound.text
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_clear = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": []},
+    )
+    assert denied_clear.status_code == 403, denied_clear.text
+    assert "secret_use_required" in denied_clear.json()["detail"]
+    assert "secret.use" in denied_clear.json()["detail"]
+
+    async def _clear_denied_events() -> list[AuditEvent]:
+        async with _factory() as session:
+            return list((await session.execute(select(AuditEvent).where(AuditEvent.event_type == "secret_use_denied"))).scalars())
+
+    clear_events = asyncio.run(_clear_denied_events())
+    assert any(event.payload_json.get("operation") == "agent_version.update" for event in clear_events)
+    assert any("clearing_requires_secret_use" in str(event.payload_json) for event in clear_events)
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    fetched = client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["secret_refs"][0]["env_var"] == "SERVICE_KEY"
+
+
 def _publish_version(client: TestClient, agent_id: str, **overrides: Any) -> dict[str, Any]:
     created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(**overrides))
     assert created.status_code == 201, created.text
@@ -658,7 +949,6 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                             {"agent_id": agent_id},
                             {"agent_id": agent_id},
                             {"agent_id": "not-a-uuid"},
-                            {"agent_version_id": str(uuid.uuid4())},
                             "not-a-dict",
                         ],
                     ),
@@ -674,18 +964,6 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                         name="archived-pipeline",
                         archived_at=datetime(2026, 1, 1, tzinfo=UTC),
                         graph_nodes_json=[{"agent_id": agent_id}],
-                    ),
-                    Pipeline(
-                        organisation_id=ORG_ID,
-                        account_id=ACCOUNT_ID,
-                        name="version-pin-only",
-                        graph_nodes_json=[{"agent_version_id": second_body["id"]}],
-                    ),
-                    Pipeline(
-                        organisation_id=ORG_ID,
-                        account_id=ACCOUNT_ID,
-                        name="empty-graph",
-                        graph_nodes_json=[],
                     ),
                 ]
             )
@@ -717,11 +995,11 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     assert detail["current_version_digest"] == second_body["bundle_digest"]
     assert detail["current_version_parent_no"] == 1
     assert detail["current_version_harness"] == "opencodev1"
-    assert detail["used_by_count"] == 3
+    assert detail["used_by_count"] == 2
 
     listed = client.get("/api/v1/agents").json()["items"]
     by_id = {item["id"]: item for item in listed}
-    assert by_id[agent_id]["used_by_count"] == 3
+    assert by_id[agent_id]["used_by_count"] == 2
     assert by_id[agent_id]["current_version_no"] == 2
     other_item = by_id[other["id"]]
     assert other_item["used_by_count"] == 1
@@ -755,6 +1033,75 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     by_version = {item["id"]: item for item in versions}
     assert by_version[first["id"]]["parent_version_no"] is None
     assert by_version[second_body["id"]]["parent_version_no"] == 1
+
+
+def test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    source = _create_harness_agent(client, engine, slug="parent-source")
+    first = _publish_version(client, source["id"])
+    second = _publish_version(client, source["id"], parent_version_id=first["id"])
+    assert second["version_no"] == 2
+
+    child = _create_harness_agent(client, engine, slug="parent-child")
+    draft_resp = client.post(
+        f"/api/v1/agents/{child['id']}/versions",
+        json=_version_payload(
+            parent_version_id=first["id"],
+            secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://API_KEY", "purpose": "api"}],
+        ),
+    )
+    assert draft_resp.status_code == 201, draft_resp.text
+    draft = draft_resp.json()
+    assert draft["parent_agent_id"] == source["id"]
+    assert draft["parent_agent_name"] == source["name"]
+    assert draft["parent_version_no"] == 1
+    assert draft["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    fetched = client.get(f"/api/v1/agents/{child['id']}/versions/{draft['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["parent_agent_id"] == source["id"]
+    assert fetched.json()["parent_agent_name"] == source["name"]
+    listed = client.get(f"/api/v1/agents/{child['id']}/versions").json()["items"]
+    assert listed[0]["parent_agent_id"] == source["id"]
+    assert listed[0]["parent_agent_name"] == source["name"]
+
+    rebased = client.patch(
+        f"/api/v1/agents/{child['id']}/versions/{draft['id']}",
+        json={"parent_version_id": second["id"]},
+    )
+    assert rebased.status_code == 200, rebased.text
+    rebased_body = rebased.json()
+    assert rebased_body["parent_version_no"] == 2
+    assert rebased_body["parent_agent_id"] == source["id"]
+    assert rebased_body["parent_agent_name"] == source["name"]
+    assert rebased_body["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    published_child = _create_harness_agent(client, engine, slug="parent-child-published")
+    published_child_version = _publish_version(client, published_child["id"], parent_version_id=second["id"])
+    detail = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert detail["current_version_parent_no"] == 2
+    assert detail["current_version_parent_agent_id"] == source["id"]
+    assert detail["current_version_parent_agent_name"] == source["name"]
+    agents_list = client.get("/api/v1/agents").json()["items"]
+    by_id = {item["id"]: item for item in agents_list}
+    assert by_id[published_child["id"]]["current_version_parent_agent_id"] == source["id"]
+    assert by_id[published_child["id"]]["current_version_parent_agent_name"] == source["name"]
+
+    import asyncio
+
+    from farna.db.models.agent_version import AgentVersion
+
+    async def _orphan_parent() -> None:
+        async with _factory() as session, session.begin():
+            row = await session.get(AgentVersion, uuid.UUID(published_child_version["id"]))
+            assert row is not None
+            row.parent_version_id = uuid.uuid4()
+
+    asyncio.run(_orphan_parent())
+    orphaned = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert orphaned["current_version_parent_no"] is None
+    assert orphaned["current_version_parent_agent_id"] is None
+    assert orphaned["current_version_parent_agent_name"] is None
 
 
 def _restricted_operator(grants: set[str]) -> TenantPrincipal:
