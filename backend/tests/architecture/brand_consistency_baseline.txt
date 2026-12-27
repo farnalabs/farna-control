@@ -814,6 +814,7 @@ frontend/src/__tests__/components/LifecycleMapRenderer.spec.ts	15
 frontend/src/__tests__/components/PipelineSnapshotCompare.spec.ts	7
 frontend/src/__tests__/components/SidebarRail.spec.ts	1
 frontend/src/__tests__/components/SsoProviderForm.spec.ts	2
+frontend/src/__tests__/composables/workspaceFolderSelection.spec.ts	1
 frontend/src/__tests__/demo-handoff.spec.ts	3
 frontend/src/__tests__/determination/DeterminationEvidence.spec.ts	1
 frontend/src/__tests__/determination/useDetermination.spec.ts	1
