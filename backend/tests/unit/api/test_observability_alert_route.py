@@ -205,7 +205,9 @@ def test_observability_invalid_signature_returns_401_and_no_run(setup_client: An
     added_events = [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], TriggerEvent)]
     assert len(added_events) == 1
     assert added_events[0].validation_result == "hmac_failed"
-    assert added_events[0].trigger_type == "webhook"
+    assert added_events[0].trigger_type == "observability_alert"
+    assert added_events[0].stored_trigger_type == "webhook"
+    assert added_events[0].alert_provider == "sentry"
 
 
 def test_observability_config_error_returns_400(setup_client: Any) -> None:

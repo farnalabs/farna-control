@@ -200,7 +200,7 @@ def test_update_observability_alert_trigger_rejects_unresolvable_connector(clien
     assert "not a supported observability alert provider" in resp.json()["detail"]
 
 
-def test_test_trigger_uses_stored_trigger_type_for_observability_alert(client: TestClient) -> None:
+def test_test_trigger_preserves_observability_alert_provenance(client: TestClient) -> None:
     from farna.db.models.trigger_event import TriggerEvent
 
     trigger = _make_trigger()
@@ -217,4 +217,6 @@ def test_test_trigger_uses_stored_trigger_type_for_observability_alert(client: T
     assert resp.status_code == 200
     events = [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], TriggerEvent)]
     assert len(events) == 1
-    assert events[0].trigger_type == "webhook"
+    assert events[0].trigger_type == "observability_alert"
+    assert events[0].stored_trigger_type == "webhook"
+    assert events[0].alert_provider == "sentry"

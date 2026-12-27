@@ -341,7 +341,7 @@ async def backfill_facts(session: Any, day: date) -> int:
             Run.pipeline_id,
             Pipeline.name.label("pipeline_name"),
             Pipeline.folder_id.label("folder_id"),
-            Run.trigger_type,
+            Run.stored_trigger_type.label("trigger_type"),
             Run.status,
             Run.total_cost_usd,
             Run.total_tokens,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import uuid
@@ -38,7 +37,6 @@ from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
 from farna.db.models.trigger import (
     OBSERVABILITY_ALERT_PROVIDERS,
-    OBSERVABILITY_ALERT_STORED_TYPE,
     OBSERVABILITY_ALERT_TRIGGER_TYPE,
     Trigger,
 )
@@ -173,9 +171,11 @@ def _decode_connector_credentials(raw: str, connector_type_id: str) -> dict[str,
         parsed = json.loads(raw)
     except json.JSONDecodeError:
         return {_bare_credential_key(connector_type_id): raw}
-    if not isinstance(parsed, dict):
-        raise ObservabilityAlertConfigError("connector credentials must be a JSON object")
-    return parsed
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, (str, int, float, bool)):
+        return {_bare_credential_key(connector_type_id): str(parsed)}
+    raise ObservabilityAlertConfigError("connector credentials must be a JSON object or scalar")
 
 
 async def _load_connector_credentials(
@@ -366,17 +366,13 @@ async def record_observability_refusal(
         "org_id": org_id,
         "payload_hash": sha256_hex(raw_body),
         "error_detail": error.reason[:200],
-        "trigger_type": OBSERVABILITY_ALERT_STORED_TYPE,
+        "trigger_type": OBSERVABILITY_ALERT_TRIGGER_TYPE,
     }
     if isinstance(error, ObservabilityAlertSignatureError):
         return await engine._log_event(session, result="hmac_failed", **common)
     if isinstance(error, ObservabilityAlertPayloadError):
         return await engine._log_event(session, result="parse_failed", **common)
     return await engine._log_event(session, result="validation_failed", **common)
-
-
-def _alert_dedup_hash(provider: str, raw_body: bytes) -> str:
-    return hashlib.sha256(f"observability_alert:{provider}:".encode() + raw_body).hexdigest()
 
 
 async def _map_or_record_payload(
@@ -386,7 +382,7 @@ async def _map_or_record_payload(
     trigger: Trigger,
     org_id: uuid.UUID,
     provider: str,
-    raw_body: bytes,
+    payload_hash: str,
     raw_payload: dict[str, Any],
 ) -> dict[str, Any]:
     try:
@@ -396,10 +392,10 @@ async def _map_or_record_payload(
             session,
             trigger=trigger,
             org_id=org_id,
-            payload_hash=sha256_hex(raw_body),
+            payload_hash=payload_hash,
             result="parse_failed",
             error_detail=str(exc)[:200],
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         raise
 
@@ -424,7 +420,8 @@ async def _create_accept_run(
             org_id=org_id,
             pipeline_id=trigger.pipeline_id,
             snapshot_id=snapshot_id,
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
+            alert_provider=trigger.alert_provider,
             input_payload=input_payload,
             trigger_id=trigger_id,
             rate_limit_key=rate_limit_state.key,
@@ -437,7 +434,7 @@ async def _create_accept_run(
             org_id=org_id,
             payload_hash=dedup_hash,
             result="rate_limited",
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         raise PipelineRateLimitError(
             trigger.pipeline_id,
@@ -453,7 +450,7 @@ async def _create_accept_run(
             payload_hash=dedup_hash,
             result="required_refs_missing",
             error_detail=str(exc),
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
 
@@ -499,7 +496,7 @@ async def handle_observability_alert(
             session,
             org_id,
             trigger_id=trigger_id,
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         raw_payload_hash = sha256_hex(raw_body)
         delivery = _WebhookDelivery(
@@ -517,7 +514,7 @@ async def handle_observability_alert(
             payload_subject="observability alert",
             use_dot_notation=False,
         )
-        post_guardrail_payload, _, guardrail_results = await engine._run_pre_trigger_guardrail(
+        post_guardrail_payload, dedup_hash, guardrail_results = await engine._run_pre_trigger_guardrail(
             session,
             org_id=org_id,
             trigger=trigger,
@@ -543,10 +540,9 @@ async def handle_observability_alert(
             trigger=trigger,
             org_id=org_id,
             provider=provider,
-            raw_body=raw_body,
+            payload_hash=dedup_hash,
             raw_payload=post_guardrail_payload,
         )
-        dedup_hash = _alert_dedup_hash(provider, raw_body)
         if not await engine._try_insert_dedup(session, trigger_id, org_id, dedup_hash):
             await engine._reject_duplicate_webhook(
                 session,
@@ -578,7 +574,7 @@ async def handle_observability_alert(
                 payload_hash=dedup_hash,
                 result="backpressure_skipped",
                 error_detail=reason,
-                trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+                trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
             )
             raise PipelineBackpressureError(trigger.pipeline_id, reason)
         snapshot = await create_snapshot()
@@ -601,7 +597,7 @@ async def handle_observability_alert(
             payload_hash=dedup_hash,
             result="accepted",
             run_id=run.id,
-            trigger_type=OBSERVABILITY_ALERT_STORED_TYPE,
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         engine._persist_pre_trigger_guardrail_evidence(
             session,

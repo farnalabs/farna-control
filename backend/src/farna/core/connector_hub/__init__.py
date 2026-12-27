@@ -1330,7 +1330,7 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
             key = next(iter(fields))
             if key == "token":
                 token_types.add(type_id)
-            elif key != "api_key":
+            else:
                 overrides[type_id] = key  # single non-default token name (e.g. bot_token)
             continue
         required_keys = [key for key, spec in fields.items() if bool((spec or {}).get("required", False))]

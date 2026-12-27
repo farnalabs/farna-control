@@ -1842,9 +1842,17 @@ class TestTriggerRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-def _event_trigger_type(trigger: Trigger) -> str:
+def _event_trigger_provenance(trigger: Trigger) -> tuple[str, str | None]:
+    """The stored trigger type and alert provider a TriggerEvent row carries.
+
+    Observability alert triggers keep their stored type ``webhook`` plus the
+    ``alert_provider`` so the TriggerEvent's logical ``trigger_type`` reads
+    ``observability_alert`` without widening the stored CHECK vocabulary.
+    """
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        return OBSERVABILITY_ALERT_STORED_TYPE, getattr(trigger, "alert_provider", None)
     stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
-    return stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type
+    return stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type, None
 
 
 async def _record_manual_test_run(
@@ -1925,11 +1933,12 @@ async def test_trigger(
             raw_body = json.dumps(req.payload, sort_keys=True).encode()
             payload_hash = hashlib.sha256(raw_body).hexdigest()
 
-            event_trigger_type = _event_trigger_type(trigger)
+            event_trigger_type, event_alert_provider = _event_trigger_provenance(trigger)
             event = TriggerEvent(
                 organisation_id=principal.organisation_id,
                 trigger_id=trigger.id,
                 trigger_type=event_trigger_type,
+                alert_provider=event_alert_provider,
                 raw_payload_hash=payload_hash,
                 validation_result="test",
                 error_detail=None,

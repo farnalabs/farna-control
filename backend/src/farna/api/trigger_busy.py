@@ -71,6 +71,7 @@ async def _record_refused_delivery(
     source_event_id: uuid.UUID | None = None,
     raw_body: bytes | None = None,
     raw_payload: dict[str, Any] | None = None,
+    alert_provider: str | None = None,
 ) -> None:
     """Write a refused-delivery ``TriggerEvent`` in a FRESH app-session transaction.
 
@@ -86,6 +87,7 @@ async def _record_refused_delivery(
             bootstrap helper already resolved the row).
         org_id: the trigger's organisation (RLS pin for the fresh session).
         trigger_type: e.g. ``webhook`` or ``slack_app_mention``.
+        alert_provider: the observability alert provider for an ``observability_alert`` delivery.
         validation_result: the refused-outcome vocabulary value.
         error_detail: human-readable refusal reason for the event log.
         payload_hash: hash of the refused raw body, when the route holds it.
@@ -118,6 +120,7 @@ async def _record_refused_delivery(
                 organisation_id=org_id,
                 trigger_id=trigger_id,
                 trigger_type=trigger_type,
+                alert_provider=alert_provider,
                 raw_payload_hash=payload_hash or "",
                 validation_result=validation_result,
                 error_detail=error_detail,
@@ -154,6 +157,7 @@ async def record_busy_delivery(
     source_event_id: uuid.UUID | None = None,
     raw_body: bytes | None = None,
     raw_payload: dict[str, Any] | None = None,
+    alert_provider: str | None = None,
 ) -> None:
     """Write the busy ``TriggerEvent`` in a FRESH app-session transaction.
 
@@ -187,6 +191,7 @@ async def record_busy_delivery(
         source_event_id=source_event_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=alert_provider,
     )
 
 
@@ -199,6 +204,7 @@ async def record_backpressure_delivery(
     reason: str = "",
     raw_body: bytes | None = None,
     raw_payload: dict[str, Any] | None = None,
+    alert_provider: str | None = None,
 ) -> None:
     """Write the ``backpressure_skipped`` TriggerEvent in a FRESH transaction.
 
@@ -235,4 +241,5 @@ async def record_backpressure_delivery(
         payload_hash=payload_hash,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=alert_provider,
     )

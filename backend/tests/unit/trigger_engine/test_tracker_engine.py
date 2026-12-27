@@ -417,15 +417,21 @@ async def test_tracker_create_run_unbound_slot_propagates_named_refusal() -> Non
 
 
 @pytest.mark.parametrize(
-    ("trigger_type", "stored_trigger_type", "expected"),
+    ("trigger_type", "trigger_logical_type", "alert_provider", "expected"),
     [
-        ("agent_signal", "webhook", "agent_signal"),
-        (None, "webhook", "webhook"),
-        (None, None, "observability_alert"),
+        ("agent_signal", "webhook", None, "agent_signal"),
+        (None, "webhook", None, "webhook"),
+        (None, "observability_alert", "sentry", "observability_alert"),
+        ("observability_alert", "observability_alert", "datadog", "observability_alert"),
     ],
 )
-async def test_log_event_resolves_trigger_type(trigger_type: str | None, stored_trigger_type: str | None, expected: str) -> None:
-    trigger = SimpleNamespace(id=uuid.uuid4(), trigger_type="observability_alert", stored_trigger_type=stored_trigger_type)
+async def test_log_event_resolves_trigger_type(
+    trigger_type: str | None,
+    trigger_logical_type: str,
+    alert_provider: str | None,
+    expected: str,
+) -> None:
+    trigger = SimpleNamespace(id=uuid.uuid4(), trigger_type=trigger_logical_type, alert_provider=alert_provider)
     session = AsyncMock()
     session.add = MagicMock()
     session.flush = AsyncMock()
@@ -440,5 +446,10 @@ async def test_log_event_resolves_trigger_type(trigger_type: str | None, stored_
     )
 
     assert event.trigger_type == expected
+    if expected == "observability_alert":
+        assert event.stored_trigger_type == "webhook"
+        assert event.alert_provider == alert_provider
+    else:
+        assert event.stored_trigger_type == expected
     session.add.assert_called_once_with(event)
     session.flush.assert_awaited_once()

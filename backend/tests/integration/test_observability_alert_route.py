@@ -196,6 +196,30 @@ async def _count_events(db_engine: AsyncEngine, org_id: uuid.UUID, result: str) 
         return int(row.scalar_one())
 
 
+async def _fetch_run_provenance(db_engine: AsyncEngine, run_id: uuid.UUID) -> tuple[str, str | None]:
+    async with db_engine.connect() as conn:
+        row = await conn.execute(
+            text("SELECT trigger_type, alert_provider FROM runs WHERE id = :id"),
+            {"id": str(run_id)},
+        )
+        stored_type, alert_provider = row.one()
+    return str(stored_type), alert_provider
+
+
+async def _fetch_event_provenance(
+    db_engine: AsyncEngine,
+    org_id: uuid.UUID,
+    result: str,
+) -> tuple[str, str | None]:
+    async with db_engine.connect() as conn:
+        row = await conn.execute(
+            text("SELECT trigger_type, alert_provider FROM trigger_events WHERE organisation_id = :oid AND validation_result = :result"),
+            {"oid": str(org_id), "result": result},
+        )
+        stored_type, alert_provider = row.one()
+    return str(stored_type), alert_provider
+
+
 async def _fetch_run_input(db_engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, Any]:
     async with db_engine.connect() as conn:
         row = await conn.execute(text("SELECT input_payload FROM runs WHERE id = :id"), {"id": str(run_id)})
@@ -338,6 +362,8 @@ async def test_valid_sentry_webhook_starts_run_with_mapped_fields(
     assert await _count_events(db_engine, org_id, "accepted") == 1
     payload = await _fetch_run_input(db_engine, run_id)
     assert payload["provider"] == "sentry"
+    assert await _fetch_run_provenance(db_engine, run_id) == ("webhook", "sentry")
+    assert await _fetch_event_provenance(db_engine, org_id, "accepted") == ("webhook", "sentry")
     assert payload["error_group"] == "issue-group-9"
     assert payload["severity"] == "error"
     assert payload["stack_trace_ref"] == "evt-alert-1"
@@ -356,6 +382,7 @@ async def test_invalid_sentry_signature_rejected_with_no_run(
     assert resp.status_code == 401
     assert await _count_runs(db_engine, org_id) == 0
     assert await _count_events(db_engine, org_id, "hmac_failed") == 1
+    assert await _fetch_event_provenance(db_engine, org_id, "hmac_failed") == ("webhook", "sentry")
 
 
 async def test_sentry_rest_token_cannot_sign_webhook(
@@ -391,6 +418,8 @@ async def test_valid_datadog_webhook_starts_run_with_mapped_fields(
     assert await _count_runs(db_engine, org_id) == 1
     payload = await _fetch_run_input(db_engine, run_id)
     assert payload["provider"] == "datadog"
+    assert await _fetch_run_provenance(db_engine, run_id) == ("webhook", "datadog")
+    assert await _fetch_event_provenance(db_engine, org_id, "accepted") == ("webhook", "datadog")
     assert payload["error_group"] == "monitor-42"
     assert payload["severity"] == "error"
     assert payload["stack_trace_ref"] == "trace-ref-42"

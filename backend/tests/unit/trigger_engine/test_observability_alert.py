@@ -225,6 +225,9 @@ class TestCredentialLoading:
         assert _decode_connector_credentials("plain-token", "sentry") == {"token": "plain-token"}
         assert _decode_connector_credentials("plain-key", "datadog") == {"api_key": "plain-key"}
 
+    def test_decode_json_scalar_wraps_provider_key(self) -> None:
+        assert _decode_connector_credentials('"plain-token"', "sentry") == {"token": "plain-token"}
+
     def test_decode_non_object_rejected(self) -> None:
         with pytest.raises(ObservabilityAlertConfigError):
             _decode_connector_credentials("[1, 2]", "sentry")
@@ -661,13 +664,14 @@ async def test_handle_sentry_alert_starts_run_with_mapped_fields(stubbed_snapsho
     assert input_payload["severity"] == "error"
     assert input_payload["stack_trace_ref"] == "evt-1"
     assert create_run.await_count == 1
-    assert create_run.call_args.kwargs["trigger_type"] == "webhook"
+    assert create_run.call_args.kwargs["trigger_type"] == "observability_alert"
+    assert create_run.call_args.kwargs["alert_provider"] == "sentry"
     assert create_run.call_args.kwargs["input_payload"] == input_payload
     assert event.id is not None
     assert any(entry.get("result") == "accepted" for entry in logged)
 
     accepted = next(entry for entry in logged if entry.get("result") == "accepted")
-    assert accepted["trigger_type"] == "webhook"
+    assert accepted["trigger_type"] == "observability_alert"
 
 
 async def test_handle_backpressure_refuses_without_creating_run(stubbed_snapshot: AsyncMock) -> None:
@@ -955,7 +959,7 @@ async def test_record_observability_refusal_writes_event() -> None:
         )
 
     assert logged[0]["result"] == "validation_failed"
-    assert logged[0]["trigger_type"] == "webhook"
+    assert logged[0]["trigger_type"] == "observability_alert"
 
 
 def test_sentry_alert_skips_blank_field_values() -> None:
@@ -1005,10 +1009,12 @@ async def test_handle_uses_post_guardrail_payload_and_persists_evidence(stubbed_
         guardrail_results=guardrail_results,
     )
     persist = MagicMock()
+    dedup_insert = AsyncMock(return_value=True)
 
     with (
         _PatchStack(patches),
         patch.object(alert_mod.TriggerEngine, "_persist_pre_trigger_guardrail_evidence", new=persist),
+        patch.object(alert_mod.TriggerEngine, "_try_insert_dedup", new=dedup_insert),
     ):
         _run, _event, input_payload = await handle_observability_alert(
             AsyncMock(),
@@ -1026,6 +1032,7 @@ async def test_handle_uses_post_guardrail_payload_and_persists_evidence(stubbed_
     assert create_run.call_args.kwargs["input_payload"]["error_group"] == "redacted-group"
     persist.assert_called_once()
     assert persist.call_args.kwargs["guardrail_results"] == guardrail_results
+    assert dedup_insert.await_args.args[3] == "guardrail-hash"
 
 
 async def test_handle_guardrail_block_propagates_without_run(stubbed_snapshot: AsyncMock) -> None:

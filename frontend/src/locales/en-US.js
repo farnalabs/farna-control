@@ -2576,6 +2576,7 @@ export default {
       "trigger_ongoing": "Ongoing",
       "trigger_correction": "Correction",
       "trigger_rerun": "Rerun",
+      "trigger_observability_alert": "Observability Alert",
     },
     "AuthCallbackView": {
       "signing_in": "Signing you in..."

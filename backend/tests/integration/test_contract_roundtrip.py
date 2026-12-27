@@ -1497,6 +1497,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/guardrails/config", "method": "get", "operation_id": "get_guardrail_config_api_v1_guardrails_config_get"},
     {"path": "/api/v1/guardrails/config/drift", "method": "get", "operation_id": "get_guardrail_drift_api_v1_guardrails_config_drift_get"},
     {"path": "/api/v1/variant-groups/batches/{batch_id}/compare", "method": "get", "operation_id": "batch_compare_api_v1_variant_groups_batches__batch_id__compare_get"},
+    {"path": "/api/v1/agents/{agent_id}", "method": "get", "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get"},
     {"path": "/api/v1/agents/{agent_id}", "method": "patch", "operation_id": "update_agent_endpoint_api_v1_agents__agent_id__patch"},
     {"path": "/api/v1/check-datasets/{dataset_id}", "method": "patch", "operation_id": "update_check_dataset_api_v1_check_datasets__dataset_id__patch"},
     {"path": "/api/v1/check-suites/{suite_id}", "method": "patch", "operation_id": "update_check_suite_api_v1_check_suites__suite_id__patch"},

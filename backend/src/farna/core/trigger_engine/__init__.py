@@ -101,7 +101,11 @@ from farna.db.crud.run import WorkItemRefsRequiredError, coalesce_pending_run, c
 from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS, canonical_work_item_id
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
+    Trigger,
+)
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 from farna.db.rls import set_rls_execution_context
@@ -2079,17 +2083,18 @@ class TriggerEngine:
         error_detail: str | None = None,
         trigger_type: str | None = None,
     ) -> TriggerEvent:
-        stored_type = getattr(trigger, "stored_trigger_type", None)
-        if trigger_type is not None:
-            resolved_type = trigger_type
-        elif isinstance(stored_type, str):
-            resolved_type = stored_type
+        resolved_type = trigger_type if trigger_type is not None else trigger.trigger_type
+        if resolved_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            stored_type = OBSERVABILITY_ALERT_STORED_TYPE
+            alert_provider = getattr(trigger, "alert_provider", None)
         else:
-            resolved_type = trigger.trigger_type
+            stored_type = resolved_type
+            alert_provider = None
         event = TriggerEvent(
             organisation_id=org_id,
             trigger_id=trigger.id,
-            trigger_type=resolved_type,
+            stored_trigger_type=stored_type,
+            alert_provider=alert_provider,
             raw_payload_hash=payload_hash,
             validation_result=result,
             run_id=run_id,

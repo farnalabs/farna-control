@@ -362,6 +362,7 @@ async def _record_rejected_delivery(
     raw_payload: dict[str, Any] | None = None,
     reason: str = "",
     source_event_id: uuid.UUID | None = None,
+    alert_provider: str | None = None,
 ) -> bool:
     """FAR-604: re-record a refused delivery in a FRESH transaction.
 
@@ -437,6 +438,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "concurrency":
         # Reuse the shared refused-delivery writer directly (same shape as the
@@ -453,6 +455,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "rate_limited":
         # FAR-1916: the pipeline's configured rate limit refused the delivery.
@@ -467,6 +470,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "required_refs_missing":
         # FAR-1916: a ``work_item_refs_required`` pipeline refused a delivery
@@ -482,6 +486,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     else:
         await record_backpressure_delivery(
@@ -492,6 +497,7 @@ async def _record_rejected_delivery(
             reason=reason,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     return True
 
@@ -693,6 +699,7 @@ async def _replay_paused_path(
         organisation_id=org_id,
         trigger_id=trigger.id,
         trigger_type="webhook",
+        alert_provider=getattr(trigger, "alert_provider", None),
         raw_payload_hash=orig.raw_payload_hash,
         validation_result="paused",
     )
@@ -1323,6 +1330,7 @@ async def _raise_receive_refusal(
             org_id=state.org_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=getattr(state.trigger, "alert_provider", None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1348,6 +1356,7 @@ async def _raise_receive_refusal(
             raw_body=raw_body,
             raw_payload=raw_payload,
             reason=exc.reason,
+            alert_provider=getattr(state.trigger, "alert_provider", None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1371,6 +1380,7 @@ async def _raise_receive_refusal(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=getattr(state.trigger, "alert_provider", None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1406,6 +1416,7 @@ async def _raise_replay_refusal(
             trigger_id=trigger_id,
             org_id=state.org_id,
             source_event_id=event_id,
+            alert_provider=getattr(state.trigger, "alert_provider", None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1431,6 +1442,7 @@ async def _raise_replay_refusal(
         trigger_id=trigger_id,
         org_id=state.org_id,
         source_event_id=event_id,
+        alert_provider=getattr(state.trigger, "alert_provider", None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1467,6 +1479,7 @@ async def _receive_busy_ack(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=getattr(state.trigger, "alert_provider", None),
     )
     if recorded:
         return {"run_id": None, "status": "queued", "detail": BUSY_ACK_DETAIL}
@@ -1605,6 +1618,7 @@ async def _raise_unexpected_delivery_error(
             raw_body=raw_body,
             raw_payload=raw_payload,
             source_event_id=source_event_id,
+            alert_provider=getattr(state.trigger, "alert_provider", None),
         )
         raise
     if isinstance(exc, (ProgrammingError, SQLAlchemyError)):
