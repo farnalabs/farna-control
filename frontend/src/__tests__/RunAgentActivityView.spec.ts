@@ -109,12 +109,24 @@ describe('RunAgentActivityView (RUN-02)', () => {
               execution_origin: 'dispatched',
               detail: { nested: true },
               empty_value: null,
+              flag: true,
+              missing_value: undefined,
+              symbol_value: Symbol('unprintable'),
             },
           ]),
         ],
         governance_events: [
           section(['governance_event', {}]),
           section(['governance_event', { event_id: 'evt-empty' }]),
+        ],
+        model_calls: [
+          {
+            capture_class: 'model_call_metadata',
+            captured_at: null,
+            schema_version: '1',
+            capture_degraded: false,
+            provenance: 'observed',
+          },
         ],
         approvals: [
           section(['approval', {}, { capture_degraded: true, provenance: null, captured_at: null }]),
@@ -152,19 +164,26 @@ describe('RunAgentActivityView (RUN-02)', () => {
     expect(record.get('[data-testid="agent-activity-record-provenance"]').text()).toContain('observed')
     expect(record.get('time').attributes('datetime')).toBe('2026-12-15T09:00:00Z')
     const fieldRows = record.findAll('[data-testid="agent-activity-record-field"]')
-    expect(fieldRows).toHaveLength(5)
+    expect(fieldRows).toHaveLength(8)
     expect(fieldRows[0].text()).toContain('snapshot_id')
     expect(fieldRows[0].text()).toContain('snap-1')
     expect(fieldRows[1].text()).toContain('2')
     expect(fieldRows[2].text()).toContain('dispatched')
     expect(fieldRows[3].text()).toContain('"nested": true')
     expect(fieldRows[4].text()).toContain('Unavailable')
+    expect(fieldRows[5].text()).toContain('true')
+    expect(fieldRows[6].text()).toContain('Unavailable')
+    expect(fieldRows[7].text()).toContain('Unavailable')
 
     const governanceRecords = sections[1].findAll('[data-testid="agent-activity-record"]')
     expect(governanceRecords).toHaveLength(2)
     expect(governanceRecords[0].get('[data-testid="agent-activity-record-no-fields"]').text()).toContain('No metadata fields')
     const governanceFields = governanceRecords[1].get('[data-testid="agent-activity-record-fields"]')
     expect(governanceFields.findAll('[data-testid="agent-activity-record-field"]')[0].text()).toContain('evt-empty')
+
+    const modelRecord = sections[3].get('[data-testid="agent-activity-record"]')
+    expect(modelRecord.get('[data-testid="agent-activity-record-no-fields"]').text()).toContain('No metadata fields')
+    expect(modelRecord.find('time').exists()).toBe(false)
 
     const approvalRecord = sections[4].get('[data-testid="agent-activity-record"]')
     expect(approvalRecord.get('[data-testid="agent-activity-record-degraded"]').text()).toContain('Capture degraded')
@@ -184,13 +203,22 @@ describe('RunAgentActivityView (RUN-02)', () => {
   })
 
   it('uses distinct empty states when no capture records or capability deltas were recorded', async () => {
-    apiMocks.get.mockResolvedValue({ data: activity(), error: undefined })
+    const sparse = activity({
+      scope_note: '',
+      capture_degraded: true,
+      configuration_snapshots: undefined,
+      capability_deltas: undefined,
+      degraded_capture_classes: undefined,
+    })
+    apiMocks.get.mockResolvedValue({ data: sparse, error: undefined })
 
     const wrapper = mountView()
     await flushPromises()
 
+    expect(wrapper.get('[data-testid="agent-activity-scope-note"]').text()).toContain('Only allowlisted capture records are shown')
     expect(wrapper.get('[data-testid="agent-activity-empty"]').text()).toContain('No allowlisted metadata or configuration records')
-    expect(wrapper.find('[data-testid="agent-activity-capture-degraded"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="agent-activity-capture-degraded"]').text()).toContain('Capture degraded')
+    expect(wrapper.find('[data-testid="agent-activity-capture-degraded-classes"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="agent-activity-section"]')).toHaveLength(0)
     expect(wrapper.find('[data-testid="agent-activity-capability-deltas"]').exists()).toBe(false)
   })
@@ -256,7 +284,9 @@ describe('RunAgentActivityView (RUN-02)', () => {
   })
 
   it('reports unavailable without fetching when the route carries no run id', async () => {
-    if (routeState.route) routeState.route.params.id = ''
+    if (routeState.route) {
+      delete (routeState.route.params as { id?: string }).id
+    }
 
     const wrapper = mountView()
     await flushPromises()
