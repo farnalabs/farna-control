@@ -3,7 +3,7 @@
 The shipped catalogue is the public set of built-in library entries. This
 module pins the three things the naming pass settled:
 
-* the real counts (twelve collections among fifty-seven built-in primitives,
+* the real counts (twelve collections among fifty-eight built-in primitives,
   and Simplest Workflow is a workflow, not a collection);
 * every collection states its own prerequisites in ``content_json`` so a card
   can show the cost of the entry before a user installs it;
@@ -18,11 +18,11 @@ import re
 from typing import Any
 
 from farna.core.library_service import _BUILTIN_PRIMITIVES
-from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+from farna.core.library_service._seed_data import _BUILTIN_BY_ID, _BUILTIN_BY_SLUG
 
 _COLLECTION_TYPE = "library_collection"
 _EXPECTED_COLLECTIONS = 12
-_EXPECTED_PRIMITIVES = 57
+_EXPECTED_PRIMITIVES = 58
 
 # Buyer-visible copy lives in these four places: the row name/description and
 # the copies the collection's content carries for the card/detail/API readers.
@@ -47,6 +47,17 @@ def _public_copy(prim: Any) -> list[str]:
 def test_the_shipped_catalogue_counts() -> None:
     assert len(_BUILTIN_PRIMITIVES) == _EXPECTED_PRIMITIVES
     assert len(_collections()) == _EXPECTED_COLLECTIONS
+
+
+def test_builtin_catalogue_ids_are_unique_and_indexed() -> None:
+    ids = [str(prim.id) for prim in _BUILTIN_PRIMITIVES]
+    assert len(ids) == len(set(ids)), "duplicate builtin primitive ids overwrite _BUILTIN_BY_ID"
+    assert len(_BUILTIN_BY_ID) == len(_BUILTIN_PRIMITIVES)
+    assert len(_BUILTIN_PRIMITIVES) == _EXPECTED_PRIMITIVES
+    assert len(_BUILTIN_BY_SLUG) == len(_BUILTIN_PRIMITIVES)
+    assert str(_BUILTIN_BY_SLUG[("agent", "harness-agent-starter")].id) == "00000000-0000-0000-0000-0000000000b1"
+    assert str(_BUILTIN_BY_ID[_BUILTIN_BY_SLUG[("agent", "harness-agent-starter")].id].id) == "00000000-0000-0000-0000-0000000000b1"
+    assert _BUILTIN_BY_SLUG[("agent", "harness-agent-starter")].slug != "prompt-to-pr-pipeline"
 
 
 def test_simplest_workflow_is_a_workflow_not_a_collection() -> None:
