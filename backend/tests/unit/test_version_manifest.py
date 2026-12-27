@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import json
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -1271,6 +1272,5120 @@ def test_supported_stack_rows_rejects_a_constructed_unproven_supported_stack() -
 
     with pytest.raises(VersionManifestError, match="has no passing proof cell"):
         GENERATOR.supported_stack_rows(manifest)
+
+
+def test_supported_stack_rows_rejects_each_missing_required_evidence_field() -> None:
+    for key in TUPLE_VERSION_KEYS:
+        data = _manifest_data()
+        _promote_stack(data)
+        data["supported_stacks"][0]["versions"][key] = None
+        manifest = version_manifest.VersionManifest.model_validate(data)
+        with pytest.raises(VersionManifestError, match="is missing exact version"):
+            GENERATOR.supported_stack_rows(manifest)
+
+    for field, message in (
+        ("support_window", "must record a support window"),
+        ("repository_probe", "must record the repository probe outcome"),
+        ("declined_outcome", "must record the declined outcome"),
+    ):
+        data = _manifest_data()
+        _promote_stack(data)
+        data["supported_stacks"][0][field] = "  "
+        manifest = version_manifest.VersionManifest.model_validate(data)
+        with pytest.raises(VersionManifestError, match=message):
+            GENERATOR.supported_stack_rows(manifest)
+
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["proof_cell"] = None
+    manifest = version_manifest.VersionManifest.model_validate(data)
+    with pytest.raises(VersionManifestError, match="must record a passing proof cell"):
+        GENERATOR.supported_stack_rows(manifest)
+
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["versions"]["language"] = "latest"
+    manifest = version_manifest.VersionManifest.model_validate(data)
+    with pytest.raises(VersionManifestError, match="is not an exact numeric version"):
+        GENERATOR.supported_stack_rows(manifest)
+
+
+def _append_supported_stack(
+    data: dict[str, Any],
+    *,
+    stack_id: str = "fake-stack",
+    proof_cell_id: str = "fake-stack-base",
+    evidence: str = "verified by test_fake_stack_end_to_end",
+    demote_existing: bool = True,
+) -> None:
+    if demote_existing:
+        for existing in data["supported_stacks"]:
+            if existing["status"] == "supported":
+                existing["status"] = "not_yet_supported"
+                existing["pending_reason"] = "not under test"
+    data["supported_stacks"].append(
+        {
+            "id": stack_id,
+            "name": "Fake supported stack",
+            "milestone": "v1",
+            "status": "supported",
+            "versions": dict.fromkeys(TUPLE_VERSION_KEYS, "1.2.3"),
+            "support_window": "Version 1.2 through 1.x",
+            "repository_probe": "Pass: the fake probe discovers commands with provenance",
+            "declined_outcome": "Decline with a named reason shown in the wizard",
+            "proof_cell": proof_cell_id,
+            "pending_reason": None,
+        },
+    )
+    data["proof_cells"].append(
+        {
+            "id": proof_cell_id,
+            "kind": "base_end_to_end",
+            "stack": stack_id,
+            "status": "passed",
+            "evidence": evidence,
+            "note": None,
+        },
+    )
+
+
+def test_supported_stack_e2e_test_gate_requires_dedicated_cited_non_skipped_test(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file = tmp_path / "test_fake_stack.py"
+    test_file.write_text(
+        "def test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file.write_text(
+        "import pytest\n\n\n@pytest.mark.skip(reason='not run')\ndef test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    test_file.write_text(
+        "def test_fake_stack_end_to_end() -> None:\n    stack = 'fake-stack'\n    assert stack == 'fake-stack'\n",
+        encoding="utf-8",
+    )
+    uncited = _manifest_data()
+    _append_supported_stack(uncited, evidence="recorded passing base end-to-end cell")
+    assert GENERATOR.supported_stack_e2e_test_problems(validate_manifest_data(uncited), tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_test_gate_passes_on_committed_manifest() -> None:
+    manifest = load_manifest()
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest)
+
+
+def test_generator_main_rejects_supported_stack_without_end_to_end_test(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+    assert GENERATOR.supported_stack_e2e_test_problems(manifest)
+    manifest_path = _write_manifest(data, tmp_path)
+    docs_path = tmp_path / "version-manifest.md"
+    docs_path.write_text(render_generated_block(manifest), encoding="utf-8")
+    assert not GENERATOR.check_document(docs_path, manifest)
+
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(docs_path)]) == 1
+
+    captured = capsys.readouterr()
+    assert "supported stack 'fake-stack'" in captured.err
+    assert "no dedicated module-level end-to-end test" in captured.err
+    assert "out of date" not in captured.err
+
+
+def test_generator_main_accepts_supported_stack_with_matching_docs_and_end_to_end_test(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data)
+    manifest = validate_manifest_data(data)
+    manifest_path = _write_manifest(data, tmp_path)
+    docs_path = tmp_path / "version-manifest.md"
+    docs_path.write_text(render_generated_block(manifest), encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+    monkeypatch.setattr(GENERATOR, "TESTS_ROOT", tmp_path)
+
+    assert GENERATOR.main(["--manifest", str(manifest_path), "--docs", str(docs_path)]) == 0
+
+
+def _e2e_manifest(evidence: str = "verified by test_fake_stack_end_to_end") -> version_manifest.VersionManifest:
+    data = _manifest_data()
+    _append_supported_stack(data, evidence=evidence)
+    return validate_manifest_data(data)
+
+
+def _write_test_module(tmp_path: Path, source: str, name: str = "test_fake_stack.py") -> Path:
+    path = tmp_path / name
+    path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
+    return path
+
+
+_SKIPPED_E2E_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "decorator_skip",
+        """
+        import pytest
+
+        @pytest.mark.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_skipif",
+        """
+        import pytest
+
+        @pytest.mark.skipif(True, reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_bare_skip",
+        """
+        import pytest
+
+        @pytest.mark.skip
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_xfail",
+        """
+        import pytest
+
+        @pytest.mark.xfail(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "direct_import_skip_alias",
+        """
+        from pytest import skip as _skip_case
+
+        @_skip_case(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "unittest_decorator_skip",
+        """
+        import unittest
+
+        @unittest.skip("later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_skip",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip(reason="later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_list_skipif",
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.skipif(True, reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_attribute",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_augassign",
+        """
+        import pytest
+
+        pytestmark = []
+
+        pytestmark += [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_pytest_skip",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_pytest_xfail",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.xfail("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_importorskip_in_body",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.importorskip("some_missing_dependency")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_importorskip",
+        """
+        import pytest
+
+        pytest.importorskip("some_missing_dependency")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_pytest_skip_allow_module_level",
+        """
+        import pytest
+
+        pytest.skip("later", allow_module_level=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_raised_skiptest",
+        """
+        import unittest
+
+        raise unittest.SkipTest("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_raised_skip_exception",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            raise pytest.skip.Exception("later")
+        """,
+    ),
+    (
+        "helper_function_skips",
+        """
+        import pytest
+
+        def _skip_helper() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            _skip_helper()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_function_importorskip",
+        """
+        import pytest
+
+        def _require_stack() -> None:
+            pytest.importorskip("some_missing_dependency")
+
+        def test_fake_stack_end_to_end() -> None:
+            _require_stack()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_runtime_skip",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            if True:
+                pytest.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_helper_skips",
+        """
+        import pytest
+
+        def _require_dependency() -> None:
+            pytest.importorskip("some_missing_dependency")
+
+        _require_dependency()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "fixture_skips_via_parameter",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    ),
+    (
+        "fixture_skips_via_usefixtures",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures("stack_ready")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_usefixtures_skips",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures("stack_ready")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "autouse_fixture_skips",
+        """
+        import pytest
+
+        @pytest.fixture(autouse=True)
+        def stack_ready():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "fixture_dependency_chain_skips",
+        """
+        import pytest
+
+        @pytest.fixture
+        def dep():
+            pytest.skip("later")
+
+        @pytest.fixture
+        def stack_ready(dep):
+            return True
+
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    ),
+    (
+        "getfixturevalue_skips",
+        """
+        import pytest
+
+        @pytest.fixture
+        def stack_ready():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue("stack_ready")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_skip_in_body",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            _skip = lambda: pytest.skip("later")
+            _skip()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_level_marker_reassignment",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end = pytest.mark.skip(reason="later")(test_fake_stack_end_to_end)
+        """,
+    ),
+    (
+        "getattr_skip_in_body",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            getattr(pytest, "skip")("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pytestmark.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_ifexp_skip",
+        """
+        import pytest
+
+        pytestmark = pytest.mark.skip(reason="later") if True else []
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_marker_reassignment",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if True:
+            test_fake_stack_end_to_end = pytest.mark.skip(reason="later")(test_fake_stack_end_to_end)
+        """,
+    ),
+    (
+        "module_level_iife_lambda_skip",
+        """
+        import pytest
+
+        (lambda: pytest.skip("later"))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "shadowed_by_skipping_definition",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+        """,
+    ),
+    (
+        "pytestmark_alias_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pm = pytestmark
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_subscript_assignment_skip",
+        """
+        import pytest
+
+        pytestmark = [None]
+        pytestmark[0] = pytest.mark.skip(reason="later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_extend_marker_variable_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_mutated_marker_variable_skip",
+        """
+        import pytest
+
+        markers = []
+        markers.append(pytest.mark.skip(reason="later"))
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_subscript_marker_variable_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = []
+        pytestmark.append(markers[0])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_marker_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            marker = pytest.mark.skip(reason="later")
+            pytestmark.append(marker)
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_list_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            markers = [pytest.mark.skip(reason="later")]
+            pytestmark.extend(markers)
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_list_append_function_form",
+        """
+        import pytest
+
+        pytestmark = []
+        list.append(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        _append = pytestmark.append
+        _append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_tuple_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        pm, _ = pytestmark, None
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_method_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            @staticmethod
+            def apply() -> None:
+                pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _Applier.apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_assignment",
+        """
+        import pytest
+
+        if (pytestmark := [pytest.mark.skip(reason="later")]):
+            pass
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_list_unpacking_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        [pm, _x] = [pytestmark, None]
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_augassign_marker_container",
+        """
+        import pytest
+
+        markers = []
+        markers += [pytest.mark.skip(reason="later")]
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_comprehension_marker_container",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason=reason) for reason in ["later"]]
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_list_call_marker_container",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = list(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_attribute_marker_container",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = []
+            markers.append(pytest.mark.skip(reason="later"))
+
+
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_container_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            pm = pytestmark
+            pm.append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            append = pytestmark.append
+            append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_comprehension_over_marker_container",
+        """
+        import pytest
+
+        markers = (pytest.mark.skip(reason="later"),)
+        pytestmark = [marker for marker in markers]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_unpack_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply() -> None:
+            [pm, _x] = [pytestmark, None]
+            pm.append(pytest.mark.skip(reason="later"))
+
+
+        _apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_attribute_augassign",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = []
+
+
+        _Applier.markers += [pytest.mark.skip(reason="later")]
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_body_subscript_assignment",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = [None]
+            markers[0] = pytest.mark.skip(reason="later")
+
+
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_container_subscript_assignment",
+        """
+        import pytest
+
+        markers = [None]
+        markers[0] = pytest.mark.skip(reason="later")
+        pytestmark = markers
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_body_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            markers = []
+            add = markers.append
+            add(pytest.mark.skip(reason="later"))
+
+
+        pytestmark.extend(_Applier.markers)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_transitive_helper_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _inner() -> None:
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        def _outer() -> None:
+            _inner()
+
+
+        _outer()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_instance_method_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        class _Applier:
+            def apply(self) -> None:
+                pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _Applier().apply()
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _add(container) -> None:
+            container.append(pytest.mark.skip(reason="later"))
+
+
+        _add(pytestmark)
+
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "class_staticmethod_helper_skip",
+        """
+        import pytest
+
+        class H:
+            @staticmethod
+            def halt() -> None:
+                pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            H.halt()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_alias_skip",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f = stop
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = False
+        """,
+    ),
+    (
+        "module_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        setattr(test_fake_stack_end_to_end, "__test__", False)
+        """,
+    ),
+    (
+        "getfixturevalue_constant_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            name = "skip_fixture"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "getattr_decorator_skip",
+        """
+        import pytest
+
+        @getattr(pytest, "mark").skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "getattr_assigned_skip",
+        """
+        import pytest
+
+        skip = getattr(pytest, "skip")
+
+        def test_fake_stack_end_to_end() -> None:
+            skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_local_skip_alias_override",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip
+            if False:
+                s = print
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_helper_alias_override",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f = stop
+            if False:
+                f = len
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "local_import_pytest_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            import pytest as p
+
+            p.skip("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "local_from_pytest_import_skip_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            from pytest import skip as s
+
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "walrus_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            (s := pytest.skip)("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_helper_skip",
+        """
+        import pytest
+
+        stop = lambda: pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_module_alias_skip",
+        """
+        import pytest
+
+        if True:
+            s = pytest.skip
+        else:
+            s = print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_getfixturevalue_constant",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            if True:
+                name = "skip_fixture"
+            else:
+                name = "ok"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_constant_getfixturevalue",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(SKIP_FIXTURE)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_module_constant_getfixturevalue",
+        """
+        import pytest
+
+        name = "skip_fixture"
+        if False:
+            name = "ok"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_empty_list",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = []
+        """,
+    ),
+    (
+        "module_dunder_test_empty_set_call",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = set()
+        """,
+    ),
+    (
+        "module_dunder_test_aliased_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        alias = test_fake_stack_end_to_end
+        alias.__test__ = False
+        """,
+    ),
+    (
+        "conditional_expression_module_skip_alias",
+        """
+        import pytest
+
+        s = pytest.skip if True else print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_expression_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            s = pytest.skip if True else print
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "boolop_module_skip_alias",
+        """
+        import pytest
+
+        s = pytest.skip or print
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "conditional_expression_getfixturevalue_constant",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            name = "skip_fixture" if True else "ok"
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_reassigned_alias_skip",
+        """
+        import pytest
+
+        s = print
+        s = pytest.skip
+        stop = lambda: s("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_conditional_alias_skip",
+        """
+        import pytest
+
+        s = print
+        if True:
+            s = pytest.skip
+        stop = lambda: s("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stop()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_direct_lambda_call_skip",
+        """
+        import pytest
+
+        s = print
+        s = pytest.skip
+        (lambda: s("later"))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_empty_frozenset",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = frozenset()
+        """,
+    ),
+    (
+        "module_dunder_test_empty_range",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = range(0)
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_alias_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        alias, = (test_fake_stack_end_to_end,)
+        alias.__test__ = False
+        """,
+    ),
+    (
+        "module_dunder_test_walrus_alias_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if (alias := test_fake_stack_end_to_end):
+            alias.__test__ = False
+        """,
+    ),
+    (
+        "module_walrus_skip_alias",
+        """
+        import pytest
+
+        x = (s := pytest.skip)
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_walrus_getfixturevalue_constant",
+        """
+        import pytest
+
+        x = (name := "skip_fixture")
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue(name)
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_tuple_unpack_alias",
+        """
+        import pytest
+
+        m, _ = pytest.mark, None
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_walrus_alias",
+        """
+        import pytest
+
+        (m := pytest.mark)
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_conditional_alias",
+        """
+        import pytest
+
+        if True:
+            m = pytest.mark
+        else:
+            m = None
+
+        @m.skip(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        s, _ = pytest.mark.skip, None
+
+        @s(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark)
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_alias_conditional",
+        """
+        import pytest
+
+        pytestmark = []
+        if True:
+            (pm := pytestmark)
+            pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        s, _ = pytest.skip, None
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "tuple_unpack_helper_alias",
+        """
+        import pytest
+
+        def stop() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            f, _ = stop, None
+            f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_pytestmark_skip",
+        """
+        import pytest
+
+        def marks():
+            return [pytest.mark.skip(reason="later")]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_pytestmark_skip_extended",
+        """
+        import pytest
+
+        def marks():
+            return [pytest.mark.skip(reason="later")]
+
+        markers = marks()
+        pytestmark = []
+        pytestmark.extend(markers)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_helper_returns_skip",
+        """
+        import pytest
+
+        def deco(f):
+            return pytest.mark.skip(reason="later")(f)
+
+        @deco
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_local_skip_list",
+        """
+        import pytest
+
+        def marks():
+            m = [pytest.mark.skip(reason="later")]
+            return m
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_alias_skip_list",
+        """
+        import pytest
+
+        def marks():
+            mark = pytest.mark.skip(reason="later")
+            return [mark]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_appended_skip_list",
+        """
+        import pytest
+
+        def marks():
+            m = []
+            if True:
+                m.append(pytest.mark.skip(reason="later"))
+            return m
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_alias_skip_decorator",
+        """
+        import pytest
+
+        def deco():
+            d = pytest.mark
+            return d.skip(reason="later")
+
+        @deco()
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_helper_returns_skip_list",
+        """
+        import pytest
+
+        marks = lambda: [pytest.mark.skip(reason="later")]
+
+        pytestmark = marks()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_helper_returns_skip_decorator",
+        """
+        import pytest
+
+        deco = lambda f: pytest.mark.skip(reason="later")(f)
+
+        @deco
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_returns_skip_callable",
+        """
+        import pytest
+
+        def get_skip():
+            return pytest.skip
+
+        def test_fake_stack_end_to_end() -> None:
+            get_skip()("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_skip_alias",
+        """
+        import pytest
+
+        (_, (s, _)) = (None, (pytest.skip, None))
+
+        def test_fake_stack_end_to_end() -> None:
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_decorator_alias",
+        """
+        import pytest
+
+        (_, (s, _)) = (None, (pytest.mark.skip, None))
+
+        @s(reason="later")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_unpack_local_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            (_, (s, _)) = (None, (pytest.skip, None))
+            s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_setitem_skip",
+        """
+        import pytest
+
+        pytestmark = [None]
+        pytestmark.__setitem__(0, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_iadd_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        pytestmark.__iadd__([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_class_attribute_mutation_skip",
+        """
+        import pytest
+
+        class C:
+            marks = []
+
+        C.marks.append(pytest.mark.skip(reason="later"))
+        pytestmark = C.marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_fixture_skips_via_parameter",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    ),
+    (
+        "lambda_fixture_skips_via_getfixturevalue",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end(request) -> None:
+            request.getfixturevalue("stack_ready")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "autouse_lambda_fixture_skips",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(lambda: pytest.skip("later"), autouse=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "autouse_lambda_fixture_chained_skips",
+        """
+        import pytest
+
+        stack_ready = pytest.fixture(autouse=True)(lambda: pytest.skip("later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_pytestmark_container_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (_, (pm, _)) = (None, (pytestmark, None))
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_pytestmark_bound_method_alias",
+        """
+        import pytest
+
+        pytestmark = []
+        (_, (add, _)) = (None, (pytestmark.append, None))
+        add(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "nested_tuple_test_attribute_alias",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        ((t, _), _) = ((test_fake_stack_end_to_end, None), None)
+        t.__test__ = False
+        """,
+    ),
+    (
+        "transitive_helper_parameter_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            container.append(pytest.mark.skip(reason="later"))
+
+        def _apply():
+            _add(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "transitive_helper_parameter_forwarding",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            container.append(pytest.mark.skip(reason="later"))
+
+        def _forward(c):
+            _add(c)
+
+        def _apply():
+            _forward(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_fixture_helper_skips_autouse",
+        """
+        import pytest
+
+        def _skip():
+            pytest.skip("later")
+
+        stack_ready = pytest.fixture(lambda: _skip(), autouse=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "lambda_fixture_dependency_chain_skips",
+        """
+        import pytest
+
+        @pytest.fixture
+        def dep():
+            pytest.skip("later")
+
+        stack_ready = pytest.fixture(autouse=True)(lambda dep: dep)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_parameter_bound_method_alias_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            add = container.append
+            add(pytest.mark.skip(reason="later"))
+
+        def _apply():
+            _add(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "transitive_helper_container_alias_forwarding",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _add(container):
+            container.append(pytest.mark.skip(reason="later"))
+
+        def _forward(c):
+            d = c
+            _add(d)
+
+        def _apply():
+            _forward(pytestmark)
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "immediate_lambda_pytestmark_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+        (lambda: pytestmark.append(pytest.mark.skip(reason="later")))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "immediate_lambda_helper_pytestmark_mutation",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply():
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+        (lambda: _apply())()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_tuple_unpack_skip",
+        """
+        import pytest
+
+        _, pytestmark = None, [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_single_unpack_skip",
+        """
+        import pytest
+
+        pytestmark, = ([pytest.mark.skip(reason="later")],)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_list_unpack_skip",
+        """
+        import pytest
+
+        [_, pytestmark] = [None, [pytest.mark.xfail(reason="later")]]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_nested_unpack_skip",
+        """
+        import pytest
+
+        (_, (pytestmark, _)) = (None, ([pytest.mark.skip(reason="later")], None))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_unpack_alias_value_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        _, pytestmark = None, markers
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_unpack_nonliteral_skip",
+        """
+        import pytest
+
+        pair = (None, [pytest.mark.skip(reason="later")])
+        _, pytestmark = pair
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_starred_unpack_skip",
+        """
+        import pytest
+
+        *_, pytestmark = None, None, [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_starred_target_skip",
+        """
+        import pytest
+
+        *pytestmark, = [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_return_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda: [pytest.mark.skip(reason="later")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_return_xfail",
+        """
+        import pytest
+
+        pytestmark = (lambda: [pytest.mark.xfail(reason="later")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_return_bare_marker",
+        """
+        import pytest
+
+        pytestmark = (lambda: pytest.mark.skipif(True, reason="later"))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_args_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda reason: [pytest.mark.skip(reason=reason)])("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_named_container_skip",
+        """
+        import pytest
+
+        markers = [pytest.mark.skip(reason="later")]
+        pytestmark = (lambda: [marker for marker in markers])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_usefixtures_skip",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        pytestmark = (lambda: [pytest.mark.usefixtures("skip_fixture")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_argument_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda marks: marks)([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_keyword_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda marks=None: marks)(marks=[pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_default_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda marks=[pytest.mark.skip(reason="later")]: marks)()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_closure_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda marks: lambda: marks)([pytest.mark.skip(reason="later")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_immediate_lambda_skip",
+        """
+        import pytest
+
+        @(lambda: pytest.mark.skip(reason="later"))()
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_unpack_global_skip",
+        """
+        import pytest
+
+        def _apply():
+            global pytestmark
+            _, pytestmark = None, [pytest.mark.skip(reason="later")]
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_skip_factory_arg",
+        """
+        import pytest
+
+        pytestmark = (lambda f: f(reason="later"))(pytest.mark.skip)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_dict_unpack_kwargs",
+        """
+        import pytest
+
+        pytestmark = (lambda marks: marks)(**{"marks": [pytest.mark.skip(reason="later")]})
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_starred_args",
+        """
+        import pytest
+
+        pytestmark = (lambda a, b: b)(*[None, [pytest.mark.skip(reason="later")]])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_unresolved_starred",
+        """
+        import pytest
+
+        pair = [None, [pytest.mark.skip(reason="later")]]
+        pytestmark = (lambda a, b: b)(*pair)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_mapping_kwargs",
+        """
+        import pytest
+
+        mapping = {"marks": [pytest.mark.skip(reason="later")]}
+        pytestmark = (lambda **marks: marks)(**mapping)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_boolop",
+        """
+        import pytest
+
+        pytestmark = (lambda: [] or [pytest.mark.skip(reason="later")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_vararg_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda *marks: marks)([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_vararg_unresolved_starred",
+        """
+        import pytest
+
+        pair = ([pytest.mark.skip(reason="later")],)
+        pytestmark = (lambda *marks: marks[0])(*pair)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_kwonly_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda *, marks=None: marks)(marks=[pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_kwonly_default_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda *, marks=[pytest.mark.skip(reason="later")]: marks)()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_kwargs_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda **marks: marks["marks"])(**{"marks": [pytest.mark.skip(reason="later")]})
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_unpack_skip",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        _apply((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_unpack_forwarded",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        def _outer(value):
+            _apply(value)
+
+        _outer((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_global_unpack_starred_skip",
+        """
+        import pytest
+
+        def _apply():
+            global pytestmark
+            *_, pytestmark = None, None, [pytest.mark.skip(reason="later")]
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_starred_alias_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        *_, pm = None, None, pytestmark
+        pm.append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_nonliteral_starred_target_skip",
+        """
+        import pytest
+
+        pair = [pytest.mark.skip(reason="later")]
+        *pytestmark, = pair
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_returned_lambda_skip",
+        """
+        import pytest
+
+        pytestmark = ((lambda f: f)(lambda: [pytest.mark.skip(reason="later")]))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_invokes_lambda_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda f: f())(lambda: [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_returns_identity_lambda_skip",
+        """
+        import pytest
+
+        pytestmark = ((lambda f: f)(lambda g: g))([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_returned_lambda_default_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda: lambda marks=(pytest.mark.skip(reason="later"),): marks)()()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_nested_lambda_default_from_argument_skip",
+        """
+        import pytest
+
+        pytestmark = ((lambda marks: lambda value=marks: value)([pytest.mark.skip(reason="later")]))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "decorator_returned_lambda_skip",
+        """
+        import pytest
+
+        @((lambda f: f)(lambda: pytest.mark.skip))()
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_named_mapping_kwargs_skip",
+        """
+        import pytest
+
+        mapping = {"marks": [pytest.mark.skip(reason="later")]}
+        pytestmark = (lambda marks: marks)(**mapping)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_local_alias_skip",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            pm = pair
+            pytestmark = pm
+
+        _apply([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_local_alias_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(mark):
+            add = pytestmark.append
+            add(mark)
+
+        _apply(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_default_skip",
+        """
+        import pytest
+
+        def _apply(pair=(None, [pytest.mark.skip(reason="later")])):
+            global pytestmark
+            _, pytestmark = pair
+
+        _apply()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(mark):
+            pytestmark.append(mark)
+
+        _apply(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_extend_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(marks):
+            pytestmark.extend(marks)
+
+        _apply([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_local_alias_forwarded",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        def _outer(value):
+            alias = value
+            _apply(alias)
+
+        _outer((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_zero_parameter_wrapper",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        def _outer():
+            _apply((None, [pytest.mark.skip(reason="later")]))
+
+        _outer()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_starred_call",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        _apply(*[(None, [pytest.mark.skip(reason="later")])])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_parameter_dict_keyword_call",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        _apply(**{"pair": (None, [pytest.mark.skip(reason="later")])})
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_augassign_parameter_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(pair):
+            global pytestmark
+            pytestmark += pair
+
+        _apply([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_walrus_value_skip",
+        """
+        import pytest
+
+        pytestmark = (m := [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_walrus_value_skip",
+        """
+        import pytest
+
+        pytestmark = (lambda: (m := [pytest.mark.skip(reason="later")]))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_container_parameter_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(container, mark):
+            container.append(mark)
+
+        _apply(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_container_parameter_extend_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(container, marks):
+            container.extend(marks)
+
+        _apply(pytestmark, [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_container_append_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(mark):
+            tmp = []
+            tmp.append(mark)
+            pytestmark.extend(tmp)
+
+        _apply(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_identity_return_skip",
+        """
+        import pytest
+
+        def _id(value):
+            return value
+
+        pytestmark = _id([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_alias_forward_skip",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        def _outer(value):
+            f = _apply
+            f(value)
+
+        _outer((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_setter_pytestmark_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        setter = lambda mark: pytestmark.append(mark)
+        setter(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_static_pytestmark_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        setter = lambda: pytestmark.append(pytest.mark.skip(reason="later"))
+        setter()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_pytestmark_lambda_calls_returning_helper_skip",
+        """
+        import pytest
+
+        _mk = lambda: [pytest.mark.skip(reason="later")]
+        pytestmark = (lambda f: f())(_mk)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_kwargs_parameter_skip",
+        """
+        import pytest
+
+        def _apply(**kw):
+            global pytestmark
+            pytestmark = list(kw.values())
+
+        _apply(skip=pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_comprehension_target_keeps_pytestmark_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _h():
+            [pytestmark for pytestmark in [0]]
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+        _h()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_identity_return_skip",
+        """
+        import pytest
+
+        _id = lambda x: x
+        pytestmark = _id([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_lambda_wrap_return_skip",
+        """
+        import pytest
+
+        _wrap = lambda x: [x]
+        pytestmark = _wrap(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_immediate_lambda_pytestmark_mutation_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        (lambda mark: pytestmark.append(mark))(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_local_lambda_setter_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _outer(mark):
+            setter = lambda m: pytestmark.append(m)
+            setter(mark)
+
+        _outer(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_module_lambda_forward_skip",
+        """
+        import pytest
+
+        def _apply(pair):
+            global pytestmark
+            _, pytestmark = pair
+
+        _outer = lambda v: _apply(v)
+        _outer((None, [pytest.mark.skip(reason="later")]))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_global_walrus_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _h():
+            global pytestmark
+            (pytestmark := [pytest.mark.skip(reason="later")])
+
+        _h()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_container_via_immediate_lambda_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _apply(container, mark):
+            (lambda c, m: c.append(m))(container, mark)
+
+        _apply(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_dict_call_kwargs_skip",
+        """
+        import pytest
+
+        def _apply(**kw):
+            global pytestmark
+            pytestmark = list(kw.values())
+
+        _apply(**dict(x=pytest.mark.skip(reason="later")))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_returned_helper_lambda_invoked_skip",
+        """
+        import pytest
+
+        _mk = lambda: [pytest.mark.skip(reason="later")]
+        pytestmark = ((lambda f: f)(_mk))()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_conditional_container_rebind_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _helper(container, mark, flag):
+            if flag:
+                container = []
+            else:
+                container.append(mark)
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"), False)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_helper_self_referential_container_rebind_skip",
+        """
+        import pytest
+
+        pytestmark = []
+
+        def _helper(container, mark):
+            container = container or []
+            container.append(mark)
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_receiver_skip",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark).append(pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_container_alias_skip",
+        """
+        import pytest
+
+        marks = []
+        (alias := marks).append(pytest.mark.skip(reason="later"))
+        pytestmark = marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_loop_assigned_skip_marker",
+        """
+        import pytest
+
+        pytestmark = []
+        for mark in [pytest.mark.skip(reason="later")]:
+            pytestmark.append(mark)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_constant_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(SKIP_FIXTURE)
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_usefixtures_constant_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures(SKIP_FIXTURE)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_concatenated_fixture_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures("skip_" + "fixture")
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_invokes_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            return fn()
+
+        pytestmark = apply(lambda: [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_walrus_alias_mutated_on_following_line",
+        """
+        import pytest
+
+        marks = []
+        (alias := marks)
+        alias.append(pytest.mark.skip(reason="later"))
+        pytestmark = marks
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "pytestmark_named_expr_subscript_assignment",
+        """
+        import pytest
+
+        pytestmark = []
+        (pm := pytestmark)[0:0] = [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_mutates_pytestmark_with_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            pytestmark.append(fn())
+
+        pytestmark = []
+        apply(lambda: pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "helper_extends_pytestmark_with_skip_lambda_argument",
+        """
+        import pytest
+
+        def apply(fn):
+            pytestmark.extend(fn())
+
+        pytestmark = []
+        apply(lambda: [pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_marker_alias_constant",
+        """
+        import pytest
+
+        SKIP_FIXTURE = "skip_fixture"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        marker = pytest.mark.usefixtures(SKIP_FIXTURE)
+        pytestmark = [marker]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_marker_alias_concatenated",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        marker = pytest.mark.usefixtures("skip_" + "fixture")
+        pytestmark = [marker]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_loop_skip_alias",
+        """
+        import pytest
+
+        for s in [pytest.skip]:
+            s("later", allow_module_level=True)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_skip_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for s in [pytest.skip]:
+                s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_xfail_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for s in [pytest.xfail]:
+                s("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_helper_alias",
+        """
+        import pytest
+
+        def helper() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            for f in [helper]:
+                f()
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_loop_helper_alias",
+        """
+        import pytest
+
+        def helper() -> None:
+            pytest.skip("later")
+
+        for f in [helper]:
+            f()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "body_loop_skip_exception_alias",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            for exc in [pytest.skip.Exception]:
+                exc("later")
+            assert 1 == 1
+        """,
+    ),
+    (
+        "runtime_pytest_skip_exception_constructor",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            exc = pytest.skip.Exception("later")
+            assert exc is not None
+        """,
+    ),
+    (
+        "runtime_unittest_skiptest_constructor",
+        """
+        import unittest
+
+        def test_fake_stack_end_to_end() -> None:
+            exc = unittest.SkipTest("later")
+            assert exc is not None
+        """,
+    ),
+    (
+        "usefixtures_starred_literal_fixture_name",
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(*["skip_fixture"])
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_starred_concatenated_constant_fixture_name",
+        """
+        import pytest
+
+        BASE = "skip"
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        @pytest.mark.usefixtures(*[BASE + "_fixture"])
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "usefixtures_starred_constant_list_fixture_name",
+        """
+        import pytest
+
+        SKIP_FIXTURES = ["skip_fixture"]
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        pytestmark = pytest.mark.usefixtures(*SKIP_FIXTURES)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(("label", "source"), _SKIPPED_E2E_SOURCES, ids=[label for label, _ in _SKIPPED_E2E_SOURCES])
+def test_supported_stack_e2e_gate_rejects_every_skip_and_xfail_form(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"skip form {label!r} must be rejected"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        _, pytestmark = None, [pytest.mark.slow]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark, = ([pytest.mark.slow],)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        *pytestmark, = [pytest.mark.slow]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        _, other = None, [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        other = [pytest.mark.skip(reason="later")]
+        pytestmark = [pytest.mark.slow]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark, other = [pytest.mark.slow], [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        other, pytestmark = [pytest.mark.skip(reason="later")], [pytest.mark.slow]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda: [])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda: [pytest.mark.slow])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda marks: [pytest.mark.slow])([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda marks=[pytest.mark.skip(reason="later")]: [])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda marks: marks)([pytest.mark.slow])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda: lambda: [pytest.mark.skip(reason="later")])()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        marks = [pytest.mark.skip(reason="later")]
+        pytestmark = (lambda marks: marks)([pytest.mark.slow])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark, *_ = [pytest.mark.slow], [pytest.mark.skip(reason="later")]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+
+        def _local():
+            _, pytestmark = None, [pytest.mark.skip(reason="later")]
+
+
+        _local()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = (lambda **marks: [pytest.mark.slow])(**{"marks": [pytest.mark.skip(reason="later")]})
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        marks = [pytest.mark.skip(reason="later")]
+        mapping = {"marks": [pytest.mark.slow]}
+        pytestmark = (lambda marks: marks)(**mapping)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+
+        def _h(pytestmark):
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _h([])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+
+        def _h():
+            pytestmark = []
+            pytestmark.append(pytest.mark.skip(reason="later"))
+
+
+        _h()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+
+        def _h(pytestmark, pair):
+            pytestmark[0] = pair
+
+
+        _h([], pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply(container, mark):
+            container.append(mark)
+
+
+        _apply(pytestmark, pytest.mark.slow)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+
+        def _id(value):
+            return value
+
+
+        pytestmark = _id([pytest.mark.slow])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+
+        def _apply(pair):
+            global pytestmark
+            pair = [pytest.mark.slow]
+            pytestmark = pair
+
+
+        _apply([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+
+        def _apply(pair):
+            global pytestmark
+            pytestmark = (lambda pair: pair)([pytest.mark.slow])
+
+
+        _apply([pytest.mark.skip(reason="later")])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        _id = lambda x: x
+        pytestmark = _id([pytest.mark.slow])
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = []
+
+
+        def _apply(container, mark):
+            (lambda c, m: c.append(m))(container, mark)
+
+
+        _apply(pytestmark, pytest.mark.slow)
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        pytestmark = [pytest.mark.slow]
+
+
+        def _helper(container, mark):
+            container = []
+            container.append(mark)
+
+
+        _helper(pytestmark, pytest.mark.skip(reason="later"))
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ],
+    ids=[
+        "normal_marker_list",
+        "tuple_unpack_non_skip",
+        "single_unpack_non_skip",
+        "starred_target_non_skip",
+        "unrelated_unpacked_skip_name",
+        "unrelated_skip_container",
+        "tuple_unpack_skip_in_other_target",
+        "tuple_unpack_skip_in_leading_target",
+        "immediate_lambda_empty",
+        "immediate_lambda_non_skip_marker",
+        "immediate_lambda_ignores_unused_skip_argument",
+        "immediate_lambda_ignores_unused_skip_default",
+        "immediate_lambda_returns_non_skip_argument",
+        "immediate_lambda_returning_deferred_lambda",
+        "immediate_lambda_parameter_shadows_skip_name",
+        "starred_target_ignores_skip_in_rest",
+        "local_helper_unpack_ignores_module_pytestmark",
+        "immediate_lambda_ignores_unused_skip_kwargs",
+        "immediate_lambda_mapping_shadows_skip_name",
+        "helper_parameter_shadows_module_pytestmark",
+        "helper_local_rebind_shadows_module_pytestmark",
+        "helper_parameter_subscript_shadows_module_pytestmark",
+        "helper_container_parameter_non_skip",
+        "helper_identity_return_non_skip",
+        "helper_parameter_overwritten_non_skip",
+        "helper_lambda_shadow_parameter_non_skip",
+        "module_lambda_identity_return_non_skip",
+        "helper_container_via_immediate_lambda_non_skip",
+        "helper_container_rebound_non_skip",
+    ],
+)
+def test_supported_stack_e2e_gate_accepts_non_skipping_unpack_and_lambda_forms(tmp_path: Path, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_module_level_non_alias_calls(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        LABEL = "abc".strip()
+        PARTS = "a,b".split(",")
+        X = (lambda: 1)()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert LABEL == "abc"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+        import pytest
+
+        fs = [pytest.skip]
+
+        def test_fake_stack_end_to_end() -> None:
+            fs[0]("later")
+            assert 1 == 1
+        """,
+        """
+        import pytest
+
+        d = {"s": pytest.skip}
+
+        def test_fake_stack_end_to_end() -> None:
+            d["s"]("later")
+            assert 1 == 1
+        """,
+    ],
+    ids=["list_element", "dict_element"],
+)
+def test_supported_stack_e2e_gate_accepts_documented_boundary_container_skip_callable(tmp_path: Path, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_non_skipped_dedicated_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_repeated_underscore_token_boundary(tmp_path: Path) -> None:
+    manifest = _e2e_manifest(evidence="verified by test_fake__stack__end_to_end")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake__stack__end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_call_only_proof_body(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            run_stack_proof("fake-stack")
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_ignores_skipped_siblings_and_skipped_class(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.skip(reason="not relevant")
+        def test_other_sibling() -> None:
+            assert 1 == 1
+
+
+        class TestSkipped:
+            pytestmark = pytest.mark.skip(reason="legacy")
+
+            def test_something(self) -> None:
+                assert 1 == 1
+
+
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_object_method_named_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        class Helper:
+            def skip(self) -> bool:
+                return True
+
+
+        def test_fake_stack_end_to_end() -> None:
+            helper = Helper()
+            helper.skip()
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_deferred_lambda_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        DEFERRED = lambda: pytest.skip("later")
+
+
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_non_skipping_conftest_fixture(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready() -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "conftest_source",
+    [
+        'collect_ignore = ["test_fake_stack.py"]\n',
+        'collect_ignore_glob = ["test_fake*.py"]\n',
+        'collect_ignore = []\ncollect_ignore.append("test_fake_stack.py")\n',
+        'collect_ignore = []\ncollect_ignore.extend(["test_fake_stack.py"])\n',
+        'collect_ignore = []\ncollect_ignore.insert(0, "test_fake_stack.py")\n',
+        'collect_ignore = ["other.py"] + ["test_fake_stack.py"]\n',
+        'collect_ignore = []\ncollect_ignore += ["test_fake_stack.py"]\n',
+        'from pathlib import Path\ncollect_ignore = [Path("test_fake_stack.py")]\n',
+        'collect_ignore = ["other.py"]\ncollect_ignore[0] = "test_fake_stack.py"\n',
+    ],
+    ids=[
+        "collect_ignore",
+        "collect_ignore_glob",
+        "append",
+        "extend",
+        "insert",
+        "list_concat",
+        "augassign",
+        "path_object",
+        "subscript_assignment",
+    ],
+)
+def test_supported_stack_e2e_gate_rejects_conftest_collect_ignore(tmp_path: Path, conftest_source: str) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(conftest_source, encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a conftest collect_ignore entry hiding the e2e test must reject the stack"
+
+
+def test_supported_stack_e2e_gate_accepts_conftest_collect_ignore_for_another_module(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text('collect_ignore = ["test_other.py"]\n', encoding="utf-8")
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "conftest_source",
+    [
+        'collect_ignore = ["e2e"]\n',
+        'collect_ignore_glob = ["e2e"]\n',
+        'collect_ignore_glob = ["e2e/*.py"]\n',
+    ],
+    ids=["directory_literal", "directory_glob", "nested_file_glob"],
+)
+def test_supported_stack_e2e_gate_rejects_conftest_ignored_directory(tmp_path: Path, conftest_source: str) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(conftest_source, encoding="utf-8")
+    subdir = tmp_path / "e2e"
+    subdir.mkdir()
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a conftest ignore covering the module's directory must reject the stack"
+
+
+def test_supported_stack_e2e_gate_accepts_root_glob_that_does_not_match_nested_module(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text('collect_ignore_glob = ["test_fake*.py"]\n', encoding="utf-8")
+    subdir = tmp_path / "e2e"
+    subdir.mkdir()
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_rejects_conftest_autouse_lambda_fixture_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+            stack_ready = pytest.fixture(lambda: pytest.skip("later"), autouse=True)
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse lambda conftest fixture that skips must reject the module's tests"
+
+
+def test_supported_stack_e2e_gate_rejects_conftest_lambda_fixture_helper_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            def _skip():
+                pytest.skip("later")
+
+
+            stack_ready = pytest.fixture(lambda: _skip(), autouse=True)
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse lambda conftest fixture calling a skipping helper must reject the module's tests"
+
+
+def test_supported_stack_e2e_gate_rejects_conftest_fixture_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a skipping conftest fixture used by the test must reject it"
+
+
+def test_supported_stack_e2e_gate_rejects_conftest_autouse_fixture_skip(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture(autouse=True)
+            def stack_ready() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse skipping conftest fixture must reject the module's tests"
+
+
+def test_supported_stack_e2e_gate_rejects_cross_conftest_fixture_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def parent_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready(parent_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a fixture chain across ancestor conftest files must reject the test"
+
+
+def test_supported_stack_e2e_gate_rejects_cross_conftest_getfixturevalue_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def parent_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def stack_ready(request) -> bool:
+                request.getfixturevalue("parent_dep")
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(stack_ready) -> None:
+            assert stack_ready
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a getfixturevalue chain across ancestor conftest files must reject the test"
+
+
+_BINDING_MUTATION_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "rebound_to_non_function",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end = "not a test"
+        """,
+    ),
+    (
+        "deleted",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del test_fake_stack_end_to_end
+        """,
+    ),
+    (
+        "deleted_tuple_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del (test_fake_stack_end_to_end,)
+        """,
+    ),
+    (
+        "deleted_list_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        del [test_fake_stack_end_to_end]
+        """,
+    ),
+    (
+        "shadowed_by_class",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        class test_fake_stack_end_to_end:
+            pass
+        """,
+    ),
+    (
+        "shadowed_by_conditional_definition",
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if True:
+            def test_fake_stack_end_to_end() -> None:
+                pytest.skip("later")
+        """,
+    ),
+    (
+        "rebound_by_tuple_unpacking",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end, extra = (None, 1)
+        """,
+    ),
+    (
+        "rebound_by_walrus",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        if (test_fake_stack_end_to_end := None):
+            pass
+        """,
+    ),
+    (
+        "shadowed_by_star_import",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        from helpers import *
+        """,
+    ),
+    (
+        "rebound_by_for_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        for test_fake_stack_end_to_end in [None]:
+            pass
+        """,
+    ),
+    (
+        "rebound_by_with_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        with _ctx() as test_fake_stack_end_to_end:
+            pass
+        """,
+    ),
+    (
+        "rebound_by_starred_assignment_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        *test_fake_stack_end_to_end, = [None]
+        """,
+    ),
+    (
+        "rebound_by_starred_for_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        for *test_fake_stack_end_to_end, in [[None]]:
+            pass
+        """,
+    ),
+    (
+        "rebound_by_starred_with_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        with _ctx() as (a, *test_fake_stack_end_to_end):
+            pass
+        """,
+    ),
+    (
+        "rebound_by_except_target",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        try:
+            pass
+        except ValueError as test_fake_stack_end_to_end:
+            pass
+        """,
+    ),
+    (
+        "rebound_by_global_helper",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+
+        def _nuke() -> None:
+            global test_fake_stack_end_to_end
+            test_fake_stack_end_to_end = None
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _BINDING_MUTATION_SOURCES,
+    ids=[label for label, _ in _BINDING_MUTATION_SOURCES],
+)
+def test_supported_stack_e2e_gate_resolves_effective_module_binding(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"binding mutation {label!r} must not keep a test accepted"
+
+
+def test_supported_stack_e2e_gate_accepts_redefinition_after_dunder_test_false(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_assignment(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = True
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+_MODULE_COLLECTION_HIDING_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "module_dunder_test_false",
+        """
+        __test__ = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_assign_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        _ = setattr(test_fake_stack_end_to_end, "__test__", False)
+        """,
+    ),
+    (
+        "classdef_base_setattr_dunder_test_false",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        class Helper(setattr(test_fake_stack_end_to_end, "__test__", False) or object):
+            pass
+        """,
+    ),
+    (
+        "module_dunder_test_falsy_alias",
+        """
+        flag = False
+        __test__ = flag
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_falsy_alias_chain",
+        """
+        flag = 0
+        alias = flag
+        __test__ = alias
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_falsy_alias",
+        """
+        flag = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = flag
+        """,
+    ),
+    (
+        "setattr_dunder_test_falsy_alias",
+        """
+        flag = False
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        setattr(test_fake_stack_end_to_end, "__test__", flag)
+        """,
+    ),
+    (
+        "module_global_helper_hides_collection",
+        """
+        def hide() -> None:
+            global __test__
+            __test__ = False
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_global_helper_falsy_alias",
+        """
+        def hide() -> None:
+            global __test__
+            flag = False
+            __test__ = flag
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_tuple_assignment",
+        """
+        __test__, x = False, True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_list_assignment",
+        """
+        [__test__, x] = [False, True]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_falsy_alias",
+        """
+        flag = False
+        __test__, x = flag, True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_starred_rhs_prefix",
+        """
+        __test__, x = *[False], True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "module_dunder_test_unpacked_starred_rhs_suffix",
+        """
+        *_, __test__ = True, *[False]
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_unpacked_starred_rhs",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        a, test_fake_stack_end_to_end.__test__, b = *[1, False], 2
+        """,
+    ),
+    (
+        "module_dunder_test_conditional_expression",
+        """
+        __test__ = False if True else True
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+    (
+        "test_attribute_dunder_test_unpacked_assignment",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        a, test_fake_stack_end_to_end.__test__, b = 1, False, 2
+        """,
+    ),
+    (
+        "module_global_helper_unpacked_assignment",
+        """
+        def hide() -> None:
+            global __test__
+            __test__, x = False, True
+
+        hide()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _MODULE_COLLECTION_HIDING_SOURCES,
+    ids=[label for label, _ in _MODULE_COLLECTION_HIDING_SOURCES],
+)
+def test_supported_stack_e2e_gate_rejects_module_collection_hiding(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"collection-hiding form {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_accepts_non_skipping_loop_target_aliases(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        CHECK = str
+
+        for prepare in [print]:
+            prepare("ok")
+
+        def double(value: int) -> int:
+            return value * 2
+
+        def test_fake_stack_end_to_end() -> None:
+            for transform in [double]:
+                assert transform(2) == 4
+            for convert in [CHECK]:
+                assert convert(2) == "2"
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_non_skip_starred_targets(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        *other_assignment, = [None]
+
+        for *other_loop, in [[None]]:
+            pass
+
+        with _ctx() as (first, *other_with):
+            pass
+
+        def test_fake_stack_end_to_end() -> None:
+            for *items, in [[1]]:
+                assert items == [1]
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_documented_boundary_unresolved_starred_usefixtures(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.fixture
+        def skip_fixture():
+            pytest.skip("later")
+
+        def fixture_names():
+            return ["skip_fixture"]
+
+        @pytest.mark.usefixtures(*fixture_names())
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_truthy_dunder_test_alias_and_truthy_global_helper(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        flag = True
+        __test__ = flag
+
+        def show() -> None:
+            global __test__
+            __test__ = True
+
+        show()
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        test_fake_stack_end_to_end.__test__ = flag
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_documented_boundary_computed_falsy_dunder_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        flag = bool(0)
+        __test__ = flag
+
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_non_skip_loop_lambda_helper_and_module_test_true(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        __test__ = True
+        pytestmark = []
+        for mark in [pytest.mark.slow]:
+            pytestmark.append(mark)
+
+        def apply(fn):
+            return fn()
+
+        def mutate_with(fn):
+            pytestmark.append(fn())
+
+        pytestmark.extend(apply(lambda: [pytest.mark.slow]))
+        mutate_with(lambda: pytest.mark.slow)
+
+        @pytest.fixture
+        def slow_fixture():
+            return 1
+
+        marker = pytest.mark.usefixtures("slow_fixture")
+        pytestmark.append(marker)
+
+        def test_fake_stack_end_to_end(slow_fixture) -> None:
+            assert slow_fixture == 1
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_redefinition_after_skipped_definition(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        import pytest
+
+        def test_fake_stack_end_to_end() -> None:
+            pytest.skip("later")
+
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_lambda_local_walrus(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        _LAMBDA = lambda: (test_fake_stack_end_to_end := None)
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_accepts_nested_function_local_assignment(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+
+        def _outer() -> None:
+            def _inner() -> None:
+                test_fake_stack_end_to_end = None
+
+            _inner()
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+
+def test_supported_stack_e2e_gate_rejects_import_shadowed_test(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "helpers.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            def test_fake_stack_end_to_end() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+
+        from helpers import test_fake_stack_end_to_end
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an import shadowing the test must remove the earlier definition"
+
+
+def test_supported_stack_e2e_gate_rejects_reverse_cross_conftest_fixture_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def root_fixture(child_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def child_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end(root_fixture) -> None:
+            assert root_fixture
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "a root conftest fixture depending on a child conftest skipping fixture must reject the test"
+
+
+def test_supported_stack_e2e_gate_rejects_reverse_cross_conftest_autouse_chain(tmp_path: Path) -> None:
+    manifest = _e2e_manifest()
+    (tmp_path / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture(autouse=True)
+            def root_fixture(child_dep) -> bool:
+                return True
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+
+            @pytest.fixture
+            def child_dep() -> None:
+                pytest.skip("later")
+            """
+        ).lstrip("\n"),
+        encoding="utf-8",
+    )
+    _write_test_module(
+        subdir,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            assert 1 == 1
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, "an autouse root conftest fixture depending on a child skipping fixture must reject the test"
+
+
+_UNCOLLECTABLE_MODULE_LEVEL_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        "nested_in_function",
+        """
+        def _outer() -> None:
+            def test_fake_stack_end_to_end() -> None:
+                assert 1 == 1
+        """,
+    ),
+    (
+        "method_on_class",
+        """
+        class TestStack:
+            def test_fake_stack_end_to_end(self) -> None:
+                assert 1 == 1
+        """,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source"),
+    _UNCOLLECTABLE_MODULE_LEVEL_SOURCES,
+    ids=[label for label, _ in _UNCOLLECTABLE_MODULE_LEVEL_SOURCES],
+)
+def test_supported_stack_e2e_gate_requires_module_level_test_function(tmp_path: Path, label: str, source: str) -> None:
+    manifest = _e2e_manifest()
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"uncollectable test shape {label!r} must be rejected"
+
+
+_NON_DEDICATED_SOURCES: tuple[tuple[str, str, str], ...] = (
+    (
+        "comment_only",
+        """
+        # fake-stack end to end
+        def test_end_to_end() -> None:
+            assert 1 == 1
+        """,
+        "test_end_to_end",
+    ),
+    (
+        "body_only",
+        """
+        def test_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+        "test_end_to_end",
+    ),
+    (
+        "pass_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            pass
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "docstring_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            \"\"\"fake-stack end to end\"\"\"
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "ellipsis_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            ...
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "print_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            print("fake-stack")
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "builtins_print_only",
+        """
+        import builtins
+
+        def test_fake_stack_end_to_end() -> None:
+            builtins.print("fake-stack")
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+    (
+        "assignment_only",
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+        """,
+        "test_fake_stack_end_to_end",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "source", "cited_name"),
+    _NON_DEDICATED_SOURCES,
+    ids=[label for label, _, _ in _NON_DEDICATED_SOURCES],
+)
+def test_supported_stack_e2e_gate_rejects_non_genuine_or_no_op_tests(tmp_path: Path, label: str, source: str, cited_name: str) -> None:
+    manifest = _e2e_manifest(evidence=f"verified by {cited_name}")
+    _write_test_module(tmp_path, source)
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert problems, f"non-dedicated test shape {label!r} must be rejected"
+
+
+def test_supported_stack_e2e_gate_rejects_one_test_shared_across_two_stacks(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake", proof_cell_id="fake-base")
+    _append_supported_stack(
+        data,
+        stack_id="fake-stack",
+        proof_cell_id="fake-stack-base",
+        evidence="verified by test_fake_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert len(problems) == 2, f"both stacks must be rejected when one test matches both, got {problems!r}"
+    for problem in problems:
+        assert "shared across stacks" in problem
+
+
+def test_supported_stack_e2e_gate_rejects_cross_stack_evidence_reuse(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake-stack", evidence="verified by test_fake_stack_end_to_end")
+    _append_supported_stack(
+        data,
+        stack_id="other-stack",
+        proof_cell_id="other-stack-base",
+        evidence="verified by test_fake_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+        """,
+    )
+
+    problems = GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
+
+    assert len(problems) == 1, f"only the stack without its own test must be rejected, got {problems!r}"
+    assert "other-stack" in problems[0]
+
+
+def test_supported_stack_e2e_gate_accepts_one_dedicated_test_per_stack(tmp_path: Path) -> None:
+    data = _manifest_data()
+    _append_supported_stack(data, stack_id="fake-stack", evidence="verified by test_fake_stack_end_to_end")
+    _append_supported_stack(
+        data,
+        stack_id="other-stack",
+        proof_cell_id="other-stack-base",
+        evidence="verified by test_other_stack_end_to_end",
+        demote_existing=False,
+    )
+    manifest = validate_manifest_data(data)
+    _write_test_module(
+        tmp_path,
+        """
+        def test_fake_stack_end_to_end() -> None:
+            stack = "fake-stack"
+            assert stack == "fake-stack"
+
+        def test_other_stack_end_to_end() -> None:
+            stack = "other-stack"
+            assert stack == "other-stack"
+        """,
+    )
+
+    assert not GENERATOR.supported_stack_e2e_test_problems(manifest, tests_root=tmp_path)
 
 
 def test_generated_block_renders_empty_proof_cells_state() -> None:
