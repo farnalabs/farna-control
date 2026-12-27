@@ -1,19 +1,3 @@
-"""FAR-3614: agent_signal child runs and reruns are held to the CURRENT policy.
-
-Drives the real ``fire_agent_signal`` / ``create_rerun_run`` / ``create_run``
-paths against in-memory SQLite (no mock of the run-minting code):
-
-  * a child whose policy cannot be loaded, or whose policy decision cannot be
-    recorded, leaves no run behind,
-  * a child is judged by the guardrails bound to its pipeline NOW, whatever the
-    parent produced,
-  * a rerun replays the source run's snapshot but is still judged by the
-    guardrails bound NOW (the source run having passed earlier is no licence).
-
-There is no parent-to-child permission inheritance to test: a child resolves
-its restrictions from its own pipeline and snapshot.
-"""
-
 import uuid
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
@@ -88,7 +72,6 @@ _TABLES: list[Table] = cast(
 
 @pytest.fixture(autouse=True)
 def _no_capacity_probe() -> Any:
-    """The DB capacity probe opens the configured Postgres engine; keep these tests hermetic."""
     with patch("farna.db.capacity.enforce_capacity_gate", AsyncMock()):
         yield
 
@@ -104,8 +87,6 @@ def _emit_begin(connection: Any) -> None:
 @pytest.fixture
 async def engine() -> AsyncGenerator[AsyncEngine, None]:
     eng = create_async_engine("sqlite+aiosqlite://", echo=False)
-    # pysqlite needs an explicit BEGIN for SAVEPOINT rollback to be real; the
-    # agent_signal path isolates child creation in a SAVEPOINT.
     event.listen(eng.sync_engine, "connect", _disable_driver_transactions)
     event.listen(eng.sync_engine, "begin", _emit_begin)
     async with eng.begin() as conn:
@@ -122,7 +103,6 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> Run:
-    """Seed both pipelines and return a completed parent run (committed)."""
     from tests.helpers.run_binding import seed_bound_local_profile
 
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
@@ -232,9 +212,7 @@ async def _rerun(session: AsyncSession, source: Run) -> Run:
 
 
 _POLICY_FAILURES = [
-    # Guardrail set cannot be read (before the run row is written).
     "farna.db.crud.guardrail_config.load_pipeline_guardrail_rows",
-    # Dispatch decision cannot be recorded (after the run row is written).
     "farna.core.policy_decision.control_plane.record_run_dispatch_policy_decision",
 ]
 
