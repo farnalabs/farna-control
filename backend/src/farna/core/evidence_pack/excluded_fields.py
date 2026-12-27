@@ -75,14 +75,18 @@ RUN_RECORD_NON_COLUMN_EXCLUDED_FIELDS: frozenset[str] = frozenset(
 )
 
 
-#: The excluded data fields that must not appear anywhere in a pack's artefacts
-#: (audit-event payloads or the run record, at any depth): the legacy raw-output
-#: /telemetry columns and the derived run-IO projection fields, which are never
-#: part of any audit event or run record. Every one is also in
+#: The excluded data fields that must not appear as run-data fields in a pack's
+#: artefacts (audit-event payloads or the run record outside its
+#: ``binding_snapshot`` user-config subtree, at any depth): the legacy
+#: raw-output/telemetry columns and the derived run-IO projection fields, which
+#: are never exported from any audit event or run record. Every one is also in
 #: :data:`PACK_EXCLUDED_FIELDS`. The whole excluded inventory - including
 #: ``input_payload`` and the run-level bookkeeping columns - is checked at the
 #: TOP LEVEL of ``run-record.json`` (a nested user config key such as
-#: ``updated_at`` is not a run-record field).
+#: ``updated_at`` is not a run-record field). The ``binding_snapshot`` subtree
+#: is exempt from the any-depth scan because it carries model-backend
+#: ``default_params`` verbatim (for example the stub backend's documented
+#: ``fixture_map`` parameter), which is user configuration, not a run column.
 PACK_NEVER_EXPORTED_FIELDS: frozenset[str] = RUN_RECORD_NON_COLUMN_EXCLUDED_FIELDS
 
 

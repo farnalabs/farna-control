@@ -296,21 +296,26 @@ validate the manifest signature and file digests, recompute the chain over the
 redacted events, and return the exclusion manifest on the result. They also
 cross-check the manifest against the redacted artefacts: every redaction is
 enumerated and present as redacted, every field in the redaction vocabulary
-that appears is redacted (never left in plaintext), every field in the canonical
-excluded inventory is enumerated in `excluded_fields` (an omitted inventory
-entry fails), every declared excluded field is absent from the top level of
-`run-record.json`, and the signed event count matches the redacted events. The
-never-exported data fields (the legacy raw-output/telemetry columns and the
-derived run-IO projection fields) must additionally be absent from every
-artefact at any depth, including audit-event payloads; other run-column names
-(including `input_payload` and `trigger_id`) are run-record fields checked at
-the top level of `run-record.json` only - they may legitimately appear in
-verbatim audit-event payloads or nested user config, and a nested user-config
-key such as `updated_at` inside `binding_snapshot.binding_config` is not a
-run-record field and is not treated as a leak. A field outside the redaction
-vocabulary that already holds the literal `[REDACTED]` sentinel (for example a
-value scrubbed earlier by the credential scrubber) is not treated as an
-exporter redaction. The CLI prints an `exclusions:` line stating the signed
+that appears is redacted (never left in plaintext, including a vocabulary key
+nested inside a `field_provenance` entry's `value` container), every field in
+the canonical excluded inventory is enumerated in `excluded_fields` (an omitted
+inventory entry fails), every declared excluded field is absent from the top
+level of `run-record.json`, and the signed event count matches the redacted
+events. The never-exported data fields (the legacy raw-output/telemetry columns
+and the derived run-IO projection fields) must additionally be absent from
+every audit-event payload and from `run-record.json` outside its
+`binding_snapshot` subtree, at any depth. The `binding_snapshot` subtree is
+skipped when collecting record keys because its `binding_config` carries
+model-backend `default_params` verbatim (the stub backend documents a
+`fixture_map` parameter), so a nested key there is user configuration, not a
+leaked run column; other run-column names (including `input_payload` and
+`trigger_id`) are run-record fields checked at the top level of
+`run-record.json` only - they may legitimately appear in verbatim audit-event
+payloads or nested user config, and a nested user-config key such as
+`updated_at` inside `binding_snapshot.binding_config` is not a run-record field
+and is not treated as a leak. A field outside the redaction vocabulary that
+already holds the literal `[REDACTED]` sentinel (for example a value scrubbed
+earlier by the credential scrubber) is not treated as an exporter redaction. The CLI prints an `exclusions:` line stating the signed
 completeness boundary next to the `redaction:` note, and `--json` includes
 `exclusion_manifest` when present. The manifest is a signed **inventory of the
 fields the exporter redacted and the run-record fields it deliberately omits**.

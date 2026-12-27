@@ -27,7 +27,9 @@ It implements exactly the checks and the outcome/exit-code contract of
   artefacts (and no redaction-vocabulary field may be left unredacted), it must
   enumerate the canonical run-record excluded-field inventory, every declared
   excluded field must be absent from the top level of ``run-record.json`` (and
-  the never-exported data fields absent from every artefact at any depth), and
+  the never-exported data fields absent from every audit-event payload and from
+  the run record outside its ``binding_snapshot`` user-config subtree at any
+  depth), and
   its event count must agree with the redacted events. A non-string item in
   either list is a manifest shape error (``unchecked``), never a crash.
 * **Embedded key** - the artefact's embedded verification key, when usable, must
@@ -163,7 +165,9 @@ _REDACTED_FIELD_VOCABULARY: frozenset[str] = frozenset({"exporter_identity"}) | 
 #: them and checks each declared excluded field is absent from the top level of
 #: run-record.json.
 #: Mirror of ``PACK_NEVER_EXPORTED_FIELDS``: legacy raw-output/telemetry and
-#: derived run-IO fields that must be absent from every artefact at any depth.
+#: derived run-IO fields that must be absent from every audit-event payload and
+#: from the run record outside its ``binding_snapshot`` user-config subtree, at
+#: any depth.
 PACK_NEVER_EXPORTED_FIELDS: frozenset[str] = frozenset(
     {
         "outputs_json",
@@ -1109,12 +1113,17 @@ def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = 
         for key, item in node.items():
             if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
-                    if isinstance(entry, Mapping) and entry.get("value") == _REDACTED_SENTINEL:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_value = entry.get("value")
+                    if entry_value == _REDACTED_SENTINEL:
                         field_name = entry.get("field")
                         if isinstance(field_name, str):
                             key_name = field_name.rsplit(".", 1)[-1]
                             if key_name in _REDACTED_FIELD_VOCABULARY:
                                 fields.add(key_name)
+                    elif isinstance(entry_value, (Mapping, list)):
+                        _collect_sentinel_fields(entry_value, fields, provenance=provenance)
                 continue
             if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
@@ -1130,12 +1139,17 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
         for key, item in node.items():
             if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
-                    if isinstance(entry, Mapping) and entry.get("value") is not None and entry.get("value") != _REDACTED_SENTINEL:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_value = entry.get("value")
+                    if entry_value is not None and entry_value != _REDACTED_SENTINEL:
                         field_name = entry.get("field")
                         if isinstance(field_name, str):
                             key_name = field_name.rsplit(".", 1)[-1]
                             if key_name in _REDACTED_FIELD_VOCABULARY:
                                 fields.add(key_name)
+                    if isinstance(entry_value, (Mapping, list)):
+                        _collect_unredacted_fields(entry_value, fields, provenance=provenance)
                 continue
             if key in _REDACTED_FIELD_VOCABULARY:
                 if item != _REDACTED_SENTINEL:
@@ -1147,9 +1161,11 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
             _collect_unredacted_fields(item, fields, provenance=provenance)
 
 
-def _collect_keys(node: Any, keys: set[Any]) -> None:
+def _collect_keys(node: Any, keys: set[Any], *, skip_top: frozenset[str] = frozenset()) -> None:
     if isinstance(node, Mapping):
         for key, item in node.items():
+            if skip_top and key in skip_top:
+                continue
             keys.add(key)
             _collect_keys(item, keys)
     elif isinstance(node, list):
@@ -1167,9 +1183,14 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
     canonical excluded vocabulary must be enumerated, every declared excluded
     field must be absent from the TOP LEVEL of ``run-record.json``, and the
     never-exported data fields (run input and raw-output/telemetry/run-IO keys)
-    must be absent from every artefact at any depth. A nested config key such as
-    ``updated_at`` or ``dispatcher`` inside ``binding_snapshot.binding_config``
-    is user data, not a run-record field, so it is not treated as a leak.
+    must be absent from every audit-event payload and from ``run-record.json``
+    outside its ``binding_snapshot`` subtree, at any depth. The
+    ``binding_snapshot`` subtree is skipped because its ``binding_config``
+    carries model-backend ``default_params`` verbatim (a documented stub-backend
+    parameter is ``fixture_map``), so a nested key there is user configuration,
+    not a leaked run column; likewise a nested config key such as ``updated_at``
+    or ``dispatcher`` inside ``binding_snapshot.binding_config`` is user data,
+    not a run-record field.
     """
     exclusion = manifest.get("exclusion_manifest")
     if not isinstance(exclusion, Mapping):
@@ -1218,7 +1239,7 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
         if isinstance(record, Mapping):
             record_top_keys = set(record)
-        _collect_keys(record, record_keys)
+        _collect_keys(record, record_keys, skip_top=frozenset({"binding_snapshot"}))
         artefact_keys |= record_keys
         _collect_sentinel_fields(record, observed, provenance=True)
         _collect_unredacted_fields(record, unredacted, provenance=True)

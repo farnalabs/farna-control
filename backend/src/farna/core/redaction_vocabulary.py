@@ -125,8 +125,9 @@ PACK_EXCLUDED_FIELDS: frozenset[str] = frozenset(
 )
 
 
-#: Excluded data fields that must not appear ANYWHERE in the pack's artefacts
-#: (audit-event payloads or the run record, at any depth): the legacy
+#: Excluded data fields that must not appear as run-data fields in the pack's
+#: artefacts (audit-event payloads or the run record outside its
+#: ``binding_snapshot`` user-config subtree, at any depth): the legacy
 #: raw-output/telemetry columns and derived run-IO fields. Mirrors
 #: ``farna.core.evidence_pack.excluded_fields.PACK_NEVER_EXPORTED_FIELDS``.
 PACK_NEVER_EXPORTED_FIELDS: frozenset[str] = frozenset(

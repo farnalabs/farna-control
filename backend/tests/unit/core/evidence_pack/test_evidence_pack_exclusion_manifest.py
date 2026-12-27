@@ -1070,3 +1070,286 @@ def test_deeply_nested_event_payload_reads_unchecked_not_crash(tmp_path: Path) -
     payload = json.loads(invocation.output)
     assert payload["outcome"] == "unchecked"
     assert payload["errors"] == list(result.errors)
+
+
+def _event_with_payload(payload: Any, *, event_id: str = "evt-custom") -> dict[str, Any]:
+    return {
+        "id": event_id,
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": _RUN_ID,
+        "payload_json": payload,
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+
+
+def test_binding_snapshot_default_params_fixture_map_is_not_treated_as_a_leak() -> None:
+    """A real snapshot's default_params.fixture_map is user config, not a leak."""
+    from farna.binding_snapshot_identity import seal_binding_snapshot_payload
+
+    private_pem, public_pem = generate_keypair()
+    events = _linked_events()
+    redacted_events, changed, event_fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+    record = {
+        "record_version": "1",
+        "run_id": _RUN_ID,
+        "status": "complete",
+        "error_detail": _ERROR_DETAIL,
+        "run_classification": {"value": "delivered", "delivered_pr_urls": [_PR_URL]},
+        "binding_snapshot": seal_binding_snapshot_payload(
+            {
+                "schema_version": "1",
+                "snapshot_identity": {"run_id": _RUN_ID, "minted_at": "2026-12-22T12:00:00+00:00"},
+                "slots": [
+                    {
+                        "slot": "model_endpoint",
+                        "binding_config": {
+                            "model_backends": [
+                                {
+                                    "model_backend_id": "00000000-0000-0000-0000-0000000000b1",
+                                    "provider": "stub",
+                                    "model_id": "stub-model",
+                                    "default_params": {"fixture_map": {"{'prompt': 'hello'}": "{'text': 'hello from the stub'}"}},
+                                }
+                            ]
+                        },
+                    }
+                ],
+            }
+        ),
+    }
+    redacted_record, record_fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+    redacted_fields = event_fields | record_fields | {"exporter_identity"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=redacted_events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(redacted_record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True, result.errors
+    assert result.outcome == OUTCOME_VERIFIED
+    assert "fixture_map" in _decoded_files(pack)
+
+
+def test_top_level_fixture_map_in_run_record_is_still_a_leak() -> None:
+    private_pem, public_pem = generate_keypair()
+    events, record, redacted_fields, changed = _redacted_artifacts()
+    record["fixture_map"] = {"{'prompt': 'hello'}": "raw"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("declares excluded field(s) present in the artefacts: fixture_map" in message for message in result.errors)
+
+
+def test_nested_fixture_map_in_event_payload_is_still_a_leak() -> None:
+    private_pem, public_pem = generate_keypair()
+    events, record, redacted_fields, changed = _redacted_artifacts()
+    events[1]["payload_json"]["nested"] = {"fixture_map": {"k": "v"}}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("declares excluded field(s) present in the artefacts: fixture_map" in message for message in result.errors)
+
+
+def test_nested_vocabulary_key_inside_provenance_value_is_redacted_and_verifies() -> None:
+    """The exporter redacts a vocabulary key nested in a provenance entry value."""
+    private_pem, public_pem = generate_keypair()
+    payload = {"field_provenance": [{"field": "custom", "value": {"raw_output": _SECRET}}]}
+    events = [_event_with_payload(payload, event_id="evt-fp-nested")]
+    redacted_events, changed, redacted_fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+
+    assert redacted_fields == {"raw_output"}
+    assert redacted_events[0]["payload_json"]["field_provenance"][0]["value"]["raw_output"] == REDACTED_SENTINEL
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=redacted_events,
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+    decoded = base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]).decode("utf-8")
+
+    assert result.valid is True, result.errors
+    assert result.outcome == OUTCOME_VERIFIED
+    assert _SECRET not in decoded
+    assert REDACTED_SENTINEL in decoded
+
+
+def test_unredacted_vocabulary_key_inside_provenance_value_fails() -> None:
+    """A plaintext vocabulary key nested in a provenance entry value is a leak."""
+    private_pem, public_pem = generate_keypair()
+    payload = {"field_provenance": [{"field": "custom", "value": {"raw_output": "PLAINTEXT-NESTED"}}]}
+    events = [_event_with_payload(payload, event_id="evt-fp-nested-leak")]
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=set(),
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=0,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("sensitive field(s) present unredacted in the artefacts: raw_output" in message for message in result.errors)
+
+
+def test_non_vocabulary_nested_provenance_value_is_accepted() -> None:
+    private_pem, public_pem = generate_keypair()
+    payload = {"field_provenance": [{"field": "custom", "value": {"status": "ok", "items": [{"note": "hello"}]}}]}
+    events = [_event_with_payload(payload, event_id="evt-fp-nested-safe")]
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=set(),
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=0,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True, result.errors
+    assert result.outcome == OUTCOME_VERIFIED
+
+
+def test_non_mapping_provenance_entry_is_ignored_without_crashing() -> None:
+    private_pem, public_pem = generate_keypair()
+    payload = {"field_provenance": ["not-an-entry", {"field": "custom", "value": {"note": "ok"}}]}
+    event = _event_with_payload(payload, event_id="evt-fp-invalid-entry")
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(PACK_EXCLUDED_FIELDS), redacted_event_count=0)
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=[event],
+        run_ids=[_RUN_ID],
+        exporter_identity="analyst",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True, result.errors
+
+
+def test_non_mapping_run_record_is_checked_without_crashing() -> None:
+    private_pem, public_pem = generate_keypair()
+    events, _record, redacted_fields, changed = _redacted_artifacts()
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(["not-a-record"])},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is False
+    assert result.outcome == OUTCOME_TAMPERED
+    assert any("not found redacted" in message for message in result.errors)

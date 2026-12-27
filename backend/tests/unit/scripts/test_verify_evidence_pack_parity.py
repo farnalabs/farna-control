@@ -446,6 +446,171 @@ def _fixture_redacted_exclusion_manifest_missing_real_field() -> tuple[str, str,
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_redacted_binding_snapshot_default_params() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: default_params.fixture_map inside binding_snapshot is not a leak."""
+    from farna.binding_snapshot_identity import seal_binding_snapshot_payload
+    from farna.core.evidence_pack import canonical_json_bytes
+    from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+    from farna.core.evidence_pack.redaction import (
+        PACK_EXCLUDED_FIELDS,
+        PACK_REDACTION_CLASSES,
+        build_exclusion_manifest,
+        build_redaction_descriptor,
+        redact_run_record,
+    )
+    from farna.core.evidence_redaction import REDACTED_SENTINEL
+
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    event = {
+        "id": "00000000-0000-0000-0000-0000000000d3",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": "run-1",
+        "payload_json": {"status": "ok"},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    record = {
+        "record_version": "1",
+        "run_id": "run-1",
+        "status": "complete",
+        "error_detail": "INTERNAL-ERR",
+        "binding_snapshot": seal_binding_snapshot_payload(
+            {
+                "schema_version": "1",
+                "snapshot_identity": {"run_id": "run-1", "minted_at": "2026-12-22T12:00:00+00:00"},
+                "slots": [
+                    {
+                        "slot": "model_endpoint",
+                        "binding_config": {
+                            "model_backends": [
+                                {
+                                    "model_backend_id": "00000000-0000-0000-0000-0000000000b1",
+                                    "provider": "stub",
+                                    "model_id": "stub-model",
+                                    "default_params": {"fixture_map": {"k": "v"}},
+                                }
+                            ]
+                        },
+                    }
+                ],
+            }
+        ),
+    }
+    redacted_record, record_fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+    redacted_fields = record_fields | {"exporter_identity"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, 0)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=0,
+    )
+    pack = api.build_evidence_pack(
+        organisation_id=ORG,
+        events=[event],
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(redacted_record)},
+        run_ids=["run-1"],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_provenance_nested_redacted() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: a vocabulary key nested in a provenance value is redacted and verifies."""
+    from farna.core.evidence_pack.redaction import (
+        PACK_EXCLUDED_FIELDS,
+        PACK_REDACTION_CLASSES,
+        build_exclusion_manifest,
+        build_redaction_descriptor,
+        redact_event_payloads,
+    )
+    from farna.core.evidence_redaction import REDACTED_SENTINEL
+
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    event = {
+        "id": "00000000-0000-0000-0000-0000000000d4",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": "run-1",
+        "payload_json": {"field_provenance": [{"field": "custom", "value": {"raw_output": "SECRET"}}]},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    redacted_events, changed, event_fields = redact_event_payloads([event], frozenset(PACK_REDACTION_CLASSES))
+    redacted_fields = event_fields | {"exporter_identity"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
+    pack = api.build_evidence_pack(
+        organisation_id=ORG,
+        events=redacted_events,
+        run_ids=["run-1"],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_provenance_nested_unredacted() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3424: a plaintext vocabulary key nested in a provenance value is tampered."""
+    from farna.core.evidence_pack.redaction import (
+        PACK_EXCLUDED_FIELDS,
+        PACK_REDACTION_CLASSES,
+        build_exclusion_manifest,
+        build_redaction_descriptor,
+    )
+
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    event = {
+        "id": "00000000-0000-0000-0000-0000000000d5",
+        "event_type": "run.started",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": "run-1",
+        "payload_json": {"field_provenance": [{"field": "custom", "value": {"raw_output": "PLAINTEXT"}}]},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=set(),
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=0,
+    )
+    pack = api.build_evidence_pack(
+        organisation_id=ORG,
+        events=[event],
+        run_ids=["run-1"],
+        exporter_identity="analyst",
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        scope="run",
+    )
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_deeply_nested_event_payload() -> tuple[str, str, dict[str, Any] | None]:
     """FAR-3424: a pathologically nested artefact reads unchecked in both verifiers."""
     from farna.core.evidence_pack.redaction import (
@@ -587,6 +752,9 @@ _CASES = [
     pytest.param(_fixture_redacted_exclusion_manifest_object_item, id="redacted-exclusion-object-item"),
     pytest.param(_fixture_redacted_exclusion_manifest_array_item, id="redacted-exclusion-array-item"),
     pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, id="redacted-exclusion-missing-real-field"),
+    pytest.param(_fixture_redacted_binding_snapshot_default_params, id="redacted-binding-snapshot-default-params"),
+    pytest.param(_fixture_redacted_provenance_nested_redacted, id="redacted-provenance-nested-redacted"),
+    pytest.param(_fixture_redacted_provenance_nested_unredacted, id="redacted-provenance-nested-unredacted"),
     pytest.param(_fixture_deeply_nested_event_payload, id="deeply-nested-event-payload"),
     pytest.param(_fixture_wrong_supplied_key, id="wrong-supplied-key"),
     pytest.param(_fixture_embedded_key_mismatch, id="embedded-key-mismatch"),
@@ -850,6 +1018,9 @@ def test_supported_pack_version_set_matches_the_platform_supported_set() -> None
         pytest.param(_fixture_redacted_exclusion_manifest_object_item, "unchecked", id="redacted-exclusion-object-item"),
         pytest.param(_fixture_redacted_exclusion_manifest_array_item, "unchecked", id="redacted-exclusion-array-item"),
         pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, "tampered", id="redacted-exclusion-missing-real-field"),
+        pytest.param(_fixture_redacted_binding_snapshot_default_params, "verified", id="redacted-binding-snapshot-default-params"),
+        pytest.param(_fixture_redacted_provenance_nested_redacted, "verified", id="redacted-provenance-nested-redacted"),
+        pytest.param(_fixture_redacted_provenance_nested_unredacted, "tampered", id="redacted-provenance-nested-unredacted"),
         pytest.param(_fixture_deeply_nested_event_payload, "unchecked", id="deeply-nested-event-payload"),
     ],
 )

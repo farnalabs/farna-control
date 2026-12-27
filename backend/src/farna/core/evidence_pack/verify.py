@@ -719,17 +719,27 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
 
 
 def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
-    """Collect redaction-vocabulary field names whose values are the sentinel."""
+    """Collect redaction-vocabulary field names whose values are the sentinel.
+
+    A ``field_provenance`` entry's ``value`` is walked too: the exporter redacts
+    nested vocabulary keys inside it, so the verifier must see them as redacted
+    (and must not miss a nested plaintext key).
+    """
     if isinstance(node, Mapping):
         for key, item in node.items():
             if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
-                    if isinstance(entry, Mapping) and entry.get("value") == _REDACTED_SENTINEL:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_value = entry.get("value")
+                    if entry_value == _REDACTED_SENTINEL:
                         field_name = entry.get("field")
                         if isinstance(field_name, str):
                             key_name = field_name.rsplit(".", 1)[-1]
                             if key_name in _REDACTED_FIELD_VOCABULARY:
                                 fields.add(key_name)
+                    elif isinstance(entry_value, (Mapping, list)):
+                        _collect_sentinel_fields(entry_value, fields, provenance=provenance)
                 continue
             if item == _REDACTED_SENTINEL and key in _REDACTED_FIELD_VOCABULARY:
                 fields.add(key)
@@ -741,17 +751,26 @@ def _collect_sentinel_fields(node: Any, fields: set[str], *, provenance: bool = 
 
 
 def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool = False) -> None:
-    """Collect redaction-vocabulary field names whose values are NOT the sentinel."""
+    """Collect redaction-vocabulary field names whose values are NOT the sentinel.
+
+    A ``field_provenance`` entry's ``value`` is walked too, so a nested
+    vocabulary key left in plaintext inside a provenance value is reported.
+    """
     if isinstance(node, Mapping):
         for key, item in node.items():
             if provenance and key == "field_provenance" and isinstance(item, list):
                 for entry in item:
-                    if isinstance(entry, Mapping) and entry.get("value") is not None and entry.get("value") != _REDACTED_SENTINEL:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_value = entry.get("value")
+                    if entry_value is not None and entry_value != _REDACTED_SENTINEL:
                         field_name = entry.get("field")
                         if isinstance(field_name, str):
                             key_name = field_name.rsplit(".", 1)[-1]
                             if key_name in _REDACTED_FIELD_VOCABULARY:
                                 fields.add(key_name)
+                    if isinstance(entry_value, (Mapping, list)):
+                        _collect_unredacted_fields(entry_value, fields, provenance=provenance)
                 continue
             if key in _REDACTED_FIELD_VOCABULARY:
                 if item != _REDACTED_SENTINEL:
@@ -763,10 +782,20 @@ def _collect_unredacted_fields(node: Any, fields: set[str], *, provenance: bool 
             _collect_unredacted_fields(item, fields, provenance=provenance)
 
 
-def _collect_keys(node: Any, keys: set[Any]) -> None:
-    """Collect every mapping key present anywhere in *node*."""
+def _collect_keys(node: Any, keys: set[Any], *, skip_top: frozenset[str] = frozenset()) -> None:
+    """Collect every mapping key present anywhere in *node*.
+
+    Keys in *skip_top* are skipped together with their subtree when they appear
+    as top-level keys of *node*. This is used for the run record's
+    ``binding_snapshot``: its ``binding_config`` carries model-backend
+    ``default_params`` verbatim (a documented stub-backend parameter is
+    ``fixture_map``), so a never-exported field name there is user config, not a
+    leaked run column.
+    """
     if isinstance(node, Mapping):
         for key, item in node.items():
+            if skip_top and key in skip_top:
+                continue
             keys.add(key)
             _collect_keys(item, keys)
     elif isinstance(node, list):
@@ -797,11 +826,16 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
     canonical excluded vocabulary must be enumerated, every declared excluded
     field must be absent from the TOP LEVEL of ``run-record.json``, and the
     never-exported data fields (run input and raw-output/telemetry/run-IO keys)
-    must be absent from every artefact at any depth. A nested config key such as
-    ``updated_at`` or ``dispatcher`` inside ``binding_snapshot.binding_config``
-    is user data, not a run-record field, so it is not treated as a leak. This
-    is a check of the manifest against the bytes the pack carries, not a claim
-    about fields the source may have had outside the manifest.
+    must be absent from every audit-event payload and from ``run-record.json``
+    outside its ``binding_snapshot`` subtree, at any depth. The
+    ``binding_snapshot`` subtree is skipped because its ``binding_config``
+    carries model-backend ``default_params`` verbatim (a documented stub-backend
+    parameter is ``fixture_map``), so a nested key there is user configuration,
+    not a leaked run column; likewise a nested config key such as ``updated_at``
+    or ``dispatcher`` inside ``binding_snapshot.binding_config`` is user data,
+    not a run-record field. This is a check of the manifest against the bytes
+    the pack carries, not a claim about fields the source may have had outside
+    the manifest.
     """
     exclusion = manifest.get("exclusion_manifest")
     if not isinstance(exclusion, Mapping):
@@ -852,7 +886,7 @@ def _check_exclusion_manifest(manifest: Mapping[str, Any], files: Mapping[str, A
             return _CheckOutcome(ok=False, tampered=False, unavailable=True)
         if isinstance(record, Mapping):
             record_top_keys = set(record)
-        _collect_keys(record, record_keys)
+        _collect_keys(record, record_keys, skip_top=frozenset({"binding_snapshot"}))
         artefact_keys |= record_keys
         _collect_sentinel_fields(record, observed, provenance=True)
         _collect_unredacted_fields(record, unredacted, provenance=True)
