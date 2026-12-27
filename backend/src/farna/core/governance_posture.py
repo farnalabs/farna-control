@@ -318,6 +318,26 @@ def _frozen_agent_presence(binding_snapshot: Mapping[str, Any] | None) -> dict[s
     return presence
 
 
+def _run_id_matches_snapshot(run: Any, identity: Mapping[str, str | None] | None) -> bool | None:
+    run_id = _id_text(getattr(run, "id", None))
+    identity_run_id = identity.get("run_id") if identity is not None else None
+    if run_id is None or identity_run_id is None:
+        return None
+    return run_id == identity_run_id
+
+
+def _agent_presence_checks(
+    presence: Mapping[str, bool] | None,
+    pins: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool | None]:
+    if presence is None or not pins:
+        return [], None
+    checks = [{"agent_id": pin["agent_id"], "present": presence.get(pin["agent_id"], False)} for pin in pins if pin["agent_id"] is not None]
+    if not checks:
+        return checks, None
+    return checks, all(check["present"] is True for check in checks)
+
+
 def _launched_config_verification_record(
     run: Any,
     agent_provenance: Mapping[str, Any] | None,
@@ -328,28 +348,9 @@ def _launched_config_verification_record(
     if not pins and binding_snapshot is None:
         return _unavailable(FIELD_LAUNCHED_CONFIG_VERIFICATION, REASON_NO_LAUNCHED_CONFIG_SOURCE)
 
-    run_id = _id_text(getattr(run, "id", None))
-    identity_run_id = identity.get("run_id") if identity is not None else None
-    run_matches: bool | None = None
-    if run_id is not None and identity_run_id is not None:
-        run_matches = run_id == identity_run_id
-
+    run_matches = _run_id_matches_snapshot(run, identity)
     presence = _frozen_agent_presence(binding_snapshot)
-    agent_checks: list[dict[str, Any]] = []
-    every_agent_present: bool | None = None
-    if presence is not None and pins:
-        for pin in pins:
-            agent_id = pin["agent_id"]
-            if agent_id is None:
-                continue
-            present = presence.get(agent_id, False)
-            agent_checks.append({"agent_id": agent_id, "present": present})
-        if agent_checks:
-            every_agent_present = True
-            for check in agent_checks:
-                if check["present"] is not True:
-                    every_agent_present = False
-                    break
+    agent_checks, every_agent_present = _agent_presence_checks(presence, pins)
 
     checks = {
         "binding_snapshot_run_matches": run_matches,
