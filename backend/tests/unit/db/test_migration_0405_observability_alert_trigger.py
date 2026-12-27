@@ -20,6 +20,7 @@ from farna.db.crud.run import (
     create_run,
 )
 from farna.db.models.run import Run
+from farna.db.models.run_daily_facts import RunDailyFact
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.migration_gate import classify_file
@@ -58,6 +59,7 @@ def test_upgrade_is_expand_only() -> None:
     assert "op.add_column(" in upgrade_body
     assert '"runs"' in source
     assert '"trigger_events"' in source
+    assert '"run_daily_facts"' in source
     assert "op.create_check_constraint(" in upgrade_body
     assert "op.drop_" not in upgrade_body
     assert "op.alter_column(" not in upgrade_body
@@ -106,10 +108,12 @@ def test_model_check_constraints_match_migration() -> None:
     trigger_constraints = {constraint.name: constraint for constraint in Trigger.__table__.constraints}
     run_constraints = {constraint.name: constraint for constraint in Run.__table__.constraints}
     event_constraints = {constraint.name: constraint for constraint in TriggerEvent.__table__.constraints}
+    fact_constraints = {constraint.name: constraint for constraint in RunDailyFact.__table__.constraints}
 
     assert str(trigger_constraints["ck_triggers_alert_provider"].sqltext) == module.ALERT_PROVIDER_CHECK
     assert str(run_constraints["ck_runs_alert_provider"].sqltext) == module.ALERT_PROVIDER_VALUE_CHECK
     assert str(event_constraints["ck_trigger_events_alert_provider"].sqltext) == module.ALERT_PROVIDER_VALUE_CHECK
+    assert str(fact_constraints["ck_run_daily_facts_alert_provider"].sqltext) == module.ALERT_PROVIDER_VALUE_CHECK
 
 
 def test_run_and_event_models_expose_alert_provenance() -> None:

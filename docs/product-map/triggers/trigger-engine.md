@@ -341,10 +341,12 @@ rate-limited by the `TriggerEngine`.
       POST `/api/v1/pipelines/{pipeline_id}/triggers`, which refuses an unknown
       or cross-team connector binding with 409 (`connector_team_mismatch`) and a
       non-Sentry/Datadog connector with 422. Migration 0405 also adds a nullable
-      `alert_provider` column to `runs` and `trigger_events`, so accepted and
-      refused runs and trigger events persist the alert provider and the API
-      projects the logical `observability_alert` trigger type on trigger, run
-      and trigger-event lists and filters (`?trigger_type=observability_alert`).
+      `alert_provider` column to `runs`, `trigger_events` and
+      `run_daily_facts`, so accepted and refused runs, trigger events and
+      analytics facts persist the alert provider and the API projects the
+      logical `observability_alert` trigger type on trigger, run,
+      trigger-event and analytics lists and filters
+      (`?trigger_type=observability_alert`).
       Sentry and Datadog
       alert webhooks on the trigger's webhook URL authenticate the raw body with
       a dedicated connector `webhook_signing_secret` credential on the same

@@ -7,11 +7,15 @@ rules:
   # "git", "utf-8". The quoted literal must match with the same quote character
   # and exact content; single-use strings never match. The negative lookbehind
   # stops a match starting at the closing quote of "".join(f"...") (adjacent
-  # string boundaries are not a duplicated literal).
+  # string boundaries are not a duplicated literal). The lookahead matches only
+  # the repeated literal itself (not the whole span between occurrences), so
+  # semgrep baseline compares the finding by its own location/content and filters
+  # pre-existing occurrences instead of re-reporting a whole-file span whenever
+  # an unrelated line shifts.
   - id: python-duplicate-string-literal
     patterns:
       - pattern-regex: |-
-          (?<!["'])(["'])([^"'\n]{6,})\1(?:[\s\S]*?)\1\2\1(?:[\s\S]*?)\1\2\1
+          (?<!["'])(["'])([^"'\n]{6,})\1(?=(?:[\s\S]*?\1\2\1){2})
     message: "Duplicate string literal repeated at least 3 times (Sonar python:S1192). Extract it to a named constant."
     languages: [python]
     severity: ERROR

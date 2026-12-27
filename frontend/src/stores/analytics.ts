@@ -148,6 +148,7 @@ export const TRIGGER_TYPES = [
   "agent_signal",
   "ongoing",
   "correction",
+  "observability_alert",
 ] as const;
 
 export const RUN_STATUSES = [

@@ -53,6 +53,7 @@ from farna.core.analytics.builder import (
     resolve_group_by,
     team_scope_condition,
     to_utc_aware,
+    trigger_type_condition,
 )
 from farna.db.crud.run import get_org_run_concurrency_limit
 from farna.db.models.pipeline import Pipeline
@@ -736,6 +737,7 @@ _EXPORT_COLUMNS: tuple[Any, ...] = (
     # benign rows are excluded there, so the exported flag is what makes the
     # exclusion auditable rather than invisible.
     RunDailyFact.benign,
+    RunDailyFact.alert_provider,
 )
 
 _EXPORT_COLUMN_NAMES: tuple[str, ...] = tuple(c.name for c in _EXPORT_COLUMNS)
@@ -765,8 +767,7 @@ def _export_filters(
     bind["date_from"] = effective_from.date()
     bind["date_to"] = effective_to.date()
     if params.trigger_type is not None:
-        conditions.append(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
-        bind["trigger_type"] = params.trigger_type.value
+        conditions.append(trigger_type_condition(params.trigger_type, bind))
     if params.status is not None:
         conditions.append(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
         bind["status"] = to_storage_status(params.status.value)

@@ -103,6 +103,22 @@ describe('SettingsTriggerEventLogView', () => {
     )
   })
 
+  it('filters by observability_alert through the real fetcher', async () => {
+    const wrapper = mount(SettingsTriggerEventLogView)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { filterTriggerType: string }
+    vm.filterTriggerType = 'observability_alert'
+    await flushPromises()
+    await wrapper.find('[data-testid="settings-trigger-event-log-apply"]').trigger('click')
+    await flushPromises()
+    expect(getMock).toHaveBeenLastCalledWith(
+      '/api/v1/admin/trigger-events',
+      expect.objectContaining({
+        params: { query: { limit: 50, trigger_type: 'observability_alert' } },
+      }),
+    )
+  })
+
   it('shows loading spinner while fetching', async () => {
     getMock.mockReturnValue(new Promise(() => {}))
     const wrapper = mount(SettingsTriggerEventLogView)

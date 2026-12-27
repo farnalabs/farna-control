@@ -22,6 +22,11 @@ _ALERT_COLUMN_TABLES: tuple[tuple[str, str, str], ...] = (
         "ck_trigger_events_alert_provider",
         "ALTER TABLE public.trigger_events VALIDATE CONSTRAINT ck_trigger_events_alert_provider",
     ),
+    (
+        "run_daily_facts",
+        "ck_run_daily_facts_alert_provider",
+        "ALTER TABLE public.run_daily_facts VALIDATE CONSTRAINT ck_run_daily_facts_alert_provider",
+    ),
 )
 
 

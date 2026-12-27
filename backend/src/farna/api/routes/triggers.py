@@ -1843,12 +1843,6 @@ class TestTriggerRequest(BaseModel):
 
 
 def _event_trigger_provenance(trigger: Trigger) -> tuple[str, str | None]:
-    """The stored trigger type and alert provider a TriggerEvent row carries.
-
-    Observability alert triggers keep their stored type ``webhook`` plus the
-    ``alert_provider`` so the TriggerEvent's logical ``trigger_type`` reads
-    ``observability_alert`` without widening the stored CHECK vocabulary.
-    """
     if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
         return OBSERVABILITY_ALERT_STORED_TYPE, getattr(trigger, "alert_provider", None)
     stored_trigger_type = getattr(trigger, "stored_trigger_type", None)

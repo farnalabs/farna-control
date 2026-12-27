@@ -385,6 +385,7 @@ async def backfill_facts(session: Any, day: date) -> int:
             # FAR-1141: execution provenance — straight from the run, mirroring
             # the live writer (backfilled rows must not lose dispatch origin).
             Run.execution_origin.label("execution_origin"),
+            Run.alert_provider.label("alert_provider"),
         )
         .select_from(Run)
         # FAR-1653: this INSERT...FROM SELECT is NOT scoped by the global
@@ -448,6 +449,7 @@ async def backfill_facts(session: Any, day: date) -> int:
                 RunDailyFact.dispatch_phase_entered_at,
                 RunDailyFact.node_deadline_watchdog_fired_count,
                 RunDailyFact.execution_origin,
+                RunDailyFact.alert_provider,
             ],
             select_stmt,
         )

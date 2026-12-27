@@ -5379,6 +5379,7 @@ export default {
       "cron": "Cron",
       "polling": "Polling",
       "ongoing": "Ongoing",
+      "observability_alert": "Observability Alert",
       "result": "Result",
       "accepted": "Accepted",
       "passed": "Passed",

@@ -2496,7 +2496,6 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
 
 
 def _validate_run_alert_provider(trigger_type: str, alert_provider: str | None) -> str | None:
-    """Validate the alert-provider option against the logical trigger type."""
     if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
         if alert_provider not in OBSERVABILITY_ALERT_PROVIDERS:
             raise ValueError("observability_alert runs require an alert_provider in ('sentry', 'datadog')")

@@ -14268,6 +14268,8 @@ export interface components {
             autonomy_level?: string | null;
             /** Benign */
             benign?: boolean | null;
+            /** Alert Provider */
+            alert_provider?: string | null;
             /** Created At */
             created_at: string;
         };
@@ -14323,7 +14325,7 @@ export interface components {
          * AnalyticsTriggerType
          * @enum {string}
          */
-        AnalyticsTriggerType: "manual" | "webhook" | "cron" | "polling" | "agent_signal" | "ongoing" | "correction";
+        AnalyticsTriggerType: "manual" | "webhook" | "cron" | "polling" | "agent_signal" | "ongoing" | "correction" | "observability_alert";
         /** AnomalyResponse */
         AnomalyResponse: {
             /** Id */

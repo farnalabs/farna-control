@@ -161,12 +161,6 @@ class ConnectorDecryptError(ValueError):
 
 
 def decrypt_connector_ciphertext(ci: ConnectorInstance, *, fernet_key: str | None = None) -> str:
-    """Decrypt ``credentials_ciphertext`` into credential JSON text.
-
-    A JSON dict is returned as-is; a bare scalar is wrapped under the connector
-    type's credential key. No ciphertext yields ``"{}"``. A decrypt/parse
-    failure logs and raises :class:`ConnectorDecryptError`.
-    """
     ciphertext = getattr(ci, "credentials_ciphertext", None)
     if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
         return "{}"
@@ -198,10 +192,6 @@ async def fetch_connector_raw_credentials(
     secrets_backend: SecretsBackend,
     fernet_key: str | None = None,
 ) -> str | None:
-    """Fetch raw credential text from the secrets backend, falling back to the ciphertext column on KeyError.
-
-    ``fernet_key`` overrides the settings key used on the ciphertext fallback.
-    """
     try:
         return await asyncio.wait_for(
             secrets_backend.get_secret(str(ci.id)),
@@ -1331,7 +1321,7 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
             if key == "token":
                 token_types.add(type_id)
             else:
-                overrides[type_id] = key  # single non-default token name (e.g. bot_token)
+                overrides[type_id] = key
             continue
         required_keys = [key for key, spec in fields.items() if bool((spec or {}).get("required", False))]
         if required_keys == ["token"]:
