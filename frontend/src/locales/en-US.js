@@ -1941,6 +1941,7 @@ export default {
     },
     "AgentCatalogueView": {
       "title": "Agents",
+      "nav_label": "Agents catalogue",
       "subtitle": "Start from a prebuilt runtime or persona bundle, then copy it to edit or add it to a pipeline.",
       "intro": "Each copy records the bundle it came from, including its version and digest, and keeps that record after you edit it.",
       "bundles_heading": "Prebuilt bundles",
@@ -6894,7 +6895,7 @@ export default {
       "item_library": "Library",
       "item_agents": "Agents",
       "item_agents_catalogue": "Agent catalogue",
-      "item_agent_catalogue": "Agents catalogue",
+      "item_agent_catalogue": "Agent catalogue",
       "item_system_maps": "System Maps",
       "item_determination": "Determination",
       "item_copy_pipeline": "Copy Pipeline",
