@@ -308,6 +308,80 @@ never persist or leak the unscrubbed value.
 | Evidence-pack run record (`core/evidence_pack/run_record.py::build_run_record`) | `scrub_run_record_credentials` scrubs the record before it is canonicalised and signed | n/a |
 | Redacted evidence pack (`api/routes/audit.py::evidence_pack_endpoint` with `redact=true`, `core/evidence_pack/redaction.py`, `core/evidence_pack/excluded_fields.py`) | Event payloads and the run record are redacted before signing over the redacted-derived artefacts; the signed manifest carries a signed `exclusion_manifest` enumerating the redacted fields and the run-record omission inventory (derived from the Run schema - every run column the run record does not export plus the raw-output/telemetry and run-IO projection fields), and offline verification cross-checks the manifest against the redacted artefacts and the recomputed chain without claiming completeness beyond the manifest (OBS-05) | The signed manifest states the completeness boundary; an unenumerated redacted field, a claimed-but-absent redacted field, an unenumerated excluded inventory field, a declared excluded field present at the top level of run-record.json, a never-exported data field outside the `run-record.json.binding_snapshot` subtree (exempt from the any-depth scan because its `binding_config` carries user-supplied model parameters), or a count/descriptor mismatch fails verification; the `binding_snapshot` subtree is not an excluded-inventory entry and is not checked by the declared-exclusion rules; a malformed manifest shape reads unchecked, never a crash |
 
+### 9. Raw captured content and the v1-conditional break-glass contract (OBS-06)
+
+Beta has no raw capture store: observation capture is metadata and configuration
+only, and raw reasoning, memory, transcripts and private runtime state are
+rejected by the closed allowlist before any durable write. Beta does not expose
+or imply raw captured content.
+
+If a raw store is introduced in v1 or later, its controls must ship in the same
+major change. Raw reads must use a separate break-glass permission key in the
+admin role (never a redacted operator-view key such as `evidence.read`), require
+and record a reason and a time bound for every read, and emit one audit event
+per read. The Beta architecture gate in
+`backend/tests/architecture/test_observation_raw_store.py` detects declared
+raw-store names, tables and raw-content columns, and fails closed unless the
+related code carries a registered admin break-glass key and every gated read
+handler calls that permission gate with required reason and time-bound
+parameters whose values pass to an audit-emission call (never reusing a redacted
+operator-view key, including a cross-area operator-view key, whether literal or
+resolved from an imported constant). The detector uses these criteria:
+
+- **Store declarations** (class, table, filename and SQL `CREATE TABLE` names)
+  are raw-content stores when the name carries a `raw` or `unredacted` marker
+  with a store/content marker, or when it combines an observation/capture/store
+  marker (`capture`, `observation`, `trace`, `transcript`, `store` and their
+  plurals) with a term from the shared forbidden-field
+  (`FORBIDDEN_FIELD_CATEGORIES`) or sensitive-output evidence redaction
+  (`REDACTION_CLASS_FIELDS["sensitive_output"]`) vocabulary, or with a content
+  carrier such as `content`, `payload`, `transcript`, `text`, `messages`,
+  `prompt`, `output`, `reasoning` or `memory`. This is why `TranscriptStore`,
+  `ObservationContent` and `CapturePayload` are detected without a literal
+  `raw` token.
+- **Raw-content columns** are detected on every model, table and migration,
+  regardless of the table name. The scanner reads ORM assignment targets and
+  explicit `mapped_column`/`Column` database names, `add_column` calls
+  (including a single-argument batch `add_column(Column(...))`), `create_table`
+  and `Table` column declarations, and raw SQL `CREATE TABLE` column lists and
+  `ALTER TABLE ... ADD COLUMN` statements inside string constants. A column
+  matches when its normalised name contains a shared forbidden-field or
+  sensitive-output term (for example `chain_of_thought`, `transcript`,
+  `model_response`, `raw_output`), or when it carries a `raw` or `unredacted`
+  marker plus a content noun. Ambiguous configuration/report terms (`prompt`,
+  `output_text`) count only inside an observation/capture store. Non-content
+  suffixes whose final token names a metadata or configuration attribute — a
+  hash, marker, count, size, id, path, url, status, limit, budget, effort,
+  enabled flag, version, mode, type or similar (`raw_output_markers`,
+  `raw_payload_hash`, `system_prompt_hash`, `reasoning_effort`,
+  `memory_limit_mb`, `messages_enabled`) — are not treated as raw content. A
+  `raw` marker plus a store/content marker on an observation/capture store (for
+  example `raw_payload` on `observation_captures`) is still detected.
+- **Names outside the raw-content contract are not flagged**: for example
+  `observation_captures.payload`, `agents.prompt_template`,
+  `licence_gate_verdicts.output_text`, `run_node_outputs.raw_output_markers`
+  and `checks.pre_version_raw`. Transport-payload columns such as
+  `webhook_payloads.raw_payload` and `webhook_payloads.raw_body` (and
+  `trigger_events.raw_payload_hash`) are not part of the observation raw-content
+  vocabulary and remain governed by their own retention and redaction paths,
+  not this gate.
+
+Detection is vocabulary-bound: a declaration that carries none of the shared
+forbidden-field/redaction terms, content carriers or an explicit
+`raw`/`unredacted` marker is not detected, so a future raw store must still be
+reviewed as a change and ship its runtime tests. The gate is a naming and
+structure check, not proof of runtime enforcement; a future raw-store change
+must also add unit and integration tests proving each read records reason and
+time bound and emits an audit event. Its negative
+controls separately pin optional reason and time-bound arguments, a missing
+reason argument, a missing audit emission, an audit call missing reason or time
+bound, static placeholders, a mixed gated handler set, an ungated key, a reused
+operator-view key, forbidden-vocabulary store and column names, and a raw
+column added to a non-observation model or migration through ORM, `add_column`,
+`create_table`, `Table`, raw SQL `CREATE TABLE`/`ALTER TABLE` and a
+`mapped_column` database name; positive controls pin legitimate names outside
+the raw-content contract that must not be flagged.
+
 ---
 
 ## Best Practices for Agent Authors
@@ -506,6 +580,7 @@ If sensitive data is discovered in an unmasked location:
 | Library export bundle (v1) credential stripping | ✅ Complete | `core/workflow_import_export.py` (`strip_graph_node_credentials`, import warning) |
 | Durable-write redaction and scrub-failure tombstones (OBS-02 / OBS-03) | ✅ Complete | `credential_redaction.py`, `capture/redaction.py`, `db/crud/observation_capture.py`, `db/crud/run.py`, `db/crud/run_node_outputs.py` (§8) |
 | Signed redacted-derived evidence pack with exclusion manifest and offline verification (OBS-05) | ✅ Complete | `core/evidence_pack/redaction.py`, `core/evidence_pack/verify.py`, `api/routes/audit.py`, `cli/evidence.py`, `scripts/verify_evidence_pack.py` (§8) |
+| Raw captured content (OBS-06) | ✅ Beta absence guard; v1-conditional controls | No raw store exists in Beta; `tests/architecture/test_observation_raw_store.py` is a naming/structure precondition gate for a future raw store (separate admin break-glass key, gated read route, reason, time bound and audit handler); runtime proof ships with a future raw store (§9) |
 | BDD test coverage | ✅ Complete | `dom_sensitive_data.feature` |
 | Unit test coverage | ✅ Complete | `test_sensitive_mask.py`, `test_credential_redaction.py` |
 
