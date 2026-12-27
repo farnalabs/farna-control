@@ -200,6 +200,17 @@ def test_credential_scope_derived_from_frozen_binding_snapshot() -> None:
     ]
 
 
+def test_credential_scope_accepts_absent_surface_lists_as_empty() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"].pop("conformance_agents")
+    snapshot["slots"][1]["binding_config"].pop("conformance_connectors")
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+
+    value = _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value
+    assert not value["agents"]
+    assert not value["connectors"]
+
+
 def test_credential_scope_gated_agent_contributes_no_grant_and_absent_agent_none() -> None:
     agents = [
         _agent_surface(agent_id="agent-gated", registry_gated=True),

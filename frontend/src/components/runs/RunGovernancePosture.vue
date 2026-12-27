@@ -51,5 +51,5 @@ const props = defineProps<{
   posture?: GovernancePostureRecord | null
 }>()
 
-const rows = computed<GovernancePostureRow[]>(() => (props.posture ? buildGovernancePostureRows(props.posture) : []))
+const rows = computed<GovernancePostureRow[]>(() => buildGovernancePostureRows(props.posture))
 </script>

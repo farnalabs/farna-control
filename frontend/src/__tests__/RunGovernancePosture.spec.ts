@@ -97,7 +97,14 @@ describe('RunGovernancePosture (FAR-1706)', () => {
     const mismatched = posture({ credential_scope: record('credential_scope_raw', 'derived', { value: { ok: true }, method: 'm' }) })
 
     const rows = buildGovernancePostureRows(mismatched)
+    const wrapper = mount(RunGovernancePosture, { props: { posture: mismatched } })
 
     expect(rows[1].fieldLabelKey).toBe('')
+    expect(wrapper.findAll('[data-testid="run-governance-posture-row"]')[1].text()).toContain('credential_scope_raw')
+  })
+
+  it('handles a missing posture record without collapsing it to an empty list', () => {
+    expect(governancePostureRecords(null)).toEqual([])
+    expect(buildGovernancePostureRows(null)).toEqual([])
   })
 })

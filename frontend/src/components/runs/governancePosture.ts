@@ -32,7 +32,8 @@ export interface GovernancePostureRow extends FieldProvenanceRow {
   fieldLabelKey: string
 }
 
-export function governancePostureRecords(posture: GovernancePostureRecord): FieldProvenanceRecord[] {
+export function governancePostureRecords(posture?: GovernancePostureRecord | null): FieldProvenanceRecord[] {
+  if (!posture) return []
   const raw = posture as unknown as Record<string, FieldProvenanceRecord | undefined>
   const records: FieldProvenanceRecord[] = []
   for (const field of GOVERNANCE_POSTURE_FIELD_ORDER) {
@@ -42,7 +43,7 @@ export function governancePostureRecords(posture: GovernancePostureRecord): Fiel
   return records
 }
 
-export function buildGovernancePostureRows(posture: GovernancePostureRecord): GovernancePostureRow[] {
+export function buildGovernancePostureRows(posture?: GovernancePostureRecord | null): GovernancePostureRow[] {
   return buildFieldProvenanceRows(governancePostureRecords(posture)).map((row) => ({
     ...row,
     fieldLabelKey: FIELD_LABEL_KEYS[row.field] ?? '',
