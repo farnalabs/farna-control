@@ -5842,7 +5842,6 @@ export default {
       "scope_note": "Only allowlisted capture records are shown: configuration snapshot, governance events, tool-call and model-call metadata, approvals and policy decisions. Non-allowlisted fields are never captured, stored or shown.",
       "loading": "Loading agent activity...",
       "unavailable": "Agent activity is unavailable for this run. The rest of the run is unaffected.",
-      "retry": "Retry",
       "capture_degraded_title": "Capture degraded",
       "capture_degraded_note": "One or more capture records were withheld because they failed the capture allowlist or scrub check. This view is not complete.",
       "capture_degraded_classes": "Capture classes affected: {classes}",
@@ -5855,7 +5854,8 @@ export default {
       "section_policy_decisions": "Policy decisions",
       "section_capability_deltas": "Binding capability deltas",
       "section_empty": "No records were recorded in this section.",
-      "capability_deltas_empty": "No capability deltas were recorded for this run."
+      "capability_deltas_empty": "No capability deltas were recorded for this run.",
+      "capability_deltas_unavailable": "Capability deltas are unavailable for this run. The rest of the view is unaffected."
     }
   },
   "systemMaps": {

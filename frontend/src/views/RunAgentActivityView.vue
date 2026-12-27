@@ -64,7 +64,7 @@
       </DataCard>
 
       <EmptyState
-        v-if="!hasAnyRecords"
+        v-if="!hasAnyActivity"
         data-testid="agent-activity-empty"
         variant="bare"
         :title="$t('views.RunAgentActivityView.empty')"
@@ -105,7 +105,14 @@
           class="space-y-3"
         >
           <p
-            v-if="capabilityDeltas.length === 0"
+            v-if="activity.capability_deltas_unavailable"
+            data-testid="agent-activity-capability-deltas-unavailable"
+            class="text-sm text-warning-text"
+          >
+            {{ $t('views.RunAgentActivityView.capability_deltas_unavailable') }}
+          </p>
+          <p
+            v-else-if="capabilityDeltas.length === 0"
             data-testid="agent-activity-capability-deltas-empty"
             class="text-sm text-muted-foreground"
           >
@@ -255,8 +262,11 @@ const capabilityDeltas = computed<Record<string, string>[]>(() => {
 
 const degradedClasses = computed<string>(() => (activity.value?.degraded_capture_classes ?? []).join(', '))
 
-const hasAnyRecords = computed<boolean>(
-  () => sections.value.some((section) => section.records.length > 0) || capabilityDeltas.value.length > 0,
+const hasAnyActivity = computed<boolean>(
+  () =>
+    sections.value.some((section) => section.records.length > 0)
+    || capabilityDeltas.value.length > 0
+    || Boolean(activity.value?.capability_deltas_unavailable),
 )
 
 function capabilityRequirementLabel(requirement: string | undefined): string {

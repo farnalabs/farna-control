@@ -2743,6 +2743,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "capture_degraded": False,
         "degraded_capture_count": 0,
         "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
         "configuration_snapshots": [
             {
                 "capture_class": "configuration_snapshot",
@@ -6344,6 +6345,7 @@ async def test_live_response_matches_openapi_and_generated_type(
         # configuration are returned, with provenance and degraded state.
         assert body["capture_scope"] == "metadata_and_configuration"
         assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
         assert body["degraded_capture_count"] == 0
         assert body["configuration_snapshots"]
         assert body["configuration_snapshots"][0]["provenance"] == "observed"
