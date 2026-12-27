@@ -31,6 +31,7 @@ from farna.core.governance_posture import (
     REASON_NO_LAUNCHED_CONFIG_SOURCE,
     REASON_NO_SNAPSHOT_FOR_EGRESS,
     REASON_NO_SNAPSHOT_FOR_SCOPE,
+    REASON_POSTURE_READ_FAILED,
     VERIFICATION_STATE_CONSISTENT,
     VERIFICATION_STATE_MISMATCH,
     VERIFICATION_STATE_UNVERIFIABLE,
@@ -173,6 +174,17 @@ def test_absent_run_id_degrades_to_none(raw_id: Any) -> None:
     assert build_governance_posture(_run(id=raw_id)).run_id is None
 
 
+def test_source_read_failure_uses_a_distinct_unavailable_reason() -> None:
+    posture = build_governance_posture(_run(), source_read_failed=True)
+    records = _by_field(posture)
+
+    for field in (FIELD_CREDENTIAL_SCOPE, FIELD_RUN_SCOPE, FIELD_LAUNCHED_CONFIG_VERIFICATION, FIELD_EGRESS_POSTURE):
+        assert records[field].provenance_class is ProvenanceClass.UNAVAILABLE
+        assert records[field].reason == REASON_POSTURE_READ_FAILED
+    assert records[FIELD_REQUESTED_TARGET].reason == REASON_AUTHORIZED_TARGETS_ABSENT
+    assert records[FIELD_NODE_START_CONFORMANCE_REVALIDATION].reason == REASON_CONFORMANCE_NOT_RECORDED
+
+
 def test_credential_scope_derived_from_frozen_binding_snapshot() -> None:
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot())
     record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
@@ -209,6 +221,13 @@ def test_credential_scope_accepts_absent_surface_lists_as_empty() -> None:
     value = _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value
     assert not value["agents"]
     assert not value["connectors"]
+
+
+def test_credential_scope_malformed_connector_type_refs_grant_nothing() -> None:
+    agents = [_agent_surface(connector_type_refs=7)]
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents))
+
+    assert not _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value["agents"][0]["granted_connector_types"]
 
 
 def test_credential_scope_gated_agent_contributes_no_grant_and_absent_agent_none() -> None:

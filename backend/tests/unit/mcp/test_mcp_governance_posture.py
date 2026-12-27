@@ -180,8 +180,9 @@ async def test_load_governance_posture_logs_and_degrades_when_the_frozen_read_fa
     warning.assert_called_once()
     assert posture["requested_target"]["provenance_class"] == "unavailable"
     assert posture["credential_scope"]["provenance_class"] == "unavailable"
-    assert posture["egress_posture"]["provenance_class"] == "unavailable"
-    assert posture["launched_config_verification"]["provenance_class"] == "unavailable"
+    assert posture["credential_scope"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
+    assert posture["egress_posture"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
+    assert posture["launched_config_verification"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
 
 
 async def test_load_governance_posture_propagates_programming_error() -> None:

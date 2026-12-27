@@ -445,6 +445,7 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
 
     snapshot: Any = None
     binding_snapshot: Any = None
+    read_failed = False
     try:
         async with s.begin_nested():
             snapshot_id = getattr(run, "snapshot_id", None)
@@ -472,6 +473,7 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
     except Exception:
         snapshot = None
         binding_snapshot = None
+        read_failed = True
         _log.warning(
             "mcp.get_run_status.governance_posture_read_failed",
             extra={"run_id": str(getattr(run, "id", ""))},
@@ -481,6 +483,7 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
         run,
         agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
         binding_snapshot=binding_snapshot,
+        source_read_failed=read_failed,
     )
 
 
@@ -745,8 +748,10 @@ async def get_run_status(run_id: str, detail: bool = False) -> dict[str, Any]:
     ``_MCP_INPUT_PAYLOAD_MAX_STRING_CHARS`` (8,000) characters, and the whole
     payload shares a budget of ``_MCP_INPUT_PAYLOAD_MAX_TOTAL_ITEMS`` (500)
     dict entries / list items. Capped strings and collections carry the shared
-    truncation marker ``…(truncated)``. The base (``detail=False``) response is
-    unchanged.
+    truncation marker ``…(truncated)``. Both the base and detail responses
+    carry ``governance_posture`` and ``field_provenance``; a frozen-record read
+    failure degrades the posture fields to unavailable with a read-failure
+    reason rather than claiming the records are absent.
     """
     try:
         return await _get_run_status_impl(run_id, detail)

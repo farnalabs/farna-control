@@ -66,6 +66,7 @@ METHOD_LAUNCHED_CONFIG_VERIFICATION: Final[str] = "governance_posture.launched_c
 METHOD_EGRESS_POSTURE: Final[str] = "governance_posture.egress_posture.frozen_environment_profile"
 
 REASON_AUTHORIZED_TARGETS_ABSENT: Final[str] = "ADR 055 records provenance of agent-reported facts and defines no authorized_targets run-fact so requested_target is not recorded"
+REASON_POSTURE_READ_FAILED: Final[str] = "The run's frozen snapshot records could not be read for this governance posture."
 REASON_CONFORMANCE_NOT_RECORDED: Final[str] = "Node-start conformance re-validation writes run-scoped guardrail.conformance_blocked_midrun and guardrail.conformance_warned_midrun audit events and records no outcome on the run-record read contract."
 REASON_NO_SNAPSHOT_FOR_SCOPE: Final[str] = "No minted binding snapshot records the run's frozen credential scope."
 REASON_MALFORMED_SNAPSHOT_FOR_SCOPE: Final[str] = "The run's binding snapshot carries no readable slot list for its frozen credential scope."
@@ -196,7 +197,9 @@ def _surface_list(config: Mapping[str, Any], key: str) -> tuple[list[Mapping[str
 def _agent_scope_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     present = entry.get("present") is True
     registry_gated = entry.get("registry_gated") is True
-    granted = sorted(agent_granted_connector_types(entry.get("connector_type_refs"))) if present and not registry_gated else []
+    raw_refs = entry.get("connector_type_refs")
+    refs = raw_refs if isinstance(raw_refs, (list, tuple)) else []
+    granted = sorted(agent_granted_connector_types(refs)) if present and not registry_gated else []
     return {
         "agent_id": _str_or_none(entry.get("agent_id")),
         "present": present,
@@ -407,19 +410,43 @@ def _egress_posture_record(binding_snapshot: Any) -> ProvenanceRecord:
     return _derived(FIELD_EGRESS_POSTURE, value, METHOD_EGRESS_POSTURE)
 
 
+def _read_failed_records() -> dict[str, ProvenanceRecord]:
+    return {
+        "credential_scope": _unavailable(FIELD_CREDENTIAL_SCOPE, REASON_POSTURE_READ_FAILED),
+        "run_scope": _unavailable(FIELD_RUN_SCOPE, REASON_POSTURE_READ_FAILED),
+        "launched_config_verification": _unavailable(FIELD_LAUNCHED_CONFIG_VERIFICATION, REASON_POSTURE_READ_FAILED),
+        "egress_posture": _unavailable(FIELD_EGRESS_POSTURE, REASON_POSTURE_READ_FAILED),
+    }
+
+
 def build_governance_posture(
     run: Any,
     *,
     agent_provenance: Any = None,
     binding_snapshot: Any = None,
+    source_read_failed: bool = False,
 ) -> RunGovernancePosture:
     """Compose one run's provenance-typed governance posture record.
 
     ``run`` is the Run row (or a stand-in exposing ``id``). ``agent_provenance``
     is the serialized ``RunAgentProvenance`` mapping (or the model itself);
     ``binding_snapshot`` is the rendered immutable binding snapshot mapping.
-    Only frozen records are read — never a live configuration or credential row.
+    ``source_read_failed`` marks a caller-side read failure so the frozen-source
+    fields stay unavailable with a read-failure reason instead of asserting the
+    run has no records. Only frozen records are read — never a live
+    configuration or credential row.
     """
+    if source_read_failed:
+        failed = _read_failed_records()
+        return RunGovernancePosture(
+            run_id=_id_text(getattr(run, "id", None)),
+            requested_target=_unavailable(FIELD_REQUESTED_TARGET, REASON_AUTHORIZED_TARGETS_ABSENT),
+            credential_scope=failed["credential_scope"],
+            run_scope=failed["run_scope"],
+            launched_config_verification=failed["launched_config_verification"],
+            egress_posture=failed["egress_posture"],
+            node_start_conformance_revalidation=_unavailable(FIELD_NODE_START_CONFORMANCE_REVALIDATION, REASON_CONFORMANCE_NOT_RECORDED),
+        )
     provenance = _normalise_agent_provenance(agent_provenance)
     snapshot = binding_snapshot if isinstance(binding_snapshot, Mapping) else None
     return RunGovernancePosture(
@@ -438,10 +465,12 @@ def serialize_governance_posture(
     *,
     agent_provenance: Any = None,
     binding_snapshot: Any = None,
+    source_read_failed: bool = False,
 ) -> dict[str, Any]:
     """Serialise the posture record to JSON-safe fields for API and signed artefacts."""
     return build_governance_posture(
         run,
         agent_provenance=agent_provenance,
         binding_snapshot=binding_snapshot,
+        source_read_failed=source_read_failed,
     ).model_dump(mode="json")
