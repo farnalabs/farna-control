@@ -109,11 +109,18 @@ config_json:
   workspace_folder_id: "<uuid of an allowlisted folder>"
 ```
 
-- `workspace_folder_id` is validated server-side at dispatch, against the
-  organisation's CURRENT allowlist, immediately before workspace creation
-  (route resolution does not resolve it early). A missing, removed or
-  de-selected folder fails closed with a typed `SandboxDispatchUnboundError`
-  subclass (`WorkspaceFolderRefusedError`, codes
+- `workspace_folder_id` is validated server-side when the environment profile
+  is created or updated (`validate_profile_workspace_selection` in
+  `backend/src/farna/core/workspace_selection.py`, called from the create/update
+  routes) and again at dispatch against the organisation's CURRENT allowlist,
+  immediately before workspace creation (route resolution does not resolve it
+  early). Save-time refusals are a typed 422 problem carrying a path-free
+  `code` (`workspace_selection_unsupported`, `workspace_path_not_allowed`,
+  `workspace_folder_id_invalid`, `workspace_folder_not_allowlisted`,
+  `workspace_folder_unavailable`, `workspace_read_only_unsupported`,
+  `workspace_allowlist_unavailable`) and never echo a host path. A missing,
+  removed or de-selected folder fails closed at dispatch with a typed
+  `SandboxDispatchUnboundError` subclass (`WorkspaceFolderRefusedError`, codes
   `workspace_folder_not_allowlisted`, `workspace_folder_unavailable`,
   `workspace_folder_id_invalid`, and for a containerised `runner_docker`
   deployment `workspace_host_mapping_unavailable` / `_mismatch` / `_invalid`
@@ -217,7 +224,7 @@ default entry is kept first) so list and dispatch responses stay bounded.
 | Method | Path | Permission | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/runners/workspaces` | `runners.status` (admin) | List allowlisted folders (resolved absolute path) + runner capability status |
-| `GET` | `/api/v1/runners/workspaces/capability` | `environment_profile.test` (operator) | Non-sensitive runner readiness, default-folder existence, supported mounts and path-free allowlist folder summaries (`id`, `name`, `read_only`, `is_default`) so an operator can select a folder — never a host path |
+| `GET` | `/api/v1/runners/workspaces/capability` | `environment_profile.test` (operator) | Non-sensitive runner readiness, default-folder existence, supported mounts and path-free allowlist folder summaries (`id`, `name`, `read_only`, `is_default`, `exists_on_disk`) so an operator can select a folder and see a missing-on-disk entry before save/run — never a host path |
 | `POST` | `/api/v1/runners/workspaces` | `runners.status` (admin) | Add an allowlisted folder (`path`, optional `name`, `read_only`) |
 | `DELETE` | `/api/v1/runners/workspaces/{folder_id}` | `runners.status` (admin) | Remove an allowlist entry (never deletes the host folder) |
 

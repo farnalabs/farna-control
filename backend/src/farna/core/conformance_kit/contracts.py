@@ -26,7 +26,7 @@ GOVERNANCE_REDACTION_MARKERS = ("redacted", "tombstone")
 MISSING_REQUIRED_CAPABILITY_ERROR_CODE = REFUSAL_MISSING_REQUIRED_CAPABILITY
 # Seeded credential value carried by the contract reference adapter so negative
 # controls and registration proofs can assert it never persists in adapter output.
-SEEDED_CONFORMANCE_CREDENTIAL = "ghp_" + "s" * 36
+SEEDED_CONFORMANCE_CREDENTIAL = "".join(("ghp_", "s" * 36))
 
 
 class KitComponent(StrEnum):

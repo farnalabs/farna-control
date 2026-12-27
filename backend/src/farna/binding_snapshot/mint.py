@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.binding_snapshot.agent_components import pinned_agent_version_ids
 from farna.binding_snapshot.build import build_slot_snapshots
 from farna.binding_snapshot.schema import (
     BindingSnapshotMintRefusedError,
@@ -18,6 +19,7 @@ from farna.binding_snapshot.schema import (
 )
 from farna.catalogue_bundle_requirements import SlotCapabilityFacts, validate_catalogue_bundle_requirements
 from farna.db.background import background_session
+from farna.db.crud.agent_version import load_agent_versions
 from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
@@ -538,6 +540,7 @@ async def mint_run_binding_snapshot_in_session(
     )
     workspace_rules = await load_workspace_rules(session, organisation_id=org_id)
     compiled_rules_digest = getattr(workspace_rules, "compiled_artefact_digest", None)
+    agent_versions = await load_agent_versions(session, org_id, pinned_agent_version_ids(graph_json))
     resolved_tracker_binding = tracker_binding
     resolved_source_host_binding = source_host_binding
     if resolved_tracker_binding is None or resolved_source_host_binding is None:
@@ -559,6 +562,7 @@ async def mint_run_binding_snapshot_in_session(
         tracker_binding=resolved_tracker_binding,
         source_host_binding=resolved_source_host_binding,
         compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
+        agent_versions=agent_versions,
     )
     validate_complete_slot_set(snapshots)
     slot_capabilities = tuple(

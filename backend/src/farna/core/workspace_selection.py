@@ -58,6 +58,7 @@ __all__ = [
     "emit_workspace_mount_audit",
     "reject_unsupported_workspace_selection",
     "resolve_selected_workspace",
+    "validate_profile_workspace_selection",
 ]
 
 _log = logging.getLogger(__name__)
@@ -297,20 +298,7 @@ async def _docker_host_path_for_selected(
     )
 
 
-async def resolve_selected_workspace(
-    *,
-    profile_config: Any,
-    org_id: Any,
-    session_factory: Any | None,
-    provider_type: str,
-) -> SelectedWorkspaceFolder | None:
-    """Resolve and validate the profile's allowlisted folder from current state.
-
-    Returns ``None`` when the profile selects no workspace folder. Raises
-    :class:`WorkspaceSelectionRefusedError` (fail closed, path-free detail) when a
-    selection is present but invalid, no longer allowlisted, unavailable, or
-    unsupported by the selected provider.
-    """
+def _parse_workspace_selection(profile_config: Any, provider_type: str) -> uuid.UUID | None:
     cfg = profile_config if isinstance(profile_config, dict) else {}
     reject_unsupported_workspace_selection(cfg, provider_type)
     if "workspace_path" in cfg:
@@ -332,20 +320,20 @@ async def resolve_selected_workspace(
             "workspace_folder_id_invalid",
             "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder.",
         )
-    org_uuid = _parse_uuid(org_id)
-    if org_uuid is None:
-        raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
-            folder_id=folder_id,
-        )
+    return folder_id
 
+
+async def _resolve_allowlisted_folder(
+    session: Any,
+    *,
+    org_uuid: uuid.UUID,
+    folder_id: uuid.UUID,
+    provider_type: str,
+) -> Any:
     from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
-    from farna.db.background import background_session
 
     try:
-        async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
-            folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
+        folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
     except WorkspacePathValidationError as exc:
         # A misconfigured default workspace path on a never-seeded org fails
         # the first-read seed. Raise the typed refusal with a path-free detail
@@ -370,6 +358,83 @@ async def resolve_selected_workspace(
             f"Allowlisted workspace folder '{folder.name}' is no longer available; re-check the folder in Admin > Runners > Workspace folders.",
             folder_id=folder_id,
         ) from None
+    if provider_type == "local" and validated.read_only:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_read_only_unsupported",
+            "The OS-sandboxed local runner cannot enforce a read-only host workspace; select a read-write folder or use the Docker runner.",
+            folder_id=validated.id,
+        )
+    return validated
+
+
+async def validate_profile_workspace_selection(
+    session: Any,
+    *,
+    org_id: Any,
+    profile_config: Any,
+    provider_type: str,
+) -> None:
+    """Validate a profile's workspace selection at save time (fail closed).
+
+    Applies the same shared rules as dispatch-time resolution (supported
+    provider, UUID format, current allowlist membership, on-disk availability
+    and read-only capability) WITHOUT a dispatch's Docker host-mapping or
+    runner-uid access checks, which depend on the runtime environment and are
+    re-validated at dispatch. Raises :class:`WorkspaceSelectionRefusedError`
+    with a typed, path-free detail. No selection is a no-op.
+    """
+    folder_id = _parse_workspace_selection(profile_config, provider_type)
+    if folder_id is None:
+        return
+    org_uuid = _parse_uuid(org_id)
+    if org_uuid is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_allowlist_unavailable",
+            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            folder_id=folder_id,
+        )
+    await _resolve_allowlisted_folder(
+        session,
+        org_uuid=org_uuid,
+        folder_id=folder_id,
+        provider_type=provider_type,
+    )
+
+
+async def resolve_selected_workspace(
+    *,
+    profile_config: Any,
+    org_id: Any,
+    session_factory: Any | None,
+    provider_type: str,
+) -> SelectedWorkspaceFolder | None:
+    """Resolve and validate the profile's allowlisted folder from current state.
+
+    Returns ``None`` when the profile selects no workspace folder. Raises
+    :class:`WorkspaceSelectionRefusedError` (fail closed, path-free detail) when a
+    selection is present but invalid, no longer allowlisted, unavailable, or
+    unsupported by the selected provider.
+    """
+    folder_id = _parse_workspace_selection(profile_config, provider_type)
+    if folder_id is None:
+        return None
+    org_uuid = _parse_uuid(org_id)
+    if org_uuid is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_allowlist_unavailable",
+            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            folder_id=folder_id,
+        )
+
+    from farna.db.background import background_session
+
+    async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+        validated = await _resolve_allowlisted_folder(
+            session,
+            org_uuid=org_uuid,
+            folder_id=folder_id,
+            provider_type=provider_type,
+        )
     selected = SelectedWorkspaceFolder(
         id=validated.id,
         name=validated.name,
@@ -377,12 +442,6 @@ async def resolve_selected_workspace(
         read_only=validated.read_only,
         is_default=validated.is_default,
     )
-    if provider_type == "local" and selected.read_only:
-        raise WorkspaceSelectionRefusedError(
-            "workspace_read_only_unsupported",
-            "The OS-sandboxed local runner cannot enforce a read-only host workspace; select a read-write folder or use the Docker runner.",
-            folder_id=selected.id,
-        )
     if provider_type == "runner_docker":
         selected = await _docker_host_path_for_selected(selected, org_uuid)
         if not await asyncio.to_thread(_docker_runner_can_access, selected):
