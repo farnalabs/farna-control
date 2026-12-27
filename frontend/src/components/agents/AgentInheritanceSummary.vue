@@ -1,5 +1,5 @@
 <template>
-  <section class="rounded-lg border border-border bg-card p-4" data-testid="agent-inheritance-summary">
+  <BaseCard as="section" padding="md" data-testid="agent-inheritance-summary">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="font-semibold">{{ t('components.agents.AgentInheritanceSummary.title') }}</h2>
@@ -134,13 +134,14 @@
         </li>
       </ul>
     </div>
-  </section>
+  </BaseCard>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Notice from '../shared/Notice.vue'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import { summariseInheritance, originLabelKey, type AgentPreviewView } from '../../composables/useAgentInheritance'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'

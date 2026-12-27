@@ -1,5 +1,5 @@
 <template>
-  <section class="rounded-lg border border-border bg-card p-4" data-testid="agent-version-compare">
+  <BaseCard as="section" padding="md" data-testid="agent-version-compare">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="font-semibold">{{ t('components.agents.AgentVersionCompare.title') }}</h2>
@@ -96,7 +96,7 @@
         </p>
       </div>
     </template>
-  </section>
+  </BaseCard>
 </template>
 
 <script setup lang="ts">

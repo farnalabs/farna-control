@@ -1,5 +1,5 @@
 <template>
-  <section class="rounded-lg border border-border bg-card p-4" data-testid="agent-resolved-preview">
+  <BaseCard as="section" padding="md" data-testid="agent-resolved-preview">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="font-semibold">{{ t('components.agents.AgentResolvedPreview.title') }}</h2>
@@ -173,12 +173,13 @@
         <p v-else class="mt-1 text-xs text-muted-foreground">{{ t('components.agents.AgentResolvedPreview.none') }}</p>
       </div>
     </template>
-  </section>
+  </BaseCard>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
