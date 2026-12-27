@@ -245,6 +245,8 @@ class TestSetRelationFailClosed:
             ({"expected": [object()], "actual": ["a"]}, "non-JSON element"),
             ({"expected": [(1, 2)], "actual": [[1, 2]]}, "non-JSON element"),
             ({"expected": [{1: "a"}], "actual": [{"1": "a"}]}, "non-JSON element"),
+            ({"expected": [{"k": (1, 2)}], "actual": [{"k": (1, 2)}]}, "non-JSON element"),
+            ({"expected": [[(1, 2)]], "actual": [[(1, 2)]]}, "non-JSON element"),
         ],
         ids=[
             "missing-left-field",
@@ -254,6 +256,8 @@ class TestSetRelationFailClosed:
             "opaque-object",
             "python-tuple",
             "non-string-dict-key",
+            "nested-tuple-in-dict",
+            "nested-tuple-in-list",
         ],
     )
     def test_bad_runtime_values_fail_closed(self, output: dict[str, Any], expected_fragment: str) -> None:
