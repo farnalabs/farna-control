@@ -446,10 +446,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
-        # FAR-59 added the observability_alert trigger type to ``create_trigger``
-        # (provider resolution + stored webhook type). The live case seeds a
-        # runnable pipeline + Sentry connector in the fresh write org, then
-        # POSTs the observability_alert create payload through the real route.
         "path": "/api/v1/pipelines/{pipeline_id}/triggers",
         "method": "post",
         "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",

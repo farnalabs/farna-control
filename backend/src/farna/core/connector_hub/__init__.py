@@ -161,15 +161,11 @@ class ConnectorDecryptError(ValueError):
 
 
 def decrypt_connector_ciphertext(ci: ConnectorInstance, *, fernet_key: str | None = None) -> str:
-    """Decrypt the ``credentials_ciphertext`` column fallback (FAR-496 read-side heal).
+    """Decrypt ``credentials_ciphertext`` into credential JSON text.
 
-    Shared by :class:`ConnectorHub` and the observability-alert webhook path so
-    decrypt error handling and bare-scalar key wrapping cannot drift between the
-    two callers. A JSON dict in the ciphertext is used as-is (REST auth_mode/
-    token/api_key/...); a bare scalar is wrapped under the connector type's own
-    single credential key (``_bare_credential_key``), falling back to the legacy
-    single api_key wrapper for unlisted types. No ciphertext yields ``"{}"``. A
-    decrypt/parse failure logs and raises :class:`ConnectorDecryptError`.
+    A JSON dict is returned as-is; a bare scalar is wrapped under the connector
+    type's credential key. No ciphertext yields ``"{}"``. A decrypt/parse
+    failure logs and raises :class:`ConnectorDecryptError`.
     """
     ciphertext = getattr(ci, "credentials_ciphertext", None)
     if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
@@ -202,12 +198,9 @@ async def fetch_connector_raw_credentials(
     secrets_backend: SecretsBackend,
     fernet_key: str | None = None,
 ) -> str | None:
-    """Fetch raw credential text: secrets backend first, ciphertext column on KeyError.
+    """Fetch raw credential text from the secrets backend, falling back to the ciphertext column on KeyError.
 
-    Shared by :class:`ConnectorHub` and the observability-alert webhook path.
-    ``fernet_key`` may be supplied (the observability path already holds
-    ``Settings``); when omitted the settings are read lazily on the ciphertext
-    fallback.
+    ``fernet_key`` overrides the settings key used on the ciphertext fallback.
     """
     try:
         return await asyncio.wait_for(

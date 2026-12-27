@@ -338,8 +338,9 @@ rate-limited by the `TriggerEngine`.
 - [x] Observability alert triggers (FAR-59): the first-class
       `observability_alert` trigger type (stored as `webhook` + `alert_provider`
       inside the frozen CHECK vocabulary, migration 0405) is created through
-      POST `/api/v1/pipelines/{pipeline_id}/triggers`, which refuses an
-      unresolvable or non-Sentry/Datadog connector with 422. Sentry and Datadog
+      POST `/api/v1/pipelines/{pipeline_id}/triggers`, which refuses an unknown
+      or cross-team connector binding with 409 (`connector_team_mismatch`) and a
+      non-Sentry/Datadog connector with 422. Sentry and Datadog
       alert webhooks on the trigger's webhook URL authenticate the raw body with
       a dedicated connector `webhook_signing_secret` credential on the same
       connector credential path (no second credential path): the Sentry Internal
