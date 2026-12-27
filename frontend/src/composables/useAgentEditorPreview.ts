@@ -289,7 +289,7 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     }
     const context = parentContext.value
     const parent = context?.versions.find((version) => version.id === parentId)
-    if (parent) {
+    if (context && parent) {
       parentChecked.value = true
       setParentNewerFromVersions(context.agentName, context.versions, parent.version_no)
       return
