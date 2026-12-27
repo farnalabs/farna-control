@@ -52,6 +52,37 @@
       "title": "fix(FAR-3601): rolling 24h Branch Fixer retry window and canonical committer identity"
     }
   ],
+  "failed_at": "2026-12-27T04:33:35Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 160953532986,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 160962016501,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 160953532986,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 160962016501,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52054661502
+  },
   "included": [
     {
       "head_ref": "dist/far-3379-stack-proof-gate",
@@ -71,7 +102,7 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52051849795
   ],
@@ -98,7 +129,8 @@
   ],
   "repair_commit": "7a1b3ce3f833ca39a08f6fd60dde1d77873aa001",
   "run_id": 52054661502,
-  "updated_at": "2026-12-27T04:07:54Z",
+  "updated_at": "2026-12-27T04:33:35Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4794,
   "version": 1
 }
