@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -41,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library.risk_tiered_review import (
     INSTALL_CONFIG_KEY,
@@ -73,6 +75,7 @@ __all__ = [
     "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
     "TierBackendMappingNotApplicableError",
+    "TriggerInstallOptions",
     "agent_entity_fingerprint",
     "check_pin_definition",
     "check_pin_name",
@@ -1145,6 +1148,19 @@ def _materialise_check_pins(
 
 
 @dataclass(frozen=True)
+class TriggerInstallOptions:
+    """Caller trigger choices applied to a bundle's declared triggers (FAR-2931).
+
+    ``create_triggers=False`` suppresses every declared trigger;
+    ``trigger_presets`` overrides non-secret scheduling fields per declared
+    trigger name. Both default to the existing behaviour.
+    """
+
+    create_triggers: bool = True
+    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None
+
+
+@dataclass(frozen=True)
 class LibraryItemInstallResult:
     """Outcome of :func:`install_library_item`.
 
@@ -1670,7 +1686,7 @@ async def _resolve_legacy_workflow_schemas(
 
 
 def _agent_bundle_entry(
-    pin: LibraryPrimitive,
+    pin: LibraryPrimitive | SimpleNamespace,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
     """Build one bundle ``agents`` entry from an ``agent`` primitive.
@@ -1686,18 +1702,46 @@ def _agent_bundle_entry(
         "id": str(pin.id),
         "name": pin.name,
         "description": pin.description,
+        "slug": content.get("slug"),
         "input_schema_id": content.get("input_schema_id", ""),
+        "input_schema_version": content.get("input_schema_version"),
         "output_schema_id": content.get("output_schema_id", ""),
+        "output_schema_version": content.get("output_schema_version"),
         "prompt_template": content.get("prompt_template", ""),
         "connector_type_refs": content.get("connector_type_refs", []),
         "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
+        "kind": content.get("kind", "inline_llm"),
+        "agent_version_id": content.get("agent_version_id"),
+        "agent_version": content.get("agent_version"),
+        "agent_version_source": content.get(
+            "agent_version_source",
+            "library" if content.get("agent_version") is not None else None,
+        ),
+        "agent_version_status": content.get("agent_version_status"),
+        "harness": content.get("harness"),
+        "model_class": content.get("model_class"),
+        "agent_commands": copy.deepcopy(content.get("agent_commands")),
+        "schema_profile": content.get("schema_profile"),
+        "required_environment_capabilities": copy.deepcopy(content.get("required_environment_capabilities")),
+        "permissions_json": copy.deepcopy(content.get("permissions_json")),
+        "snippet_refs": copy.deepcopy(list(content.get("snippet_refs") or [])),
+        "snippets": copy.deepcopy(list(content.get("snippets") or [])),
+        "files": copy.deepcopy(list(content.get("files") or [])),
+        "mcp_servers": copy.deepcopy(list(content.get("mcp_servers") or [])),
+        "secret_refs": copy.deepcopy(list(content.get("secret_refs") or [])),
     }
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
+    # A versioned library agent needs an explicit positive version number when
+    # it declares snippet/file/secret composition; legacy entries simply omit it.
+    raw_version = entry["agent_version"]
+    if raw_version is not None and (not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1):
+        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
     return entry
 
 
@@ -1767,17 +1811,48 @@ def _template_agent_entry(
     export_id: str,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
-    """Build one bundle agent entry from a template's embedded agent."""
-    entry: dict[str, Any] = {
-        "id": export_id,
-        "name": tmpl_agent.get("name", ""),
-        "description": tmpl_agent.get("description"),
-        "prompt_template": tmpl_agent.get("prompt_template", ""),
-        "connector_type_refs": tmpl_agent.get("connector_type_refs", []),
-        "checks": tmpl_agent.get("checks"),
-        "retry_policy": tmpl_agent.get("retry_policy"),
-        "token_budget": tmpl_agent.get("token_budget"),
-    }
+    """Build one bundle agent entry using the canonical agent projection shape."""
+    entry = _agent_bundle_entry(
+        SimpleNamespace(
+            content_json=tmpl_agent,
+            source="library",
+            id=export_id,
+            name=tmpl_agent.get("name", ""),
+            description=tmpl_agent.get("description"),
+            input_schema_id=None,
+            input_schema_version=None,
+            output_schema_id=None,
+            output_schema_version=None,
+            prompt_template=tmpl_agent.get("prompt_template", ""),
+            model_backend_id=None,
+            connector_type_refs=tmpl_agent.get("connector_type_refs", []),
+            checks=tmpl_agent.get("checks"),
+            retry_policy=tmpl_agent.get("retry_policy"),
+            token_budget=tmpl_agent.get("token_budget"),
+        ),
+        schema_ids_by_slug,
+    )
+    for key in (
+        "kind",
+        "agent_version_id",
+        "agent_version",
+        "agent_version_source",
+        "agent_version_status",
+        "harness",
+        "model_class",
+        "agent_commands",
+        "schema_profile",
+        "required_environment_capabilities",
+        "permissions_json",
+        "snippet_refs",
+        "snippets",
+        "files",
+        "mcp_servers",
+        "secret_refs",
+        "slug",
+    ):
+        if key in tmpl_agent:
+            entry[key] = copy.deepcopy(tmpl_agent[key])
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = tmpl_agent.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
@@ -2373,6 +2448,25 @@ async def _find_live_install_for_slug(
     return (await session.execute(existing_stmt)).scalars().first()
 
 
+def _bundle_declares_secret_refs(bundle: dict[str, Any]) -> bool:
+    """True when any bundle agent entry declares secret_refs (including remove)."""
+    agents = bundle.get("agents") if isinstance(bundle, dict) else None
+    if not isinstance(agents, list):
+        return False
+    return any(isinstance(agent, dict) and agent.get("secret_refs") for agent in agents)
+
+
+def _enforce_bundle_secret_use(bundle: dict[str, Any], secret_use_allowed: bool) -> None:
+    if secret_use_allowed or not _bundle_declares_secret_refs(bundle):
+        return
+    raise PermissionDenied(
+        permission=SECRET_USE_PERMISSION,
+        required_role=resolve_required(SECRET_USE_PERMISSION),
+        actual_role=None,
+        reason="not_granted",
+    )
+
+
 async def _materialise_install(
     session: AsyncSession,
     *,
@@ -2386,6 +2480,7 @@ async def _materialise_install(
     tier_backend_mapping: TierBackendMapping | None = None,
     owner_team_id: uuid.UUID | None = None,
     licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
@@ -2402,6 +2497,7 @@ async def _materialise_install(
     FAR-2971: ``check`` pins are materialised HERE too (after the import gives us
     the pipeline id) as real ``checks`` rows bound to that pipeline.
     """
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # Triggers are materialised HERE (after ``materialize_import`` gives us the
     # pipeline id), not by the import engine — pop them so the engine's bundle
     # contract is unchanged.
@@ -2442,6 +2538,7 @@ async def _materialise_install(
             # org-scoped — a content leak past the very boundary the install
             # record declares.
             owner_team_id=owner_team_id,
+            secret_use_allowed=secret_use_allowed,
             secret_use_actor=secret_use_actor,
         )
     except Exception:
@@ -2568,6 +2665,7 @@ async def install_collection(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
@@ -2631,6 +2729,7 @@ async def install_collection(
     # on its own content in addition to those on its pins; both are installed.
     bundle = _build_bundle_from_pins(resolved_pins)
     bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
 
     # 3b. Freeze the install-time tier → backend mapping BEFORE any write: an
     # unknown tier or blank backend id must refuse the install, not leave a
@@ -2706,6 +2805,7 @@ async def install_collection(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
         secret_use_actor=secret_use_actor,
     )
     return CollectionInstallResult(install=install, already_installed=False)
@@ -2776,14 +2876,14 @@ async def install_library_item(
     created_by: uuid.UUID,
     primitive_id: uuid.UUID,
     *,
-    create_triggers: bool = True,
-    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
+    trigger_options: TriggerInstallOptions | None = None,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
@@ -2827,14 +2927,15 @@ async def install_library_item(
     idempotent path, so neither materialises nor reveals content outside the
     caller's team.
 
-    ``create_triggers`` (default True) and ``trigger_presets`` let a caller
-    control the triggers the entry DECLARES (FAR-2931), without a second
-    installer: ``False`` suppresses them entirely, and ``trigger_presets``
-    overrides non-secret scheduling fields per declared trigger name (see
-    :func:`_apply_trigger_options`). Both default to the existing behaviour, so
-    every prior caller is unchanged; credential-bearing trigger configuration
-    can never be supplied through a preset.
+    ``trigger_options`` lets a caller control the triggers the entry DECLARES
+    (FAR-2931), without a second installer: ``create_triggers=False`` suppresses
+    them entirely, and ``trigger_presets`` overrides non-secret scheduling
+    fields per declared trigger name (see :func:`_apply_trigger_options`). Both
+    default to the existing behaviour, so every prior caller is unchanged;
+    credential-bearing trigger configuration can never be supplied through a
+    preset.
     """
+    options = trigger_options or TriggerInstallOptions()
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4). A collection
     # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
@@ -2862,13 +2963,14 @@ async def install_library_item(
         return already_installed
 
     bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # FAR-2841: apply the caller's trigger choices BEFORE validation, so a
     # suppressed trigger is neither validated nor materialised and a preset is
     # part of the declaration the validator checks.
     bundle["triggers"] = _apply_trigger_options(
         bundle.get("triggers", []),
-        create_triggers=create_triggers,
-        presets=trigger_presets,
+        create_triggers=options.create_triggers,
+        presets=options.trigger_presets,
     )
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
@@ -2922,6 +3024,7 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
         secret_use_actor=secret_use_actor,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
@@ -2950,6 +3053,7 @@ async def install_collection_batch(
     *,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
     secret_use_actor: SecretUseActor | None = None,
 ) -> list[CollectionInstallBatchItem]:
     """Install N library bundles and report an independent outcome per bundle.
@@ -2987,6 +3091,7 @@ async def install_collection_batch(
                     created_by,
                     collection_id,
                     owner_team_id=owner_team_id,
+                    secret_use_allowed=secret_use_allowed,
                     secret_use_actor=secret_use_actor,
                 )
                 install = result.install
@@ -3011,6 +3116,11 @@ async def install_collection_batch(
                 )
             )
             continue
+        except PermissionDenied:
+            # Permission refusals are NOT per-item failures: the caller lacks
+            # secret.use for the whole request. Roll back the current item and
+            # abort the batch so the route maps it to 403.
+            raise
         except Exception as exc:
             # This is the ONE place a batch swallows an error: each bundle is
             # independently atomic, and the alternative (abort the whole
