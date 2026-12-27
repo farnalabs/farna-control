@@ -231,6 +231,13 @@ INVENTORY: dict[str, PathRecord] = {
     "metrics_dump": _exempt("telemetry_watermark"),
     "connector_health_checks": _exempt("derived_cache"),
     "health_readiness_alert": _exempt("notification_only"),
+    # KEYS-05: API-key lifecycle sweep mutates org-owned key lifecycle state
+    # (rotates due keys, revokes orphaned-owner keys, emits expiry notices) and
+    # records one metadata-only system audit event per active org tick.
+    "key_lifecycle_automation": _audited(
+        ("src/farna/core/saq_worker.py", 'event_type="api_key_lifecycle_run"'),
+        ("src/farna/auth/key_lifecycle.py", "REVOCATION_REASON_KEY_ROTATION"),
+    ),
     "memory_monitor_cron": _exempt("liveness"),
     # FAR-1707: the kill-switch drill appends exactly one system_audit_events
     # fact per run (event_type="kill_switch_drill"). It is a non-mutating

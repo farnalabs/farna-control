@@ -385,10 +385,15 @@ In plain terms:
 - **Deactivate** (`active=false`) revokes the person's organisation membership
   access without SCIM-deleting the resource: the account record and membership
   row are kept (`deactivated_at` set), the person cannot use the organisation,
-  and SCIM still reads the resource with `active=false` and lists it.
+  and SCIM still reads the resource with `active=false` and lists it. Every
+  live API key owned by the person in the organisation is revoked in the same
+  transaction with the `account_decommissioned` reason, tying the revocation to
+  the identity-provider deprovisioning event.
 - **Delete** removes the SCIM resource: the membership row is kept and both
   `deactivated_at` and `scim_deleted_at` are set, so the person loses access
-  and disappears from SCIM reads and lists (`GET` returns `404`).
+  and disappears from SCIM reads and lists (`GET` returns `404`). Live API keys
+  owned by the person in the organisation are revoked with
+  `account_decommissioned` in the same transaction.
 - **Reactivate** (`active=true`) restores a deactivated membership. Because the
   membership row is kept rather than hard-deleted, an IdP delete-then-recreate
   is reversible: a POST with the same `externalId` or `userName` revives the

@@ -569,7 +569,7 @@
       <RunDetectionOnlyOutputs :run-id="run.run_id" />
 
       <!-- Per-Node Execution Trace -->
-      <BaseCard padding="lg">
+      <BaseCard id="run-detail-logs" padding="lg">
         <CardHeader heading-level="h2" :title="$t('views.RunDetailView.execution_trace')">
           <template #actions>
             <p class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.per_node_model_cost_caveat') }}</p>
@@ -1048,7 +1048,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch, type Ref } from 'vue'
+import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '../lib/api/client'
@@ -1058,6 +1058,7 @@ import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../comp
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
 import { useForgeEnforcement } from '../composables/useForgeEnforcement'
 import { useRunEventStream } from '../composables/useRunEventStream'
+import { useRunDetailScrollAnchors } from '../composables/useRunDetailScrollAnchors'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
@@ -2369,36 +2370,7 @@ const runLevelWarnings = computed<RunLevelWarning[]>(() => {
   return warnings
 })
 
-// Whether to auto-scroll to the #warnings anchor (the top warnings strip). Set
-// when arriving from the runs list badge (``?warn=1``) or a deep-link hash
-// (``#warnings``); a scrollBehavior-driven hash navigation is handled by the
-// router, so only the query-intent path needs a programmatic scroll here.
-const shouldScrollToWarnings = computed(
-  () => route.query?.warn !== undefined || (typeof window !== 'undefined' && window.location.hash === '#warnings'),
-)
-let hasScrolledToWarnings = false
-
-watch(
-  runLevelWarnings,
-  async (warnings) => {
-    if (hasScrolledToWarnings) return
-    if (!shouldScrollToWarnings.value || warnings.length === 0) return
-    // The warnings strip (``<div id="warnings">``) may still be settling in the
-    // DOM on the reactive pass that populates ``runLevelWarnings`` (deferred
-    // cost_breakdown load, async GET). Retry across a few ticks so a
-    // momentarily-missing target doesn't make the scroll silently no-op.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await nextTick()
-      const el = document.getElementById('warnings')
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        break
-      }
-    }
-    hasScrolledToWarnings = true
-  },
-  { immediate: true, flush: 'post' },
-)
+useRunDetailScrollAnchors(route, () => run.value?.run_id, () => runLevelWarnings.value)
 
 function scrollToWarning(targetId: string) {
   document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })

@@ -385,6 +385,7 @@ resolution strictly org-scoped and truthful.
   and a migration.
 
 ## QA History
+- 2026-12-25: **KEYS-05 deprovisioning revocation**: IdP deprovisioning (SCIM `active=false` / `DELETE`) now revokes the account's live API keys in the same transaction with the `account_decommissioned` reason (`db/crud/api_key.py::revoke_keys_for_deprovisioned_identity`), covered by the key lifecycle integration proof and SCIM CRUD unit tests.
 
 - 2026-12-24: **FAR-3554 close the remaining SCIM supported-subset gaps** -
   `emails.value` now filters every stored SCIM email (per-dialect PostgreSQL

@@ -76,13 +76,14 @@ CORRUPTED_MASK_ISSUE_CODE = "CORRUPTED_CREDENTIAL_MASK"
 # (``_SENSITIVE_KEY_PATTERNS`` / ``is_sensitive_key`` / ``is_sensitive_env_key``)
 # and the shared raw patterns (``SECRET_VALUE_PATTERNS``,
 # ``mask_secret_values_in_text``, ``GITHUB_PAT_PATTERN``, ``AWS_ACCESS_KEY_PATTERN``)
-# are all defined ONCE in :mod:`farna.core.secret_patterns` (the single source of
-# truth) so the two modules can never drift. The API layer (runs.py) imports the
-# value patterns from there directly. They live in ``core`` so the core redaction
-# and export sites (error_codes.py, node_runner.py, soc2.py,
-# workflow_import_export) can use the same definitions without violating the
-# ``core-does-not-import-api`` contract; this module re-exports the names its
-# callers import from here.
+# are all defined ONCE in :mod:`farna.credential_redaction` (the canonical single
+# source of truth) so the redaction sites can never drift. It is a dependency-
+# free leaf (no other ``farna`` imports), so core redaction and export paths,
+# the DB/capture write boundaries and the API layer can all share the same
+# definitions without violating the ``core-does-not-import-api`` contract.
+# :mod:`farna.core.secret_patterns` re-exports the historical names for core and
+# API callers (and owns the corrupted-mask detector and trigger-config key
+# vocabulary); this module re-exports the names its callers import from here.
 
 
 def mask_sensitive_value(value: str) -> str:

@@ -296,7 +296,7 @@ class TestListRunsErrorDetail(_AuthContext):
         mock_session: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
-        run = _make_run(error_code="task_failure", error_detail="openai call failed: sk-abcdefghijkl1234")
+        run = _make_run(error_code="task_failure", error_detail="openai call failed: sk-abcdefghijkl1234567890")
         mock_db_list_runs.return_value = _make_list_result([run], total=1, next_cursor=None, has_more=False)
         mock_child_rollup.return_value = {}
         mock_session.return_value = _make_session_context(AsyncMock())
@@ -304,7 +304,7 @@ class TestListRunsErrorDetail(_AuthContext):
         result = await list_runs(limit=20)
 
         item = result["items"][0]
-        assert "sk-abcdefghijkl1234" not in item["error_detail"]
+        assert "sk-abcdefghijkl1234567890" not in item["error_detail"]
         assert "<redacted>" in item["error_detail"]
 
 

@@ -9,8 +9,9 @@ resolving unchanged.
 
 This module MUST NOT import from :mod:`node_runner` — that would reintroduce the
 exact cycle this extraction exists to remove. Its only first-party dependencies
-are :mod:`farna.core.air_gap` and :mod:`farna.core.secret_patterns` (both leaves),
-so it stays genuinely low-level.
+are :mod:`farna.core.air_gap` and :mod:`farna.core.secret_patterns` (a re-export
+shim over the dependency-free :mod:`farna.credential_redaction` leaf), so it
+stays genuinely low-level.
 """
 
 import logging

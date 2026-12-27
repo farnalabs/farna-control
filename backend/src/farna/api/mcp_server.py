@@ -109,6 +109,9 @@ from farna.auth.api_key import (
 from farna.auth.api_key import (
     revoke_api_key as auth_revoke_api_key,  # noqa: F401
 )
+from farna.auth.api_key import (
+    update_api_key as auth_update_api_key,  # noqa: F401
+)
 from farna.auth.dependencies import resolve_role_from_membership
 from farna.auth.human_linkage import (
     LINKAGE_OAUTH_CONSENT,
@@ -276,6 +279,8 @@ _SYSTEM_MAP_DISCOVERY_SCOPE = "mcp.discover_system_map"
 _MSG_CREATE_API_KEY_FAILED = "create_api_key failed"
 _MSG_LIST_API_KEYS_FAILED = "list_api_keys failed"
 _MSG_REVOKE_API_KEY_FAILED = "revoke_api_key failed"
+_MSG_GET_ORPHANED_API_KEYS_FAILED = "get_orphaned_api_keys failed"
+_MSG_SET_API_KEY_ROTATION_POLICY_FAILED = "set_api_key_rotation_policy failed"
 _MSG_CREATE_SCHEMA_FAILED = "create_schema failed"
 _MSG_DB_TEMPORARILY_UNAVAILABLE = "Database temporarily unavailable"
 _MSG_FEATURE_NOT_AVAILABLE_MIGRATE = "Feature is not available. Run database migrations to enable it."
@@ -4023,9 +4028,11 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "create_api_key": "secrets_api_keys",
     "create_secret": "secrets_api_keys",
     "delete_secret": "secrets_api_keys",
+    "get_orphaned_api_keys": "secrets_api_keys",
     "list_api_keys": "secrets_api_keys",
     "list_secrets": "secrets_api_keys",
     "revoke_api_key": "secrets_api_keys",
+    "set_api_key_rotation_policy": "secrets_api_keys",
     "_build_trigger_event_query": "triggers",
     "_create_trigger_impl": "triggers",
     "_paginate_trigger_events": "triggers",

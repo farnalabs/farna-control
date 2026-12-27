@@ -259,7 +259,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
 - **feat-core-workspace-rules** - Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance - routes: `/workspace-rules`
-- **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline - routes: `/agents/catalogue`
+- **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance, add-to-pipeline and version lifecycle declarations - routes: `/agents/catalogue`
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor

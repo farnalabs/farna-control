@@ -11,7 +11,6 @@ const NODE_FIELDS = new Set([
   'id', 'node_type', 'agent_id', 'agent_version_id', 'environment_profile_id', 'position', 'connector_binding', 'output_schema_id', 'input_schema_pin',
   'output_schema_pin', 'capability_scope', 'label', 'role', 'autonomy_recommendation', 'idempotent',
   'composite_ref', 'composite_parameter_values', 'composite_input_mapping', 'composite_output_mapping',
-  'environment_profile_id',
   'parameter_schema_id', 'parameter_set_id', 'parameter_overrides', 'template_id', 'mode', 'agent_commands',
   'commands_concatenation_string', 'agent_prompt', 'script_command', 'model_class', 'egress_policy',
   'egress_allowlist', 'resource_limits', 'read_only', 'git_credentials', 'wallclock_budget_seconds',

@@ -33,6 +33,7 @@ import pytest
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.crud.run import (
     COALESCE_KEY_FIELD,
     WorkItemRefsRequiredError,
@@ -749,6 +750,31 @@ class TestCoalesceRefsMerge:
         ]
         assert merged.input_payload is not None
         assert merged.input_payload[WORK_ITEM_REFS_KEY] == merged.work_item_refs
+
+    async def test_coalesce_scrubs_credentials_and_hashes_the_scrubbed_payload(self, session: AsyncSession) -> None:
+        """OBS-02: replacing a pending run's payload scrubs credentials before
+        the durable write AND the hash is derived from the scrubbed payload."""
+        await _seed_org(session)
+        seeded = "ghp_" + ("a" * 40)
+        pending = await _create_pending(
+            session,
+            trigger_type="webhook",
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"spec": "initial"},
+        )
+        merged = await coalesce_pending_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"api_key": "opaque-api-secret", "notes": f"use {seeded}"},
+        )
+        assert merged is pending
+        assert merged.input_payload is not None
+        assert seeded not in str(merged.input_payload)
+        assert "opaque-api-secret" not in str(merged.input_payload)
+        assert merged.input_payload["api_key"] == REDACTED_VALUE
+        assert merged.input_hash == _input_hash(merged.input_payload)
 
     async def test_rank_guard_existing_caller_wins_over_new_derived(self, session: AsyncSession) -> None:
         await _seed_org(session)
