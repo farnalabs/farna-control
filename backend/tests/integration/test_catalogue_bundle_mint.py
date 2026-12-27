@@ -176,8 +176,10 @@ async def _mint(
     snapshot_id: uuid.UUID,
     account_id: uuid.UUID,
 ) -> Any:
+    minted_session: AsyncSession | None = None
     try:
         async with factory() as session, session.begin():
+            minted_session = session
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
             return await create_run(
@@ -191,9 +193,10 @@ async def _mint(
             )
     finally:
         # The refusal audit is deferred until the caller transaction ends
-        # (rollback releases any caller-held audit-chain lock); await it so the
-        # append is complete before the test's next query.
-        await drain_pending_capability_refusal_audits()
+        # (rollback releases any caller-held audit-chain lock); await the
+        # session's deferred append so it is complete before the next query.
+        if minted_session is not None:
+            await drain_pending_capability_refusal_audits(minted_session)
 
 
 async def test_catalogue_satisfied_bundle_mints_normally(db_engine: AsyncEngine) -> None:

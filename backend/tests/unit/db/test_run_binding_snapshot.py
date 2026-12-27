@@ -384,7 +384,7 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
     # organisation's audit-chain row lock.
     append_audit.assert_not_awaited()
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
     append_audit.assert_awaited_once()
     call_kwargs = append_audit.await_args.kwargs
     assert call_kwargs["org_id"] == _ORG
@@ -439,7 +439,7 @@ async def test_create_run_refusal_audit_survives_rolled_back_transaction(tmp_pat
                     input_payload={},
                 )
             await session.rollback()
-            await drain_pending_capability_refusal_audits()
+            await drain_pending_capability_refusal_audits(session)
         async with maker() as verify:
             audits = list((await verify.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
             runs = list((await verify.execute(select(Run).where(Run.pipeline_id == _PIPELINE))).scalars().all())
@@ -482,7 +482,7 @@ async def test_create_run_refusal_survives_audit_append_failure(
             connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
         )
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
     assert "run.binding_capability_refused.audit_append_failed" in caplog.text
 
 
@@ -557,7 +557,7 @@ async def test_create_run_refusal_audit_survives_guardrail_skip_contention_on_ro
             uncommitted_audits = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all()
             assert [event.event_type for event in uncommitted_audits] == ["guardrail.skipped"]
             await session.rollback()
-            await drain_pending_capability_refusal_audits()
+            await drain_pending_capability_refusal_audits(session)
         async with maker() as verify:
             audits = list((await verify.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
             runs = list((await verify.execute(select(Run).where(Run.pipeline_id == _PIPELINE))).scalars().all())
@@ -725,7 +725,7 @@ async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capab
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
     assert exc_info.value.adapter_identity == "linear"
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
     rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
     assert not rows
 
@@ -1410,7 +1410,7 @@ async def test_catalogue_unsupported_run_stack_fails_mint_with_named_error(
     assert "python-uv-pytest" in str(error)
     assert "typescript-pnpm-vitest" in str(error)
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
 
 
 async def test_catalogue_absent_required_capability_fails_mint_with_named_error(
@@ -1435,7 +1435,7 @@ async def test_catalogue_absent_required_capability_fails_mint_with_named_error(
     assert error.capability == "pull_request.read"
     assert error.adapter_identifier == "unbound:source_host"
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
 
 
 async def test_catalogue_malformed_provenance_fails_mint_with_named_error(
@@ -1462,7 +1462,7 @@ async def test_catalogue_malformed_provenance_fails_mint_with_named_error(
     assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_UNKNOWN_CODE
     assert "<missing>" in str(error)
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
 
 
 def _register_new_current_version(monkeypatch: pytest.MonkeyPatch) -> tuple[AgentCatalogueBundle, str]:

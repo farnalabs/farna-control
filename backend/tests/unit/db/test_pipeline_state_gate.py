@@ -375,5 +375,5 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
 
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
     await session.rollback()
-    await drain_pending_capability_refusal_audits()
+    await drain_pending_capability_refusal_audits(session)
     assert await _run_count(session) == 0

@@ -1589,8 +1589,10 @@ async def get_db_session(
     """
     from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
 
+    closed_session: AsyncSession | None = None
     try:
         async with factory() as session:
+            closed_session = session
             try:
                 yield session
             except ProgrammingError:
@@ -1599,7 +1601,8 @@ async def get_db_session(
                     detail="Feature is not available. Run database migrations to enable it.",
                 ) from None
     finally:
-        await drain_pending_capability_refusal_audits()
+        if closed_session is not None:
+            await drain_pending_capability_refusal_audits(closed_session)
 
 
 async def get_anonymous_plan_context(

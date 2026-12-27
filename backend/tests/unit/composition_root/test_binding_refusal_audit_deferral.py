@@ -8,17 +8,19 @@ queue/flush branches without needing a full run-creation fixture.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import farna.composition_root.binding_validation as binding_validation
 from farna.composition_root.binding_validation import (
+    _DEFERRED_AUDIT_TASKS_KEY,
     _PENDING_AUDITS_KEY,
     _DeferredRefusalAudit,
     defer_capability_binding_refusal_audit,
@@ -68,7 +70,7 @@ async def test_defer_without_open_transaction_emits_immediately(monkeypatch: pyt
         async with maker() as session:
             assert not session.in_transaction()
             _defer(session)
-            await drain_pending_capability_refusal_audits()
+            await drain_pending_capability_refusal_audits(session)
         append.assert_awaited_once()
     finally:
         await engine.dispose()
@@ -94,7 +96,7 @@ async def test_defer_waits_for_root_transaction_and_flushes_on_rollback(
             append.assert_not_awaited()
             _defer(session)
             await session.rollback()
-            await drain_pending_capability_refusal_audits()
+            await drain_pending_capability_refusal_audits(session)
             # A later transaction end with no pending audit is a no-op flush.
             await session.begin()
             await session.commit()
@@ -140,3 +142,76 @@ async def test_emit_unexpected_exception_logs_error_and_returns_false(
     caplog.set_level(logging.ERROR, logger="farna.composition_root.binding_validation")
     assert await binding_validation._emit_deferred_refusal_audit(_audit_item()) is False
     assert f"{_LOG_KEY_PREFIX}.audit_emit_failed" in caplog.text
+
+
+async def _completed_true() -> bool:
+    return True
+
+
+async def test_drain_discards_done_task_without_waiting_for_its_callback() -> None:
+    done_task: asyncio.Task[bool] = asyncio.create_task(_completed_true())
+    await done_task
+    fake_session = SimpleNamespace(info={_DEFERRED_AUDIT_TASKS_KEY: [done_task]})
+    await drain_pending_capability_refusal_audits(fake_session)
+    assert not fake_session.info[_DEFERRED_AUDIT_TASKS_KEY]
+
+
+async def test_drain_is_scoped_to_the_given_session() -> None:
+    gate = asyncio.Event()
+
+    async def _gated() -> bool:
+        await gate.wait()
+        return True
+
+    other_task: asyncio.Task[bool] = asyncio.create_task(_gated())
+    other_session = SimpleNamespace(info={_DEFERRED_AUDIT_TASKS_KEY: [other_task]})
+    empty_session = SimpleNamespace(info={})
+    try:
+        await drain_pending_capability_refusal_audits(empty_session)
+        assert not other_task.done()
+        gate.set()
+        await drain_pending_capability_refusal_audits(other_session)
+        assert other_task.done()
+        assert not other_session.info[_DEFERRED_AUDIT_TASKS_KEY]
+    finally:
+        gate.set()
+        await asyncio.gather(other_task, return_exceptions=True)
+
+
+async def test_emit_cancellation_logs_error_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    append = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", append)
+    caplog.set_level(logging.ERROR, logger="farna.composition_root.binding_validation")
+    with pytest.raises(asyncio.CancelledError):
+        await binding_validation._emit_deferred_refusal_audit(_audit_item())
+    assert f"{_LOG_KEY_PREFIX}.audit_cancelled" in caplog.text
+
+
+async def test_mcp_session_teardown_awaits_refusal_audit_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.api.mcp_server as mcp_server
+
+    drain = AsyncMock()
+    monkeypatch.setattr(binding_validation, "drain_pending_capability_refusal_audits", drain)
+    begin_cm = MagicMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session = SimpleNamespace(begin=MagicMock(return_value=begin_cm))
+    session_cm = MagicMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    factory = MagicMock(return_value=session_cm)
+    monkeypatch.setattr(mcp_server, "_get_session_factory", lambda: factory)
+    monkeypatch.setattr(mcp_server, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(mcp_server, "set_rls_user_context", AsyncMock())
+    token = mcp_server._ctx_user_id.set(_ORG)
+    try:
+        async with mcp_server._session(_ORG) as entered:
+            assert entered is session
+    finally:
+        mcp_server._ctx_user_id.reset(token)
+    drain.assert_awaited_once_with(session)

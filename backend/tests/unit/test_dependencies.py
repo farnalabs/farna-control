@@ -187,6 +187,28 @@ class TestGetDbSession:
         with pytest.raises(RuntimeError, match="test error"):
             await gen.athrow(RuntimeError("test error"))
 
+    @pytest.mark.asyncio
+    async def test_teardown_awaits_deferred_refusal_audit_drain(self, monkeypatch):
+        """The session boundary awaits the session's deferred refusal-audit drain."""
+        import farna.composition_root.binding_validation as binding_validation
+        from farna.api.dependencies import get_db_session
+
+        drain = AsyncMock()
+        monkeypatch.setattr(binding_validation, "drain_pending_capability_refusal_audits", drain)
+        mock_session = AsyncMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+
+        mock_factory = MagicMock()
+        mock_factory.return_value = mock_session
+
+        gen = get_db_session(factory=mock_factory)
+        session = await gen.__anext__()
+        assert session is mock_session
+        with pytest.raises(StopAsyncIteration):
+            await gen.__anext__()
+        drain.assert_awaited_once_with(mock_session)
+
 
 class TestPgConnectionString:
     """Test pg_connection_string URL transformation (FAR-1426).

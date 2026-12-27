@@ -11,10 +11,12 @@ call it without making ``farna.core`` transitively import ``farna.adapters``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from sqlalchemy import event
@@ -52,8 +54,8 @@ CAPABILITY_BINDING_REFUSAL_AUDIT_MAX_ATTEMPTS = 3
 CAPABILITY_BINDING_REFUSAL_AUDIT_RETRY_DELAY_SECONDS = 0.1
 
 _PENDING_AUDITS_KEY = "_farna_pending_capability_refusal_audits"
+_DEFERRED_AUDIT_TASKS_KEY = "_farna_deferred_capability_refusal_audit_tasks"
 _TRANSACTION_HOOK_KEY = "_farna_capability_refusal_audit_hook_installed"
-_DEFERRED_AUDIT_TASKS: set[asyncio.Task[bool]] = set()
 
 
 @dataclass(frozen=True)
@@ -92,16 +94,17 @@ def defer_capability_binding_refusal_audit(
     * the event is emitted once, after the outermost transaction on *session*
       ends by commit, rollback or close (a nested savepoint exit keeps it
       queued for the root transaction);
-    * emission runs in a background task on the running event loop, opening a
-      fresh session through ``append_background_audit_event``;
+    * emission runs in a background task on the running event loop, tracked on
+      *that session* (never in a process-global registry), opening a fresh
+      session through ``append_background_audit_event``;
     * each attempt has a bounded row-lock wait (5s) and the append is retried up
       to 3 times with linear backoff for unrelated audit-chain contention;
-    * a persistent failure is logged at ERROR under
-      ``run.binding_capability_refused.audit_lost`` (never silently swallowed);
+    * a persistent failure or cancellation is logged at ERROR
+      (``audit_lost`` / ``audit_cancelled``), never silently swallowed;
     * the typed refusal still propagates whether or not the audit can be
       written, and callers that need the audit persisted before returning can
-      await :func:`drain_pending_capability_refusal_audits` after the
-      transaction closes.
+      await :func:`drain_pending_capability_refusal_audits` with the session
+      after the transaction closes.
     """
     payload_json = {
         "pipeline_id": str(pipeline_id),
@@ -151,14 +154,16 @@ def _flush_deferred_refusal_audits(sync_session: Session) -> None:
             extra={"pending_count": len(pending)},
         )
         return
+    tasks: list[asyncio.Task[bool]] = sync_session.info.setdefault(_DEFERRED_AUDIT_TASKS_KEY, [])
     for item in pending:
         task = loop.create_task(_emit_deferred_refusal_audit(item))
-        _DEFERRED_AUDIT_TASKS.add(task)
-        task.add_done_callback(_discard_deferred_audit_task)
+        tasks.append(task)
+        task.add_done_callback(partial(_discard_deferred_audit_task, tasks))
 
 
-def _discard_deferred_audit_task(task: asyncio.Task[bool]) -> None:
-    _DEFERRED_AUDIT_TASKS.discard(task)
+def _discard_deferred_audit_task(tasks: list[asyncio.Task[bool]], task: asyncio.Task[bool]) -> None:
+    with contextlib.suppress(ValueError):
+        tasks.remove(task)
 
 
 async def _emit_deferred_refusal_audit(item: _DeferredRefusalAudit) -> bool:
@@ -187,6 +192,12 @@ async def _emit_deferred_refusal_audit(item: _DeferredRefusalAudit) -> bool:
                 return True
             if attempt < CAPABILITY_BINDING_REFUSAL_AUDIT_MAX_ATTEMPTS:
                 await asyncio.sleep(CAPABILITY_BINDING_REFUSAL_AUDIT_RETRY_DELAY_SECONDS * attempt)
+    except asyncio.CancelledError:
+        _log.error(
+            "run.binding_capability_refused.audit_cancelled",
+            extra={"org_id": str(item.org_id), "pipeline_id": str(item.pipeline_id)},
+        )
+        raise
     except Exception:
         _log.exception(
             "run.binding_capability_refused.audit_emit_failed",
@@ -204,18 +215,40 @@ async def _emit_deferred_refusal_audit(item: _DeferredRefusalAudit) -> bool:
     return False
 
 
-async def drain_pending_capability_refusal_audits() -> None:
-    """Await every deferred refusal-audit emission currently running.
+async def drain_pending_capability_refusal_audits(session: Any) -> None:
+    """Await every deferred refusal-audit emission owned by *session*.
 
-    Call after a session transaction has ended when the caller must know the
-    audit append has landed before it returns (request/MCP session teardown
-    and tests). A no-op when nothing is pending.
+    Call with the closed session after its transaction has ended when the
+    caller must know the audit append has landed before it returns (request/MCP
+    session teardown and tests). Tasks are tracked per session, so a caller
+    never waits on deferred work queued by an unrelated request or event loop;
+    a no-op when this session queued nothing.
+
+    Completed tasks are discarded inline before awaiting so the loop never
+    depends on a queued done-callback having run to make progress.
     """
-    while _DEFERRED_AUDIT_TASKS:
-        tasks = tuple(_DEFERRED_AUDIT_TASKS)
-        # shield so a cancelled caller does not cancel an in-flight audit
-        # write it can no longer wait for; the task completes on the loop.
-        await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
+    sync_session: Any = getattr(session, "sync_session", session)
+    session_info = getattr(sync_session, "info", None)
+    if not isinstance(session_info, dict):
+        return
+    while True:
+        tracked: list[asyncio.Task[bool]] | None = session_info.get(_DEFERRED_AUDIT_TASKS_KEY)
+        if not tracked:
+            return
+        for task in list(tracked):
+            if task.done():
+                _discard_deferred_audit_task(tracked, task)
+        pending = [task for task in tracked if not task.done()]
+        if not pending:
+            if not tracked:
+                return
+            # Tasks that are still running would be in ``pending``; an empty
+            # pending set with a non-empty tracked list is unreachable, but
+            # returning here prevents any possible spin.
+            return
+        # shield so a cancelled caller does not cancel an in-flight audit write
+        # it can no longer wait for; the task completes on the loop.
+        await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
 
 
 def require_execution_environment_binding(
