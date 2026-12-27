@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
-  "batch_head_sha": "26214e6960901d1ee29d3e80d2d719a15db6884c",
+  "batch_head_sha": "76d8f95c7402c49c7bee48524dc14493ba62a097",
   "batch_id": "1798391310-047b788c",
   "branch": "batch/1798391310-047b788c",
-  "checkpointed_at": "2026-12-27T17:08:43Z",
+  "checkpointed_at": "2026-12-27T17:08:47Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-27T17:08:47Z",
+      "head_sha": "76d8f95c7402c49c7bee48524dc14493ba62a097",
+      "included_count": 1,
+      "pending_count": 11,
+      "pr_number": 4801
+    }
+  ],
   "created_at": "2026-12-27T17:08:30Z",
   "dispatched_at": null,
   "excluded": [
@@ -41,12 +49,7 @@
       "title": "feat(FAR-3558): isolate runner control files from host workspace folders"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "slop/FAR-3175-planstore-spec",
       "head_sha": "370574345317322a8406853d47a607330e2e2ff5",
@@ -58,7 +61,13 @@
       ],
       "number": 4801,
       "title": "test(FAR-3175) [partial]: type planStore.spec.ts"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3293-further",
       "head_sha": "2cdf14fc6891413be1d8092847e4ea75f8c871d9",
@@ -196,6 +205,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-27T17:08:43Z",
+  "updated_at": "2026-12-27T17:08:47Z",
   "version": 1
 }
