@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import Table, delete, select
@@ -360,6 +363,8 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
     payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
     audit_factory = async_sessionmaker(session.bind, expire_on_commit=False)
     monkeypatch.setattr("farna.db.session.AsyncSessionLocal", audit_factory)
+    append_audit = AsyncMock(return_value=True)
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", append_audit)
     with pytest.raises(BindingRefusedError, match=r"ticket\.read"):
         await create_run(
             session,
@@ -370,32 +375,91 @@ async def test_create_run_records_named_audit_for_required_capability_refusal(se
             input_payload={},
             connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
         )
-    audits = list((await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
-    assert len(audits) == 1
-    assert audits[0].event_type == "run.binding_capability_refused"
-    assert audits[0].payload_json["port"] == Port.TRACKER.value
-    assert audits[0].payload_json["adapter_identifier"] == "linear"
-    assert audits[0].payload_json["missing_required_capabilities"] == [CAPABILITY_TICKET_READ]
-    assert audits[0].resource_id == _SNAPSHOT
+    append_audit.assert_awaited_once()
+    call_kwargs = append_audit.await_args.kwargs
+    assert call_kwargs["org_id"] == _ORG
+    assert call_kwargs["event_type"] == "run.binding_capability_refused"
+    assert call_kwargs["resource_type"] == "pipeline"
+    assert call_kwargs["resource_id"] == _PIPELINE
+    assert call_kwargs["actor_source"] == "run_mint"
+    assert call_kwargs["payload_json"] == {
+        "pipeline_id": str(_PIPELINE),
+        "attempted_snapshot_id": str(_SNAPSHOT),
+        "trigger_type": "manual",
+        "port": Port.TRACKER.value,
+        "adapter_identifier": "linear",
+        "refusal_code": REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        "missing_required_capabilities": [CAPABILITY_TICKET_READ],
+    }
+    assert call_kwargs["log_key"] == "run.binding_capability_refused.audit_append_failed"
 
 
-async def test_create_run_records_named_audit_for_installation_binding_refusal(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_run_refusal_audit_survives_rolled_back_transaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'audit-isolation.db'}", echo=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_TABLES))
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        audit_maker = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr("farna.db.session.AsyncSessionLocal", audit_maker)
+        async with maker() as session:
+            await _seed(session)
+            await session.commit()
+            decision = BindingDecision(
+                port="execution_environment",
+                eligible=False,
+                refusal_code=REFUSAL_MISSING_REQUIRED_CAPABILITY,
+                missing_required=("workspace.exec",),
+                capability_deltas=(),
+                available_capabilities=frozenset(),
+            )
+
+            async def _refuse(*_args: Any, **_kwargs: Any) -> None:
+                raise BindingRefusedError(decision, adapter_identity="e2b")
+
+            monkeypatch.setattr("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", _refuse)
+            with pytest.raises(BindingRefusedError, match=r"workspace\.exec"):
+                await create_run(
+                    session,
+                    org_id=_ORG,
+                    pipeline_id=_PIPELINE,
+                    snapshot_id=_SNAPSHOT,
+                    trigger_type="manual",
+                    input_payload={},
+                )
+            await session.rollback()
+        async with maker() as verify:
+            audits = list((await verify.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
+            runs = list((await verify.execute(select(Run).where(Run.pipeline_id == _PIPELINE))).scalars().all())
+        assert not runs
+        assert len(audits) == 1
+        assert audits[0].event_type == "run.binding_capability_refused"
+        assert audits[0].payload_json["port"] == "execution_environment"
+        assert audits[0].payload_json["adapter_identifier"] == "e2b"
+        assert audits[0].payload_json["missing_required_capabilities"] == ["workspace.exec"]
+        assert audits[0].resource_type == "pipeline"
+        assert audits[0].resource_id == _PIPELINE
+    finally:
+        await engine.dispose()
+
+
+async def test_create_run_refusal_survives_audit_append_failure(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     await _seed(session)
-    decision = BindingDecision(
-        port="execution_environment",
-        eligible=False,
-        refusal_code=REFUSAL_MISSING_REQUIRED_CAPABILITY,
-        missing_required=("workspace.exec",),
-        capability_deltas=(),
-        available_capabilities=frozenset(),
-    )
-
-    async def _refuse(*_args: Any, **_kwargs: Any) -> None:
-        raise BindingRefusedError(decision, adapter_identity="e2b")
-
-    monkeypatch.setattr("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", _refuse)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
     monkeypatch.setattr("farna.db.session.AsyncSessionLocal", async_sessionmaker(session.bind, expire_on_commit=False))
-    with pytest.raises(BindingRefusedError, match=r"workspace\.exec"):
+    monkeypatch.setattr(
+        "farna.core.audit_logger.background.append_audit_event",
+        AsyncMock(side_effect=RuntimeError("audit store unavailable")),
+    )
+    caplog.set_level(logging.WARNING, logger="farna.core.audit_logger.background")
+    with pytest.raises(BindingRefusedError, match=r"ticket\.read"):
         await create_run(
             session,
             org_id=_ORG,
@@ -403,14 +467,9 @@ async def test_create_run_records_named_audit_for_installation_binding_refusal(s
             snapshot_id=_SNAPSHOT,
             trigger_type="manual",
             input_payload={},
+            connector_binding_resolver=lambda _surfaces: (_static_binding(payload), None),
         )
-    audits = list((await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == _ORG))).scalars().all())
-    assert len(audits) == 1
-    assert audits[0].event_type == "run.binding_capability_refused"
-    assert audits[0].payload_json["port"] == "execution_environment"
-    assert audits[0].payload_json["adapter_identifier"] == "e2b"
-    assert audits[0].payload_json["missing_required_capabilities"] == ["workspace.exec"]
-    assert audits[0].resource_id == _SNAPSHOT
+    assert "run.binding_capability_refused.audit_append_failed" in caplog.text
 
 
 async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
