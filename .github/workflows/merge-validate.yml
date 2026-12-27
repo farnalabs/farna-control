@@ -15,10 +15,9 @@ name: "Validation: validate composed branch"
 # costs the SLOWEST gate, not the sum (the old single-job combined validation is
 # ~34 min). Provenance:
 #   backend-lint      deploy.yml's "Pre-deploy: Backend lint" gate (uv sync
-#                     through the retry wrapper, ruff check, mypy, bandit) on
-#                     the composed branch. The fast PR tier runs neither mypy
-#                     nor bandit, so without this job a batch merge could land
-#                     code the deploy pre-deploy gate rejects (FAR-3599).
+#                     through the retry wrapper, ruff check, mypy, bandit) run
+#                     on the composed branch, so a batch merge that is not
+#                     lint-clean as a combined tree fails the train (FAR-3599).
 #   backend-unit      ci.yml backend-test (unit suite), split into six
 #                     deterministic shards with a retry. The unsharded train job
 #                     exceeded its 60-minute budget on every train run (FAR-2915),
@@ -289,11 +288,9 @@ jobs:
           retention-days: 7
 
   backend-lint:
-    # FAR-3599: mirrors deploy.yml's "Pre-deploy: Backend lint" gate verbatim
-    # (same commands and flags). The PR fast tier runs neither mypy nor
-    # bandit, so a batch merge landed mypy errors (and a failing backend unit
-    # test) on main with only the post-merge deploy pre-deploy gate to catch
-    # it. Running the identical lint gate here fails the train before merge.
+    # Mirrors deploy.yml's "Pre-deploy: Backend lint" job (same commands and
+    # flags) on the composed branch so a batch merge is linted as a combined
+    # tree before it lands (FAR-3599).
     name: "Validation: backend lint"
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
@@ -1098,15 +1095,10 @@ jobs:
         env:
           E2E_TARGET: local
         run: pnpm exec playwright test mobile-nav-flash mobile-nav-usable
-      # FAR-3599: the mocked Agents catalogue route spec runs against the local
-      # target here. The Agents catalogue route moved from /agents to
-      # /agents/catalogue while tests/e2e/agent-catalogue.spec.ts still
-      # navigated to the old path; this spec is a local-mock spec, but the
-      # train never ran it, so the drift reached main and only failed the
-      # post-deploy staging @regression gate (blocking production until the fix
-      # merged). Its sibling tests/e2e/journeys/agent-catalogue-journey.spec.ts
-      # is a real-stack journey (skips on E2E_TARGET=local) and stays in the
-      # staging gate.
+      # FAR-3599: the local-mock Agents catalogue route spec (route
+      # /agents/catalogue) runs before merge. Its journey sibling
+      # (tests/e2e/journeys/agent-catalogue-journey.spec.ts) requires the real
+      # stack and skips on E2E_TARGET=local, so it stays in the staging gate.
       - name: Run the Agents catalogue route spec
         env:
           E2E_TARGET: local

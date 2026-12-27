@@ -2334,7 +2334,7 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
 
 
 def _backend_lint_commands(job: dict) -> list[str]:
-    """Non-comment run lines of the job's ``Backend lint`` step, comment suffix stripped."""
+    """Active run lines of the job's ``Backend lint`` step, comment suffixes stripped."""
     commands: list[str] = []
     for step in job.get("steps") or []:
         if not isinstance(step, dict) or step.get("name") != "Backend lint":
@@ -2351,13 +2351,11 @@ def _backend_lint_commands(job: dict) -> list[str]:
 
 
 def test_merge_validate_backend_lint_mirrors_the_deploy_pre_deploy_gate() -> None:
-    """FAR-3599: the train runs deploy.yml's pre-deploy backend lint gate.
+    """The train's ``backend-lint`` job mirrors deploy.yml's pre-deploy lint gate.
 
-    On 2026-12-25 a batch merge landed mypy errors on main because neither the
-    PR tier nor merge-validate.yml ran mypy; the deploy pre-deploy gate caught
-    it only after the merge. The ``backend-lint`` job must run the exact
-    commands of deploy.yml's "Pre-deploy: Backend lint" job and block the train
-    through the summary job.
+    Same commands and flags as deploy.yml's "Pre-deploy: Backend lint" job, run
+    on the composed branch, with the summary job recording the result so a
+    failure blocks the train.
     """
     validate_jobs = _load_yaml(VALIDATE_YML).get("jobs") or {}
     deploy_jobs = _load_yaml(DEPLOY_YML).get("jobs") or {}
@@ -2394,14 +2392,12 @@ def test_merge_validate_backend_lint_mirrors_the_deploy_pre_deploy_gate() -> Non
 
 
 def test_merge_validate_frontend_e2e_runs_the_agents_catalogue_route_spec() -> None:
-    """FAR-3599: the train runs the mocked Agents catalogue route spec locally.
+    """The frontend-e2e job runs the local-mock Agents catalogue route spec.
 
-    The Agents catalogue route moved from /agents to /agents/catalogue while
-    tests/e2e/agent-catalogue.spec.ts still navigated to the old path. The spec
-    runs against the local mock target, but the train never ran it, so the
-    drift reached main and only failed the post-deploy staging @regression
-    gate. The journey spec (tests/e2e/journeys/agent-catalogue-journey.spec.ts)
-    needs the real stack and skips on the local target, so it cannot run here.
+    The route spec (``tests/e2e/agent-catalogue.spec.ts``) runs against
+    ``E2E_TARGET=local``; the real-stack journey
+    (``tests/e2e/journeys/agent-catalogue-journey.spec.ts``) skips on the local
+    target and stays in the staging gate.
     """
     workflow = _load_yaml(VALIDATE_YML)
     jobs = workflow.get("jobs") or {}
