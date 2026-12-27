@@ -2476,18 +2476,11 @@ import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
-import {
-  coverageFromStored,
-  maxRetriesFromStored,
-  retryPolicyOptions,
-  scheduleFromStored,
-} from '../composables/pipelineRetryPolicy'
-import type { PipelineRetryPolicySource, RetryPolicy } from '../composables/pipelineRetryPolicy'
+import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
 import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
   SAVE_AS_DROPDOWN_METRICS,
-  anchoredPopoverStyle as positionAnchoredPopover,
 } from '../composables/overlayPanelPosition'
 import {
   HITL_DESCRIPTION_MIN_LENGTH,
@@ -2524,7 +2517,6 @@ import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstan
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
-import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
@@ -2629,10 +2621,6 @@ const singlePrPerRun = computed<boolean>({
   },
 })
 const selectedEdgeData = ref<EditorEdge | null>(null)
-const showSaveAsDropdown = ref(false)
-const saveAsDropdownTriggerRef = ref<ButtonInstance | null>(null)
-const saveAsDropdownRef = ref<HTMLElement | null>(null)
-const saveAsDropdownStyle = ref<Record<string, string>>({})
 // markRaw keeps the component objects out of Vue's reactivity system: VueFlow
 // stores `nodeTypes` in reactive state, and a proxied component triggers a
 // "Vue received a Component that was made a reactive object" render loop.
@@ -3019,421 +3007,58 @@ const ownerlessGateAdvisory = computed(() => {
   return !selectedEdgeData.value.hitl_review_config?.required_team_id
 })
 
-// The panel metrics and the viewport-anchored geometry live in
-// `composables/overlayPanelPosition`. This alias keeps the positioner
-// addressable under its historical name for the three callers below.
-const anchoredPopoverStyle = positionAnchoredPopover
-
-const retryPolicyOpen = ref(false)
-const retryPolicySaving = ref(false)
-// FAR-649: coverage mode. 'all' = All errors (the default; saves the policy
-// WITHOUT the `on` key, which the runtime resolves to all retryable events).
-// 'specific' = granular (saves the explicit event list).
-const retryPolicyMode = ref<'all' | 'specific'>('all')
-const retryPolicyEvents = ref<string[]>([])
-const retryPolicyMaxRetries = ref(0)
-const retryPolicyDelaySeconds = ref(45)
-const retryPolicyMultiplier = ref(2)
-const retryPolicyScheduleWarning = ref<string | null>(null)
-const retryPolicyLegacyBackoff = ref<number | undefined>(undefined)
-const retryPolicyError = ref<string | null>(null)
-const retryPolicyToggleRef = ref<ButtonInstance | null>(null)
-const retryPolicyPanelRef = ref<HTMLElement | null>(null)
-const retryPolicyPanelStyle = ref<Record<string, string>>({})
-const retryPolicyToggleId = 'pipeline-editor-retry-policy-toggle'
-const retryPolicyPanelId = 'pipeline-editor-retry-policy-panel'
-
-function positionRetryPolicyPanel() {
-  retryPolicyPanelStyle.value = anchoredPopoverStyle(
-    retryPolicyToggleRef.value?.el ?? null,
-    RETRY_POLICY_PANEL_METRICS.widthPx,
-  )
-}
-
-// Capture phase: scroll does not bubble, so this also catches the content
-// column's own scroll while the panel is open (keeping it pinned to its
-// trigger) — not just the window's. Passive: the handler only reads geometry
-// and never calls preventDefault, so it must not block the scroll it observes.
-function bindRetryPolicyPositioning() {
-  document.addEventListener('scroll', positionRetryPolicyPanel, { capture: true, passive: true })
-  window.addEventListener('resize', positionRetryPolicyPanel, { passive: true })
-}
-
-function unbindRetryPolicyPositioning() {
-  // Only `capture` participates in listener matching; `passive` is add-only.
-  document.removeEventListener('scroll', positionRetryPolicyPanel, true)
-  window.removeEventListener('resize', positionRetryPolicyPanel)
-}
-/** Retry events as CheckboxGroup options - the same values, labels and testids (FAR-2909). */
-const retryEventOptions = computed(() =>
-  retryPolicyOptions.map((opt) => ({
-    value: opt.value,
-    label: t(opt.labelKey),
-    testid: `pipeline-editor-retry-event-${opt.value}`,
-  })),
-)
-
-const retryPolicyNoRetriesWarning = computed(() => {
-  const max = Number(retryPolicyMaxRetries.value) || 0
-  // FAR-649: granular with ZERO events selected = retry effectively off —
-  // the zero-selected warning (save is blocked too, no silent inert policy).
-  if (retryPolicyMode.value === 'specific' && retryPolicyEvents.value.length === 0) {
-    return t('views.PipelineEditorView.retry_policy_warning_no_events')
-  }
-  if (max === 0) {
-    return t('views.PipelineEditorView.retry_policy_warning_no_max')
-  }
-  return null
+const {
+  anchoredPopoverStyle,
+  showSaveAsDropdown,
+  saveAsDropdownTriggerRef,
+  saveAsDropdownRef,
+  saveAsDropdownStyle,
+  retryPolicyOpen,
+  retryPolicySaving,
+  retryPolicyMode,
+  retryPolicyEvents,
+  retryPolicyMaxRetries,
+  retryPolicyDelaySeconds,
+  retryPolicyMultiplier,
+  retryPolicyScheduleWarning,
+  retryPolicyError,
+  retryPolicyToggleRef,
+  retryPolicyPanelRef,
+  retryPolicyPanelStyle,
+  retryPolicyToggleId,
+  retryPolicyPanelId,
+  positionRetryPolicyPanel,
+  retryEventOptions,
+  retryPolicyNoRetriesWarning,
+  retryPolicySaveBlocked,
+  storedPipelineRetryPolicy,
+  worstCaseTimeoutSeconds,
+  retryPanelWorstCase,
+  selectedNodeWorstCase,
+  worstCaseText,
+  syncRetryPolicyFromPipeline,
+  toggleRetryPolicy,
+  closeRetryPolicy,
+  onRetryPolicyKeydown,
+  autonomyPanelDialogId,
+  autonomyPanelOpen,
+  autonomyPanelToggleRef,
+  autonomyPanelDialogRef,
+  autonomyPanelStyle,
+  toggleAutonomyPanel,
+  closeAutonomyPanel,
+  onAutonomyPanelKeydown,
+  toggleSaveAsDropdown,
+  onAutonomyChanged,
+  saveRetryPolicy,
+} = usePipelineEditorPopovers({
+  pipelineId,
+  pipeline,
+  selectedNodeData,
+  canUpdatePipeline,
+  loadPipeline,
+  saveGraphError,
 })
-
-// FAR-649: granular with zero events selected cannot save (disable-save with
-// warning, never a silent inert policy). All-errors mode is never blocked by
-// this (a 0 budget there is the explicit "retry nothing" state).
-const retryPolicySaveBlocked = computed(
-  () => retryPolicyMode.value === 'specific' && retryPolicyEvents.value.length === 0,
-)
-
-// FAR-2072: the worst-case wall clock for a node timeout.
-//
-// A timeout can be retried by the run-level policy, so the node's display can
-// read "55m" while the run can consume several 55m attempts. The multiplier is
-// derived from the ACTUAL policy (all-events default, a granular `on` list, or
-// no retry at all) — never hard-coded. Queue/dispatch time is outside it.
-const storedPipelineRetryPolicy = computed<Record<string, unknown> | null>(() => {
-  const policy = (pipeline.value as PipelineRetryPolicySource | null)?.retry_policy
-  return policy && typeof policy === 'object' && !Array.isArray(policy)
-    ? (policy as Record<string, unknown>)
-    : null
-})
-
-// While the panel is open its unsaved controls are the policy the user is
-// looking at, so the arithmetic must follow the draft as they edit it.
-const draftRetryPolicy = computed<Record<string, unknown>>(() => {
-  const draft: Record<string, unknown> = {
-    max_retries: Number(retryPolicyMaxRetries.value) || 0,
-  }
-  if (retryPolicyMode.value === 'specific') draft.on = [...retryPolicyEvents.value]
-  return draft
-})
-
-const effectiveRetryPolicyForWorstCase = computed<Record<string, unknown> | null>(() =>
-  retryPolicyOpen.value ? draftRetryPolicy.value : storedPipelineRetryPolicy.value,
-)
-
-const worstCaseTimeoutSeconds = computed<number | null>(() => {
-  const nodeTimeout = Number(selectedNodeData.value?.timeout_seconds)
-  if (Number.isFinite(nodeTimeout) && nodeTimeout > 0) return nodeTimeout
-  const defaultTimeout = Number((pipeline.value as { node_timeout_seconds?: number | null } | null)?.node_timeout_seconds)
-  return Number.isFinite(defaultTimeout) && defaultTimeout > 0 ? defaultTimeout : null
-})
-
-const retryPanelWorstCase = computed<WorstCase | null>(() =>
-  worstCaseForEvent(effectiveRetryPolicyForWorstCase.value, worstCaseTimeoutSeconds.value, 'timeout'),
-)
-
-const selectedNodeWorstCase = computed<WorstCase | null>(() =>
-  worstCaseForEvent(
-    effectiveRetryPolicyForWorstCase.value,
-    Number(selectedNodeData.value?.timeout_seconds) > 0
-      ? Number(selectedNodeData.value?.timeout_seconds)
-      : worstCaseTimeoutSeconds.value,
-    'timeout',
-  ),
-)
-
-function worstCaseText(worstCase: WorstCase): string {
-  return t('views.PipelineEditorView.worst_case', {
-    count: worstCase.attempts,
-    timeout: formatCompactDuration(worstCase.timeoutSeconds),
-    total: formatCompactDuration(worstCase.totalSeconds),
-  })
-}
-
-function syncRetryPolicyFromPipeline() {
-  const rp = (pipeline.value as PipelineRetryPolicySource | null)?.retry_policy
-  retryPolicyScheduleWarning.value = null
-  if (rp && typeof rp === 'object' && !Array.isArray(rp)) {
-    const coverage = coverageFromStored(rp)
-    retryPolicyMode.value = coverage.mode
-    retryPolicyEvents.value = coverage.events
-    retryPolicyMaxRetries.value = maxRetriesFromStored(rp)
-
-    // FAR-525: keep the legacy node-level inherited `backoff` so a save can
-    // re-send it losslessly (the editor rebuilds the policy from a whitelist).
-    const legacyBackoff = (rp as Record<string, unknown>).backoff
-    retryPolicyLegacyBackoff.value =
-      typeof legacyBackoff === 'number' && Number.isFinite(legacyBackoff) ? legacyBackoff : undefined
-
-    const schedule = scheduleFromStored(rp)
-    retryPolicyDelaySeconds.value = schedule.delay
-    retryPolicyMultiplier.value = schedule.multiplier
-    if (schedule.clamped) {
-      retryPolicyScheduleWarning.value = t('views.PipelineEditorView.retry_policy_schedule_clamped_warning')
-    }
-  } else {
-    retryPolicyMode.value = 'all'
-    retryPolicyEvents.value = []
-    retryPolicyMaxRetries.value = 0
-    retryPolicyLegacyBackoff.value = undefined
-    retryPolicyDelaySeconds.value = 45
-    retryPolicyMultiplier.value = 2
-  }
-  retryPolicyError.value = null
-}
-
-function toggleRetryPolicy() {
-  if (retryPolicyOpen.value) {
-    retryPolicyOpen.value = false
-    retryPolicyToggleRef.value?.focus()
-    return
-  }
-  syncRetryPolicyFromPipeline()
-  // Anchor BEFORE the panel paints so it never flashes at its static
-  // in-column position for a frame.
-  positionRetryPolicyPanel()
-  retryPolicyOpen.value = true
-  nextTick(() => {
-    retryPolicyPanelRef.value?.focus()
-  })
-}
-
-function closeRetryPolicy() {
-  retryPolicyOpen.value = false
-  retryPolicyToggleRef.value?.focus()
-}
-
-function onRetryPolicyKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && retryPolicyOpen.value) {
-    event.preventDefault()
-    closeRetryPolicy()
-    return
-  }
-  if (retryPolicyOpen.value && event.key === 'Tab') {
-    trapTabInElement(event, retryPolicyPanelRef.value)
-  }
-}
-
-watch(retryPolicyOpen, (open) => {
-  if (open) {
-    document.addEventListener('keydown', onRetryPolicyKeydown)
-    bindRetryPolicyPositioning()
-  } else {
-    document.removeEventListener('keydown', onRetryPolicyKeydown)
-    unbindRetryPolicyPositioning()
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onRetryPolicyKeydown)
-  unbindRetryPolicyPositioning()
-})
-
-// FAR-1696 (ADR 043 S5): progressive-autonomy panel popover. Same
-// open/Escape/focus-return shape as the retry-policy panel above it, and the
-// same toggle→panel aria-controls wiring (the toggle button references this
-// dialog id so AT can announce the controlled element).
-const autonomyPanelDialogId = 'pipeline-editor-autonomy-panel-dialog'
-const autonomyPanelOpen = ref(false)
-const autonomyPanelToggleRef = ref<ButtonInstance | null>(null)
-const autonomyPanelDialogRef = ref<HTMLDialogElement | null>(null)
-const autonomyPanelStyle = ref<Record<string, string>>({})
-
-function positionAutonomyPanel() {
-  autonomyPanelStyle.value = anchoredPopoverStyle(
-    autonomyPanelToggleRef.value?.el ?? null,
-    AUTONOMY_PANEL_METRICS.widthPx,
-  )
-}
-
-// Passive for the same reason as the retry-policy panel: the handler only
-// reads geometry and never calls preventDefault.
-function bindAutonomyPanelPositioning() {
-  document.addEventListener('scroll', positionAutonomyPanel, { capture: true, passive: true })
-  window.addEventListener('resize', positionAutonomyPanel, { passive: true })
-}
-
-function unbindAutonomyPanelPositioning() {
-  // Only `capture` participates in listener matching; `passive` is add-only.
-  document.removeEventListener('scroll', positionAutonomyPanel, true)
-  window.removeEventListener('resize', positionAutonomyPanel)
-}
-
-function toggleAutonomyPanel() {
-  if (autonomyPanelOpen.value) {
-    autonomyPanelOpen.value = false
-    autonomyPanelToggleRef.value?.focus()
-    return
-  }
-  // Same FAR-1899 anchor-before-paint as the retry-policy panel above.
-  positionAutonomyPanel()
-  autonomyPanelOpen.value = true
-  nextTick(() => {
-    autonomyPanelDialogRef.value?.focus()
-  })
-}
-
-function closeAutonomyPanel() {
-  autonomyPanelOpen.value = false
-  autonomyPanelToggleRef.value?.focus()
-}
-
-function onAutonomyPanelKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && autonomyPanelOpen.value) {
-    event.preventDefault()
-    closeAutonomyPanel()
-    return
-  }
-  if (autonomyPanelOpen.value && event.key === 'Tab') {
-    trapTabInElement(event, autonomyPanelDialogRef.value)
-  }
-}
-
-watch(autonomyPanelOpen, (open) => {
-  if (open) {
-    document.addEventListener('keydown', onAutonomyPanelKeydown)
-    bindAutonomyPanelPositioning()
-  } else {
-    document.removeEventListener('keydown', onAutonomyPanelKeydown)
-    unbindAutonomyPanelPositioning()
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onAutonomyPanelKeydown)
-  unbindAutonomyPanelPositioning()
-})
-
-// FAR-1899 follow-up: the save-as-template menu is a plain in-tree popover in
-// the SAME clipped content column as the retry-policy and autonomy panels, so
-// it carries the same sub-fit clipping (FAR-1861). It gets the same
-// `position: fixed` viewport anchoring, but LEFT-anchored (the menu hangs off
-// the left edge of its trigger) rather than right-aligned like the panels —
-// hence the explicit `align`.
-function positionSaveAsDropdown() {
-  saveAsDropdownStyle.value = anchoredPopoverStyle(
-    saveAsDropdownTriggerRef.value?.el ?? null,
-    SAVE_AS_DROPDOWN_METRICS.widthPx,
-    'left',
-  )
-}
-
-// Passive for the same reason as the panels: the handler only reads geometry
-// and never calls preventDefault.
-function bindSaveAsDropdownPositioning() {
-  document.addEventListener('scroll', positionSaveAsDropdown, { capture: true, passive: true })
-  window.addEventListener('resize', positionSaveAsDropdown, { passive: true })
-}
-
-function unbindSaveAsDropdownPositioning() {
-  // Only `capture` participates in listener matching; `passive` is add-only.
-  document.removeEventListener('scroll', positionSaveAsDropdown, true)
-  window.removeEventListener('resize', positionSaveAsDropdown)
-}
-
-function toggleSaveAsDropdown() {
-  if (showSaveAsDropdown.value) {
-    closeSaveAsDropdown()
-    return
-  }
-  // Anchor before paint so the menu never flashes at its static in-column
-  // position for a frame (same FAR-1899 anchor-before-paint as the panels).
-  positionSaveAsDropdown()
-  showSaveAsDropdown.value = true
-  nextTick(() => saveAsDropdownRef.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus())
-}
-
-// FAR-1899 review note: the save-as menu was the only toolbar popover without
-// an Escape handler, so a keyboard user had to reach the toggle (or pick an
-// item) to dismiss it. Same open/Escape/focus-return shape as the retry-policy
-// and autonomy panels: Escape closes it and returns focus to the toggle.
-function closeSaveAsDropdown() {
-  showSaveAsDropdown.value = false
-  saveAsDropdownTriggerRef.value?.focus()
-}
-
-function onSaveAsDropdownKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && showSaveAsDropdown.value) {
-    event.preventDefault()
-    closeSaveAsDropdown()
-  }
-}
-
-watch(showSaveAsDropdown, (open) => {
-  if (open) {
-    document.addEventListener('keydown', onSaveAsDropdownKeydown)
-    bindSaveAsDropdownPositioning()
-  } else {
-    document.removeEventListener('keydown', onSaveAsDropdownKeydown)
-    unbindSaveAsDropdownPositioning()
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onSaveAsDropdownKeydown)
-  unbindSaveAsDropdownPositioning()
-})
-
-// A manual demote/promote writes earned_autonomy_level server-side; refetch
-// the pipeline so the toolbar ceiling control, the panel and any other
-// pipeline-derived state all re-read the same persisted value.
-async function onAutonomyChanged() {
-  await loadPipeline()
-}
-
-async function saveRetryPolicy() {
-  if (!canUpdatePipeline.value) return
-  if (retryPolicySaving.value) return
-  retryPolicyError.value = null
-  const max = Math.min(5, Math.max(0, Number(retryPolicyMaxRetries.value) || 0))
-  const granular = retryPolicyMode.value === 'specific'
-  const on = [...retryPolicyEvents.value]
-  if (granular && on.length === 0) {
-    // FAR-649: no silent inert policy — granular with zero events selected is
-    // blocked (the save button is disabled; this guard also blocks direct
-    // invocation). Switch to All-errors or select at least one event.
-    retryPolicyError.value = t('views.PipelineEditorView.retry_policy_warning_no_events')
-    return
-  }
-  if (granular && on.length > 0 && max === 0) {
-    retryPolicyError.value = t('views.PipelineEditorView.retry_policy_warning_no_max')
-    return
-  }
-  // FAR-525: rebuild the policy from a whitelist so no API-set key is silently
-  // destroyed: the legacy node-level `backoff` is preserved explicitly, and the
-  // run-level `backoff_schedule` is rebuilt from the panel inputs (never spread
-  // from the stored object, so junk inner keys are dropped). FAR-649: All-errors
-  // mode saves WITHOUT the `on` key (absent `on` = all retryable events at
-  // runtime); granular mode saves the explicit event list.
-  const delay = Math.min(300, Math.max(1, Math.round(Number(retryPolicyDelaySeconds.value) || 0)))
-  const multiplier = Math.min(10, Math.max(1, Number(retryPolicyMultiplier.value) || 0))
-  const policy: RetryPolicy = { max_retries: max }
-  if (granular) {
-    policy.on = on
-  }
-  if (retryPolicyLegacyBackoff.value !== undefined) {
-    policy.backoff = retryPolicyLegacyBackoff.value
-  }
-  policy.backoff_schedule = { delay_seconds: delay, multiplier }
-  const body: { retry_policy: RetryPolicy } = {
-    retry_policy: policy,
-  }
-  retryPolicySaving.value = true
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body,
-      signal,
-    }))
-    await loadPipeline()
-    retryPolicyOpen.value = false
-    retryPolicyToggleRef.value?.focus()
-    saveGraphError.value = null
-  } catch (e) {
-    retryPolicyError.value = `${t('views.PipelineEditorView.retry_policy_update_failed')}${formatApiError(e)}`
-  } finally {
-    retryPolicySaving.value = false
-  }
-}
 
 const folders = ref<FolderItem[]>([])
 // A failed folder-list load must be visible AND retryable: the folder
@@ -5350,6 +4975,18 @@ defineExpose({
   hasPlacedPositions,
   layoutNodeInputs,
   syncNodePositionsFromFlow,
+  anchoredPopoverStyle,
+  saveAsDropdownTriggerRef,
+  saveAsDropdownRef,
+  retryPolicyToggleRef,
+  retryPolicyPanelRef,
+  positionRetryPolicyPanel,
+  storedPipelineRetryPolicy,
+  worstCaseTimeoutSeconds,
+  onRetryPolicyKeydown,
+  autonomyPanelToggleRef,
+  autonomyPanelDialogRef,
+  onAutonomyPanelKeydown,
 })
 
 const isViewing = computed(

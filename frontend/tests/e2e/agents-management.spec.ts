@@ -95,6 +95,90 @@ test.describe('Agent management UI', { tag: '@regression' }, () => {
     await expect(page.getByTestId('agent-detail-edit')).toBeVisible()
   })
 
+  test('shows inheritance provenance and the resolved preview on the agent detail page', { tag: '@regression' }, async ({ page, env }) => {
+    await loginAsAdmin(page, env)
+    await page.route('**/api/v1/auth/permissions', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ permissions: [...PERMISSIONS, 'snippet.list', 'secret.use'] }) }),
+    )
+    await page.route('**/api/v1/agents/agent-1/versions/version-1/preview', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          resolved_digest: 'resolved-e2e-digest',
+          bundle_digest: 'bundle-e2e-digest',
+          resolved_json: {
+            harness: 'opencodev1',
+            model: { modelClass: 'builder', modelId: 'gpt-test' },
+            roleSnippets: [{ targetKey: 'role-base', slug: 'base-role', name: 'Base Role', body: 'Base role body', origin: 'parent' }],
+            guidanceSnippets: [{ targetKey: 'guide-new', slug: 'guide-new', name: 'Guide', body: 'Local guide', origin: 'version' }],
+            files: [],
+            mcpServers: [],
+            secretRefs: [],
+            permissions: { read: 'ask' },
+            requiredEnvironmentCapabilities: ['harness:opencodev1'],
+          },
+          provenance: {
+            version: { versionId: 'version-1', versionNo: 2 },
+            parent: { versionId: 'parent-1', chain: ['parent-1'], depth: 1 },
+            snippet: [
+              { field: 'role', targetKey: 'role-base', origin: 'parent' },
+              { field: 'guidance', targetKey: 'guide-new', origin: 'version' },
+            ],
+            permission: [{ targetKey: 'read', value: 'ask', origin: 'parent' }],
+            capability: [{ targetKey: 'harness:opencodev1', origin: 'parent' }],
+            override: [],
+            removed: [],
+          },
+        }),
+      }),
+    )
+    await page.route('**/api/v1/agents/agent-1/versions/version-1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'version-1',
+          version_no: 2,
+          status: 'published',
+          kind: 'harness',
+          harness: 'opencodev1',
+          parent_version_id: 'parent-1',
+          parent_version_no: 1,
+          bundle_digest: 'sha256:version-digest',
+          prompt_template: 'Version prompt preview',
+        }),
+      }),
+    )
+    await page.route('**/api/v1/agents/agent-1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          slug: 'review-bot',
+          current_version_id: 'version-1',
+          current_version_no: 2,
+          current_version_status: 'published',
+          current_version_parent_no: 1,
+          current_version_digest: 'sha256:version-digest',
+          current_version_harness: 'opencodev1',
+          used_by_count: 2,
+          prompt_template: 'Agent prompt',
+        }),
+      }),
+    )
+    await page.goto('/agents/agent-1')
+    await expect(page.getByTestId('agent-inheritance-summary')).toContainText('Based on version 1')
+    await expect(page.getByTestId('agent-inheritance-inherited-list')).toContainText('role-base')
+    await expect(page.getByTestId('agent-inheritance-changed-list')).toContainText('guide-new')
+    await expect(page.getByTestId('agent-resolved-preview-resolved-digest')).toContainText('resolved-e2e-digest')
+    await expect(page.getByTestId('agent-resolved-preview-bundle-digest')).toContainText('bundle-e2e-digest')
+  })
+
   test('starts from a seeded example and publishes a draft version', { tag: '@regression' }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
     await page.route('**/api/v1/auth/permissions', (route) =>

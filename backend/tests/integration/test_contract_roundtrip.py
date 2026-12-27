@@ -74,6 +74,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
@@ -383,6 +384,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
         "seed": "run_attempt",
     },
+    {
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -565,11 +572,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: the ratchet and is NOT live coverage, so it declares no live-call key (see
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
-    {
-        "path": "/api/v1/agents/{agent_id}",
-        "method": "get",
-        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
-    },
     {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
@@ -1701,6 +1703,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_tag_endpoint_api_v1_tags_post",
         "status": "201",
     },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
 
 
@@ -2735,6 +2762,57 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
     },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
@@ -3946,13 +4024,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
-        "current_version_id": None,
-        "current_version_no": None,
-        "current_version_status": None,
-        "current_version_digest": None,
-        "current_version_parent_no": None,
-        "current_version_harness": None,
-        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5973,7 +6044,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run", "run_attempt"}:
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -5988,6 +6059,35 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
                 )
         if seed == "run_attempt":
             from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -6287,6 +6387,18 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert item["author"] == "harness-runner"
         assert item["source_kind"] == "in_harness_hook"
         assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(

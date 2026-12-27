@@ -68,6 +68,7 @@ from farna.core.workspace_allowlist import (
     WorkspaceFolderAlreadyAllowedError,
     WorkspaceFolderLimitError,
     add_runner_workspace_folder,
+    folder_exists_on_disk,
     list_runner_workspace_folders,
     remove_runner_workspace_folder,
 )
@@ -597,6 +598,7 @@ class WorkspaceFolderSummary(BaseModel):
     name: str
     read_only: bool
     is_default: bool
+    exists_on_disk: bool | None = None
 
 
 class RunnerWorkspaceCapabilityResponse(BaseModel):
@@ -641,6 +643,7 @@ async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> 
     local_status = await local_runner_status(use_cache=True)
     default_exists = await asyncio.to_thread(lambda: Path(default_workspace_path()).is_dir())
     docker_configured, _providers = await asyncio.to_thread(_engine_gate_snapshot)
+    exists_by_id = await asyncio.to_thread(lambda: {folder.id: folder_exists_on_disk(folder) for folder in folders})
     return RunnerWorkspaceCapabilityResponse(
         local_runner_available=local_status.state == "available",
         local_runner_state=local_status.state,
@@ -652,6 +655,7 @@ async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> 
                 name=folder.name,
                 read_only=folder.read_only,
                 is_default=folder.is_default,
+                exists_on_disk=exists_by_id[folder.id],
             )
             for folder in folders
         ],

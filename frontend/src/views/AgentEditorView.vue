@@ -412,6 +412,7 @@
             id="agent-editor-capabilities"
             :label="$t('views.AgentEditorView.required_environment_capabilities')"
             :help="$t('views.AgentEditorView.required_environment_capabilities_help')"
+            :error="fieldErrors.capabilities"
           >
             <Input
               v-model="form.required_environment_capabilities"
@@ -450,6 +451,100 @@
               {{ $t('views.AgentEditorView.executable_help') }}
             </p>
           </div>
+        </fieldset>
+
+        <fieldset v-if="form.kind === 'harness'" class="space-y-5" data-testid="agent-editor-resources">
+          <legend class="text-base font-semibold">{{ $t('views.AgentEditorView.resources') }}</legend>
+
+          <AgentInheritanceSummary
+            v-if="showInheritanceSection"
+            :preview="displayPreview"
+            :parent-label="inheritanceParentLabel"
+            :parent-newer-version="parentNewerVersion"
+            :can-rebase="canEditAgent"
+            :rebasing="rebasing"
+            :show-parent-check="showParentCheck"
+            :checking-parent="checkingParent"
+            :check-message="parentCheckMessage"
+            :check-error="parentCheckError"
+            @rebase="rebaseOntoNewerParent"
+            @check-parent="checkParentUpdates"
+          />
+          <Notice
+            v-if="inheritanceNotice"
+            variant="success"
+            live="polite"
+            data-testid="agent-inheritance-notice"
+          >
+            {{ inheritanceNotice }}
+          </Notice>
+          <AgentResolvedPreview
+            v-if="showInheritanceSection"
+            :preview="displayPreview"
+            :loading="previewLoading"
+            :error="previewError"
+            :on-retry="refreshPreview"
+          />
+          <p v-else class="text-xs text-muted-foreground" data-testid="agent-editor-preview-hint">
+            {{ $t('views.AgentEditorView.preview_after_save') }}
+          </p>
+
+          <BaseCard padding="sm" class="space-y-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.role_guidance_snippets') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.snippets_help') }}</p>
+            <ErrorAlert
+              v-if="snippetCatalogError"
+              :message="snippetCatalogError"
+              :retryable="false"
+              data-testid="agent-editor-snippet-catalog-error"
+            />
+            <AgentSnippetEditor
+              v-model="snippetOps"
+              :catalog="snippetCatalog"
+              :inherited="inheritedSnippets"
+            />
+          </BaseCard>
+
+          <BaseCard padding="sm" class="space-y-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.skills_files') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.skills_files_help') }}</p>
+            <AgentFileEditor v-model="fileOps" :inherited="inheritedFiles" />
+          </BaseCard>
+
+          <BaseCard padding="sm" class="space-y-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.mcp_servers') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.mcp_servers_help') }}</p>
+            <ErrorAlert
+              v-if="mcpCatalogError"
+              :message="mcpCatalogError"
+              :retryable="false"
+              data-testid="agent-editor-mcp-catalog-error"
+            />
+            <AgentMcpEditor v-model="mcpOps" :servers="mcpServers" :inherited="inheritedMcp" />
+          </BaseCard>
+
+          <BaseCard padding="sm" class="space-y-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.secret_references') }}</h3>
+            <AgentSecretEditor
+              v-model="secretOps"
+              :inherited="inheritedSecrets"
+              :can-use-secrets="canEditSecrets"
+            />
+          </BaseCard>
+
+          <BaseCard padding="sm" class="space-y-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.tool_permissions') }}</h3>
+            <AgentPermissionsEditor v-model="localPermissions" :preview="displayPreview" />
+          </BaseCard>
+
+          <p
+            v-if="resourceValidationError"
+            class="text-sm text-destructive"
+            role="alert"
+            data-testid="agent-editor-resource-error"
+          >
+            {{ resourceValidationError }}
+          </p>
         </fieldset>
 
         <ErrorAlert
@@ -495,20 +590,38 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { components } from '../lib/api/client'
-import { api } from '../lib/api/client'
-import { formatApiError } from '../lib/api/formatError'
 import {
   buildParentVersionOptions,
   computeFieldErrors,
-  exampleFormFields,
   initialAgentForm,
-  normalizeTemplateId,
-  normalizedSlug,
-  splitCapabilities,
-  splitCommands,
   type SelectOption,
 } from '../lib/agentEditorForm'
+import {
+  clearPreservedSettings,
+  createPreservedSettings,
+  setPreservedSettings,
+  versionCreateBody,
+  versionUpdateBody,
+  type AgentEditorPayloadContext,
+} from '../lib/agentEditorPayloads'
+import {
+  emptyResourceOps,
+  resourceOpsFromVersion,
+  resourceValidationError as computeResourceValidationError,
+} from '../lib/agentEditorResources'
 import { createAgentEditorLoader } from '../composables/useAgentEditorLoader'
+import { useAgentEditorPreview } from '../composables/useAgentEditorPreview'
+import { useAgentEditorSave } from '../composables/useAgentEditorSave'
+import { useAgentEditorSources } from '../composables/useAgentEditorSources'
+import { inheritedPermissionValues } from '../composables/useAgentInheritance'
+import {
+  isPermissionValue,
+  type AgentFileOperation,
+  type AgentMcpOperation,
+  type AgentPermissionValue,
+  type AgentSecretRefOperation,
+  type AgentSnippetOperation,
+} from '../composables/useAgentResources'
 import { useDataFetch } from '../composables/useDataFetch'
 import { usePlanStore } from '../stores/planStore'
 import AppSelect from '../components/shared/AppSelect.vue'
@@ -516,6 +629,13 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import AgentFileEditor from '../components/agents/AgentFileEditor.vue'
+import AgentInheritanceSummary from '../components/agents/AgentInheritanceSummary.vue'
+import AgentMcpEditor from '../components/agents/AgentMcpEditor.vue'
+import AgentPermissionsEditor from '../components/agents/AgentPermissionsEditor.vue'
+import AgentResolvedPreview from '../components/agents/AgentResolvedPreview.vue'
+import AgentSecretEditor from '../components/agents/AgentSecretEditor.vue'
+import AgentSnippetEditor from '../components/agents/AgentSnippetEditor.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
@@ -525,12 +645,7 @@ import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
 
 type AgentResponse = components['schemas']['AgentResponse']
-type AgentCreate = components['schemas']['AgentCreate']
-type AgentUpdate = components['schemas']['AgentUpdate']
 type AgentVersionResponse = components['schemas']['AgentVersionResponse']
-type AgentVersionCreate = components['schemas']['AgentVersionCreate']
-type AgentVersionUpdate = components['schemas']['AgentVersionUpdate']
-type LibraryPrimitive = components['schemas']['LibraryPrimitiveResponse']
 type ModelBackendResponse = components['schemas']['ModelBackendResponse']
 type SchemaResponse = components['schemas']['farna__api__routes__schemas__SchemaResponse']
 
@@ -547,45 +662,11 @@ const justCreated = computed(() => route.query.created === '1')
 const canPublish = computed(() => planStore.userPermissions.includes('agent.publish'))
 
 const form = reactive(initialAgentForm())
-
-/**
- * The agent's loaded schema bindings, kept so an edit only sends a schema id
- * when the operator actually changed it. The PATCH resolves an omitted version
- * to the org's "latest" placeholder, so re-sending an unchanged id would
- * silently move a pinned binding to latest.
- */
 const originalSchemas = reactive({
   input_schema_id: null as string | null,
   output_schema_id: null as string | null,
 })
-
-type PreservableSettings = {
-  token_budget?: number | null
-  parameter_schema_id?: string | null
-  schema_profile?: string | null
-}
-
-const preservedSettings = reactive<{
-  token_budget: number | null
-  parameter_schema_id: string | null
-  schema_profile: string | null
-}>({ token_budget: null, parameter_schema_id: null, schema_profile: null })
-
-function setPreservedSettings(source: PreservableSettings): void {
-  preservedSettings.token_budget = source.token_budget ?? null
-  preservedSettings.parameter_schema_id = source.parameter_schema_id ?? null
-  preservedSettings.schema_profile = source.schema_profile ?? null
-}
-
-function preservedSettingsFields(): Pick<AgentVersionCreate, 'token_budget' | 'parameter_schema_id' | 'schema_profile'> {
-  const fields: Pick<AgentVersionCreate, 'token_budget' | 'parameter_schema_id' | 'schema_profile'> = {}
-  if (preservedSettings.token_budget !== null) fields.token_budget = preservedSettings.token_budget
-  if (preservedSettings.parameter_schema_id !== null) fields.parameter_schema_id = preservedSettings.parameter_schema_id
-  if (preservedSettings.schema_profile !== null) {
-    fields.schema_profile = preservedSettings.schema_profile as AgentVersionCreate['schema_profile']
-  }
-  return fields
-}
+const preservedSettings = reactive(createPreservedSettings())
 
 const modelBackends = ref<ModelBackendResponse[]>([])
 const schemas = ref<SchemaResponse[]>([])
@@ -611,22 +692,240 @@ const draftVersionId = ref<string | null>(null)
 const parentVersionId = ref('')
 const basedOnParentNo = ref<number | null>(null)
 const agentVersions = ref<AgentVersionResponse[]>([])
-
+const parentAgentId = ref<string | null>(null)
+const parentAgentName = ref('')
+const startFromLibraryId = ref<string | null>(null)
 const startMode = ref<'blank' | 'existing' | 'seeded'>(
   route.query.start_from === 'existing' || route.query.start_from === 'seeded' ? route.query.start_from : 'blank',
 )
-const sourceAgents = ref<AgentResponse[]>([])
-const sourceVersions = ref<AgentVersionResponse[]>([])
-const sourceExamples = ref<LibraryPrimitive[]>([])
-const selectedAgentId = ref('')
-const selectedAgentVersionId = ref('')
-const selectedExampleId = ref('')
-const sourceLoading = ref(false)
-const sourceError = ref<string | null>(null)
-const startFromLibraryId = ref<string | null>(null)
-const sourceAgentsLoaded = ref(false)
-const sourceExamplesLoaded = ref(false)
-let sourceVersionsRequestToken = 0
+
+const snippetOps = ref<AgentSnippetOperation[]>([])
+const fileOps = ref<AgentFileOperation[]>([])
+const mcpOps = ref<AgentMcpOperation[]>([])
+const secretOps = ref<AgentSecretRefOperation[]>([])
+const localPermissions = ref<Record<string, AgentPermissionValue | null>>({})
+
+function applyAgent(agent: AgentResponse): void {
+  form.name = agent.name
+  form.description = agent.description ?? ''
+  form.slug = agent.slug ?? ''
+  form.kind = agent.kind ?? 'inline_llm'
+  form.prompt_template = agent.prompt_template
+  form.model_backend_id = agent.model_backend_id ?? undefined
+  form.input_schema_id = agent.input_schema_id ?? undefined
+  form.output_schema_id = agent.output_schema_id ?? undefined
+  form.template_id = agent.template_id ?? ''
+  form.required_environment_capabilities = (agent.required_environment_capabilities ?? []).join(', ')
+  form.agent_commands = (agent.agent_commands ?? []).join('\n')
+  form.is_executable = agent.is_executable
+  originalSchemas.input_schema_id = agent.input_schema_id
+  originalSchemas.output_schema_id = agent.output_schema_id
+  catalogueSource.value = agent.catalogue_source ?? null
+  divergedFromSource.value = agent.diverged_from_source ?? false
+  setPreservedSettings(agent, preservedSettings)
+}
+
+function applyVersionConfig(version: AgentVersionResponse): void {
+  form.kind = version.kind
+  form.harness = version.harness ?? ''
+  form.model_class = version.model_class ?? ''
+  form.prompt_template = version.prompt_template ?? ''
+  form.model_backend_id = version.model_backend_id ?? undefined
+  form.input_schema_id = version.input_schema_id ?? undefined
+  form.output_schema_id = version.output_schema_id ?? undefined
+  form.required_environment_capabilities = (version.required_environment_capabilities ?? []).join(', ')
+  form.agent_commands = (version.agent_commands ?? []).join('\n')
+  originalSchemas.input_schema_id = form.input_schema_id ?? null
+  originalSchemas.output_schema_id = form.output_schema_id ?? null
+  if (version.token_budget != null) preservedSettings.token_budget = version.token_budget
+  if (version.parameter_schema_id != null) preservedSettings.parameter_schema_id = version.parameter_schema_id
+  if (version.schema_profile != null) preservedSettings.schema_profile = version.schema_profile
+}
+
+function applyVersionResources(version: AgentVersionResponse): void {
+  const ops = resourceOpsFromVersion(version)
+  snippetOps.value = ops.snippetOps
+  fileOps.value = ops.fileOps
+  mcpOps.value = ops.mcpOps
+  secretOps.value = ops.secretOps
+  localPermissions.value = ops.localPermissions
+}
+
+function resetResourceOps(): void {
+  const empty = emptyResourceOps()
+  snippetOps.value = empty.snippetOps
+  fileOps.value = empty.fileOps
+  mcpOps.value = empty.mcpOps
+  secretOps.value = empty.secretOps
+  localPermissions.value = empty.localPermissions
+}
+
+let previewApi: ReturnType<typeof useAgentEditorPreview> | null = null
+
+function resetResourceState(): void {
+  resetResourceOps()
+  previewApi?.resetPreviewState()
+}
+
+function resetForm(): void {
+  Object.assign(form, initialAgentForm())
+  originalSchemas.input_schema_id = null
+  originalSchemas.output_schema_id = null
+  clearPreservedSettings(preservedSettings)
+  createdId.value = null
+  draftVersionId.value = null
+  resetResourceState()
+}
+
+function clearSourceSelection(): void {
+  resetForm()
+  parentVersionId.value = ''
+  basedOnParentNo.value = null
+  parentAgentId.value = null
+  parentAgentName.value = ''
+  startFromLibraryId.value = null
+}
+
+const canEditAgent = computed(() => {
+  const permission = isEdit.value ? 'agent.update' : 'agent.create'
+  return planStore.userPermissions.includes(permission)
+})
+const canEditSecrets = computed(
+  () => planStore.permissionsSource === 'server' && planStore.userPermissions.includes('secret.use'),
+)
+
+const sources = useAgentEditorSources({
+  isEdit,
+  form,
+  originalSchemas,
+  preservedSettings,
+  parentVersionId,
+  basedOnParentNo,
+  parentAgentId,
+  parentAgentName,
+  startFromLibraryId,
+  startMode,
+  applyVersionConfig,
+  clearSourceSelection,
+  resetForm,
+  resetResourceState,
+  onHarnessSourceVersion: (sourceAgentId, versionId) => {
+    void previewApi?.ensureResourceCatalogs()
+    void previewApi?.loadPreview(sourceAgentId, versionId, true)
+  },
+})
+const {
+  selectedAgentId,
+  selectedAgentVersionId,
+  selectedExampleId,
+  sourceLoading,
+  sourceError,
+  selectedAgent,
+  publishedSourceVersions,
+  sourceAgentOptions,
+  sourceVersionOptions,
+  sourceExampleOptions,
+  loadSourceAgents,
+  loadSourceExamples,
+  resetSourceState,
+} = sources
+const sourceVersions = sources.sourceVersions
+
+function payloadContext(): AgentEditorPayloadContext {
+  return {
+    form,
+    originalSchemas,
+    preservedSettings,
+    parentVersionId: parentVersionId.value,
+    startFromLibraryId: startFromLibraryId.value,
+    canEditSecrets: canEditSecrets.value,
+    localPermissions: localPermissions.value,
+    snippetOps: snippetOps.value,
+    fileOps: fileOps.value,
+    mcpOps: mcpOps.value,
+    secretOps: secretOps.value,
+  }
+}
+
+const previewState = useAgentEditorPreview({
+  isEdit,
+  agentId,
+  form,
+  agentVersions,
+  draftVersionId,
+  parentVersionId,
+  basedOnParentNo,
+  parentAgentId,
+  parentAgentName,
+  selectedAgentId,
+  selectedAgentVersionId,
+  sourceVersions,
+  canEditAgent,
+  submitError,
+  versionCreateBody: () => versionCreateBody(payloadContext()),
+  versionUpdateBody: (options) => versionUpdateBody(payloadContext(), options),
+})
+previewApi = previewState
+
+const {
+  snippetCatalog,
+  snippetCatalogError,
+  mcpServers,
+  mcpCatalogError,
+  previewLoading,
+  previewError,
+  parentNewerVersion,
+  parentContext,
+  parentCheckMessage,
+  parentCheckError,
+  checkingParent,
+  rebasing,
+  inheritanceNotice,
+  displayPreview,
+  inheritedSnippets,
+  inheritedFiles,
+  inheritedMcp,
+  inheritedSecrets,
+  showParentCheck,
+  refreshPreview,
+  recomputeParentNewer,
+  loadPreview,
+  ensureResourceCatalogs,
+  loadParentContext,
+  checkParentUpdates,
+  rebaseOntoNewerParent,
+} = previewState
+
+const inheritanceParentLabel = computed(() => {
+  if (!isEdit.value) {
+    const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
+    if (!selectedAgent.value || !version) return ''
+    return `${selectedAgent.value.name} v${version.version_no}`
+  }
+  if (basedOnParentNo.value == null) return ''
+  const parentIsOwnVersion = agentVersions.value.some((version) => version.id === parentVersionId.value)
+  const parentName = parentAgentName.value || parentContext.value?.agentName || (parentIsOwnVersion ? form.name : '')
+  if (!parentName) return t('views.AgentEditorView.parent_version_label', { version: basedOnParentNo.value })
+  return `${parentName} v${basedOnParentNo.value}`
+})
+
+const showInheritanceSection = computed(() => isEdit.value || Boolean(selectedAgentVersionId.value))
+
+function inheritedPermissionValue(category: string): AgentPermissionValue | undefined {
+  const raw = inheritedPermissionValues(displayPreview.value)[category]
+  return isPermissionValue(raw) ? raw : undefined
+}
+
+const resourceValidationError = computed(() =>
+  computeResourceValidationError({
+    ...payloadContext(),
+    kind: form.kind,
+    requiredEnvironmentCapabilities: form.required_environment_capabilities,
+    canUseSecrets: canEditSecrets.value,
+    inheritedPermission: inheritedPermissionValue,
+    translate: (key, params) => t(key, params ?? {}),
+  }),
+)
 
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),
@@ -648,24 +947,9 @@ const startModeOptions = computed<SelectOption[]>(() => [
   { value: 'existing', label: t('views.AgentEditorView.start_mode_existing') },
   { value: 'seeded', label: t('views.AgentEditorView.start_mode_seeded') },
 ])
-const selectedAgent = computed(() => sourceAgents.value.find((agent) => agent.id === selectedAgentId.value) ?? null)
-const publishedSourceVersions = computed(() => sourceVersions.value.filter((version) => version.status === 'published'))
-const publishedAgentVersions = computed(() => agentVersions.value.filter((version) => version.status === 'published'))
-const sourceAgentOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('views.AgentEditorView.start_agent_placeholder') },
-  ...sourceAgents.value.map((agent) => ({ value: agent.id, label: agent.name })),
-])
-const sourceVersionOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('views.AgentEditorView.start_version_placeholder') },
-  ...publishedSourceVersions.value.map((version) => ({
-    value: version.id,
-    label: t('views.AgentEditorView.version_option', { version: version.version_no }),
-  })),
-])
-const sourceExampleOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('views.AgentEditorView.start_example_placeholder') },
-  ...sourceExamples.value.map((example) => ({ value: example.id, label: example.name })),
-])
+const publishedAgentVersions = computed(() =>
+  agentVersions.value.filter((version) => version.status === 'published'),
+)
 const parentVersionOptions = computed<SelectOption[]>(() =>
   buildParentVersionOptions(
     publishedAgentVersions.value,
@@ -690,252 +974,8 @@ const basedOnText = computed(() => {
   return t('views.AgentEditorView.based_on', { agent: form.name, version: basedOnParentNo.value })
 })
 
-function resetForm(): void {
-  Object.assign(form, initialAgentForm())
-  originalSchemas.input_schema_id = null
-  originalSchemas.output_schema_id = null
-  setPreservedSettings({})
-  createdId.value = null
-  draftVersionId.value = null
-}
-
-function clearSourceSelection(): void {
-  resetForm()
-  parentVersionId.value = ''
-  basedOnParentNo.value = null
-  startFromLibraryId.value = null
-}
-
-function applyAgent(agent: AgentResponse): void {
-  form.name = agent.name
-  form.description = agent.description ?? ''
-  form.slug = agent.slug ?? ''
-  form.kind = agent.kind ?? 'inline_llm'
-  form.prompt_template = agent.prompt_template
-  form.model_backend_id = agent.model_backend_id ?? undefined
-  form.input_schema_id = agent.input_schema_id ?? undefined
-  form.output_schema_id = agent.output_schema_id ?? undefined
-  form.template_id = agent.template_id ?? ''
-  form.required_environment_capabilities = (agent.required_environment_capabilities ?? []).join(', ')
-  form.agent_commands = (agent.agent_commands ?? []).join('\n')
-  form.is_executable = agent.is_executable
-  originalSchemas.input_schema_id = agent.input_schema_id
-  originalSchemas.output_schema_id = agent.output_schema_id
-  catalogueSource.value = agent.catalogue_source ?? null
-  divergedFromSource.value = agent.diverged_from_source ?? false
-  setPreservedSettings({
-    token_budget: agent.token_budget ?? null,
-    parameter_schema_id: agent.parameter_schema_id ?? null,
-    schema_profile: agent.schema_profile ?? null,
-  })
-}
-
-function applyVersionConfig(version: AgentVersionResponse): void {
-  form.kind = version.kind
-  form.harness = version.harness ?? ''
-  form.model_class = version.model_class ?? ''
-  form.prompt_template = version.prompt_template ?? ''
-  form.model_backend_id = version.model_backend_id ?? undefined
-  form.input_schema_id = version.input_schema_id ?? undefined
-  form.output_schema_id = version.output_schema_id ?? undefined
-  form.required_environment_capabilities = (version.required_environment_capabilities ?? []).join(', ')
-  form.agent_commands = (version.agent_commands ?? []).join('\n')
-  originalSchemas.input_schema_id = form.input_schema_id ?? null
-  originalSchemas.output_schema_id = form.output_schema_id ?? null
-  if (version.token_budget != null) preservedSettings.token_budget = version.token_budget
-  if (version.parameter_schema_id != null) preservedSettings.parameter_schema_id = version.parameter_schema_id
-  if (version.schema_profile != null) preservedSettings.schema_profile = version.schema_profile
-}
-
-function applySourceVersion(): void {
-  const agent = selectedAgent.value
-  const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
-  if (!agent || !version) {
-    clearSourceSelection()
-    return
-  }
-  setPreservedSettings({
-    token_budget: agent.token_budget ?? null,
-    parameter_schema_id: agent.parameter_schema_id ?? null,
-    schema_profile: agent.schema_profile ?? null,
-  })
-  form.name = t('views.AgentEditorView.copy_name', { name: agent.name })
-  form.description = agent.description ?? ''
-  form.slug = ''
-  form.kind = version.kind
-  applyVersionConfig(version)
-  if (version.prompt_template == null) form.prompt_template = agent.prompt_template
-  if (!version.model_backend_id && agent.model_backend_id) form.model_backend_id = agent.model_backend_id
-  if (!version.input_schema_id && agent.input_schema_id) form.input_schema_id = agent.input_schema_id
-  if (!version.output_schema_id && agent.output_schema_id) form.output_schema_id = agent.output_schema_id
-  const pinsParent = version.kind === 'harness'
-  parentVersionId.value = pinsParent ? version.id : ''
-  basedOnParentNo.value = pinsParent ? version.version_no : null
-  startFromLibraryId.value = null
-}
-
-function applySourceExample(): void {
-  const example = sourceExamples.value.find((item) => item.id === selectedExampleId.value)
-  if (!example) {
-    clearSourceSelection()
-    return
-  }
-  setPreservedSettings({})
-  Object.assign(form, exampleFormFields(example))
-  originalSchemas.input_schema_id = null
-  originalSchemas.output_schema_id = null
-  parentVersionId.value = ''
-  basedOnParentNo.value = null
-  startFromLibraryId.value = example.id
-}
-
-async function loadSourceAgents(): Promise<void> {
-  if (sourceAgentsLoaded.value) return
-  sourceLoading.value = true
-  sourceError.value = null
-  try {
-    const response = await api.GET('/api/v1/agents', { params: { query: { page: 1, page_size: 100 } } })
-    if (response.error) throw new Error(formatApiError(response.error))
-    sourceAgents.value = response.data?.items ?? []
-    sourceAgentsLoaded.value = true
-  } catch (err) {
-    sourceError.value = formatApiError(err)
-  } finally {
-    sourceLoading.value = false
-  }
-}
-
-async function loadSourceVersions(id: string): Promise<void> {
-  const token = ++sourceVersionsRequestToken
-  sourceLoading.value = true
-  sourceError.value = null
-  sourceVersions.value = []
-  try {
-    const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
-      params: { path: { agent_id: id }, query: { limit: 100 } },
-    })
-    if (token !== sourceVersionsRequestToken) return
-    if (response.error) throw new Error(formatApiError(response.error))
-    sourceVersions.value = response.data?.items ?? []
-  } catch (err) {
-    if (token !== sourceVersionsRequestToken) return
-    sourceError.value = formatApiError(err)
-  } finally {
-    if (token === sourceVersionsRequestToken) sourceLoading.value = false
-  }
-}
-
-async function loadSourceExamples(): Promise<void> {
-  if (sourceExamplesLoaded.value) return
-  sourceLoading.value = true
-  sourceError.value = null
-  try {
-    const response = await api.GET('/api/v1/libraries', {
-      params: { query: { primitive_type: 'agent', page: 1, page_size: 100 } },
-    })
-    if (response.error) throw new Error(formatApiError(response.error))
-    sourceExamples.value = response.data?.items ?? []
-    sourceExamplesLoaded.value = true
-  } catch (err) {
-    sourceError.value = formatApiError(err)
-  } finally {
-    sourceLoading.value = false
-  }
-}
-
-watch(startMode, (mode) => {
-  selectedAgentId.value = ''
-  selectedAgentVersionId.value = ''
-  selectedExampleId.value = ''
-  sourceVersionsRequestToken += 1
-  sourceVersions.value = []
-  sourceError.value = null
-  startFromLibraryId.value = null
-  parentVersionId.value = ''
-  basedOnParentNo.value = null
-  resetForm()
-  if (mode === 'existing') void loadSourceAgents()
-  if (mode === 'seeded') void loadSourceExamples()
-})
-watch(selectedAgentId, (id) => {
-  selectedAgentVersionId.value = ''
-  parentVersionId.value = ''
-  basedOnParentNo.value = null
-  if (id) {
-    void loadSourceVersions(id)
-  } else {
-    sourceVersionsRequestToken += 1
-    sourceVersions.value = []
-    sourceError.value = null
-    sourceLoading.value = false
-  }
-})
-watch(selectedAgentVersionId, () => applySourceVersion())
-watch(selectedExampleId, () => applySourceExample())
-watch(parentVersionId, (id) => {
-  if (!isEdit.value) return
-  if (!id) {
-    basedOnParentNo.value = null
-    return
-  }
-  const version = agentVersions.value.find((item) => item.id === id)
-  if (version) basedOnParentNo.value = version.version_no
-})
-
-const loadEditor = createAgentEditorLoader({
-  isEdit,
-  agentId,
-  startMode,
-  isHarness: () => form.kind === 'harness',
-  modelBackends,
-  schemas,
-  agentVersions,
-  draftVersionId,
-  parentVersionId,
-  basedOnParentNo,
-  applyAgent,
-  applyVersionConfig,
-  loadSourceAgents,
-  loadSourceExamples,
-  translate: (key) => t(key),
-})
-
-const { loading, error, fetched, load: reload } = useDataFetch<null>(loadEditor)
-
-const ready = computed(() => !loading.value && !error.value && fetched.value)
-
-// Vue Router reuses this component instance when both agent routes resolve to
-// the same view (create -> edit after a create, or one edit URL -> another), so
-// the load is re-run on a route change instead of relying on a remount.
-watch(
-  () => [route.name, route.params.id],
-  () => {
-    submitted.value = false
-    publishAttempted.value = false
-    submitError.value = null
-    publishedNotice.value = null
-    parentVersionId.value = ''
-    basedOnParentNo.value = null
-    agentVersions.value = []
-    resetForm()
-    startMode.value = route.query.start_from === 'existing' || route.query.start_from === 'seeded' ? route.query.start_from : 'blank'
-    selectedAgentId.value = ''
-    selectedAgentVersionId.value = ''
-    selectedExampleId.value = ''
-    sourceAgents.value = []
-    sourceVersions.value = []
-    sourceVersionsRequestToken += 1
-    sourceExamples.value = []
-    sourceAgentsLoaded.value = false
-    sourceExamplesLoaded.value = false
-    sourceError.value = null
-    startFromLibraryId.value = null
-    if (fetched.value) void reload()
-  },
-)
-
-const fieldErrors = computed(() =>
-  computeFieldErrors(
+const fieldErrors = computed(() => {
+  const errors = computeFieldErrors(
     {
       submitted: submitted.value,
       publishAttempted: publishAttempted.value,
@@ -953,220 +993,112 @@ const fieldErrors = computed(() =>
       model_class: form.model_class,
     },
     (key) => t(key),
-  ),
-)
-
+  )
+  const invalidCapability = form.required_environment_capabilities
+    .split(/[\s,]+/)
+    .map((part) => part.trim())
+    .find((capability) => capability.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(capability))
+  return {
+    ...errors,
+    capabilities:
+      submitted.value && invalidCapability
+        ? t('views.AgentEditorView.capability_invalid', { capability: invalidCapability })
+        : '',
+  }
+})
 const hasFieldErrors = computed(() => Object.values(fieldErrors.value).some((message) => message.length > 0))
 
 function backToPipelines(): void {
   void router.push({ name: 'pipeline-list' })
 }
 
-function agentCreateBody(): AgentCreate {
-  const body: AgentCreate = {
-    name: form.name.trim(),
-    description: form.description.trim(),
-    is_executable: form.is_executable,
-    input_schema_id: form.input_schema_id ?? '',
-    output_schema_id: form.output_schema_id ?? '',
-    prompt_template: form.prompt_template,
-    model_backend_id: form.model_backend_id ?? '',
-    prompt_always_visible: false,
-    required_environment_capabilities: splitCapabilities(form.required_environment_capabilities),
-    template_id: normalizeTemplateId(form.template_id),
-    agent_commands: splitCommands(form.agent_commands),
-    kind: form.kind,
-    slug: normalizedSlug(form.name, form.slug),
-  }
-  if (startFromLibraryId.value) body.library_id = startFromLibraryId.value
-  return Object.assign(body, preservedSettingsFields())
-}
-
-function agentUpdateBody(): AgentUpdate {
-  const body: AgentUpdate = {
-    name: form.name.trim(),
-    description: form.description.trim(),
-    is_executable: form.is_executable,
-    prompt_template: form.prompt_template,
-    model_backend_id: form.model_backend_id ?? null,
-    required_environment_capabilities: splitCapabilities(form.required_environment_capabilities),
-    template_id: normalizeTemplateId(form.template_id),
-    agent_commands: splitCommands(form.agent_commands),
-    slug: normalizedSlug(form.name, form.slug),
-  }
-  // Only send a schema id that actually changed (see originalSchemas).
-  if ((form.input_schema_id ?? null) !== originalSchemas.input_schema_id) {
-    body.input_schema_id = form.input_schema_id ?? null
-  }
-  if ((form.output_schema_id ?? null) !== originalSchemas.output_schema_id) {
-    body.output_schema_id = form.output_schema_id ?? null
-  }
-  return Object.assign(body, preservedSettingsFields())
-}
-
-function versionCreateBody(): AgentVersionCreate {
-  const body: AgentVersionCreate = {
-    kind: form.kind,
-    harness: form.harness || null,
-    model_class: form.model_class.trim() || null,
-    model_backend_id: form.model_backend_id,
-    prompt_template: form.prompt_template,
-    agent_commands: splitCommands(form.agent_commands),
-    required_environment_capabilities: splitCapabilities(form.required_environment_capabilities),
-    input_schema_id: form.input_schema_id,
-    output_schema_id: form.output_schema_id,
-  }
-  if (parentVersionId.value) body.parent_version_id = parentVersionId.value
-  return Object.assign(body, preservedSettingsFields())
-}
-
-function versionUpdateBody(): AgentVersionUpdate {
-  const created = versionCreateBody()
-  return {
-    parent_version_id: parentVersionId.value || null,
-    harness: created.harness,
-    model_class: created.model_class,
-    model_backend_id: created.model_backend_id,
-    prompt_template: created.prompt_template,
-    agent_commands: created.agent_commands,
-    required_environment_capabilities: created.required_environment_capabilities,
-    input_schema_id: created.input_schema_id,
-    output_schema_id: created.output_schema_id,
-    ...preservedSettingsFields(),
-  }
-}
-
-async function saveAgentBasics(): Promise<string | null> {
-  if (!isCreate.value || createdId.value) {
-    const id = createdId.value ?? agentId.value
-    const { error: err } = await api.PATCH('/api/v1/agents/{agent_id}', {
-      params: { path: { agent_id: id } },
-      body: agentUpdateBody(),
-    })
-    if (err) {
-      submitError.value = formatApiError(err)
-      return null
+watch(parentVersionId, (id) => {
+  if (isEdit.value) {
+    if (!id) {
+      basedOnParentNo.value = null
+    } else {
+      const version = agentVersions.value.find((item) => item.id === id)
+      if (version) basedOnParentNo.value = version.version_no
     }
-    return id
   }
-  const { data, error: err } = await api.POST('/api/v1/agents', { body: agentCreateBody() })
-  if (err) {
-    submitError.value = formatApiError(err)
-    return null
-  }
-  if (!data?.id) {
-    submitError.value = t('views.AgentEditorView.create_failed')
-    return null
-  }
-  createdId.value = data.id
-  return data.id
-}
+  recomputeParentNewer()
+})
 
-async function saveHarnessDraft(id: string): Promise<string | null> {
-  if (form.kind !== 'harness') return null
-  if (draftVersionId.value) {
-    const { data, error: err } = await api.PATCH('/api/v1/agents/{agent_id}/versions/{version_id}', {
-      params: { path: { agent_id: id, version_id: draftVersionId.value } },
-      body: versionUpdateBody(),
-    })
-    if (err) {
-      submitError.value = formatApiError(err)
-      return null
-    }
-    return data?.id ?? draftVersionId.value
-  }
-  const { data, error: err } = await api.POST('/api/v1/agents/{agent_id}/versions', {
-    params: { path: { agent_id: id } },
-    body: versionCreateBody(),
-  })
-  if (err) {
-    submitError.value = formatApiError(err)
-    return null
-  }
-  if (!data?.id) {
-    submitError.value = t('views.AgentEditorView.create_failed')
-    return null
-  }
-  draftVersionId.value = data.id
-  return data.id
-}
+const loadEditor = createAgentEditorLoader({
+  isEdit,
+  agentId,
+  startMode,
+  isHarness: () => form.kind === 'harness',
+  modelBackends,
+  schemas,
+  agentVersions,
+  draftVersionId,
+  parentVersionId,
+  basedOnParentNo,
+  parentAgentId,
+  parentAgentName,
+  parentCheckError,
+  parentCheckMessage,
+  applyAgent,
+  applyVersionConfig,
+  applyVersionResources,
+  loadSourceAgents,
+  loadSourceExamples,
+  ensureResourceCatalogs,
+  loadPreview,
+  recomputeParentNewer,
+  loadParentContext,
+  translate: (key) => t(key),
+})
+const { loading, error, fetched, load: reload } = useDataFetch<null>(loadEditor)
+const ready = computed(() => !loading.value && !error.value && fetched.value)
 
-async function submit(): Promise<void> {
-  submitted.value = true
-  publishAttempted.value = false
-  submitError.value = null
-  publishedNotice.value = null
-  if (hasFieldErrors.value) {
-    submitError.value = t('views.AgentEditorView.validation_failed')
-    return
-  }
-  saving.value = true
-  try {
-    const id = await saveAgentBasics()
-    if (!id) return
-    if (form.kind === 'harness') {
-      const versionId = await saveHarnessDraft(id)
-      if (!versionId) return
-    }
-    if (isCreate.value) {
-      await router.replace({ name: 'agent-edit', params: { id }, query: { created: '1' } })
-      return
-    }
-    const agentResp = await api.GET('/api/v1/agents/{agent_id}', {
-      params: { path: { agent_id: id } },
-    })
-    if (!agentResp.error) applyAgent(agentResp.data)
-    if (route.query.created) {
-      await router.replace({ name: 'agent-edit', params: { id }, query: {} })
-    }
-  } catch (err) {
-    submitError.value = formatApiError(err)
-  } finally {
-    saving.value = false
-  }
-}
+const saveState = useAgentEditorSave({
+  route,
+  router,
+  isEdit,
+  isCreate,
+  agentId,
+  form,
+  createdId,
+  draftVersionId,
+  parentVersionId,
+  basedOnParentNo,
+  parentAgentId,
+  parentAgentName,
+  agentVersions,
+  submitted,
+  publishAttempted,
+  saving,
+  publishing,
+  submitError,
+  publishedNotice,
+  inheritanceNotice,
+  hasFieldErrors,
+  resourceValidationError,
+  payloadContext,
+  loadPreview,
+  applyAgent,
+  translate: (key, params) => t(key, params ?? {}),
+})
+const { submit, publishCurrent, saveHarnessDraft } = saveState
+defineExpose({ saveHarnessDraft })
 
-async function publishCurrent(): Promise<void> {
-  submitted.value = true
-  publishAttempted.value = true
-  submitError.value = null
-  publishedNotice.value = null
-  if (hasFieldErrors.value) {
-    submitError.value = t('views.AgentEditorView.validation_failed')
-    return
-  }
-  saving.value = true
-  publishing.value = true
-  try {
-    const id = await saveAgentBasics()
-    if (!id) return
-    const versionId = await saveHarnessDraft(id)
-    if (!versionId) return
-    const { data, error: err } = await api.POST('/api/v1/agents/{agent_id}/versions/{version_id}/publish', {
-      params: { path: { agent_id: id, version_id: versionId } },
-    })
-    if (err) {
-      submitError.value = formatApiError(err)
-      return
-    }
-    if (!data) {
-      submitError.value = t('views.AgentEditorView.create_failed')
-      return
-    }
-    draftVersionId.value = null
-    parentVersionId.value = data.id
-    basedOnParentNo.value = data.version_no
-    agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
-    const notice = t('views.AgentEditorView.publish_success', {
-      version: data.version_no,
-      digest: data.bundle_digest || data.resolved_digest || t('common.not_available'),
-    })
-    publishedNotice.value = notice
-  } catch (err) {
-    submitError.value = formatApiError(err)
-  } finally {
-    saving.value = false
-    publishing.value = false
-  }
-}
+watch(
+  () => [route.name, route.params.id],
+  () => {
+    submitted.value = false
+    publishAttempted.value = false
+    submitError.value = null
+    publishedNotice.value = null
+    parentVersionId.value = ''
+    basedOnParentNo.value = null
+    agentVersions.value = []
+    resetForm()
+    resetSourceState()
+    startMode.value =
+      route.query.start_from === 'existing' || route.query.start_from === 'seeded' ? route.query.start_from : 'blank'
+    if (fetched.value) void reload()
+  },
+)
 </script>

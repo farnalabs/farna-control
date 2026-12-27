@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncGenerator, Mapping
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
@@ -22,7 +23,7 @@ from farna.capture.contract import (
 )
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
-from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload, list_observation_captures
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -245,6 +246,45 @@ async def test_capture_record_persists_allowlisted_metadata_for_every_class(sess
         assert _all_keys(row.payload) <= _allowed_keys(row.capture_class)
 
 
+async def test_list_observation_captures_returns_only_the_runs_records_in_order(session: AsyncSession) -> None:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await _manual_run(session, spec="run it")
+    other_run = await _manual_run(session, spec="other run")
+    other_capture = capture_record(
+        session,
+        run_id=other_run.id,
+        record_class="approval",
+        payload={"approval_id": "ap-other", "decision": "approved", "actor_id": "actor-other"},
+    )
+    later = capture_record(
+        session,
+        run_id=run.id,
+        record_class="approval",
+        payload={"approval_id": "ap-1", "decision": "approved", "actor_id": "actor-1"},
+    )
+    later.id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    later.captured_at = datetime(2026, 12, 16, 12, 0)
+    earlier = capture_record(
+        session,
+        run_id=run.id,
+        record_class="governance_event",
+        payload={"event_id": "evt-1", "event_type": "run.started", "sequence": 1},
+    )
+    earlier.id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    earlier.captured_at = datetime(2026, 12, 15, 12, 0)
+    await session.flush()
+
+    rows = await list_observation_captures(session, run_id=run.id)
+
+    assert len(rows) == 3
+    assert {row.run_id for row in rows} == {run.id}
+    assert other_capture.id not in {row.id for row in rows}
+    assert {row.capture_class for row in rows} == {"configuration_snapshot", "approval", "governance_event"}
+    assert [row.id for row in rows] == [row.id for row in sorted(rows, key=lambda row: (row.captured_at, row.id))]
+    ids = [row.id for row in rows]
+    assert ids.index(earlier.id) < ids.index(later.id)
+
+
 def test_configuration_snapshot_payload_covers_optional_fields_and_graph_shapes() -> None:
     payload = configuration_snapshot_payload(
         snapshot_id=_SNAPSHOT,
@@ -316,18 +356,22 @@ async def test_create_run_without_snapshot_row_fails_closed_at_mint(session: Asy
 _SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
 
 
-async def _ready_run(session: AsyncSession) -> Run:
-    await _seed(session, graph_json={"nodes": [], "edges": []})
+async def _manual_run(session: AsyncSession, *, spec: str) -> Run:
     run = await create_run(
         session,
         org_id=_ORG,
         pipeline_id=_PIPELINE,
         snapshot_id=_SNAPSHOT,
         trigger_type="manual",
-        input_payload={"spec": "run it"},
+        input_payload={"spec": spec},
     )
     await session.flush()
     return run
+
+
+async def _ready_run(session: AsyncSession) -> Run:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    return await _manual_run(session, spec="run it")
 
 
 def _serialized(value: Any) -> str:
