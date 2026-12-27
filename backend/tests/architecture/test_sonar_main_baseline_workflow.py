@@ -350,7 +350,7 @@ def test_scanner_install_is_gpg_verified_pinned_and_exported() -> None:
     for fragment in (
         "679F1EE92B19609DE816FDE81DB198F93525EC1A",
         "gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip",
-        'test -x "$SCANNER"',
+        '[[ -x "$SCANNER" ]]',
         'echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"',
         "failing closed (no unverified fallback)",
     ):

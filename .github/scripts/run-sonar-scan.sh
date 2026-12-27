@@ -20,14 +20,14 @@
 set -uo pipefail
 
 MODE="retry"
-if [ "${1:-}" = "--oneshot" ]; then
+if [[ "${1:-}" = "--oneshot" ]]; then
   MODE="oneshot"
   shift
 fi
 
 : "${SONAR_HOST_URL:=https://sonarcloud.io}"
 
-if [ -z "${SCANNER:-}" ]; then
+if [[ -z "${SCANNER:-}" ]]; then
   echo "::error::SCANNER is not set; run .github/scripts/install-sonar-scanner.sh first."
   exit 1
 fi
@@ -41,17 +41,17 @@ parse_task_id() {
 LOG="$(mktemp)"
 trap 'rm -f "$LOG"' EXIT
 
-if [ "$MODE" = "oneshot" ]; then
+if [[ "$MODE" = "oneshot" ]]; then
   set +e
   "$SCANNER" "$@" 2>&1 | tee "$LOG"
   RC=${PIPESTATUS[0]}
   set -e
-  if [ "$RC" -ne 0 ]; then
+  if [[ "$RC" -ne 0 ]]; then
     echo "::error::SonarCloud PR scan failed (exit ${RC}); failing closed."
     exit "$RC"
   fi
   TASK_ID="$(parse_task_id "$LOG")"
-  if [ -z "$TASK_ID" ]; then
+  if [[ -z "$TASK_ID" ]]; then
     echo "::error::Could not determine the SonarCloud CE task id from the scan output; failing closed."
     exit 1
   fi
@@ -67,12 +67,12 @@ for attempt in 1 2 3; do
   "$SCANNER" "$@" 2>&1 | tee "$LOG"
   RC=${PIPESTATUS[0]}
   set -e
-  if [ "$RC" -eq 0 ]; then
+  if [[ "$RC" -eq 0 ]]; then
     echo "::notice::SonarCloud scan succeeded on attempt ${attempt}/3."
     exit 0
   fi
   if grep -qE "NoSuchFileException: .*\.git/\.probe-|attempted duplicate abstract class definition" "$LOG"; then
-    if [ "$attempt" -lt 3 ]; then
+    if [[ "$attempt" -lt 3 ]]; then
       echo "::warning::SonarCloud scan hit a known transient scanner failure (attempt ${attempt}/3); retrying."
       sleep $((attempt * 15))
     else
@@ -84,7 +84,7 @@ for attempt in 1 2 3; do
     CE_FAILURES=$((CE_FAILURES + 1))
     TASK_ID="$(parse_task_id "$LOG")"
     CE_REASON=""
-    if [ -n "$TASK_ID" ]; then
+    if [[ -n "$TASK_ID" ]]; then
       CE_JSON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN:-}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null || true)"
       CE_REASON="$(printf '%s' "$CE_JSON" | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
       echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
@@ -93,7 +93,7 @@ for attempt in 1 2 3; do
       echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
       exit 0
     fi
-    if [ "$CE_FAILURES" -lt 2 ] && [ "$attempt" -lt 3 ]; then
+    if [[ "$CE_FAILURES" -lt 2 ]] && [[ "$attempt" -lt 3 ]]; then
       echo "::warning::SonarCloud CE task rejected the report server-side (CE attempt ${CE_FAILURES}/2); retrying once."
       sleep 20
       continue

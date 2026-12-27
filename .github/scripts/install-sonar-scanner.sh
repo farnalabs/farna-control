@@ -24,7 +24,7 @@ for attempt in 1 2 3; do
        --recv-keys "$SONAR_SCANNER_GPG_KEY"; then
     break
   fi
-  if [ "$attempt" -eq 3 ]; then
+  if [[ "$attempt" -eq 3 ]]; then
     echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
     exit 1
   fi
@@ -34,6 +34,6 @@ done
 gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
 unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
 SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
-test -x "$SCANNER"
+[[ -x "$SCANNER" ]]
 echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
 "$SCANNER" --version
