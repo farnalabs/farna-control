@@ -31,6 +31,9 @@ MAX_TASK_CHARS: Final[int] = 4096
 DEFAULT_TIMEOUT_SECONDS: Final[float] = 10.0
 ARTIFACT_PATH: Final[str] = "output.txt"
 _SESSION_PREFIX: Final[str] = "local-session-"
+_INVALID_INPUT_ERROR: Final[str] = "runtime.invalid_input"
+_INVALID_TIMEOUT_MESSAGE: Final[str] = "execute timeout_seconds must be positive and finite"
+_UNAVAILABLE_ERROR: Final[str] = "runtime.unavailable"
 _TASK_PROGRAM: Final[str] = "import sys; sys.stdout.write(sys.argv[1])"
 _ALLOWED_TOOLS: Final[frozenset[str]] = frozenset({"echo"})
 _ENV_ALLOWLIST: Final[tuple[str, ...]] = (
@@ -76,13 +79,13 @@ def session_id_for(workload_key: str) -> str:
 
 def _resolve_timeout(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
+        raise AgentRuntimeError(_INVALID_INPUT_ERROR, _INVALID_TIMEOUT_MESSAGE)
     try:
         numeric = float(value)
     except OverflowError as exc:
-        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite") from exc
+        raise AgentRuntimeError(_INVALID_INPUT_ERROR, _INVALID_TIMEOUT_MESSAGE) from exc
     if numeric <= 0 or not math.isfinite(numeric):
-        raise AgentRuntimeError("runtime.invalid_input", "execute timeout_seconds must be positive and finite")
+        raise AgentRuntimeError(_INVALID_INPUT_ERROR, _INVALID_TIMEOUT_MESSAGE)
     return numeric
 
 
@@ -136,13 +139,13 @@ class LocalProcessAgentRuntimeAdapter:
             try:
                 session.workspace = Path(tempfile.mkdtemp(prefix="farna-local-runtime-"))
             except OSError as exc:
-                raise AgentRuntimeError("runtime.unavailable", f"could not create a runtime workspace: {exc}") from exc
+                raise AgentRuntimeError(_UNAVAILABLE_ERROR, f"could not create a runtime workspace: {exc}") from exc
         return session.workspace
 
     def create_session(self, workload_key: str) -> dict[str, Any]:
         """Return the session id for a workload key, creating the session when absent."""
         if not isinstance(workload_key, str) or not workload_key.strip():
-            raise AgentRuntimeError("runtime.invalid_input", "create_session requires a non-empty workload key")
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, "create_session requires a non-empty workload key")
         session_id = session_id_for(workload_key)
         session = self._sessions.get(session_id)
         if session is None or session.state == "torn_down":
@@ -154,7 +157,7 @@ class LocalProcessAgentRuntimeAdapter:
         """Execute a task in the session's local subprocess and return its exit status and output."""
         session = self._session(session_id)
         if not isinstance(task, str) or not task.strip() or "\x00" in task:
-            raise AgentRuntimeError("runtime.invalid_input", "execute requires a non-empty task without NUL bytes")
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, "execute requires a non-empty task without NUL bytes")
         if len(task) > MAX_TASK_CHARS:
             raise AgentRuntimeError("runtime.task_too_long", f"execute task exceeds {MAX_TASK_CHARS} characters")
         resolved_timeout = _resolve_timeout(timeout_seconds)
@@ -173,9 +176,10 @@ class LocalProcessAgentRuntimeAdapter:
             artifact_file.unlink(missing_ok=True)
         except OSError as exc:
             session.state = "failed"
-            raise AgentRuntimeError("runtime.unavailable", f"could not clear the runtime artifact: {exc}") from exc
+            raise AgentRuntimeError(_UNAVAILABLE_ERROR, f"could not clear the runtime artifact: {exc}") from exc
         try:
-            completed = subprocess.run(  # noqa: S603 - fixed executable argv, never shell
+            # Fixed executable argv, never shell.
+            completed = subprocess.run(  # noqa: S603
                 [self._executable, "-c", _TASK_PROGRAM, task],
                 capture_output=True,
                 text=True,
@@ -189,13 +193,13 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.timeout", f"execute timed out after {timeout_seconds}s") from exc
         except (OSError, ValueError) as exc:
             session.state = "failed"
-            raise AgentRuntimeError("runtime.unavailable", f"execute could not start a local process: {exc}") from exc
+            raise AgentRuntimeError(_UNAVAILABLE_ERROR, f"execute could not start a local process: {exc}") from exc
         output = completed.stdout
         try:
             artifact_file.write_text(output, encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             session.state = "failed"
-            raise AgentRuntimeError("runtime.unavailable", f"could not write the runtime artifact: {exc}") from exc
+            raise AgentRuntimeError(_UNAVAILABLE_ERROR, f"could not write the runtime artifact: {exc}") from exc
         session.output = output
         session.exit_code = completed.returncode
         session.logs.append(output + completed.stderr)
@@ -234,11 +238,11 @@ class LocalProcessAgentRuntimeAdapter:
         """Invoke an allowed runtime tool for a session and return its result."""
         self._session(session_id)
         if not isinstance(tool, str) or not tool.strip():
-            raise AgentRuntimeError("runtime.invalid_input", "tool_call requires a non-empty tool name")
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, "tool_call requires a non-empty tool name")
         if tool not in _ALLOWED_TOOLS:
             raise AgentRuntimeError("runtime.tool_denied", f"tool {tool!r} is not allowed")
         if not isinstance(arguments, Mapping):
-            raise AgentRuntimeError("runtime.invalid_input", "tool_call requires mapping arguments")
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, "tool_call requires mapping arguments")
         return {"session_id": session_id, "tool": tool, "result": {"echo": dict(arguments)}}
 
     def artifact_read(self, session_id: str, path: str) -> dict[str, Any]:
@@ -248,18 +252,18 @@ class LocalProcessAgentRuntimeAdapter:
             raise AgentRuntimeError("runtime.artifact_not_found", f"artifact {path!r} does not exist")
         relative = Path(path)
         if relative.is_absolute() or ".." in relative.parts:
-            raise AgentRuntimeError("runtime.invalid_input", f"artifact path {path!r} must stay inside the workspace")
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, f"artifact path {path!r} must stay inside the workspace")
         try:
             target = (session.workspace / relative).resolve()
             target.relative_to(session.workspace.resolve())
         except (ValueError, OSError, RuntimeError) as exc:
-            raise AgentRuntimeError("runtime.invalid_input", f"artifact path {path!r} leaves the workspace") from exc
+            raise AgentRuntimeError(_INVALID_INPUT_ERROR, f"artifact path {path!r} leaves the workspace") from exc
         if not target.is_file():
             raise AgentRuntimeError("runtime.artifact_not_found", f"artifact {path!r} does not exist")
         try:
             content = target.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise AgentRuntimeError("runtime.unavailable", f"could not read artifact {path!r}: {exc}") from exc
+            raise AgentRuntimeError(_UNAVAILABLE_ERROR, f"could not read artifact {path!r}: {exc}") from exc
         return {"session_id": session_id, "path": path, "content": content}
 
     def log_tail(self, session_id: str, *, max_bytes: int = 4096) -> dict[str, Any]:
