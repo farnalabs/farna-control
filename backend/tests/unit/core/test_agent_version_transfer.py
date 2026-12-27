@@ -1477,6 +1477,18 @@ async def test_plan_requires_secret_use_permission_for_secret_refs(session: Asyn
     )
 
 
+def test_export_direct_snippets_accepts_mapping_refs() -> None:
+    from farna.core.agent_version_transfer import _export_direct_snippets
+
+    defs, refs = _export_direct_snippets(
+        [{"snippet_version_id": "v1", "mode": "include", "target_key": "role", "ordinal": 1}],
+        [{"snippet_version_id": "v1", "slug": "role", "kind": "role", "version": 1, "body": "Role\n"}],
+    )
+    assert len(defs) == 1
+    assert refs[0]["snippet_version_id"] == "v1"
+    assert refs[0]["kind"] == "role"
+
+
 async def test_preflight_reports_secret_use_required_issue(session: AsyncSession) -> None:
     from farna.core.library_service import preflight
 

@@ -656,8 +656,6 @@ def _clears_existing_secret_refs(
     entries = payload.get("secret_refs")
     if not entries:
         return True
-    if not isinstance(entries, list):
-        return False
     removed = {entry.get("env_var") for entry in entries if isinstance(entry, Mapping) and entry.get("mode") == "remove"}
     return bool(removed & existing_envs)
 
@@ -721,8 +719,8 @@ async def _proposed_create_bindings(
     children_map: dict[uuid.UUID, Any] = {}
     if parent_id is not None:
         parent = await get_agent_version(session, parent_id, org_id=org_id)
-        if parent is not None:
-            chain, children_map, _ = await _chain_secret_state(session, org_id=org_id, version=parent)
+        assert parent is not None
+        chain, children_map, _ = await _chain_secret_state(session, org_id=org_id, version=parent)
     snapshot = _new_version_digest_snapshot(parent_id)
     children_map[snapshot.id] = _children_digest_snapshot(None, prepared)
     return _bindings_for_state([*chain, snapshot], children_map)

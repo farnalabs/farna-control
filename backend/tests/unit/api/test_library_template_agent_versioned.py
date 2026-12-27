@@ -197,6 +197,15 @@ def _principal(grants: frozenset[str]) -> TenantPrincipal:
     )
 
 
+def test_template_agent_schema_version_uses_declared_version_or_latest() -> None:
+    from farna.api.routes.library import _template_agent_schema_version
+
+    schema_id = uuid.uuid4()
+    assert _template_agent_schema_version(schema_id, "2.0") == "2.0"
+    assert _template_agent_schema_version(schema_id, None) == "latest"
+    assert _template_agent_schema_version(None, "2.0") == "latest"
+
+
 def test_create_pipeline_from_template_materialises_versioned_harness_agent(tmp_path: Any, monkeypatch: Any) -> None:
     import json
 

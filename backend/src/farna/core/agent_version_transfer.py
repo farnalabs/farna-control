@@ -900,13 +900,11 @@ def _plan_publish_flag(ad: Mapping[str, Any], kind: str, agent_name: str) -> boo
     return publish
 
 
-def _validate_published_model(agent_name: str, kind: str, publish: bool, fields: Mapping[str, Any]) -> None:
+def _validate_published_model(agent_name: str, publish: bool, fields: Mapping[str, Any]) -> None:
     if not publish:
         return
     if fields["harness"] is None or fields["model_class"] is None:
         raise ValueError(f"Agent '{agent_name}' published harness version requires harness and model_class")
-    if kind != "harness":
-        return
     try:
         avs._resolve_model_id(str(fields["model_class"]), version_id=uuid.uuid4())
     except AgentValidationError as exc:
@@ -966,7 +964,7 @@ async def plan_agent_version_import(
         raise ValueError(f"Agent '{agent_name}' declares an invalid agent_version_source")
     publish = _plan_publish_flag(ad, kind, agent_name)
     fields = _validated_version_fields(ad, agent_name=agent_name, kind=kind, resolved_agent_fields=resolved_agent_fields)
-    _validate_published_model(agent_name, kind, publish, fields)
+    _validate_published_model(agent_name, publish, fields)
     _normalise_plan_schema_ids(agent_name, fields)
     await _validate_plan_schema_refs(session, org_id, fields)
     _validate_content_pins(agent_name, fields.get("prompt_template"), ad.get("agent_commands", fields.get("agent_commands")))
@@ -1242,11 +1240,9 @@ def _direct_snippet_defs(snippets: list[dict[str, Any]]) -> dict[str, dict[str, 
 
 
 def _ref_attr(ref: Any, name: str) -> Any:
-    if hasattr(ref, name):
-        return getattr(ref, name)
     if isinstance(ref, Mapping):
         return ref.get(name)
-    return None
+    return getattr(ref, name, None)
 
 
 def _direct_snippet_ref(ref: Any, ordinal_fallback: int, defs_by_version: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
@@ -1301,9 +1297,7 @@ async def _export_files(session: AsyncSession, org_id: uuid.UUID, version: Agent
     ]
 
 
-def _resolved_mcp_rows(resolved_mcp: Any) -> list[dict[str, Any]]:
-    if not isinstance(resolved_mcp, list):
-        return []
+def _resolved_mcp_rows(resolved_mcp: list[Any]) -> list[dict[str, Any]]:
     raw_rows: list[dict[str, Any]] = []
     for item in resolved_mcp:
         if not isinstance(item, Mapping):
