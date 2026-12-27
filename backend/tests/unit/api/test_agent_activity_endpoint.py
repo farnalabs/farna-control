@@ -23,7 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import _get_engine, _get_session_factory, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes.agent_activity import AgentActivityResponse, _load_binding_snapshot_rows
+from farna.api.routes.agent_activity import (
+    AgentActivityResponse,
+    _bind_agent_activity_audit_resource,
+    _load_binding_snapshot_rows,
+)
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import (
@@ -35,6 +39,7 @@ from farna.auth.permissions import (
     resolve_required,
 )
 from farna.capture.redaction import capture_tombstone_payload
+from farna.core.audit_coverage import audit_session
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -145,6 +150,7 @@ def _build_client(role: str = "admin", session: AsyncMock | None = None) -> Test
 
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[audit_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[_get_session_factory] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
@@ -178,6 +184,12 @@ def client() -> Generator[TestClient, None, None]:
         yield test_client
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _stub_audit_append(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("farna.core.audit_coverage.append_audit_event", AsyncMock())
+    monkeypatch.setattr("farna.core.audit_coverage.append_audit_event_isolated", AsyncMock())
 
 
 def _get_with(
@@ -241,6 +253,57 @@ def test_agent_activity_returns_only_allowlisted_metadata_and_configuration(clie
     assert "raw_reasoning" not in serialized
     assert "hidden" not in serialized
     assert "tombstone" not in serialized
+
+
+def test_bind_agent_activity_audit_resource_ignores_a_missing_run_id() -> None:
+    request = SimpleNamespace(path_params={}, state=SimpleNamespace())
+
+    _bind_agent_activity_audit_resource(request)
+
+    assert not hasattr(request.state, "audit_resource_id")
+
+
+def test_agent_activity_access_is_attributed_to_the_actor_and_run(client: TestClient) -> None:
+    audit = AsyncMock()
+    with patch("farna.core.audit_coverage.append_audit_event", new=audit):
+        response = _get_with(client, rows=[])
+
+    assert response.status_code == 200
+    audit.assert_awaited_once()
+    audit_kwargs = audit.await_args.kwargs
+    assert audit_kwargs["actor_user_id"] == _USER_ID
+    assert audit_kwargs["org_id"] == _ORG_ID
+    assert audit_kwargs["event_type"] == "run_agent_activity_viewed"
+    assert audit_kwargs["resource_type"] == "run"
+    assert audit_kwargs["resource_id"] == _RUN_ID
+    assert audit_kwargs["payload_json"]["outcome"] == "success"
+
+
+def test_agent_activity_view_is_refused_when_audit_append_fails(client: TestClient) -> None:
+    failing_append = AsyncMock(side_effect=RuntimeError("audit store unavailable"))
+    with patch("farna.core.audit_coverage._append_isolated_or_raise", new=failing_append):
+        response = _get_with(client, rows=[])
+
+    assert response.status_code == 500
+    assert "configuration_snapshots" not in response.text
+    failing_append.assert_awaited_once()
+
+
+def test_agent_activity_denied_read_records_attempt_with_run_id() -> None:
+    audit = AsyncMock()
+    client = _build_client("viewer")
+    try:
+        with patch("farna.core.audit_coverage.append_audit_event_isolated", new=audit):
+            response = _get_with(client, rows=[])
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+    audit.assert_awaited_once()
+    audit_kwargs = audit.await_args.kwargs
+    assert audit_kwargs["event_type"] == "run_agent_activity_viewed"
+    assert audit_kwargs["resource_id"] == _RUN_ID
+    assert audit_kwargs["payload"]["outcome"] == "error"
 
 
 def test_agent_activity_empty_run_returns_empty_sections_without_degraded_state(client: TestClient) -> None:

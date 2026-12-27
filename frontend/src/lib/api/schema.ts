@@ -6150,7 +6150,10 @@ export interface paths {
          *     read; a non-allowlisted or degraded record is withheld and reported as
          *     capture-degraded. Capability deltas come from the run's frozen binding
          *     snapshot rows, never from live configuration. A failed capability-delta read
-         *     is reported as unavailable, distinct from a run with no deltas.
+         *     is reported as unavailable, distinct from a run with no deltas. Every
+         *     authorized access records an attributable ``run_agent_activity_viewed``
+         *     audit event naming the acting principal and the run; an audit append failure
+         *     refuses the view (fail-closed) instead of returning it unaudited.
          */
         get: operations["get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get"];
         put?: never;

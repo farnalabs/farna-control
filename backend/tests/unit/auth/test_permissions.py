@@ -91,7 +91,7 @@ class TestResolveRequired:
 
     def test_privileged_surface_keys_are_dedicated_admin_permissions(self) -> None:
         """The redacted view and key rotation do not inherit broad config access."""
-        privileged = ("admin.rotation.manage", "admin.sensitive.manage")
+        privileged = ("admin.rotation.manage", "admin.sensitive.manage", "runs.agent_activity.read")
         for permission in privileged:
             assert permission in PERMISSIONS
             assert resolve_required(permission) == "admin"

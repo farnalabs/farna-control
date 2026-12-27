@@ -2477,6 +2477,7 @@ import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
+import { usePipelineEditorHistoricView, type VersionDetailStatus } from '../composables/usePipelineEditorHistoricView'
 import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
@@ -2516,14 +2517,12 @@ import { shortId } from '../utils/format'
 import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
-import { formatDateShort } from '../lib/formatDate'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
 import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
-import type { LocationQueryRaw } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
@@ -2532,7 +2531,7 @@ import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
+import { NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
@@ -2549,7 +2548,6 @@ import {
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
-import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
 
@@ -4868,7 +4866,6 @@ const {
   resolvedSnapshotId,
 } = usePipelineVersionQuery({ route, pipelineId, snapshots, pageError })
 
-type VersionDetailStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'failed'
 const versionDetailStatus = ref<VersionDetailStatus>('idle')
 const viewSnapshot = ref<components['schemas']['SnapshotDetailResponse'] | null>(null)
 const viewSnapshotId = ref<string | null>(null)
@@ -4880,30 +4877,65 @@ const viewRawEdges = ref<EditorEdge[]>([])
 const viewFlowNodes = ref<CanvasNodeProjection[]>([])
 const viewFlowEdges = ref<CanvasFlowEdge[]>([])
 
-/** VueFlow's v-model: the frozen snapshot graph while viewing, live otherwise. */
-const displayNodes = computed<CanvasNodeProjection[]>({
-  get: () => (isViewing.value ? stripHistoricList(viewFlowNodes.value) : flowNodes.value),
-  set: (value) => {
-    if (isViewing.value) viewFlowNodes.value = stripHistoricList(value)
-    else flowNodes.value = value
+const {
+  displayNodes,
+  displayEdges,
+  inspectSourceNodes,
+  inspectSourceEdges,
+  isViewing,
+  compareMode,
+  versionMissing,
+  historicResolving,
+  currentVersionSnapshot,
+  versionChipSnapshot,
+  viewedVersionDate,
+  viewedVersionAuthor,
+  graphBaseline,
+  graphFingerprint,
+  isGraphDirty,
+  unsavedConfirmVisible,
+  confirmLeaveUnsaved,
+  resolveUnsavedConfirm,
+  resetHistoricView,
+  requestViewSnapshot,
+  openVersionTimeline,
+  viewLatest,
+  openCompare,
+  updateCompare,
+  exitCompare,
+} = usePipelineEditorHistoricView({
+  pipelineId,
+  route,
+  router,
+  snapshots,
+  currentVersionSnapshots,
+  query: {
+    snapshotParam,
+    versionParam,
+    historicRequested,
+    compareRequested,
+    latestSnapshotId,
+    requestedVersion,
+    versionLookupStatus,
+    resolvedSnapshotId,
   },
-})
-
-const displayEdges = computed<CanvasFlowEdge[]>({
-  get: () => (isViewing.value ? stripHistoricList(viewFlowEdges.value) : flowEdges.value),
-  set: (value) => {
-    if (isViewing.value) viewFlowEdges.value = stripHistoricList(value)
-    else flowEdges.value = value
+  state: {
+    versionDetailStatus,
+    viewSnapshot,
+    viewSnapshotId,
+    viewRawNodes,
+    viewRawEdges,
+    viewFlowNodes,
+    viewFlowEdges,
   },
+  rawNodes,
+  rawEdges,
+  flowNodes,
+  flowEdges,
+  pageError,
+  showVersionTimeline,
+  onPaneClick,
 })
-
-/** What the inspector reads: the graph the canvas is showing. */
-const inspectSourceNodes = computed<EditorNode[]>(() =>
-  isViewing.value ? stripHistoricList(viewRawNodes.value) : rawNodes.value,
-)
-const inspectSourceEdges = computed<EditorEdge[]>(() =>
-  isViewing.value ? stripHistoricList(viewRawEdges.value) : rawEdges.value,
-)
 
 const {
   canvasPaletteOpen,
@@ -4989,149 +5021,12 @@ defineExpose({
   onAutonomyPanelKeydown,
 })
 
-const isViewing = computed(
-  () =>
-    resolvedSnapshotId.value !== null &&
-    viewSnapshotId.value === resolvedSnapshotId.value &&
-    viewSnapshot.value !== null,
-)
-
-// FAR-1818: compare mode is the `?compare=` key ON TOP of the historic view —
-// it needs a resolved base version, and it stays read-only (isViewing holds,
-// so every write affordance remains unmounted).
-const compareMode = computed(
-  () => compareRequested.value && isViewing.value && resolvedSnapshotId.value !== null,
-)
-
-// Graceful miss: unknown/deleted snapshot, a `?version=` the bounded search
-// PROVED absent, or a malformed version param — never a raw error, never a
-// dead page. A search that could not complete ('failed') is deliberately not
-// a miss: the pageError branch tells the truth instead of the false "no
-// longer available".
-const versionMissing = computed(() => {
-  if (versionDetailStatus.value === 'missing') return true
-  if (snapshotParam.value !== null) return false
-  if (versionParam.value === null) return false
-  const version = requestedVersion.value
-  if (version === null || version <= 0) return true
-  return versionLookupStatus.value === 'absent'
-})
-
-// Spinner only while an alias search or detail load is genuinely in flight;
-// a failed search/detail falls through to pageError instead of spinning
-// forever.
-const historicResolving = computed(
-  () =>
-    historicRequested.value &&
-    !isViewing.value &&
-    !versionMissing.value &&
-    versionLookupStatus.value !== 'failed' &&
-    versionDetailStatus.value !== 'failed',
-)
-
-// Version chip: the VIEWED version while viewing, otherwise the pipeline's
-// current SUBSTANTIVE version. FAR-1817: a version is a substantive snapshot
-// (created_kind initial/edit/rollback) — run snapshots are NOT versions, so
-// the chip must NOT label the newest snapshot (which after any run is a run
-// snapshot) as the current version.
-//
-// FAR-1895: the candidate list comes from a SERVER-FILTERED query
-// (`exclude_created_kind` + `exclude_drafts`), not from the head of the
-// unfiltered catalog page. Run snapshots accumulate without bound and are
-// never pruned, so any fixed page can be 100% run rows; the filtered query
-// always returns the newest version regardless of history size. The shared
-// client predicate (lib/pipelineVersion) still validates the row, so the chip
-// can never label a run or a draft as a version even if the server filter were
-// wrong.
-//
-// FALLBACK: when the auxiliary filtered request FAILED, `currentVersionSnapshots`
-// is empty (the loader CLEARS it on every failure, so a failed re-query after a
-// rollback cannot leave a stale pre-rollback list behind) and this falls back to
-// the already-loaded unfiltered catalog — the pre-FAR-1895 behaviour. A version
-// inside that window therefore still labels the chip even though one auxiliary
-// request failed; if that first page has no substantive version either, the chip
-// is hidden. Either way the failure is surfaced separately by `versionChipError`
-// (with a retry) so degraded is never silent, and a stale version is never
-// served.
-//
-// `currentVersionSnapshot` (viewing-independent) is ALSO handed to the
-// timeline: when the timeline's own window has no substantive row it anchors
-// on this exact value instead of fabricating one from a run row (FAR-1895), so
-// the two surfaces cannot show different current versions.
-const currentVersionSnapshot = computed(
-  () =>
-    currentSubstantiveVersion(currentVersionSnapshots.value)
-    ?? currentSubstantiveVersion(snapshots.value),
-)
-const versionChipSnapshot = computed(() => (isViewing.value ? viewSnapshot.value : currentVersionSnapshot.value))
-
-const viewedVersionDate = computed(() => formatDateShort(viewSnapshot.value?.created_at ?? null))
-const viewedVersionAuthor = computed(() => {
-  const createdBy = viewSnapshot.value?.created_by
-  return createdBy ? shortId(createdBy) : t('views.PipelineEditorView.historic_unknown_author')
-})
-
-async function loadViewedSnapshot(id: string): Promise<void> {
-  versionDetailStatus.value = 'loading'
-  try {
-    const { data, error, response } = await withTimeout((signal) =>
-      api.GET('/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}', {
-        params: { path: { pipeline_id: pipelineId, snapshot_id: id } },
-        signal,
-      }),
-    )
-    // A newer navigation superseded this request — its result is stale.
-    if (resolvedSnapshotId.value !== id) return
-    if (error) {
-      if (response?.status === 404) {
-        versionDetailStatus.value = 'missing'
-      } else {
-        versionDetailStatus.value = 'failed'
-        pageError.value = t('views.PipelineEditorView.version_load_failed', { error: formatApiError(error) })
-      }
-      return
-    }
-    if (!data) {
-      versionDetailStatus.value = 'missing'
-      return
-    }
-    const graph = readHistoricGraph(data.graph_json)
-    if (!graph) {
-      versionDetailStatus.value = 'missing'
-      return
-    }
-    viewSnapshot.value = data
-    viewSnapshotId.value = id
-    viewRawNodes.value = graph.nodes
-    viewRawEdges.value = graph.edges
-    viewFlowNodes.value = graph.nodes.map((n) => convertBackendNode(n))
-    viewFlowEdges.value = graph.edges.map((e, i) => convertBackendEdge(e, i))
-    versionDetailStatus.value = 'ready'
-  } catch (e: unknown) {
-    if (resolvedSnapshotId.value !== id) return
-    versionDetailStatus.value = 'failed'
-    pageError.value = t('views.PipelineEditorView.version_load_failed', { error: formatApiError(e) })
-  }
-}
-
 // Re-resolve whenever the query (or the snapshot list behind a version alias)
 // changes: entering a version, switching versions, or leaving to latest.
 watch(
   resolvedSnapshotId,
   (id) => {
-    viewSnapshot.value = null
-    viewSnapshotId.value = null
-    viewRawNodes.value = []
-    viewRawEdges.value = []
-    viewFlowNodes.value = []
-    viewFlowEdges.value = []
-    versionDetailStatus.value = id ? 'loading' : 'idle'
-    // The canvas graph changes identity across this transition, so any open
-    // inspector selection refers to the WRONG graph — drop it rather than
-    // showing one graph's node config while the other renders (pane-click's
-    // cleanup also resets the param-set / overrides buffers).
-    onPaneClick()
-    if (id) void loadViewedSnapshot(id)
+    resetHistoricView(id)
   },
   { immediate: true },
 )
@@ -5144,96 +5039,6 @@ watch([isViewing, resolvedSnapshotId], async () => {
   await nextTick()
   void runInitialFitView()
 })
-
-const VERSION_SELECTION_KEYS = new Set(['snapshot', 'version', 'compare'])
-
-function versionParamsExceptSnapshot(): LocationQueryRaw {
-  const out: LocationQueryRaw = {}
-  for (const [key, value] of Object.entries(route.query)) {
-    // `compare` is a view-selection param too (FAR-1818): leaving the version
-    // view must not strand a stale compare id in the URL.
-    if (!VERSION_SELECTION_KEYS.has(key)) out[key] = value
-  }
-  return out
-}
-
-/** Strip the version params and navigate back to the live editor. */
-function viewLatest(): void {
-  void router.push({ path: route.path, query: versionParamsExceptSnapshot() })
-}
-
-// --- FAR-1818: version compare mode ----------------------------------------
-/** Banner action: open the viewed version against the latest (one click). */
-function openCompare(): void {
-  const base = resolvedSnapshotId.value
-  if (!base) return
-  onPaneClick() // the compare view replaces the canvas; drop any selection
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = base
-  query.compare = latestSnapshotId.value ?? ''
-  void router.push({ path: route.path, query })
-}
-
-/** Pair-picker change from the compare view — deep-linkable via the route. */
-function updateCompare(payload: { base: string; compare: string }): void {
-  if (!payload.base) return
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = payload.base
-  query.compare = payload.compare
-  void router.push({ path: route.path, query })
-}
-
-/** Leave compare, staying on the same historic base version. */
-function exitCompare(): void {
-  const query = versionParamsExceptSnapshot()
-  const base = resolvedSnapshotId.value
-  if (base) query.snapshot = base
-  void router.push({ path: route.path, query })
-}
-
-// --- Unsaved-changes guard (FAR-1812 B) -----------------------------------
-// The editor had no dirty tracking; a graph save round-trips through
-// loadGraph, so a stable fingerprint of rawNodes/rawEdges against the last
-// loaded/saved state is an exact match for "Save would send something new".
-const graphBaseline = ref<string | null>(null)
-
-function graphFingerprint(): string {
-  return JSON.stringify({ nodes: rawNodes.value, edges: rawEdges.value })
-}
-
-const isGraphDirty = computed(
-  () => graphBaseline.value !== null && graphFingerprint() !== graphBaseline.value,
-)
-
-const unsavedConfirmVisible = ref(false)
-let unsavedConfirmResolve: ((proceed: boolean) => void) | null = null
-
-function confirmLeaveUnsaved(): Promise<boolean> {
-  return new Promise((resolve) => {
-    unsavedConfirmResolve = resolve
-    unsavedConfirmVisible.value = true
-  })
-}
-
-function resolveUnsavedConfirm(proceed: boolean): void {
-  unsavedConfirmVisible.value = false
-  const resolve = unsavedConfirmResolve
-  unsavedConfirmResolve = null
-  resolve?.(proceed)
-}
-
-/** Timeline "View" action: warn on unsaved live edits, then deep-link. */
-async function requestViewSnapshot(snapshotId: string): Promise<void> {
-  if (isGraphDirty.value && !(await confirmLeaveUnsaved())) return
-  showVersionTimeline.value = false
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = snapshotId
-  await router.push({ path: route.path, query })
-}
-
-function openVersionTimeline(): void {
-  showVersionTimeline.value = true
-}
 
 // --- Restore (shared dialog: banner + timeline) ---------------------------
 // FAR-1816: one restore dialog, backed by the existing POST
@@ -5368,10 +5173,6 @@ async function copyHistoricLink(): Promise<void> {
 onBeforeUnmount(() => {
   if (copyLinkResetTimer !== null) clearTimeout(copyLinkResetTimer)
   if (restoreNoticeTimer !== null) clearTimeout(restoreNoticeTimer)
-  if (unsavedConfirmResolve) {
-    unsavedConfirmResolve(false)
-    unsavedConfirmResolve = null
-  }
 })
 
 const { loading, load: reloadPage } = useDataFetch<null>(
