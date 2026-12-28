@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "b3ad7638a194ca3be7b2a04be9a7272c61fe9de8",
+  "batch_head_sha": "3959f4d594cc6a4cec7291210a423af5820d75ba",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
   "checkpointed_at": "2026-12-28T12:31:20Z",
@@ -237,13 +237,7 @@
       ],
       "number": 4879,
       "title": "test(FAR-3239) [partial]: add real Okta group change recordings"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3652-event-exclude",
       "head_sha": "b40c658b5ecda7b4e6ee7d86f8d4bfb1765937f9",
@@ -255,7 +249,13 @@
       ],
       "number": 4881,
       "title": "feat(FAR-3652) [partial]: event_exclude_filters trigger config for manual-delivery dispatch guard"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/FAR-3108-bundle-publish-restore",
       "head_sha": "c80cfe07cce9ca389fdb073d7b6c810974782e93",
@@ -273,6 +273,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-28T12:31:23Z",
+  "updated_at": "2026-12-28T12:35:33Z",
   "version": 1
 }
