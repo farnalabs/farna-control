@@ -4,6 +4,9 @@
     <Notice v-else :variant="openCount > 0 ? 'warning' : 'info'" :title="$t('components.ScimRejectedWritesPanel.title', { count: openCount })">
       <p class="mt-1">{{ $t('components.ScimRejectedWritesPanel.advice') }}</p>
       <ErrorAlert v-if="ackError" class="mt-2" :message="ackError" />
+      <p v-if="skipped > 0" class="mt-2 text-xs" role="status" data-testid="scim-sync-skipped">
+        {{ $t('components.ScimRejectedWritesPanel.skipped', { count: skipped }) }}
+      </p>
       <ul class="mt-2 space-y-2">
         <li v-for="item in items" :key="item.id" class="flex flex-wrap items-start justify-between gap-2" data-testid="scim-sync-item">
           <div class="min-w-0">
@@ -26,7 +29,7 @@
         {{ $t('components.ScimRejectedWritesPanel.more', { count: total - items.length }) }}
       </p>
       <div class="mt-2 flex flex-wrap gap-2">
-        <Button v-if="openItems.length > 1" variant="secondary" :disabled="busy" data-testid="scim-sync-acknowledge-all" @click="acknowledgeShown">
+        <Button v-if="openItems.length > 1" variant="secondary" :disabled="busy" data-testid="scim-sync-acknowledge-all" @click="showConfirm = true">
           {{ $t('components.ScimRejectedWritesPanel.acknowledgeShown', { count: openItems.length }) }}
         </Button>
         <Button v-if="acknowledgedCount > 0" variant="link" :aria-pressed="showHistory" data-testid="scim-sync-history" @click="toggleHistory">
@@ -34,6 +37,14 @@
         </Button>
       </div>
     </Notice>
+    <FormDialog
+      v-model:open="showConfirm"
+      :title="$t('components.ScimRejectedWritesPanel.confirmTitle', { count: openItems.length })"
+      :description="$t('components.ScimRejectedWritesPanel.confirmAdvice')"
+      :confirm-text="$t('components.ScimRejectedWritesPanel.acknowledgeShown', { count: openItems.length })"
+      confirm-test-id="scim-sync-confirm"
+      @confirm="acknowledgeShown"
+    />
   </section>
 </template>
 
@@ -47,6 +58,7 @@ import { formatDateShortWithTime } from '../lib/formatDate'
 import type { components } from '../lib/api/client'
 import Button from './ui/Button.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
+import FormDialog from './shared/FormDialog.vue'
 import Notice from './shared/Notice.vue'
 
 type RejectedWrite = components['schemas']['ScimRejectedWriteResponse']
@@ -72,6 +84,8 @@ const openItems = computed(() => items.value.filter(item => !item.acknowledged_a
 
 const busy = ref(false)
 const ackError = ref('')
+const skipped = ref(0)
+const showConfirm = ref(false)
 
 function heading(item: RejectedWrite): string {
   if (item.kind !== 'resource') return t(`components.ScimRejectedWritesPanel.kind.${item.kind}`)
@@ -91,8 +105,10 @@ function summary(item: RejectedWrite): string {
 async function submit(url: string, body: unknown) {
   busy.value = true
   ackError.value = ''
+  skipped.value = 0
   try {
-    await post(url, body)
+    const result = await post<{ skipped?: number }>(url, body)
+    skipped.value = result?.skipped ?? 0
   } catch (err) {
     ackError.value = formatApiError(err)
   }
@@ -106,6 +122,7 @@ function acknowledge(item: RejectedWrite) {
 }
 
 function acknowledgeShown() {
+  showConfirm.value = false
   return submit(`${BASE_URL}/acknowledge`, { items: openItems.value.map(({ id, revision }) => ({ id, revision })) })
 }
 

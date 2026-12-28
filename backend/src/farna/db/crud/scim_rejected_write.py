@@ -109,20 +109,21 @@ async def purge_expired(session: AsyncSession, org_id: uuid.UUID) -> None:
     )
 
 
-async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write: RejectedWrite) -> bool:
+async def _lock_org(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Serialise writers of one organisation's warnings until commit."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"scim_rejected_writes:{org_id}"})
+
+
+async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write: RejectedWrite) -> None:
     """Insert or coalesce one rejected write.
 
-    Returns ``True`` only when the organisation had no open warning before this
-    write, so administrators are notified once while warnings are open rather
-    than once per resource or per provider retry.
+    Takes the organisation's lock, so the row cap holds and the caller can
+    decide in the same transaction whether to notify.
     """
     now = datetime.now(UTC)
-    if session.get_bind().dialect.name == "postgresql":
-        # Serialise writers per organisation until commit, so concurrent first
-        # failures cannot each notify, and the row cap holds.
-        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"scim_rejected_writes:{org_id}"})
+    await _lock_org(session, org_id)
     await purge_expired(session, org_id)
-    open_before = await session.scalar(select(ScimRejectedWrite.id).where(ScimRejectedWrite.organisation_id == org_id, ScimRejectedWrite.acknowledged_at.is_(None)).limit(1))
     if write.resource_type != SURFACE_RESOURCE_TYPE and await _find(session, org_id, write) is None and not await _has_room(session, org_id):
         write = _overflow(write)
 
@@ -168,7 +169,6 @@ async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write:
             },
         )
     )
-    return open_before is None
 
 
 async def list_rejected_writes(
@@ -221,6 +221,7 @@ async def acknowledge_rejected_write(
     Returns ``None`` when no unacknowledged row matches both the id and the
     revision; the caller then tells "gone" from "changed since you looked".
     """
+    await _lock_org(session, org_id)
     result = await session.execute(
         update(ScimRejectedWrite)
         .where(

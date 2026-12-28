@@ -416,6 +416,15 @@ def bind_audit_reason(request: Request, reason: str | None) -> None:
     request.state.audit_reason = reason
 
 
+def bind_audit_details(request: Request, details: dict[str, Any]) -> None:
+    """Publish extra payload fields for the audit event.
+
+    For what the coarse payload cannot say, such as which rows a bulk action
+    changed. The coarse fields win over a detail of the same name.
+    """
+    request.state.audit_details = details
+
+
 def _resolve_audit_resource(request: Request) -> uuid.UUID | None:
     """The resource id the route published, or ``None`` when it published none."""
     raw = getattr(request.state, "audit_resource_id", None)
@@ -517,6 +526,9 @@ def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPr
     reason = _resolve_audit_reason(request)
     if reason is not None:
         payload["reason"] = reason
+    details = getattr(request.state, "audit_details", None)
+    if isinstance(details, dict):
+        payload = {**details, **payload}
     return payload
 
 

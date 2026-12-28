@@ -20,7 +20,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.audit_coverage import audited, bind_audit_resource
+from farna.core.audit_coverage import audited, bind_audit_details, bind_audit_resource
 from farna.db.crud.scim_rejected_write import (
     acknowledge_rejected_write,
     count_acknowledged,
@@ -139,18 +139,22 @@ async def list_scim_rejected_writes(
 @handle_db_errors("admin.scim_sync.acknowledge_many")
 async def acknowledge_scim_rejected_writes(
     req: BulkAcknowledgeRequest,
+    request: Request,
     current_user: Annotated[TenantPrincipal, require_permission("scim_sync.acknowledge")],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> BulkAcknowledgeResponse:
     """Acknowledge exactly the warnings, at the revisions, the administrator was shown."""
     org_id = current_user.organisation_id
-    acknowledged = 0
+    cleared: list[str] = []
     async with session.begin():
         await set_rls_org(session, org_id)
         for item in req.items:
             row = await acknowledge_rejected_write(session, org_id, item.id, revision=item.revision, account_id=current_user.account_id)
-            acknowledged += row is not None
-    return BulkAcknowledgeResponse(acknowledged=acknowledged, skipped=len(req.items) - acknowledged)
+            if row is not None:
+                cleared.append(str(row.id))
+    skipped = len(req.items) - len(cleared)
+    bind_audit_details(request, {"acknowledged_ids": cleared, "skipped": skipped})
+    return BulkAcknowledgeResponse(acknowledged=len(cleared), skipped=skipped)
 
 
 @router.post(

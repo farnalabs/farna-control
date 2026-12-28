@@ -7,10 +7,11 @@ ASGI middleware sits outside the SCIM routes and the SCIM rate limiter, and
 writes the failure in its own transaction, after the request's transaction has
 rolled back and before the error is sent to the provider.
 
-Refusals that are not about one resource (throttling, the feature not licensed
-or not available) become one organisation-wide warning, written at most once a
-minute per process, so a throttled first sync neither floods the list nor costs
-a transaction per request.
+Refusals that are not about one resource (throttling, the feature not licensed)
+become one organisation-wide warning. After it is written, further ones are only
+logged for a minute per process, so a throttled first sync neither floods the
+list nor costs a transaction per request. Every other error, including 501 and
+503, is about the resource addressed and is recorded against it.
 
 Only requests carrying the valid SCIM bearer token are recorded. The token and
 the raw request body are never stored, and neither identifiers from the body nor
@@ -28,8 +29,9 @@ NOT recorded, so an empty list is not proof that the directory is in step:
   takes longer than five seconds;
 * requests refused before authentication succeeds, which includes a missing or
   invalid ``FARNA_CONTROL_SCIM_DEFAULT_ORG_ID``;
-* throttled requests within a minute of the last recorded one (the warning
-  already raised stands for them, unless it was acknowledged in that minute).
+* throttled or unlicensed requests within a minute of the last recorded one.
+  They are logged, and the warning already raised stands for them, unless an
+  administrator acknowledged it in that minute.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from farna.auth.scim_auth import get_scim_principal
 from farna.core.audit_coverage import audit_session
-from farna.db.crud.notifications import create_notification
+from farna.db.crud.notifications import create_notification, has_undismissed_notification
 from farna.db.crud.scim_rejected_write import (
     REFUSED_KEY,
     SURFACE_METHOD,
@@ -90,17 +92,17 @@ _SERVER_ERROR_DETAIL: Final[str] = "Farna Control failed to process the request"
 NOTIFICATION_CATEGORY: Final[str] = "scim.write_rejected"
 NOTIFICATION_ACTION_URL: Final[str] = "/admin/users#scim-sync"
 _THROTTLED_DETAIL: Final[str] = "Requests from your identity provider were throttled, so some changes may not have been applied. Check all memberships against your identity provider."
-_REFUSED_DETAIL: Final[str] = "Farna Control refused changes from your identity provider because SCIM was not available. Check all memberships against your identity provider."
+_REFUSED_DETAIL: Final[str] = "Farna Control refused changes from your identity provider because SCIM is not included in your plan. Check all memberships against your identity provider."
 _SURFACE_REFUSALS: Final[dict[int, tuple[str, str]]] = {
     429: (THROTTLED_KEY, _THROTTLED_DETAIL),
     402: (REFUSED_KEY, _REFUSED_DETAIL),
-    501: (REFUSED_KEY, _REFUSED_DETAIL),
-    503: (REFUSED_KEY, _REFUSED_DETAIL),
 }
 # Lets an identical unidentified retry coalesce without storing a digest anyone
 # could test guesses against.
 _DIGEST_KEY: Final[bytes] = secrets.token_bytes(32)
 _surface_written: dict[tuple[uuid.UUID, str], float] = {}
+# Writes in progress, so a burst of refusals does not start one transaction each.
+_surface_in_flight: set[tuple[uuid.UUID, str]] = set()
 
 
 def _target(method: str, path: str) -> tuple[str, str | None] | None:
@@ -188,10 +190,19 @@ def _parse_uuid(value: str | None) -> uuid.UUID | None:
         return None
 
 
-def build_rejected_write(method: str, path: str, request_body: bytes | None, status_code: int, response_body: bytes) -> RejectedWrite | None:
+def build_rejected_write(
+    method: str,
+    path: str,
+    request_body: bytes | None,
+    status_code: int,
+    response_body: bytes,
+    *,
+    fingerprint: bytes | None = None,
+) -> RejectedWrite | None:
     """Reduce a failed request to the few safe fields that are stored.
 
-    ``request_body`` is ``None`` when it was too large to inspect.
+    ``request_body`` is ``None`` when it was too large to inspect;
+    ``fingerprint`` then stands for it, so a retry coalesces with the first try.
     """
     target = _target(method, path)
     if target is None:
@@ -210,7 +221,7 @@ def build_rejected_write(method: str, path: str, request_body: bytes | None, sta
     detail = _SERVER_ERROR_DETAIL if status_code >= 500 else _text(error.get("detail"), DETAIL_MAX_LENGTH)
     return RejectedWrite(
         resource_type=resource_type,
-        resource_key=_resource_key(segment, user_name, external_id, display_name, request_body),
+        resource_key=_resource_key(segment, user_name, external_id, display_name, request_body or fingerprint),
         resource_id=_parse_uuid(segment),
         user_name=user_name,
         external_id=external_id,
@@ -223,9 +234,16 @@ def build_rejected_write(method: str, path: str, request_body: bytes | None, sta
 
 
 async def _notify(session: AsyncSession, org_id: uuid.UUID) -> None:
-    """Tell administrators warnings are open. Names no one: it covers them all."""
+    """Tell administrators warnings are open. Names no one: it covers them all.
+
+    Sent whenever no unexpired notification of this kind is left undismissed, so
+    an old warning that was dismissed, or a notification that failed to send,
+    does not silence the next one.
+    """
     try:
         async with session.begin_nested():
+            if await has_undismissed_notification(session, org_id=org_id, category=NOTIFICATION_CATEGORY):
+                return
             await create_notification(
                 session,
                 org_id=org_id,
@@ -248,25 +266,29 @@ async def _persist(scope: Scope, org_id: uuid.UUID, write: RejectedWrite) -> Non
     provide_session = scope["app"].dependency_overrides.get(audit_session, audit_session)
     async with asynccontextmanager(provide_session)() as session, session.begin():
         await set_rls_org(session, org_id)
-        if await record_rejected_write(session, org_id, write):
-            await _notify(session, org_id)
+        # Holds the organisation's lock until commit, so two writers cannot both notify.
+        await record_rejected_write(session, org_id, write)
+        await _notify(session, org_id)
 
 
-def _surface_write_due(org_id: uuid.UUID, key: str) -> bool:
-    """Claim the next write of an organisation-wide warning, if one is due."""
-    now = time.monotonic()
-    last = _surface_written.get((org_id, key))
-    if last is not None and now - last < SURFACE_WRITE_INTERVAL_SECONDS:
+def _surface_write_due(slot: tuple[uuid.UUID, str]) -> bool:
+    """Whether an organisation-wide warning needs writing again."""
+    if slot in _surface_in_flight:
         return False
-    _surface_written[(org_id, key)] = now
-    return True
+    last = _surface_written.get(slot)
+    return last is None or time.monotonic() - last >= SURFACE_WRITE_INTERVAL_SECONDS
 
 
-async def _record(scope: Scope, org_id: uuid.UUID, request_body: bytes | None, status_code: int, response_body: bytes) -> None:
-    write = build_rejected_write(scope["method"], scope["path"], request_body, status_code, response_body)
+async def _record(
+    scope: Scope,
+    org_id: uuid.UUID,
+    request_body: bytes | None,
+    status_code: int,
+    response_body: bytes,
+    fingerprint: bytes | None,
+) -> None:
+    write = build_rejected_write(scope["method"], scope["path"], request_body, status_code, response_body, fingerprint=fingerprint)
     if write is None:
-        return
-    if write.resource_type == SURFACE_RESOURCE_TYPE and not _surface_write_due(org_id, write.resource_key):
         return
     # No resource key: for a create it is a user name, often an email address.
     context = {
@@ -278,18 +300,29 @@ async def _record(scope: Scope, org_id: uuid.UUID, request_body: bytes | None, s
         "scim_type": write.scim_type,
     }
     _log.warning("scim.write_rejected", extra=context)
+    slot = (org_id, write.resource_key) if write.resource_type == SURFACE_RESOURCE_TYPE else None
+    if slot is not None:
+        if not _surface_write_due(slot):
+            return
+        _surface_in_flight.add(slot)
     try:
         await asyncio.wait_for(_persist(scope, org_id, write), _RECORD_TIMEOUT_SECONDS)
+        if slot is not None:
+            # Only a warning that was really written may stand for later ones.
+            _surface_written[slot] = time.monotonic()
     except Exception as exc:
         # The provider must still get its own answer. Only the error type is
         # logged: database error text carries the statement's parameters.
         _log.error("scim.rejected_write.record_failed %s", json.dumps({**context, "error": type(exc).__name__}))
+    finally:
+        if slot is not None:
+            _surface_in_flight.discard(slot)
 
 
-async def _buffer_body(receive: Receive) -> tuple[bytes | None, Receive]:
+async def _buffer_body(receive: Receive) -> tuple[bytes, Receive]:
     """Read up to the inspection bound and return a ``receive`` that replays it.
 
-    The body is ``None`` when it is larger than the bound.
+    More than ``MAX_INSPECTED_BYTES`` back means the body is larger than the bound.
     """
     messages: list[Message] = []
     body = bytearray()
@@ -305,7 +338,7 @@ async def _buffer_body(receive: Receive) -> tuple[bytes | None, Receive]:
             return messages.pop(0)
         return await receive()
 
-    return bytes(body) if len(body) <= MAX_INSPECTED_BYTES else None, replay
+    return bytes(body), replay
 
 
 class ScimRejectedWriteMiddleware:
@@ -322,7 +355,13 @@ class ScimRejectedWriteMiddleware:
         if org_id is None:
             await self.app(scope, receive, send)
             return
-        request_body, replay = await _buffer_body(receive)
+        buffered, replay = await _buffer_body(receive)
+        request_body: bytes | None = buffered
+        fingerprint: bytes | None = None
+        if len(buffered) > MAX_INSPECTED_BYTES:
+            # The same prefix and declared length identify a retry of this body.
+            request_body = None
+            fingerprint = Headers(scope=scope).get("content-length", "").encode() + buffered[:MAX_INSPECTED_BYTES]
         held: list[Message] = []
         response_body = bytearray()
         status_code = 0
@@ -340,7 +379,7 @@ class ScimRejectedWriteMiddleware:
             response_body.extend(message.get("body", b"")[:_MAX_ERROR_BYTES])
             if message.get("more_body", False):
                 return
-            await _record(scope, org_id, request_body, status_code, bytes(response_body))
+            await _record(scope, org_id, request_body, status_code, bytes(response_body), fingerprint)
             for pending in held:
                 await send(pending)
 
@@ -349,5 +388,5 @@ class ScimRejectedWriteMiddleware:
         except Exception:
             # No response was produced; the server will answer 500.
             if status_code == 0:
-                await _record(scope, org_id, request_body, 500, b"")
+                await _record(scope, org_id, request_body, 500, b"", fingerprint)
             raise

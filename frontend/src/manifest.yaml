@@ -4172,6 +4172,12 @@ elements:
       - testid: scim-sync-history
         type: button
         dynamic_testid: false
+      - testid: scim-sync-skipped
+        type: element
+        dynamic_testid: false
+      - testid: scim-sync-confirm
+        type: button
+        dynamic_testid: false
       - testid: admin-users-add-user
         type: button
         dynamic_testid: false

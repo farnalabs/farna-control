@@ -116,19 +116,18 @@ async def test_a_rejected_write_survives_rollback_and_stays_inside_its_org(
     assert acknowledged.acknowledged_by == scim_seed.admin_id
 
 
-async def test_concurrent_first_failures_open_one_warning_and_lose_no_count(
+async def test_concurrent_failures_of_one_resource_lose_no_count(
     scim_seed: ScimSeed,
     app_engine: AsyncEngine,
 ) -> None:
-    async def record(key: str) -> bool:
+    async def record(key: str) -> None:
         write = RejectedWrite("User", key, None, key, None, None, "POST", 409, "uniqueness", "exists")
         async with async_sessionmaker(app_engine, expire_on_commit=False)() as session, session.begin():
             await set_rls_org(session, scim_seed.org_id)
-            return await record_rejected_write(session, scim_seed.org_id, write)
+            await record_rejected_write(session, scim_seed.org_id, write)
 
-    opened = await asyncio.gather(*(record(key) for key in ["a", "b", "c", "a", "a"]))
+    await asyncio.gather(*(record(key) for key in ["a", "b", "c", "a", "a"]))
 
-    assert sum(opened) == 1
     async with async_sessionmaker(app_engine, expire_on_commit=False)() as session, session.begin():
         await set_rls_org(session, scim_seed.org_id)
         rows, total, _ = await list_rejected_writes(session, scim_seed.org_id, include_acknowledged=False, limit=50, offset=0)

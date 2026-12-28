@@ -9,6 +9,7 @@ vi.mock('../composables/useApi', () => ({
 }))
 
 import ScimRejectedWritesPanel from '../components/ScimRejectedWritesPanel.vue'
+import FormDialog from '../components/shared/FormDialog.vue'
 
 const BASE_URL = '/api/v1/admin/scim/rejected-writes'
 
@@ -122,7 +123,7 @@ describe('ScimRejectedWritesPanel', () => {
     expect(rows.map(row => row.find('p').text())).toEqual([
       'Many other users or groups, not listed one by one',
       'Throttled requests (whole organisation)',
-      'Changes refused while SCIM was unavailable (whole organisation)',
+      'Changes refused because SCIM is not included in your plan (whole organisation)',
       'New user or group the request did not name',
     ])
     expect(rows[1].text()).toContain('Refused with status 429')
@@ -139,12 +140,43 @@ describe('ScimRejectedWritesPanel', () => {
     await wrapper.find('[data-testid="scim-sync-acknowledge-all"]').trigger('click')
     await flushPromises()
 
+    const dialog = wrapper.findComponent(FormDialog)
+    expect(dialog.props('title')).toBe('Mark 2 warnings as checked?')
+    expect(mockPost).not.toHaveBeenCalled()
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+
     expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/acknowledge`, {
       items: [
         { id: 'w-1', revision: 2 },
         { id: 'w-2', revision: 5 },
       ],
     })
+  })
+
+  it('marks nothing when the confirmation is cancelled', async () => {
+    mockGet.mockResolvedValue(list([item(), item({ id: 'w-2' })]))
+    const wrapper = await mountPanel()
+    const dialog = () => wrapper.findComponent(FormDialog)
+
+    await wrapper.find('[data-testid="scim-sync-acknowledge-all"]').trigger('click')
+    expect(dialog().props('open')).toBe(true)
+    dialog().vm.$emit('update:open', false)
+    await flushPromises()
+
+    expect(dialog().props('open')).toBe(false)
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('says how many warnings were skipped because they changed', async () => {
+    mockGet.mockResolvedValue(list([item(), item({ id: 'w-2' })]))
+    mockPost.mockResolvedValue({ acknowledged: 1, skipped: 1 })
+    const wrapper = await mountPanel()
+
+    wrapper.findComponent(FormDialog).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="scim-sync-skipped"]').text()).toContain('1 warning(s) changed')
   })
 
   it('shows and hides checked warnings, even when none are open', async () => {

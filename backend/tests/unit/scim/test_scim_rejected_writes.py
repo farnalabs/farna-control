@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from starlette.types import Message, Receive, Scope, Send
 
@@ -35,7 +36,7 @@ from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
 from farna.db.crud import scim_rejected_write as crud
 from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.notification import Notification
+from farna.db.models.notification import Dismissal, Notification
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.scim_rejected_write import ScimRejectedWrite
@@ -59,6 +60,7 @@ _TABLES = [
     Team.__table__,
     TeamMembership.__table__,
     Notification.__table__,
+    Dismissal.__table__,
     ScimRejectedWrite.__table__,
 ]
 
@@ -117,13 +119,23 @@ class _Database:
 
         return self.run(_read)
 
-    def record(self, write: crud.RejectedWrite, org_id: uuid.UUID = ORG_ID) -> bool:
-        return bool(self.run(lambda session: crud.record_rejected_write(session, org_id, write)))
+    def record(self, write: crud.RejectedWrite, org_id: uuid.UUID = ORG_ID) -> None:
+        self.run(lambda session: crud.record_rejected_write(session, org_id, write))
+
+    def dismiss(self, dismiss_scope: str) -> None:
+        """Dismiss every notification, as the administrator."""
+
+        async def _dismiss(session: AsyncSession) -> None:
+            for notification in (await session.execute(select(Notification))).scalars().all():
+                session.add(Dismissal(organisation_id=ORG_ID, notification_id=notification.id, dismissed_by_user_id=_ADMIN_ID, dismiss_scope=dismiss_scope))
+
+        self.run(_dismiss)
 
 
 @pytest.fixture(autouse=True)
 def _fresh_throttle_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rejected_writes, "_surface_written", {})
+    monkeypatch.setattr(rejected_writes, "_surface_in_flight", set())
 
 
 @pytest.fixture
@@ -199,15 +211,45 @@ def test_retries_coalesce_and_notify_once(client: TestClient, database: _Databas
     assert len(database.notifications()) == 1
 
 
-def test_many_failing_targets_notify_once_while_any_warning_is_open(client: TestClient, database: _Database) -> None:
-    for _ in range(3):
-        client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS)
-    assert len(database.notifications()) == 1
-
-    database.run(lambda session: session.execute(update(ScimRejectedWrite).values(acknowledged_at=datetime.now(UTC))))
+def _fail_a_delete(client: TestClient) -> None:
     client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS)
 
+
+def test_many_failing_targets_notify_once_while_the_notification_is_undismissed(client: TestClient, database: _Database) -> None:
+    for _ in range(3):
+        _fail_a_delete(client)
+
+    assert len(database.notifications()) == 1
+
+
+@pytest.mark.parametrize("dismiss_scope", ["self", "scope"])
+def test_a_dismissed_notification_does_not_silence_later_failures(client: TestClient, database: _Database, dismiss_scope: str) -> None:
+    _fail_a_delete(client)
+    database.dismiss(dismiss_scope)
+
+    _fail_a_delete(client)
+    _fail_a_delete(client)
+
+    assert len(database.rows()) == 3
     assert len(database.notifications()) == 2
+
+
+def test_an_expired_notification_does_not_silence_later_failures(client: TestClient, database: _Database) -> None:
+    _fail_a_delete(client)
+    database.run(lambda session: session.execute(update(Notification).values(expires_at=datetime.now(UTC) - timedelta(seconds=1))))
+
+    _fail_a_delete(client)
+
+    assert len(database.notifications()) == 2
+
+
+def test_a_failed_first_notification_is_sent_with_the_next_failure(client: TestClient, database: _Database) -> None:
+    with patch.object(rejected_writes, "create_notification", new=AsyncMock(side_effect=RuntimeError("no notifications"))):
+        _fail_a_delete(client)
+
+    _fail_a_delete(client)
+
+    assert len(database.notifications()) == 1
 
 
 class _ExhaustedRegistry:
@@ -236,21 +278,77 @@ def test_requests_throttled_by_the_real_rate_limiter_raise_one_organisation_warn
     assert len(database.notifications()) == 1
 
 
-def test_the_organisation_warning_is_written_again_after_the_interval(recorded_clock: list[float]) -> None:
-    due = [rejected_writes._surface_write_due(ORG_ID, "throttled")]
-    recorded_clock[0] += rejected_writes.SURFACE_WRITE_INTERVAL_SECONDS - 1
-    due.append(rejected_writes._surface_write_due(ORG_ID, "throttled"))
-    recorded_clock[0] += 2
-    due.append(rejected_writes._surface_write_due(ORG_ID, "throttled"))
-
-    assert due == [True, False, True]
-
-
 @pytest.fixture
 def recorded_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     clock = [1000.0]
     monkeypatch.setattr(rejected_writes.time, "monotonic", lambda: clock[0])
     return clock
+
+
+def _unlicensed_delete(client: TestClient) -> int:
+    app.dependency_overrides[get_scim_plan_context] = lambda: DbPlanContext(FeatureFlagRegistry(current_tier="community"))
+    return client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS).status_code
+
+
+def test_the_organisation_warning_is_written_again_only_after_the_interval(client: TestClient, database: _Database, recorded_clock: list[float]) -> None:
+    counts = []
+    for wait in (0.0, rejected_writes.SURFACE_WRITE_INTERVAL_SECONDS - 1, 2.0):
+        recorded_clock[0] += wait
+        _unlicensed_delete(client)
+        counts.append(database.rows()[0].failure_count)
+
+    assert counts == [1, 1, 2]
+
+
+def test_a_failed_warning_write_does_not_suppress_the_next_one(client: TestClient, database: _Database) -> None:
+    with patch.object(rejected_writes, "record_rejected_write", new=AsyncMock(side_effect=RuntimeError("database down"))):
+        _unlicensed_delete(client)
+    assert not database.rows()
+
+    _unlicensed_delete(client)
+
+    assert [row.resource_key for row in database.rows()] == ["refused"]
+
+
+def test_a_refusal_arriving_while_the_warning_is_being_written_starts_no_second_write() -> None:
+    slot = (ORG_ID, "throttled")
+    rejected_writes._surface_in_flight.add(slot)
+
+    assert rejected_writes._surface_write_due(slot) is False
+
+
+def test_suppressed_refusals_are_still_logged(client: TestClient, database: _Database, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=rejected_writes.__name__):
+        for _ in range(3):
+            _unlicensed_delete(client)
+
+    assert [record.getMessage() for record in caplog.records if record.name == rejected_writes.__name__] == ["scim.write_rejected"] * 3
+
+
+def test_a_server_error_on_one_resource_keeps_its_id(client: TestClient, database: _Database) -> None:
+    failure = AsyncMock(side_effect=SQLAlchemyError("lock timeout"))
+
+    with patch("farna.api.routes.scim.append_machine_audit_event", new=failure):
+        response = client.patch(_GROUP_URL, json=_patch_body({"op": "replace", "path": "displayName", "value": "Locked"}), headers=AUTH_HEADERS)
+
+    assert response.status_code == 503, response.text
+    (row,) = database.rows()
+    assert (row.resource_type, row.resource_id, row.method, row.status_code) == ("Group", _TEAM_ID, "PATCH", 503)
+
+
+@pytest.mark.parametrize("status_code", [501, 503])
+def test_unavailable_statuses_are_recorded_against_the_resource(status_code: int) -> None:
+    write = build_rejected_write("DELETE", f"/scim/v2/Users/{_MEMBER_ID}", b"", status_code, b"")
+
+    assert write is not None
+    assert (write.resource_type, write.resource_id, write.status_code) == ("User", _MEMBER_ID, status_code)
+
+
+def test_the_recorder_wraps_the_scim_rate_limiter() -> None:
+    """Starlette lists the outermost middleware first; inside the limiter a 429 would go unrecorded."""
+    order = [middleware.cls for middleware in app.user_middleware]
+
+    assert order.index(ScimRejectedWriteMiddleware) < order.index(ScimRateLimitMiddleware)
 
 
 def test_an_unlicensed_plan_raises_one_organisation_warning(client: TestClient, database: _Database) -> None:
@@ -304,6 +402,20 @@ def test_bulk_acknowledgement_clears_only_the_revisions_shown(client: TestClient
     assert response.json() == {"acknowledged": 1, "skipped": 1}
     listed = client.get(_ADMIN_URL).json()
     assert (listed["open_count"], listed["acknowledged_count"]) == (1, 1)
+
+
+def test_bulk_acknowledgement_audits_which_warnings_it_cleared(client: TestClient, database: _Database) -> None:
+    database.record(_write("a"))
+    database.record(_write("b"))
+    first, second = database.rows()
+    items = [{"id": str(first.id), "revision": 1}, {"id": str(second.id), "revision": 9}]
+
+    with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as audit:
+        response = client.post(f"{_ADMIN_URL}/acknowledge", json={"items": items})
+
+    assert response.status_code == 200, response.text
+    payload = audit.await_args.kwargs["payload_json"]
+    assert (payload["acknowledged_ids"], payload["skipped"], payload["outcome"]) == ([str(first.id)], 1, "success")
 
 
 def test_listing_purges_expired_checked_warnings(client: TestClient, database: _Database) -> None:
@@ -451,7 +563,7 @@ def test_a_streamed_error_is_recorded_and_forwarded_intact(recorded: AsyncMock) 
 
     assert [message.get("status") or message["body"] for message in inner.sent] == [429, b'{"detail": ', b'"slow down"}']
     assert recorded.await_count == 1
-    assert recorded.await_args.args[2:] == (b'{"userName": "a@example.com"}', 429, b'{"detail": "slow down"}')
+    assert recorded.await_args.args[2:] == (b'{"userName": "a@example.com"}', 429, b'{"detail": "slow down"}', None)
 
 
 def test_an_unhandled_crash_is_recorded_as_500_and_still_raised(recorded: AsyncMock) -> None:
@@ -489,6 +601,17 @@ def test_an_oversized_body_reaches_the_app_whole_but_is_not_inspected(recorded: 
 
     assert seen == [b"".join(chunks)]
     assert recorded.await_args.args[2] is None
+    assert recorded.await_args.args[5] == b"x" * 16
+
+
+def test_retries_of_an_oversized_create_share_one_row(client: TestClient, database: _Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rejected_writes, "MAX_INSPECTED_BYTES", 16)
+    body = {"displayName": "Too large to inspect"}
+
+    for payload in (body, body, {"displayName": "A different, longer body"}):
+        client.post("/scim/v2/Groups", json=payload, headers=AUTH_HEADERS)
+
+    assert sorted(row.failure_count for row in database.rows()) == [1, 2]
 
 
 def test_a_large_group_body_is_still_identified(client: TestClient, database: _Database) -> None:
@@ -580,9 +703,9 @@ def _acknowledge_all(database: _Database, *, at: datetime) -> None:
 def test_new_targets_beyond_the_cap_fold_into_one_overflow_row(database: _Database, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(crud, "MAX_ROWS_PER_ORG", 2)
 
-    opened = [database.record(_write(name)) for name in ("a", "b", "c", "d", "a")]
+    for name in ("a", "b", "c", "d", "a"):
+        database.record(_write(name))
 
-    assert opened == [True, False, False, False, False]
     rows = {row.resource_key: row for row in database.rows()}
     assert sorted(rows) == ["a", "b", "overflow"]
     assert (rows["overflow"].failure_count, rows["overflow"].user_name) == (2, None)
@@ -612,9 +735,8 @@ def test_a_new_failure_reopens_an_acknowledged_warning(database: _Database) -> N
     database.record(_write("a"))
     _acknowledge_all(database, at=datetime.now(UTC))
 
-    reopened = database.record(_write("a"))
+    database.record(_write("a"))
 
-    assert reopened is True
     (row,) = database.rows()
     assert (row.acknowledged_at, row.failure_count, row.revision) == (None, 1, 3)
 
@@ -636,7 +758,7 @@ def test_a_json_body_that_is_not_an_object_names_nothing() -> None:
 
 def test_a_request_that_is_not_a_resource_write_is_never_persisted() -> None:
     with patch.object(rejected_writes, "_persist", new=AsyncMock()) as persist:
-        asyncio.run(rejected_writes._record({"method": "POST", "path": "/scim/v2/Bulk"}, ORG_ID, b"{}", 400, b"{}"))
+        asyncio.run(rejected_writes._record({"method": "POST", "path": "/scim/v2/Bulk"}, ORG_ID, b"{}", 400, b"{}", None))
 
     assert persist.await_count == 0
 
@@ -655,6 +777,20 @@ def test_writers_are_serialised_per_organisation_on_postgres() -> None:
     statement, parameters = session.execute.await_args.args
     assert "pg_advisory_xact_lock" in str(statement)
     assert parameters == {"key": f"scim_rejected_writes:{ORG_ID}"}
+
+
+def test_acknowledging_takes_the_same_organisation_lock_on_postgres() -> None:
+    class _StopError(Exception):
+        """Raised by the first statement, which is the only one of interest."""
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.execute = AsyncMock(side_effect=_StopError)
+
+    with pytest.raises(_StopError):
+        asyncio.run(crud.acknowledge_rejected_write(session, ORG_ID, uuid.uuid4(), revision=1, account_id=_ADMIN_ID))
+
+    assert session.execute.await_args.args[1] == {"key": f"scim_rejected_writes:{ORG_ID}"}
 
 
 # ── Admin API ────────────────────────────────────────────────────────

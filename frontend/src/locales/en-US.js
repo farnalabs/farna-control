@@ -5942,7 +5942,7 @@ export default {
         "unidentified": "New user or group the request did not name",
         "overflow": "Many other users or groups, not listed one by one",
         "throttled": "Throttled requests (whole organisation)",
-        "refused": "Changes refused while SCIM was unavailable (whole organisation)"
+        "refused": "Changes refused because SCIM is not included in your plan (whole organisation)"
       },
       "failure": "{method} failed with status {status}, {count} time(s), last on {when}",
       "surfaceFailure": "Refused with status {status}, last recorded on {when}",
@@ -5950,6 +5950,9 @@ export default {
       "acknowledge": "Mark membership checked",
       "acknowledgeNamed": "Mark membership checked for {name}",
       "acknowledgeShown": "Mark all {count} shown as checked",
+      "confirmTitle": "Mark {count} warnings as checked?",
+      "confirmAdvice": "Only do this after comparing each of these users and groups with your identity provider. Marking a warning does not change any membership.",
+      "skipped": "{count} warning(s) changed since you read them and were not marked. Review them again.",
       "showHistory": "Show checked warnings",
       "hideHistory": "Hide checked warnings",
       "more": "{count} more not shown."
