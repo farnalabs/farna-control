@@ -134,11 +134,6 @@
       "count": 22
     }
   },
-  "src/__tests__/PipelineEditorViewQueueTimeout.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/PipelineEditorViewRoleGates.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 10

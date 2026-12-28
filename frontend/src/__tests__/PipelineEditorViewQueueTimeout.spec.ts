@@ -26,11 +26,35 @@ vi.mock('../lib/api/client', async () =>
 )
 
 import { api } from '../lib/api/client'
+import { isPlainRecord, type PipelineRecord } from '../views/pipelineEditorTypes'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const TIMEOUT_INPUT = '[data-testid="pipeline-editor-queue-timeout"]'
 const SAVE_ERROR = '[data-testid="pipeline-editor-save-error"]'
+
+interface QueueTimeoutSetup {
+  queueTimeoutInput: string | number | null
+  pipeline: PipelineRecord | null | undefined
+  updateQueueTimeout: () => Promise<void>
+}
+
+function isQueueTimeoutSetup(value: unknown): value is QueueTimeoutSetup {
+  return (
+    isPlainRecord(value) &&
+    'queueTimeoutInput' in value &&
+    'pipeline' in value &&
+    typeof value.updateQueueTimeout === 'function'
+  )
+}
+
+function queueTimeoutSetup(wrapper: ReturnType<typeof mountPipelineEditor>): QueueTimeoutSetup {
+  const instance: unknown = wrapper.vm
+  if (!isQueueTimeoutSetup(instance)) {
+    throw new Error('PipelineEditorView does not expose the queue-timeout setup bindings')
+  }
+  return instance
+}
 
 function defaultPipeline(): Record<string, unknown> {
   return {
@@ -143,7 +167,7 @@ describe('PipelineEditorView - per-pipeline queue timeout override', () => {
 
   it('clears a nullish input and still saves when no pipeline is loaded', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = queueTimeoutSetup(wrapper)
 
     // A nullish input resolves through the ''-fallback to an explicit clear.
     vm.queueTimeoutInput = null
