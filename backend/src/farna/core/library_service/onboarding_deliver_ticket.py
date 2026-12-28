@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from farna.core.onboarding_jobs.contracts import JobKind
@@ -20,6 +21,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     TASK_MIN_LENGTH,
     TRACKER_REFERENCE_MAX_LENGTH,
 )
+from farna.db.models.library_primitive import LibraryPrimitive
 
 AUTHOR = "Farna Control"
 VERSION = "1.0.0"
@@ -194,6 +196,69 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "onboarding_job": ONBOARDING_JOB_CONFIG["onboarding_job"],
 }
 
+MODEL_BACKEND_PREREQUISITE_LABEL = "One model backend"
+
+DELIVER_TICKET_PRIMITIVES: tuple[dict[str, Any], ...] = (
+    {
+        "pid": "00000000-0000-0000-0000-000000000120",
+        "primitive_type": "schema",
+        "name": "Onboarding Deliver a Ticket Result",
+        "slug": SCHEMA_SLUG,
+        "description": "Structured result for the Deliver a Ticket onboarding job with observed facts kept separate from agent claims.",
+        "content_json": {
+            "definition_json": DELIVER_RESULT_SCHEMA,
+            "abstract_name": "onboarding_deliver_ticket_result",
+            "latest_version": "1.0",
+        },
+        "tags": ["schema", "deliver", "ticket", "onboarding"],
+    },
+    {
+        "pid": "00000000-0000-0000-0000-000000000121",
+        "primitive_type": "pipeline_template",
+        "name": DELIVER_PIPELINE["name"],
+        "slug": PIPELINE_SLUG,
+        "description": DELIVER_PIPELINE["description"],
+        "content_json": DELIVER_PIPELINE,
+        "tags": list(DELIVER_PIPELINE["tags"]),
+    },
+    {
+        "pid": "00000000-0000-0000-0000-000000000122",
+        "primitive_type": "library_collection",
+        "name": COLLECTION_NAME,
+        "slug": COLLECTION_SLUG,
+        "description": DELIVER_COLLECTION["description"],
+        "content_json": {
+            **DELIVER_COLLECTION,
+            "prerequisites": [
+                {"kind": "connector", "label": "A code-source connector token with repository read and write access, or an allowlisted local host workspace folder"},
+                {"kind": "model_backend", "label": MODEL_BACKEND_PREREQUISITE_LABEL},
+                {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation and check steps"},
+                {"kind": "run_input", "label": "A freeform task description, PRD or ticket text"},
+            ],
+        },
+        "tags": list(DELIVER_COLLECTION["tags"]),
+    },
+)
+
+
+def make_seed_primitives(make_native: Callable[..., LibraryPrimitive]) -> list[LibraryPrimitive]:
+    """Build the built-in library primitives for the Deliver a Ticket starter."""
+    primitives: list[LibraryPrimitive] = []
+    for entry in DELIVER_TICKET_PRIMITIVES:
+        primitive = make_native(
+            pid=entry["pid"],
+            primitive_type=entry["primitive_type"],
+            name=entry["name"],
+            slug=entry["slug"],
+            description=entry["description"],
+            content_json=entry["content_json"],
+            tags=list(entry["tags"]),
+        )
+        if primitive.primitive_type == "library_collection":
+            primitive.status = "published"
+        primitives.append(primitive)
+    return primitives
+
 
 __all__ = [
     "AGENT_COMMANDS",
@@ -207,8 +272,11 @@ __all__ = [
     "DELIVER_PIPELINE",
     "DELIVER_PROMPT",
     "DELIVER_RESULT_SCHEMA",
+    "DELIVER_TICKET_PRIMITIVES",
+    "MODEL_BACKEND_PREREQUISITE_LABEL",
     "ONBOARDING_JOB_CONFIG",
     "PIPELINE_SLUG",
     "SCHEMA_SLUG",
     "VERSION",
+    "make_seed_primitives",
 ]

@@ -74,7 +74,9 @@ MAX_RUNTIME_SECONDS = 3300
 DEFAULT_MAX_COST_USD = 10.0
 MAX_COST_USD = 100.0
 
-FORGE_CREDENTIAL_SCOPES: tuple[str, ...] = ("repository.read", "contents.write", "branch.create", "commit.create", "push", "pr.create")
+OPERATION_BRANCH_PUSH = "branch.push"
+OPERATION_PR_CREATE = "pr.create"
+FORGE_CREDENTIAL_SCOPES: tuple[str, ...] = ("repository.read", "contents.write", "branch.create", "commit.create", "push", OPERATION_PR_CREATE)
 LOCAL_CREDENTIAL_SCOPES: tuple[str, ...] = ("repository.read", "contents.write", "branch.create", "commit.create")
 
 DELIVER_STATUS_PR_OPENED = "pr_opened"
@@ -401,18 +403,20 @@ class DeliverJobOutcome:
 @dataclass(frozen=True, slots=True)
 class _RunFacts:
     deliver_input: DeliverInput
+    run_id: str
     location: str
     branch: str
     branch_push_key: str
     pr_create_key: str
     operation_key: str
+    prompt_input: str
     audit_prefix: tuple[AuditEvent, ...]
 
 
 def required_credential_scopes(open_pr: bool) -> frozenset[str]:
     """Return the complete write scopes a deliver-a-ticket job requires."""
     base: frozenset[str] = frozenset(LOCAL_CREDENTIAL_SCOPES)
-    return base | frozenset({"push", "pr.create"}) if open_pr else base
+    return base | frozenset({"push", OPERATION_PR_CREATE}) if open_pr else base
 
 
 def required_code_source_capabilities(provider: CodeSourceProvider, open_pr: bool) -> frozenset[CodeSourceCapability]:
@@ -825,7 +829,7 @@ async def _existing_pull_request(
 
 def _already_opened(facts: _RunFacts, existing: Mapping[str, Any]) -> DeliverJobOutcome:
     pull_request = _pr_payload(existing, branch=facts.branch, target_ref=facts.deliver_input.ref)
-    record = OperationRecord(key=facts.pr_create_key, operation="pr.create", identifier=pull_request["id"])
+    record = OperationRecord(key=facts.pr_create_key, operation=OPERATION_PR_CREATE, identifier=pull_request["id"])
     return _outcome(
         facts,
         status=DELIVER_STATUS_ALREADY_OPENED,
@@ -877,37 +881,16 @@ def _failure(
     )
 
 
-async def execute_deliver_job(
-    adapter: CodeSourceAdapter,
-    sandbox: DeliverSandboxRunner,
-    *,
-    connector_type: str,
-    run_id: str,
-    payload: Mapping[str, Any] | DeliverInput,
-    credential_scopes: Iterable[str],
-    records: Sequence[OperationRecord] = (),
-    changed_path_scope: Iterable[str] = (),
-    credential_identity: str = "deliver-a-ticket",
-) -> DeliverJobOutcome:
-    """Run one deliver-a-ticket job against the selected code source and sandbox."""
-    deliver_input = validate_deliver_input(payload) if isinstance(payload, Mapping) else payload
+def _coerce_deliver_input(payload: Mapping[str, Any] | DeliverInput) -> DeliverInput:
+    return validate_deliver_input(payload) if isinstance(payload, Mapping) else payload
+
+
+def _require_run_id(run_id: str) -> None:
     if not isinstance(run_id, str) or not run_id.strip():
         raise DeliverJobError("run_id must be a non-empty string", error_code="invalid_run_id")
-    open_pr = deliver_input.open_pr
-    provider = provider_for_connector(connector_type)
-    if provider is not deliver_input.provider or adapter.provider is not provider:
-        raise DeliverJobError(f"connector type {connector_type!r} does not match the selected code-source provider", error_code="provider_mismatch")
-    scopes = validate_credential_scopes(JOB, frozenset(credential_scopes), open_pr=open_pr)
-    assert_no_merge_capability(scopes)
-    missing = required_credential_scopes(open_pr) - scopes
-    if missing:
-        raise DeliverJobError(f"deliver-a-ticket requires credential scopes: {sorted(missing)}", error_code="missing_credential_scope")
-    for capability in required_code_source_capabilities(provider, open_pr):
-        require_capability(provider, capability)
-    location, workspace_root = _resolve_location(deliver_input)
-    branch = generate_branch_name(job=JOB.value, run_id=run_id, target=location)
-    assert_not_default_branch(branch)
-    prompt_input = build_prompt_input(deliver_input, branch)
+
+
+def _build_audit_prefix(deliver_input: DeliverInput, scopes: frozenset[str], credential_identity: str) -> tuple[AuditEvent, ...]:
     input_sha256 = hash_input(
         {
             "task": deliver_input.task,
@@ -922,46 +905,208 @@ async def execute_deliver_job(
             "max_cost_usd": deliver_input.max_cost_usd,
         }
     )
-    audit_prefix = (
+    return (
         build_audit_event(AuditEventType.CREDENTIAL_SCOPE, job=JOB, details={"credential_identity": credential_identity, "credential_scopes": sorted(scopes)}),
         build_audit_event(AuditEventType.INPUT_HASHED, job=JOB, details={"input_sha256": input_sha256}),
     )
-    branch_push_key = operation_key(job=JOB, target=location, operation="branch.push", run_id=run_id)
-    pr_create_key = operation_key(job=JOB, target=location, operation="pr.create", run_id=run_id)
+
+
+def _build_facts(
+    *,
+    deliver_input: DeliverInput,
+    adapter_provider: CodeSourceProvider,
+    connector_type: str,
+    run_id: str,
+    credential_scopes: Iterable[str],
+    credential_identity: str,
+) -> tuple[_RunFacts, Path | None]:
+    open_pr = deliver_input.open_pr
+    provider = provider_for_connector(connector_type)
+    if provider is not deliver_input.provider or adapter_provider is not provider:
+        raise DeliverJobError(f"connector type {connector_type!r} does not match the selected code-source provider", error_code="provider_mismatch")
+    scopes = validate_credential_scopes(JOB, frozenset(credential_scopes), open_pr=open_pr)
+    assert_no_merge_capability(scopes)
+    missing = required_credential_scopes(open_pr) - scopes
+    if missing:
+        raise DeliverJobError(f"deliver-a-ticket requires credential scopes: {sorted(missing)}", error_code="missing_credential_scope")
+    for capability in required_code_source_capabilities(provider, open_pr):
+        require_capability(provider, capability)
+    location, workspace_root = _resolve_location(deliver_input)
+    branch = generate_branch_name(job=JOB.value, run_id=run_id, target=location)
+    assert_not_default_branch(branch)
+    branch_push_key = operation_key(job=JOB, target=location, operation=OPERATION_BRANCH_PUSH, run_id=run_id)
+    pr_create_key = operation_key(job=JOB, target=location, operation=OPERATION_PR_CREATE, run_id=run_id)
     facts = _RunFacts(
         deliver_input=deliver_input,
+        run_id=run_id,
         location=location,
         branch=branch,
         branch_push_key=branch_push_key,
         pr_create_key=pr_create_key,
         operation_key=pr_create_key if open_pr else branch_push_key,
-        audit_prefix=audit_prefix,
+        prompt_input=build_prompt_input(deliver_input, branch),
+        audit_prefix=_build_audit_prefix(deliver_input, scopes, credential_identity),
     )
-    if open_pr:
-        existing = await _existing_pull_request(adapter, facts, records)
-        if existing is not None:
-            return _already_opened(facts, existing)
-    scope = tuple(changed_path_scope)
-    request = DeliverSandboxRequest(
+    return facts, workspace_root
+
+
+def _build_sandbox_request(facts: _RunFacts, changed_path_scope: tuple[str, ...]) -> DeliverSandboxRequest:
+    deliver_input = facts.deliver_input
+    return DeliverSandboxRequest(
         provider=deliver_input.provider.value,
-        location=location,
-        workspace=location if deliver_input.provider is CodeSourceProvider.LOCAL else None,
+        location=facts.location,
+        workspace=facts.location if deliver_input.provider is CodeSourceProvider.LOCAL else None,
         ref=deliver_input.ref,
-        branch=branch,
-        prompt_input=prompt_input,
+        branch=facts.branch,
+        prompt_input=facts.prompt_input,
         max_runtime_seconds=deliver_input.max_runtime_seconds,
         max_cost_usd=deliver_input.max_cost_usd,
-        changed_path_scope=scope,
-        run_id=run_id,
+        changed_path_scope=changed_path_scope,
+        run_id=facts.run_id,
         operation_key=facts.operation_key,
     )
+
+
+def _resolve_worktree_path(deliver_input: DeliverInput, preparation: DeliverWorkspacePreparation, workspace_root: Path | None) -> str | None:
+    if deliver_input.provider is not CodeSourceProvider.LOCAL:
+        return None
+    return _validate_local_worktree(preparation, cast("Path", workspace_root))
+
+
+def _local_outcome(
+    facts: _RunFacts,
+    *,
+    agent_claims: AgentClaims,
+    changed_files: Sequence[str],
+    diff_sha256: str,
+    checks: Sequence[Mapping[str, Any]],
+    worktree_path: str | None,
+    duration_seconds: float,
+    cost_usd: float,
+) -> DeliverJobOutcome:
+    return _outcome(
+        facts,
+        status=DELIVER_STATUS_LOCAL_BRANCH,
+        message="change preserved on a local branch; no pull request was opened",
+        last_successful_step=DELIVER_STEP_LOCAL_BRANCH_READY,
+        preserved=True,
+        agent_claims=agent_claims,
+        terminal_event=_local_event(facts.branch),
+        changed_files=changed_files,
+        diff_sha256=diff_sha256,
+        checks=checks,
+        checks_passed=True,
+        worktree_path=worktree_path,
+        duration_seconds=duration_seconds,
+        cost_usd=cost_usd,
+        operation_records=(OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch),),
+    )
+
+
+async def _push_changed_files(adapter: CodeSourceAdapter, facts: _RunFacts, implementation: DeliverImplementation) -> Exception | None:
+    deliver_input = facts.deliver_input
+    commit_message = f"Deliver: {_task_title(deliver_input.task)}"
+    try:
+        for changed_file in implementation.files:
+            await adapter.push_branch(facts.branch, changed_file.path, changed_file.content, message=commit_message, repository=deliver_input.repository, owner=deliver_input.owner)
+    except (CodeSourceError, ConnectorPermissionError) as exc:
+        return exc
+    return None
+
+
+async def _publish_pull_request(
+    adapter: CodeSourceAdapter,
+    facts: _RunFacts,
+    *,
+    implementation: DeliverImplementation,
+    agent_claims: AgentClaims,
+    changed_files: Sequence[str],
+    diff_sha256: str,
+    checks: Sequence[Mapping[str, Any]],
+    worktree_path: str | None,
+    duration_seconds: float,
+    cost_usd: float,
+) -> DeliverJobOutcome:
+    deliver_input = facts.deliver_input
+    push_failure = await _push_changed_files(adapter, facts, implementation)
+    if push_failure is not None:
+        return _failure(
+            facts,
+            status=DELIVER_STATUS_PUBLISH_FAILED,
+            message=f"pushing the branch failed; branch, changed files and diff preserved ({redact_secrets(str(push_failure))})",
+            last_successful_step=DELIVER_STEP_CHECKS_RUN,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            checks_passed=True,
+            worktree_path=worktree_path,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+            error_code=_error_code(push_failure),
+        )
+    pushed_record = OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch)
+    title = _pr_title(deliver_input.task)
+    body = _pr_body(agent_claims, marker=pr_marker(facts.pr_create_key), branch=facts.branch, changed_files=changed_files, diff_sha256=diff_sha256)
+    try:
+        result = await adapter.create_pull_request(title, facts.branch, deliver_input.ref, description=body, repository=deliver_input.repository, owner=deliver_input.owner)
+    except (CodeSourceError, ConnectorPermissionError) as exc:
+        return _failure(
+            facts,
+            status=DELIVER_STATUS_PR_CREATE_FAILED,
+            message=f"opening the pull request failed; branch and diff preserved ({redact_secrets(str(exc))})",
+            last_successful_step=DELIVER_STEP_BRANCH_PUSHED,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            checks_passed=True,
+            worktree_path=worktree_path,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+            error_code=_error_code(exc),
+            operation_records=(pushed_record,),
+        )
+    if not isinstance(result, Mapping):
+        raise DeliverValidationError("pull-request creation returned a non-object response")
+    pull_request = _pr_payload(result, branch=facts.branch, target_ref=deliver_input.ref)
+    pr_record = OperationRecord(key=facts.pr_create_key, operation=OPERATION_PR_CREATE, identifier=pull_request["id"])
+    return _outcome(
+        facts,
+        status=DELIVER_STATUS_PR_OPENED,
+        message="pull request opened",
+        last_successful_step=DELIVER_STEP_PULL_REQUEST_OPENED,
+        preserved=True,
+        agent_claims=agent_claims,
+        terminal_event=_pr_event(facts.branch, pull_request),
+        changed_files=changed_files,
+        diff_sha256=diff_sha256,
+        checks=checks,
+        checks_passed=True,
+        pull_request=pull_request,
+        worktree_path=worktree_path,
+        duration_seconds=duration_seconds,
+        cost_usd=cost_usd,
+        operation_records=(pushed_record, pr_record),
+    )
+
+
+async def _run_steps(
+    adapter: CodeSourceAdapter,
+    sandbox: DeliverSandboxRunner,
+    facts: _RunFacts,
+    workspace_root: Path | None,
+    changed_path_scope: tuple[str, ...],
+) -> DeliverJobOutcome:
+    deliver_input = facts.deliver_input
+    request = _build_sandbox_request(facts, changed_path_scope)
     preparation = await sandbox.prepare_workspace(request)
     assert_clean_start(is_clean=bool(preparation.clean))
-    worktree_path = _validate_local_worktree(preparation, cast("Path", workspace_root)) if deliver_input.provider is CodeSourceProvider.LOCAL else None
-    if open_pr:
-        await adapter.create_branch(branch, from_ref=deliver_input.ref, repository=deliver_input.repository, owner=deliver_input.owner)
+    worktree_path = _resolve_worktree_path(deliver_input, preparation, workspace_root)
+    if deliver_input.open_pr:
+        await adapter.create_branch(facts.branch, from_ref=deliver_input.ref, repository=deliver_input.repository, owner=deliver_input.owner)
     implementation = await sandbox.implement(request)
-    changed_files = _validated_changed_files(implementation, scope)
+    changed_files = _validated_changed_files(implementation, changed_path_scope)
     agent_claims = validate_agent_claims(implementation.agent_claims)
     diff_sha256 = hashlib.sha256(implementation.diff.encode()).hexdigest()
     checks_result = await sandbox.run_checks(request)
@@ -969,7 +1114,8 @@ async def execute_deliver_job(
     checks_passed = bool(checks_result.passed)
     duration_seconds = float(checks_result.duration_seconds)
     cost_usd = float(checks_result.cost_usd)
-    if bool(checks_result.budget_exceeded) or duration_seconds > deliver_input.max_runtime_seconds or cost_usd > deliver_input.max_cost_usd:
+    over_budget = bool(checks_result.budget_exceeded) or duration_seconds > deliver_input.max_runtime_seconds or cost_usd > deliver_input.max_cost_usd
+    if over_budget:
         return _failure(
             facts,
             status=DELIVER_STATUS_BUDGET_EXCEEDED,
@@ -1001,88 +1147,59 @@ async def execute_deliver_job(
             cost_usd=cost_usd,
             error_code="checks_failed",
         )
-    if not open_pr:
-        return _outcome(
+    if not deliver_input.open_pr:
+        return _local_outcome(
             facts,
-            status=DELIVER_STATUS_LOCAL_BRANCH,
-            message="change preserved on a local branch; no pull request was opened",
-            last_successful_step=DELIVER_STEP_LOCAL_BRANCH_READY,
-            preserved=True,
-            agent_claims=agent_claims,
-            terminal_event=_local_event(branch),
-            changed_files=changed_files,
-            diff_sha256=diff_sha256,
-            checks=checks,
-            checks_passed=True,
-            worktree_path=worktree_path,
-            duration_seconds=duration_seconds,
-            cost_usd=cost_usd,
-            operation_records=(OperationRecord(key=branch_push_key, operation="branch.push", identifier=branch),),
-        )
-    commit_message = f"Deliver: {_task_title(deliver_input.task)}"
-    try:
-        for changed_file in implementation.files:
-            await adapter.push_branch(branch, changed_file.path, changed_file.content, message=commit_message, repository=deliver_input.repository, owner=deliver_input.owner)
-    except (CodeSourceError, ConnectorPermissionError) as exc:
-        return _failure(
-            facts,
-            status=DELIVER_STATUS_PUBLISH_FAILED,
-            message=f"pushing the branch failed; branch, changed files and diff preserved ({redact_secrets(str(exc))})",
-            last_successful_step=DELIVER_STEP_CHECKS_RUN,
             agent_claims=agent_claims,
             changed_files=changed_files,
             diff_sha256=diff_sha256,
             checks=checks,
-            checks_passed=True,
             worktree_path=worktree_path,
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
-            error_code=_error_code(exc),
         )
-    pushed_record = OperationRecord(key=branch_push_key, operation="branch.push", identifier=branch)
-    title = _pr_title(deliver_input.task)
-    body = _pr_body(agent_claims, marker=pr_marker(pr_create_key), branch=branch, changed_files=changed_files, diff_sha256=diff_sha256)
-    try:
-        result = await adapter.create_pull_request(title, branch, deliver_input.ref, description=body, repository=deliver_input.repository, owner=deliver_input.owner)
-    except (CodeSourceError, ConnectorPermissionError) as exc:
-        return _failure(
-            facts,
-            status=DELIVER_STATUS_PR_CREATE_FAILED,
-            message=f"opening the pull request failed; branch and diff preserved ({redact_secrets(str(exc))})",
-            last_successful_step=DELIVER_STEP_BRANCH_PUSHED,
-            agent_claims=agent_claims,
-            changed_files=changed_files,
-            diff_sha256=diff_sha256,
-            checks=checks,
-            checks_passed=True,
-            worktree_path=worktree_path,
-            duration_seconds=duration_seconds,
-            cost_usd=cost_usd,
-            error_code=_error_code(exc),
-            operation_records=(pushed_record,),
-        )
-    if not isinstance(result, Mapping):
-        raise DeliverValidationError("pull-request creation returned a non-object response")
-    pull_request = _pr_payload(result, branch=branch, target_ref=deliver_input.ref)
-    pr_record = OperationRecord(key=pr_create_key, operation="pr.create", identifier=pull_request["id"])
-    return _outcome(
+    return await _publish_pull_request(
+        adapter,
         facts,
-        status=DELIVER_STATUS_PR_OPENED,
-        message="pull request opened",
-        last_successful_step=DELIVER_STEP_PULL_REQUEST_OPENED,
-        preserved=True,
+        implementation=implementation,
         agent_claims=agent_claims,
-        terminal_event=_pr_event(branch, pull_request),
         changed_files=changed_files,
         diff_sha256=diff_sha256,
         checks=checks,
-        checks_passed=True,
-        pull_request=pull_request,
         worktree_path=worktree_path,
         duration_seconds=duration_seconds,
         cost_usd=cost_usd,
-        operation_records=(pushed_record, pr_record),
     )
+
+
+async def execute_deliver_job(
+    adapter: CodeSourceAdapter,
+    sandbox: DeliverSandboxRunner,
+    *,
+    connector_type: str,
+    run_id: str,
+    payload: Mapping[str, Any] | DeliverInput,
+    credential_scopes: Iterable[str],
+    records: Sequence[OperationRecord] = (),
+    changed_path_scope: Iterable[str] = (),
+    credential_identity: str = "deliver-a-ticket",
+) -> DeliverJobOutcome:
+    """Run one deliver-a-ticket job against the selected code source and sandbox."""
+    deliver_input = _coerce_deliver_input(payload)
+    _require_run_id(run_id)
+    facts, workspace_root = _build_facts(
+        deliver_input=deliver_input,
+        adapter_provider=adapter.provider,
+        connector_type=connector_type,
+        run_id=run_id,
+        credential_scopes=credential_scopes,
+        credential_identity=credential_identity,
+    )
+    if deliver_input.open_pr:
+        existing = await _existing_pull_request(adapter, facts, records)
+        if existing is not None:
+            return _already_opened(facts, existing)
+    return await _run_steps(adapter, sandbox, facts, workspace_root, changed_path_scope=tuple(changed_path_scope))
 
 
 __all__ = [

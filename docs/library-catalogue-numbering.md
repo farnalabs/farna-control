@@ -6,8 +6,11 @@ seed data, the collection cards or the collection detail page.
 
 ## The shipped catalogue
 
-At the time of this pass the built-in set in
-`backend/src/farna/core/library_service/_seed_data.py` is:
+At the time of this pass the built-in set (seeded in
+`backend/src/farna/core/library_service/_seed_data.py`, with the Deliver a
+Ticket onboarding starter entries registered from
+`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
+`backend/src/farna/core/library_service/__init__.py`) is:
 
 - **13 `library_collection` entries** (the Collections tab);
 - **64 built-in primitives in total** across every primitive type.

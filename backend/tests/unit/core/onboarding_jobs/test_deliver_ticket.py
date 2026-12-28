@@ -184,11 +184,6 @@ def _schema_validator() -> Draft202012Validator:
     return Draft202012Validator(DELIVER_RESULT_SCHEMA)
 
 
-# ---------------------------------------------------------------------------
-# Input validation
-# ---------------------------------------------------------------------------
-
-
 def test_validate_input_accepts_freeform_task_and_defaults() -> None:
     result = validate_deliver_input(_github_payload(tracker_reference="  TICKET-42 "))
     assert result.task == "Add a friendly greeting to the app"
@@ -360,11 +355,6 @@ def test_required_scopes_and_capabilities_follow_provider_and_open_pr() -> None:
             require_capability(provider, capability)
 
 
-# ---------------------------------------------------------------------------
-# Prompt boundary and redaction
-# ---------------------------------------------------------------------------
-
-
 def test_prompt_input_wraps_untrusted_task_and_tracker_and_redacts_secrets() -> None:
     deliver_input = validate_deliver_input(
         _github_payload(
@@ -392,11 +382,6 @@ def test_prompt_input_local_context_and_no_tracker_section() -> None:
     assert "provider=local" in prompt
     assert "workspace=/tmp/workspace" in prompt
     assert 'label="tracker_reference"' not in prompt
-
-
-# ---------------------------------------------------------------------------
-# Agent claim validation
-# ---------------------------------------------------------------------------
 
 
 def test_validate_agent_claims_accepts_none_instance_and_defaults() -> None:
@@ -471,11 +456,6 @@ def test_validate_agent_claims_redacts_nested_values_and_stringifies_unknown_typ
     assert check["items"][0] == 1
     assert SECRET_TOKEN not in str(check["items"])
     assert "object object at" in check["weird"]
-
-
-# ---------------------------------------------------------------------------
-# Forge success and idempotency
-# ---------------------------------------------------------------------------
 
 
 async def test_execute_forge_success_opens_pr_with_observed_and_claimed_facts_separated() -> None:
@@ -553,6 +533,7 @@ async def test_execute_forge_success_opens_pr_with_observed_and_claimed_facts_se
     assert request.ref == "main"
     assert request.max_runtime_seconds == 600
     assert request.max_cost_usd == 2.5
+    assert request.run_id == "run-1"
     assert request.operation_key == pr_key
     assert 'label="tracker_reference"' in request.prompt_input
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
@@ -638,11 +619,6 @@ async def test_execute_retry_detects_existing_open_pr_by_body_marker() -> None:
     assert outcome.observed["pull_request"]["id"] == "55"
 
 
-# ---------------------------------------------------------------------------
-# Local flow and workspace contracts
-# ---------------------------------------------------------------------------
-
-
 async def test_execute_local_job_returns_worktree_without_forge_writes(tmp_path: Any) -> None:
     workspace = tmp_path / "workspace"
     worktree = workspace / "worktrees" / "branch"
@@ -712,11 +688,6 @@ async def test_execute_local_refuses_invalid_workspace_and_worktree_paths(tmp_pa
         await execute_deliver_job(adapter, nonexistent_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES)
     assert absent.value.error_code == "invalid_worktree_path"
     assert not adapter.calls
-
-
-# ---------------------------------------------------------------------------
-# Failure recovery, budgets and branch safety
-# ---------------------------------------------------------------------------
 
 
 async def test_execute_checks_failure_preserves_branch_and_diff_and_reports_last_step() -> None:
@@ -968,11 +939,6 @@ async def test_execute_enforces_declared_changed_path_scope() -> None:
     assert outcome.status == DELIVER_STATUS_PR_OPENED
 
 
-# ---------------------------------------------------------------------------
-# Capability, credential and provider enforcement
-# ---------------------------------------------------------------------------
-
-
 async def test_execute_refuses_over_scoped_and_missing_credentials() -> None:
     adapter = FakeDeliverAdapter()
     sandbox = FakeDeliverSandbox()
@@ -1044,11 +1010,6 @@ async def test_execute_fails_closed_when_provider_lacks_required_capability(monk
         )
     assert caught.value.error_code == "unsupported_capability"
     assert not adapter.calls
-
-
-# ---------------------------------------------------------------------------
-# Titles, bodies and custom identity
-# ---------------------------------------------------------------------------
 
 
 async def test_execute_uses_bounded_redacted_title_and_keeps_claims_out_of_observed() -> None:
